@@ -442,6 +442,7 @@ impl SlideApp {
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
+        self.sync_window_title(ctx);
         self.tick_media_clock();
         self.tick_hidden_show(ctx, web_time::Instant::now());
         // Hidden authored cues can start a voice after the media clock was ticked.
@@ -574,6 +575,10 @@ impl SlideApp {
         self.notices.clone().show(ui);
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+        // After the pass, so an edit made in it marks the title in that same pass.
+        if !ctx.will_discard() {
+            self.sync_window_title(&ctx);
         }
     }
 

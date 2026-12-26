@@ -1739,6 +1739,113 @@ fn overdue_visible_logic_does_not_reanchor_a_later_hidden_show() {
     assert_eq!(app.show.as_ref().unwrap().state.slide, 1, "time from the full visible frame is preserved through the logic-only pass");
 }
 
+/// The `ViewportCommand::Title`s the root window was sent in the last frame.
+fn titles_sent(h: &egui_kittest::Harness<'_, impl eframe::App>) -> Vec<String> {
+    let root = h.output().viewport_output.get(&egui::ViewportId::ROOT);
+    root.into_iter()
+        .flat_map(|v| &v.commands)
+        .filter_map(|c| match c {
+            egui::ViewportCommand::Title(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `ViewportCommand::Title`s the root window was sent over the next `steps` frames.
+fn titles_over(h: &mut egui_kittest::Harness<'_, impl eframe::App>, steps: usize) -> Vec<String> {
+    let mut titles = vec![];
+    for _ in 0..steps {
+        h.step();
+        titles.extend(titles_sent(h));
+    }
+    titles
+}
+
+/// A native window, which takes window commands; the default test shell refuses them.
+fn native_window(platform: &mut crate::Platform) {
+    let shell = std::mem::take(&mut platform.install.shell_info);
+    platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+}
+
+/// A new presentation saved as `.deckcraft` bytes.
+fn deck_data() -> String {
+    Session::with_new().execute("file.saveBytes", &json!({})).unwrap()["data"].as_str().unwrap().to_string()
+}
+
+/// #1058: the window title names the open presentation, with • while it has unsaved changes, so a
+/// host embedding the web build can tell which file a drop opened. It goes out once per change.
+#[test]
+fn the_window_title_follows_the_dropped_presentation_and_its_changes() {
+    let app = crate::flavor::app_name();
+    let (intake, drops) = craft::platform::open::FileIntake::new(craft::host::Wake::new(|| {}));
+    let mut h = crate::test_harness::harness_with(Session::new(), Services::default(), egui_kittest::Harness::builder(), move |p| {
+        native_window(p);
+        p.intake = Some(intake)
+    });
+    // With nothing open the title is the app's name, which the window already has.
+    assert_eq!(h.state().window_title(), app);
+    assert!(titles_over(&mut h, 2).is_empty(), "an unchanged title is not sent again");
+
+    // The web build's drop: the browser reads the file and hands its name and bytes to the intake.
+    let bytes = deckcraft_engine::cmd::base64_decode(&deck_data()).unwrap();
+    drops.dropped(vec![craft::platform::open::DroppedFile { path: None, name: "Quarterly review.deckcraft".into(), bytes: Some(bytes.into()) }]);
+    assert_eq!(titles_over(&mut h, 2), [format!("Quarterly review — {app}")]);
+
+    h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+    assert_eq!(titles_over(&mut h, 2), [format!("Quarterly review • — {app}")]);
+    assert!(titles_over(&mut h, 2).is_empty());
+
+    // Save As under another name renames it and clears the mark.
+    let dir = std::env::temp_dir().join(format!("deckcraft-title-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Board update.deckcraft").to_string_lossy().to_string();
+    h.state_mut().session.execute("file.saveAs", &json!({"path": path})).unwrap();
+    assert_eq!(titles_over(&mut h, 2), [format!("Board update — {app}")]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    h.state_mut().session.execute("file.close", &json!({})).unwrap();
+    assert_eq!(titles_over(&mut h, 2), [app]);
+}
+
+/// An edit made by the UI pass itself (a click, a key) marks the title in that same pass: the end
+/// of the pass sends it too, so the • doesn't wait for whatever repaints the window next.
+#[test]
+fn an_edit_in_the_ui_pass_marks_the_title_in_the_same_pass() {
+    let app = crate::flavor::app_name();
+    let edit = std::rc::Rc::new(std::cell::Cell::new(false));
+    let pending = edit.clone();
+    let mut h = crate::test_harness::harness_framed_with(
+        Session::new(),
+        Services::default(),
+        egui_kittest::Harness::builder(),
+        native_window,
+        move |app, ui| {
+            // eframe runs `logic` once a frame, before its first pass, however many passes follow.
+            if ui.ctx().current_pass_index() == 0 {
+                app.logic(ui.ctx());
+            }
+            // What a button the pass draws would do.
+            if pending.replace(false) {
+                app.session.execute("slide.new", &json!({})).unwrap();
+            }
+            app.ui(ui);
+        },
+    );
+    h.state_mut().session.execute("file.openBytes", &json!({"name": "Plan.deckcraft", "data": deck_data()})).unwrap();
+    assert_eq!(titles_over(&mut h, 2), [format!("Plan — {app}")]);
+    edit.set(true);
+    assert_eq!(titles_over(&mut h, 1), [format!("Plan • — {app}")]);
+}
+
+/// X11 window titles are C strings (a NUL panicked there in a sibling app): a file name sent with a
+/// NUL over the control channel must not carry it into the window title.
+#[test]
+fn the_window_title_drops_nul_characters() {
+    let mut h = crate::test_harness::harness(Session::new(), Services::default());
+    h.state_mut().session.execute("file.openBytes", &json!({"name": "Q3\u{0}deck.deckcraft", "data": deck_data()})).unwrap();
+    assert_eq!(h.state().window_title(), format!("Q3deck — {}", crate::flavor::app_name()));
+}
+
 /// #1431: a comment card's reply row was wider than the pane, so the Comments pane grew every
 /// frame until it stuck at its widest and dragging its edge did nothing.
 #[test]
