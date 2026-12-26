@@ -305,6 +305,59 @@ fn spanish_catalog_lookups_and_plurals() {
     assert_eq!(count(2), "2 elementos");
 }
 
+/// A Traditional Chinese catalog for the tests, in craft-i18n's format; exact wording and the
+/// single plural form are checked against it, not against the real catalog.
+const ZH_HANT: &str = "@id\tlanguage.name\t繁體中文
+\tInsert\t插入
+\tCancel\t取消
+\tNew\\nSlide\t新增\\n投影片
+\tSlide {n} of {total}\t投影片 {n} / {total}
+@plural\t{n} item|{n} items\t{n} 個項目
+";
+
+/// Once a catalog-backed build embeds Traditional Chinese (after the `craft-i18n.rev` bump that
+/// activates it), it must offer and use it, name it `繁體中文`, resolve `zh-TW`/`zh-HK`/`zh-MO`
+/// to it and not match `zh-CN`. Until that bump the pinned craft-i18n has no
+/// `zh-hant/deckcraft.tsv`, so the catalog is not embedded and there is nothing to guard yet;
+/// skipped then, and without `CRAFT_I18N_DIR`, which is English only.
+#[test]
+fn an_embedded_traditional_chinese_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    if !CRAFT_I18N.iter().any(|(code, ..)| *code == "zh-hant") {
+        eprintln!("skipped: zh-hant/deckcraft.tsv is not embedded yet (craft-i18n.rev has not activated it)");
+        return;
+    }
+    let chinese = Lang::from_code("zh-hant").expect("zh-hant is embedded, so it is offered");
+    assert_eq!(chinese.name(), "繁體中文");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(chinese, key), "the Traditional Chinese catalog has no row for {key:?}");
+        assert_ne!(tr(chinese, key), key, "{key:?} is not translated");
+    }
+    assert_ne!(tr(chinese, "Slide {n} of {total}"), "Slide {n} of {total}");
+    for tag in ["zh-TW", "zh-HK", "zh-MO"] {
+        assert_eq!(lang_from_tag(tag), Some(chinese), "{tag}");
+    }
+    assert_ne!(lang_from_tag("zh-CN"), Some(chinese), "zh-CN must not resolve to zh-hant");
+}
+
+/// Traditional Chinese wording, a two-line ribbon label, a placeholder line and the single
+/// plural form Chinese uses for every count, from a fixture.
+#[test]
+fn traditional_chinese_catalog_lookups_and_plurals() {
+    let chinese = fixture_lang("zh-hant", ZH_HANT);
+    assert_eq!(chinese.name(), "繁體中文");
+    assert_eq!(tr(chinese, "Insert"), "插入");
+    assert_eq!(tr(chinese, "New\nSlide"), "新增\n投影片");
+    assert_eq!(fmt(tr(chinese, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "投影片 1 / 8");
+    let count = |n| chinese.i18n().trn(chinese.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 個項目");
+    assert_eq!(count(1), "1 個項目");
+    assert_eq!(count(2), "2 個項目");
+}
+
 /// The renderer draws the placeholder prompts below the UI (#2107): the editor hands it the
 /// interface language's lookup, and a language switch re-renders the canvas.
 #[test]
