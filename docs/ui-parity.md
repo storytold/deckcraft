@@ -31,6 +31,13 @@ asynchronous request/completion contract in craft-libs, preserving the board's o
 and focused-component routing. There is no app-local timed request, but that alone does not
 establish correct native Wayland/browser paste behavior.
 
+A copy without words (a picture, an empty shape, an untitled slide) puts an invisible U+2060 on
+the system clipboard, so older text there is not pasted instead. Pasting it pastes the copied
+objects, also at a caret on the slide. The notes, dialog fields and Paste and Match Formatting
+ignore it. Objects do not move between windows: on the desktop another DeckCraft window ignores it
+too. The web app cannot tell whose copy it is, so there another window pastes its own last copy, if
+that was also without words.
+
 ## Shell
 
 | Element | PowerPoint for Mac | DeckCraft | Gap |
