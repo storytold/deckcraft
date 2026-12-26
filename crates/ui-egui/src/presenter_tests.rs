@@ -79,6 +79,13 @@ fn choose_displays_splits_audience_and_presenter_across_distinct_screens() {
     assert_eq!(from_dell.presenter, retina);
     assert_eq!(from_dell.audience, dell);
 
+    // Tagged macOS winit monitor names ("Built-in Display (Monitor #<model>)") route built-in to Presenter View.
+    let mac_ext = monitor("Monitor #5678", [0, 0], [1920, 1080], 1.0);
+    let mac_builtin = monitor("Built-in Display (Monitor #1234)", [446, 2160], [2940, 1912], 2.0);
+    let mac_plan = crate::show::choose_displays(&[mac_ext.clone(), mac_builtin.clone()], Some(&mac_ext)).unwrap();
+    assert_eq!(mac_plan.presenter, mac_builtin);
+    assert_eq!(mac_plan.audience, mac_ext);
+
     // Localized built-in name and Linux internal connector prefixes.
     let es_builtin = monitor("Pantalla integrada", [0, 0], [1920, 1080], 1.0);
     let edp = monitor("eDP-1", [0, 0], [1920, 1080], 1.0);

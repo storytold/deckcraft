@@ -435,6 +435,8 @@ fn main() -> eframe::Result {
             let _ = context.set(ctx.clone());
             // List connected monitors on every desktop platform so dual-display Presenter View can place windows.
             let window_system = embed::listed_monitors(cc);
+            #[cfg(target_os = "macos")]
+            let window_system = tag_builtin_monitors(window_system);
             let appearance_wake = wake.clone();
             let install = InstallSpec::new(spec.shell_info, window_system)
                 .placement(spec.placement)
@@ -523,6 +525,122 @@ fn main() -> eframe::Result {
     result
 }
 
+/// Built-in display identifiers parsed from `system_profiler SPDisplaysDataType -json`.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BuiltinDisplays {
+    product_ids: Vec<u32>,
+    sizes_px: Vec<[u32; 2]>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl BuiltinDisplays {
+    fn is_empty(&self) -> bool {
+        self.product_ids.is_empty() && self.sizes_px.is_empty()
+    }
+
+    fn matches(&self, monitor: &craft::behavior::Monitor) -> bool {
+        if let Some(model) = monitor.key.name.strip_prefix("Monitor #").and_then(|n| n.parse::<u32>().ok())
+            && !self.product_ids.is_empty()
+        {
+            return self.product_ids.contains(&model);
+        }
+        self.sizes_px.contains(&monitor.size_px)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_builtin_displays(json: &[u8]) -> BuiltinDisplays {
+    let mut out = BuiltinDisplays::default();
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else { return out };
+    let Some(gpus) = root.get("SPDisplaysDataType").and_then(serde_json::Value::as_array) else { return out };
+    for gpu in gpus {
+        let Some(displays) = gpu.get("spdisplays_ndrvs").and_then(serde_json::Value::as_array) else { continue };
+        for d in displays {
+            let internal = d.get("spdisplays_connection_type").and_then(serde_json::Value::as_str) == Some("spdisplays_internal")
+                || d.get("spdisplays_display_type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|t| t.to_ascii_lowercase().starts_with("spdisplays_built-in"))
+                || d.get("_name").and_then(serde_json::Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("color lcd"));
+            if !internal {
+                continue;
+            }
+            if let Some(pid) = d.get("_spdisplays_display-product-id").and_then(serde_json::Value::as_str)
+                && let Ok(model) = u32::from_str_radix(pid.trim(), 16)
+            {
+                out.product_ids.push(model);
+            }
+            if let Some((w, h)) = d
+                .get("_spdisplays_pixels")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|p| p.split_once('x'))
+                .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)))
+            {
+                out.sizes_px.push([w, h]);
+            }
+        }
+    }
+    out
+}
+
+/// On macOS, winit names every display `Monitor #<model_number>`, so tag built-in panels via
+/// `system_profiler` (workspace forbids `unsafe_code`).
+#[cfg(target_os = "macos")]
+fn tag_builtin_monitors(system: Arc<dyn craft::window::system::WindowSystem>) -> Arc<dyn craft::window::system::WindowSystem> {
+    use craft::behavior::Monitor;
+    use craft::window::system::{HeldButtons, WindowSystem};
+
+    struct TaggedMonitors {
+        inner: Arc<dyn WindowSystem>,
+        builtins: BuiltinDisplays,
+    }
+
+    impl WindowSystem for TaggedMonitors {
+        fn desktop_pointer(&self) -> Option<[f32; 2]> {
+            self.inner.desktop_pointer()
+        }
+        fn buttons_held(&self) -> Option<HeldButtons> {
+            self.inner.buttons_held()
+        }
+        fn discard_marked_text(&self) -> bool {
+            self.inner.discard_marked_text()
+        }
+        fn command_held(&self) -> Option<bool> {
+            self.inner.command_held()
+        }
+        fn warp_pointer(&self, to: [f32; 2]) -> bool {
+            self.inner.warp_pointer(to)
+        }
+        fn monitors(&self) -> Vec<Monitor> {
+            self.inner
+                .monitors()
+                .into_iter()
+                .map(|mut m| {
+                    if self.builtins.matches(&m) && !m.key.name.to_ascii_lowercase().contains("built-in") {
+                        m.key.name = format!("Built-in Display ({})", m.key.name);
+                    }
+                    m
+                })
+                .collect()
+        }
+    }
+
+    if system.monitors().len() < 2 {
+        return system;
+    }
+    let builtins = std::process::Command::new("/usr/sbin/system_profiler")
+        .args(["SPDisplaysDataType", "-json"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_builtin_displays(&o.stdout))
+        .unwrap_or_default();
+    if builtins.is_empty() {
+        return system;
+    }
+    Arc::new(TaggedMonitors { inner: system, builtins })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,6 +670,36 @@ mod tests {
     fn both_crates_agree_on_the_compiled_channel() {
         assert_eq!(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, deckcraft_ui_egui::flavor::is_nightly());
         assert_eq!(deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::LaunchIdentity::NightlyV1), "DeckCraft Nightly");
+    }
+
+    #[test]
+    fn parses_macos_builtin_displays_from_system_profiler_json() {
+        let sample = br#"{
+            "SPDisplaysDataType": [{
+                "spdisplays_ndrvs": [
+                    {
+                        "_name": "LG FULL HD",
+                        "_spdisplays_display-product-id": "5b55",
+                        "_spdisplays_pixels": "1920 x 1080"
+                    },
+                    {
+                        "_name": "Color LCD",
+                        "_spdisplays_display-product-id": "a052",
+                        "_spdisplays_pixels": "2940 x 1912",
+                        "spdisplays_connection_type": "spdisplays_internal",
+                        "spdisplays_display_type": "spdisplays_built-in-liquid-retina"
+                    }
+                ]
+            }]
+        }"#;
+        let parsed = parse_builtin_displays(sample);
+        assert_eq!(parsed.product_ids, vec![0xa052]);
+        assert_eq!(parsed.sizes_px, vec![[2940, 1912]]);
+
+        let lg = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("Monitor #23381", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+        let retina = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("Monitor #41042", [2940, 1912]), [446, 2160], [2940, 1912], 2.0);
+        assert!(!parsed.matches(&lg));
+        assert!(parsed.matches(&retina));
     }
 
     /// Repeated exit paths must not finish a successor's Nightly record or start an update twice.
