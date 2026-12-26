@@ -117,7 +117,9 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                         })
                         .show(ui, |ui, _| {
                             Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
-                            Text::new(format!("Slide {} of {n}", slide + 1)).shade(Shade::Muted).show(ui);
+                            Text::new(crate::i18n::fmt(tl!("Slide {n} of {total}"), &[("n", &(slide + 1).to_string()), ("total", &n.to_string())]))
+                                .shade(Shade::Muted)
+                                .show(ui);
                         });
                 })
                 .show(ui, |ui, _| {

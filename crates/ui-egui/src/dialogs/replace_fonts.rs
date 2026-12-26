@@ -1,13 +1,14 @@
 use craft::font_manager::picker::FontPicker;
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::DialogHost;
+use craft::ui::dialog::{DialogHost, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use serde_json::{Value, json};
 
 use crate::SlideApp;
 
 /// Opens Replace Fonts with the engine's sorted list supplied by the form dispatcher.
-pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
+pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
+    let owner = app.session.active().map(|doc| (doc.uid, app.session.active_generation()));
     let used = params.get("used").cloned().unwrap_or_else(|| json!([]));
     let mut fields = DialogFields::new();
     fields.set("from", used.as_array().and_then(|rows| rows.first()).and_then(Value::as_str).unwrap_or_default());
@@ -46,20 +47,26 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         .ok_enabled(ready)
         .values(Bind::bound(fields))
     })
+    // Keep ownership in the hosted instance, never in editable form fields. The activation
+    // generation also retires this form if its document is closed and recovered with the same UID.
+    .instance(owner)
     .accept_stays_open()
 }
 
 /// Replaces one explicit family and refreshes the live form for another replacement.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, host: &mut DialogHost) -> Result<(), String> {
+    let owner = app.session.active().map(|doc| (doc.uid, app.session.active_generation()));
+    if result.id != dialog_id(("replaceFonts", owner)) {
+        return Err(tl!("The presentation changed while Replace Font was open. Close and reopen the dialog.").to_owned());
+    }
     let dialog = host.get_mut_by_id::<HostedParamDialog>(result.id).ok_or_else(|| "The Replace Fonts dialog is no longer open.".to_owned())?;
     let from = result.fields.text("from").unwrap_or_default();
     let to = result.fields.text("to").unwrap_or_default().trim();
     let answer = app.run("font.replace", json!({"from": from, "to": to}))?;
-    // PLAN: plan error: the app has no Words table or WordTemplate source for these notes; they stay plain strings until one exists
     let note = if answer["replaced"].as_u64().unwrap_or(0) == 0 {
-        format!("“{from}” isn't used explicitly.")
+        crate::i18n::fmt(tl!("“{font}” isn't used explicitly."), &[("font", from)])
     } else {
-        format!("Replaced “{from}” with “{to}”.")
+        crate::i18n::fmt(tl!("Replaced “{font}” with “{replacement}”."), &[("font", from), ("replacement", to)])
     };
     dialog.set_notes(vec![note.into()]);
     // The Replace list is the fonts used now, the replacement among them, and starts on the first as on open.
