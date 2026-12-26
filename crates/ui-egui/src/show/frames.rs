@@ -591,12 +591,9 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         if !clip.video || frame.hidden.contains(&id) {
             continue;
         }
-        let rect = if clip.full_screen && media.is_playing(id) {
-            view.rect
-        } else {
-            Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
-        };
-        crate::media::paint_frame(&mut shapes, media, id, rect, clip.crop);
+        let full_screen = clip.full_screen && media.is_playing(id);
+        let rect = if full_screen { view.rect } else { Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h))) };
+        crate::media::paint_frame(&mut shapes, media, id, rect, clip.crop, full_screen);
     }
     cx.painter.extend(shapes);
     if let Some(texture) = frame.overlay.as_ref().and_then(texture) {
