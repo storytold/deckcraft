@@ -233,7 +233,11 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // The copies land as one run after the last selected slide, so they join the section
         // of the slide before them, not each its source's: that keeps every section one run.
-        reassign_sections(doc, &new_ids, last + 1);
+        // After a slide in no section (a pasted one) they stay in none, and with no copies
+        // (an index past the end) there is nothing to place.
+        if doc.slides.get(last).is_some_and(|x| doc.section_of(x.id).is_some()) && !new_ids.is_empty() {
+            reassign_sections(doc, &new_ids, last + 1);
+        }
         sel.slide = (last + new_ids.len()).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
         sel.shapes.clear();
@@ -1191,6 +1195,28 @@ mod tests {
         let after: Vec<usize> = doc.sections.iter().map(|x| x.slides.len()).collect();
         assert_eq!(after[0], before[0] + 2, "both copies stay in their own section: {:?}", doc.sections);
         assert_eq!(after[1..], before[1..], "other sections are untouched");
+    }
+
+    #[test]
+    fn duplicating_a_slide_in_no_section_leaves_the_copy_in_none() {
+        // A pasted slide joins no section: deck [A, B, U] with sections [A] and [B].
+        let mut s = two_sections();
+        s.execute("slide.go", &json!({"index": 1})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        assert_eq!(s.doc().expect("doc").doc.section_of(slide_order(&s)[2]), None, "the pasted slide is in no section");
+        s.execute("slide.duplicate", &json!({"index": 2})).expect("dup");
+        assert_eq!(s.doc().expect("doc").doc.sections, sections, "the copy joins no section, as its source");
+    }
+
+    #[test]
+    fn duplicating_a_slide_past_the_end_changes_nothing() {
+        let mut s = two_sections();
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        let r = s.execute("slide.duplicate", &json!({"index": u64::MAX})).expect("dup");
+        assert_eq!(r["ids"], json!([]));
+        assert_eq!(s.doc().expect("doc").doc.sections, sections);
     }
 
     #[test]
