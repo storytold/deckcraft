@@ -17,6 +17,8 @@ $FF $TONE44 -c:a flac $META tone.flac
 $FF $TONE44 -c:a vorbis -strict -2 -ac 2 $META tone.ogg
 $FF $TONE -c:a libopus -b:a 32k $META tone.opus
 $FF $TONE44 -c:a wmav2 -b:a 64k $META tone.wma
+# Audio-only Matroska with a .mkv name: remuxed from our own Opus tone, no video track.
+$FF -i tone.opus -map 0:a:0 -c:a copy $META -f matroska tone-audio.mkv
 # Video: 64x48 (AV1: 64x64), 10 fps, 6 frames of our own moving colour gradient (raw RGB from
 # python3 below), so every pixel is contributor-original.
 frames() {
