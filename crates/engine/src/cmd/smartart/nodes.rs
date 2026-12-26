@@ -14,6 +14,7 @@ pub fn nodes_from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Dia
                 picture: None,
                 assistant: false,
                 title: String::new(),
+                ..Default::default()
             }
         })
         .collect()
@@ -46,7 +47,7 @@ fn subtree_end(nodes: &[DiagramNode], i: usize) -> usize {
 /// new node's index.
 pub fn add(nodes: &mut Vec<DiagramNode>, index: Option<usize>, position: &str, text: &str) -> usize {
     let Some(i) = index.filter(|i| *i < nodes.len()) else {
-        nodes.push(DiagramNode { text: text.into(), level: 0, picture: None, assistant: false, title: String::new() });
+        nodes.push(DiagramNode { text: text.into(), level: 0, picture: None, assistant: false, title: String::new(), ..Default::default() });
         return nodes.len() - 1;
     };
     let lv = nodes[i].level;
@@ -63,7 +64,10 @@ pub fn add(nodes: &mut Vec<DiagramNode>, index: Option<usize>, position: &str, t
         "assistant" => (i + 1, (lv + 1).min(MAX_LEVEL)),
         _ => (subtree_end(nodes, i), lv),
     };
-    nodes.insert(at, DiagramNode { text: text.into(), level, picture: None, assistant: position == "assistant", title: String::new() });
+    nodes.insert(
+        at,
+        DiagramNode { text: text.into(), level, picture: None, assistant: position == "assistant", title: String::new(), ..Default::default() },
+    );
     at
 }
 
@@ -126,20 +130,100 @@ pub(super) fn groups(d: &Diagram) -> Vec<Vec<usize>> {
     out
 }
 
+/// A child shape and the node text it shows: one node per paragraph, or a job title box.
+pub(super) struct Owned {
+    pub shape: usize,
+    pub nodes: Vec<usize>,
+    pub title: bool,
+}
+
+fn same_place(a: &Xfrm, b: &Xfrm) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(a, b)| (a - b).abs() < 0.5)
+}
+
+/// Which of `children` (in a group whose child space is `area`) shows which node, whatever their
+/// stacking order (`arrange.reorder` changes it). Boxes still where the layout puts them go by
+/// place. Once one was moved, they go by the ids the layout gave them, in order; `false` says that
+/// pairing is a guess, because the boxes were restacked as well or their number changed.
+pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>, bool) {
+    // Each layout box with text, and what it shows. A job title box follows its one-node shape.
+    let mut last = None;
+    let items: Vec<(usize, Option<Xfrm>, Option<(Vec<usize>, bool)>)> = layout_items(d, area)
+        .into_iter()
+        .enumerate()
+        .map(|(k, (sh, idx))| {
+            let previous = std::mem::replace(&mut last, if let [i] = idx.as_slice() { Some(*i) } else { None });
+            let shows = if !idx.is_empty() {
+                Some((idx, false))
+            } else if d.kind == "nameTitleOrgChart" && sh.text.is_some() {
+                previous.map(|n| (vec![n], true))
+            } else {
+                None
+            };
+            (k, sh.xfrm, shows)
+        })
+        .collect();
+    let by_place: Option<Vec<usize>> = items
+        .iter()
+        .filter(|(_, _, shows)| shows.is_some())
+        .map(|(_, at, _)| {
+            let mut found = children
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.text.is_some() && c.xfrm.as_ref().zip(at.as_ref()).is_some_and(|(a, b)| same_place(a, b)));
+            found.next().filter(|_| found.next().is_none()).map(|(s, _)| s)
+        })
+        .collect();
+    let mut by_id: Vec<usize> = (0..children.len()).collect();
+    // Ids are given out in layout order and stay with a box that is moved or restacked. Where they
+    // disagree with the places (two boxes swapped), neither says who owns what.
+    let ascending =
+        |order: &[usize]| order.windows(2).all(|w| matches!(w, [a, b] if children.get(*a).map(|c| c.id.0) < children.get(*b).map(|c| c.id.0)));
+    let sure = match &by_place {
+        Some(order) => ascending(order),
+        None => children.len() == items.len() && ascending(&(0..children.len()).collect::<Vec<_>>()),
+    };
+    by_id.sort_by_key(|&s| children.get(s).map(|c| c.id.0));
+    let mut placed = by_place.map(Vec::into_iter);
+    let out = items
+        .into_iter()
+        .filter_map(|(k, _, shows)| {
+            let (nodes, title) = shows?;
+            let shape = match &mut placed {
+                Some(p) => p.next(),
+                None => by_id.get(k).copied(),
+            }?;
+            Some(Owned { shape, nodes, title })
+        })
+        .collect();
+    (out, sure)
+}
+
 /// Read text typed into the diagram's shapes back into its nodes.
-pub(super) fn sync_text(d: &mut Diagram, children: &[Shape]) {
+pub(super) fn sync_text(d: &mut Diagram, area: Xfrm, children: &[Shape]) {
     if d.imported {
         return;
     }
-    let map: Vec<Vec<usize>> = layout_items(d, Xfrm::new(0.0, 0.0, 100.0, 100.0)).into_iter().map(|(_, m)| m).collect();
-    for (shape, idx) in children.iter().zip(map) {
-        let Some(body) = &shape.text else { continue };
-        if idx.is_empty() || body.paragraphs.len() != idx.len() {
+    let (owned, sure) = owners(d, area, children);
+    let before: Vec<String> = d.nodes.iter().map(|n| n.text.clone()).collect();
+    for Owned { shape, nodes, title } in owned {
+        let Some(body) = children.get(shape).and_then(|c| c.text.as_ref()) else { continue };
+        if body.paragraphs.len() != nodes.len() || (title && !sure) {
             continue;
         }
-        for (p, i) in body.paragraphs.iter().zip(idx) {
+        for (p, i) in body.paragraphs.iter().zip(nodes) {
             if let Some(n) = d.nodes.get_mut(i) {
-                n.text = p.text();
+                if title {
+                    n.title = p.text();
+                } else {
+                    let text = p.text();
+                    // Where the pairing is a guess, another node's text in this box means the box
+                    // was mistaken for that node's, not that the user typed it here.
+                    if !sure && text != n.text && before.contains(&text) {
+                        continue;
+                    }
+                    n.text = text;
+                }
             }
         }
     }

@@ -260,6 +260,12 @@ fn relink_shapes(shapes: &mut [deckcraft_model::Shape], map: &HashMap<SlideId, S
         if let Some(t) = &mut sh.text {
             relink_text(t, map);
         }
+        // SmartArt links on text the layout doesn't show are kept on the nodes.
+        for n in sh.diagram.iter_mut().flat_map(|d| &mut d.nodes) {
+            for (_, r) in n.kept_marks.text.iter_mut().chain(&mut n.kept_marks.title) {
+                relink_run(r, map);
+            }
+        }
         if let ShapeKind::Table(t) = &mut sh.kind {
             for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
                 relink_text(&mut c.text, map);
@@ -954,6 +960,63 @@ mod tests {
         assert_eq!(run_link, to(1), "text link follows the copy");
         assert_eq!(click(first.shapes.get(2)), Some(Action::Slide { slide: left_behind }), "a slide not reused keeps its link");
         assert_eq!(click(copy(1).shapes.first()), to(0), "a link back to an earlier copy follows too");
+    }
+
+    /// A SmartArt link on a part the layout hides follows the copy too.
+    #[test]
+    fn reused_slides_retarget_links_on_hidden_smartart_text() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"layout": "blank"})).expect("new");
+        let out = src.execute("insert.smartArt", &json!({"kind": "nameTitleOrgChart", "items": ["Ann", "Bo", "Cy", "Di"]})).expect("insert");
+        let graphic = out["id"].clone();
+        let gid = ShapeId(graphic.as_u64().and_then(|v| u32::try_from(v).ok()).expect("id"));
+        src.execute("smartArt.setNodes", &json!({"id": graphic, "index": 0, "title": "Lead"})).expect("title");
+        let target = src.doc().expect("doc").doc.slides.first().map(|s| s.id).expect("first slide");
+        src.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).expect("slide");
+            let g = deckcraft_model::find_shape_mut(shapes, gid).expect("graphic");
+            let ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+            for p in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs) {
+                if matches!(p.text().as_str(), "Lead" | "Di") {
+                    for r in &mut p.runs {
+                        r.props.link = Some(link_to(target));
+                        r.props.hover = Some(link_to(target));
+                    }
+                }
+            }
+            Ok(())
+        })
+        .expect("link");
+        // "gear" shows neither job titles nor a fourth node.
+        src.execute("smartArt.layout", &json!({"id": graphic, "kind": "gear"})).expect("hide");
+        let bytes = crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save");
+
+        let mut s = Session::with_new();
+        for _ in 0..3 {
+            s.execute("slide.new", &json!({})).expect("new");
+        }
+        let out = s.execute("slide.reuse", &json!({"data": super::super::base64_encode(&bytes), "name": "src.deckcraft"})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out["ids"].clone()).expect("ids");
+        let copy = new.first().copied().expect("copy of the target");
+        assert_ne!(copy, target);
+        let graphic_of = |s: &Session| {
+            let doc = &s.doc().expect("doc").doc;
+            new.last().and_then(|id| doc.slide(*id)).and_then(|sl| sl.shapes.iter().find(|sh| sh.diagram.is_some()).cloned()).expect("graphic")
+        };
+        let gid = graphic_of(&s).id.0;
+        s.execute("smartArt.layout", &json!({"id": gid, "kind": "nameTitleOrgChart"})).expect("show");
+        let shown = graphic_of(&s);
+        let links: Vec<_> = shown
+            .children()
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .flat_map(|b| &b.paragraphs)
+            .filter(|p| matches!(p.text().as_str(), "Lead" | "Di"))
+            .flat_map(|p| &p.runs)
+            .flat_map(|r| [&r.props.link, &r.props.hover])
+            .map(|h| h.as_ref().map(|h| h.action.clone()))
+            .collect();
+        assert_eq!(links, vec![Some(Action::Slide { slide: copy }); 4]);
     }
 
     /// The list that lets a dialog offer the slides of the other file; picking from it brings in

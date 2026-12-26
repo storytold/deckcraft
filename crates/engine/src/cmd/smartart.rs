@@ -3,14 +3,16 @@
 //! A SmartArt graphic is a group whose `diagram` holds its layout and its nodes (text + outline
 //! level). Every edit changes the nodes and regenerates the group's children inside the group's
 //! child rectangle, so the diagram keeps its size and place. Text typed straight into a diagram
-//! shape is read back into the nodes before each regeneration.
+//! shape is read back into the nodes before each regeneration. Links, language and proofing set on
+//! part of a node's text live on its runs, not in the outline: a regeneration puts them back on
+//! the same node's text (see `marks`).
 
 use deckcraft_color::SchemeSlot;
 use deckcraft_geom::Xfrm;
 use deckcraft_model::style::{Gradient, GradientShape, GradientStop, Shadow};
 use deckcraft_model::text::{Align, AutoFit, Paragraph, TextBody};
 use deckcraft_model::{
-    ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Line, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle,
+    ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Line, NodeMarks, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle,
 };
 use serde_json::{Value, json};
 
@@ -22,6 +24,7 @@ use crate::{EngineError, Result, Session};
 mod diagrams;
 mod edit;
 mod layout;
+mod marks;
 mod nodes;
 mod paint;
 
@@ -306,7 +309,7 @@ mod tests {
         levels
             .iter()
             .enumerate()
-            .map(|(i, l)| DiagramNode { text: format!("n{i}"), level: *l, picture: None, assistant: false, title: String::new() })
+            .map(|(i, l)| DiagramNode { text: format!("n{i}"), level: *l, picture: None, assistant: false, ..Default::default() })
             .collect()
     }
 
@@ -375,6 +378,481 @@ mod tests {
         assert!(enabled(&s, "insert.smartArt"));
         s.execute("insert.smartArt", &json!({"kind": "cycle", "items": ["A", "B"]}))?;
         assert!(edits.iter().chain(&node_edits).all(|id| enabled(&s, id)));
+        Ok(())
+    }
+
+    #[test]
+    fn regenerating_keeps_links_and_languages_on_node_text() -> Result<()> {
+        use deckcraft_model::text::{Hyperlink, Run};
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"}))?;
+        let id = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Read the guide", "Plan"]}))?["id"].as_u64();
+        let gid = ShapeId(id.and_then(|v| u32::try_from(v).ok()).ok_or_else(|| EngineError::Other("no id".into()))?);
+        let link: Hyperlink = serde_json::from_value(json!({"action": {"kind": "url", "url": "https://example.com/guide"}}))
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        // Part of the first node's text gets a link and a language, as typed on the slide.
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            let p = children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs).find(|p| p.text() == "Read the guide");
+            let p = p.ok_or_else(|| EngineError::Other("no node text".into()))?;
+            let base = p.runs[0].clone();
+            let mut marked = Run { text: "the guide".into(), ..base.clone() };
+            marked.props.link = Some(link.clone());
+            marked.props.lang = Some("en-GB".into());
+            p.runs = vec![Run { text: "Read ".into(), ..base }, marked];
+            Ok(())
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        s.execute("smartArt.addNode", &json!({"id": gid.0, "index": null, "text": "Ship"}))?;
+        let g = shape_of(&s, gid)?;
+        let paragraphs: Vec<Paragraph> = g.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|b| b.paragraphs.clone()).collect();
+        let first = paragraphs.iter().find(|p| p.text() == "Read the guide").ok_or_else(|| EngineError::Other("node text lost".into()))?;
+        let marked: Vec<_> = first.runs.iter().filter(|r| r.props.link.is_some()).collect();
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0].text, "the guide");
+        assert_eq!(marked[0].props.link.as_ref(), Some(&link));
+        assert_eq!(marked[0].props.lang.as_deref(), Some("en-GB"));
+        // The layout still sizes every part, and the other nodes stay plain.
+        assert!(first.runs.iter().all(|r| r.props.size.is_some()));
+        assert!(
+            paragraphs
+                .iter()
+                .filter(|p| p.text() != "Read the guide")
+                .all(|p| p.runs.iter().all(|r| r.props.link.is_none() && r.props.lang.is_none()))
+        );
+        Ok(())
+    }
+
+    /// A new slide with a graphic of `kind` showing `items`.
+    fn graphic(kind: &str, items: &[&str]) -> Result<(Session, ShapeId)> {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"}))?;
+        let id = s.execute("insert.smartArt", &json!({"kind": kind, "items": items}))?["id"].as_u64();
+        let id = id.and_then(|v| u32::try_from(v).ok()).ok_or_else(|| EngineError::Other("no id".into()))?;
+        Ok((s, ShapeId(id)))
+    }
+
+    /// Give the `nth` paragraph reading `text` a link and a language, as typed on the slide.
+    fn mark(s: &mut Session, gid: ShapeId, text: &str, nth: usize) -> Result<()> {
+        let link: deckcraft_model::text::Hyperlink = serde_json::from_value(json!({"action": {"kind": "url", "url": "https://example.com"}}))
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            let p = children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs).filter(|p| p.text() == text).nth(nth);
+            let r = p.and_then(|p| p.runs.first_mut()).ok_or_else(|| EngineError::Other("no node text".into()))?;
+            r.props.link = Some(link.clone());
+            r.props.hover = Some(link.clone());
+            r.props.lang = Some("en-GB".into());
+            Ok(())
+        })
+    }
+
+    /// Every paragraph's runs as (text, has a link, language).
+    fn runs(s: &Session, gid: ShapeId) -> Result<Vec<Vec<(String, bool, Option<String>)>>> {
+        let g = shape_of(s, gid)?;
+        let paragraphs = g.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|b| &b.paragraphs);
+        Ok(paragraphs.map(|p| p.runs.iter().map(|r| (r.text.clone(), r.props.link.is_some(), r.props.lang.clone())).collect()).collect())
+    }
+
+    /// Which paragraphs carry a link.
+    fn linked(s: &Session, gid: ShapeId) -> Result<Vec<bool>> {
+        Ok(runs(s, gid)?.iter().map(|p| p.iter().any(|r| r.1)).collect())
+    }
+
+    #[test]
+    fn marks_follow_their_node_among_equal_texts() -> Result<()> {
+        let (mut s, gid) = graphic("process", &["Test", "Test", "Test"])?;
+        mark(&mut s, gid, "Test", 1)?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(linked(&s, gid)?, [false, true, false]);
+        s.execute("smartArt.addNode", &json!({"id": gid.0, "text": "Test"}))?;
+        assert_eq!(linked(&s, gid)?, [false, true, false, false]);
+        s.execute("smartArt.addNode", &json!({"id": gid.0, "index": 0, "position": "before", "text": "Test"}))?;
+        assert_eq!(linked(&s, gid)?, [false, false, true, false, false]);
+        s.execute("smartArt.demote", &json!({"id": gid.0, "index": 2}))?;
+        assert_eq!(linked(&s, gid)?, [false, false, true, false, false]);
+        s.execute("smartArt.promote", &json!({"id": gid.0, "index": 2}))?;
+        assert_eq!(linked(&s, gid)?, [false, false, true, false, false]);
+        s.execute("smartArt.removeNode", &json!({"id": gid.0, "index": 0}))?;
+        assert_eq!(linked(&s, gid)?, [false, true, false, false]);
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "lines": ["New", "Test", "Test", "Test", "Test"]}))?;
+        assert_eq!(linked(&s, gid)?, [false, false, true, false, false]);
+        s.execute("smartArt.removeNode", &json!({"id": gid.0, "index": 2}))?;
+        assert_eq!(linked(&s, gid)?, [false, false, false, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn editing_node_text_keeps_the_marks_on_its_unchanged_words() -> Result<()> {
+        let (mut s, gid) = graphic("process", &["Alpha", "Home"])?;
+        mark(&mut s, gid, "Alpha", 0)?;
+        mark(&mut s, gid, "Home", 0)?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 0, "text": "Alpha one"}))?;
+        // Unrelated new text takes nothing over, even where letters coincide.
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 1, "text": "Shape"}))?;
+        let en = Some("en-GB".to_string());
+        assert_eq!(runs(&s, gid)?, [vec![("Alpha".into(), true, en.clone()), (" one".into(), false, en)], vec![("Shape".into(), false, None)]]);
+        Ok(())
+    }
+
+    #[test]
+    fn marks_survive_on_job_titles_and_imported_drawings() -> Result<()> {
+        let (mut s, gid) = graphic("nameTitleOrgChart", &["Ann", "Bo"])?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 1, "title": "Lead"}))?;
+        mark(&mut s, gid, "Lead", 0)?;
+        mark(&mut s, gid, "Ann", 0)?;
+        let before = linked(&s, gid)?;
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            g.diagram.as_mut().ok_or_else(|| EngineError::Other("no diagram".into()))?.imported = true;
+            Ok(())
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(linked(&s, gid)?, before);
+        s.execute("smartArt.style", &json!({"id": gid.0, "style": "subtle"}))?;
+        assert_eq!(linked(&s, gid)?, before);
+        assert_eq!(before.iter().filter(|b| **b).count(), 2);
+        Ok(())
+    }
+
+    /// The ids of the job title boxes reading `text`, left to right.
+    fn boxes(s: &Session, gid: ShapeId, text: &str) -> Result<Vec<ShapeId>> {
+        let g = shape_of(s, gid)?;
+        let mut found: Vec<&deckcraft_model::Shape> =
+            g.children().iter().filter(|c| c.text.as_ref().is_some_and(|b| b.paragraphs.iter().any(|p| p.text() == text))).collect();
+        found.sort_by(|a, b| a.xfrm.map(|x| x.x).partial_cmp(&b.xfrm.map(|x| x.x)).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(found.iter().map(|c| c.id).collect())
+    }
+
+    /// Change one box of the graphic, as an edit on the slide would.
+    fn touch(s: &mut Session, gid: ShapeId, id: ShapeId, f: impl Fn(&mut deckcraft_model::Shape)) -> Result<()> {
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            f(children.iter_mut().find(|c| c.id == id).ok_or_else(|| EngineError::Other("no box".into()))?);
+            Ok(())
+        })
+    }
+
+    /// Whether each of the two "Lead" boxes, left to right, carries a link.
+    fn title_links(s: &Session, gid: ShapeId) -> Result<Vec<bool>> {
+        let g = shape_of(s, gid)?;
+        let link = |id| {
+            let body = g.children().iter().find(|c| c.id == id).and_then(|c| c.text.as_ref());
+            body.is_some_and(|b| b.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.props.link.is_some()))
+        };
+        Ok(boxes(s, gid, "Lead")?.into_iter().map(link).collect())
+    }
+
+    fn two_leads() -> Result<(Session, ShapeId)> {
+        let (mut s, gid) = graphic("nameTitleOrgChart", &["Root", "Ann", "Bo"])?;
+        for i in [1, 2] {
+            s.execute("smartArt.demote", &json!({"id": gid.0, "index": i}))?;
+            s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": i, "title": "Lead"}))?;
+        }
+        mark(&mut s, gid, "Lead", 0)?;
+        assert_eq!(title_links(&s, gid)?, [true, false]);
+        Ok((s, gid))
+    }
+
+    #[test]
+    fn swapped_boxes_lose_their_marks_rather_than_trade_them() -> Result<()> {
+        let (mut s, gid) = two_leads()?;
+        let ids = boxes(&s, gid, "Lead")?;
+        let [first, second] = ids.as_slice() else { return Err(EngineError::Other("two boxes expected".into())) };
+        let (first, second) = (*first, *second);
+        let group = shape_of(&s, gid)?;
+        let at = |id| group.children().iter().find(|c| c.id == id).and_then(|c| c.xfrm);
+        let (a, b) = (at(first), at(second));
+        touch(&mut s, gid, first, |c| c.xfrm = b)?;
+        touch(&mut s, gid, second, |c| c.xfrm = a)?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(title_links(&s, gid)?, [false, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn restacked_boxes_keep_their_marks_on_their_own_node() -> Result<()> {
+        let (mut s, gid) = two_leads()?;
+        let ids = boxes(&s, gid, "Lead")?;
+        s.execute("arrange.reorder", &json!({"id": ids.first().map(|i| i.0), "index": 99}))?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(title_links(&s, gid)?, [true, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_moved_box_keeps_its_marks_unless_the_boxes_were_restacked_too() -> Result<()> {
+        for (restack, kept) in [(false, [true, false]), (true, [false, false])] {
+            let (mut s, gid) = two_leads()?;
+            let ids = boxes(&s, gid, "Lead")?;
+            let first = ids.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+            touch(&mut s, gid, first, |c| {
+                if let Some(x) = &mut c.xfrm {
+                    x.y += 9.0
+                }
+            })?;
+            if restack {
+                s.execute("arrange.reorder", &json!({"id": first.0, "index": 99}))?;
+            }
+            s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+            assert_eq!(title_links(&s, gid)?, kept, "restacked: {restack}");
+        }
+        Ok(())
+    }
+
+    /// Restack a box, duplicate the slide and return the graphic on the copy.
+    fn restacked_copy() -> Result<(Session, ShapeId)> {
+        let (mut s, gid) = two_leads()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        s.execute("arrange.reorder", &json!({"id": first.0, "index": 99}))?;
+        s.execute("slide.duplicate", &json!({}))?;
+        let slide = s.doc()?.current_slide().ok_or_else(|| EngineError::Other("no slide".into()))?;
+        let copy = slide.shapes.iter().find(|x| x.diagram.is_some()).ok_or_else(|| EngineError::Other("no graphic".into()))?.id;
+        assert_ne!(copy, gid);
+        Ok((s, copy))
+    }
+
+    #[test]
+    fn a_moved_box_on_a_duplicate_of_restacked_boxes_takes_no_other_marks() -> Result<()> {
+        let (mut s, gid) = restacked_copy()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        touch(&mut s, gid, first, |c| {
+            if let Some(x) = &mut c.xfrm {
+                x.y += 9.0
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        // Restacked and moved: nobody can tell whose link is whose, so there is none.
+        assert_eq!(title_links(&s, gid)?, [false, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_title_typed_on_a_duplicate_of_restacked_boxes_stays_with_its_node() -> Result<()> {
+        let (mut s, gid) = restacked_copy()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        touch(&mut s, gid, first, |c| {
+            if let Some(r) = c.text.as_mut().and_then(|b| b.paragraphs.first_mut()).and_then(|p| p.runs.first_mut()) {
+                r.text = "Lead engineer".into();
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
+        assert_eq!(nodes["nodes"][1]["title"], "Lead engineer", "{nodes}");
+        assert!(marked(&s, gid)?.iter().any(|m| m.0 == "Lead engineer" && !m.1.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_box_does_not_shift_the_names_of_the_other_nodes() -> Result<()> {
+        let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
+        let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+        let (ann, bo) = (first(&s, "Ann")?, first(&s, "Bo")?);
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            children.retain(|c| c.id != ann);
+            Ok(())
+        })?;
+        touch(&mut s, gid, bo, |c| {
+            if let Some(x) = &mut c.xfrm {
+                x.y += 9.0
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
+        let texts: Vec<&str> = nodes["nodes"].as_array().into_iter().flatten().filter_map(|n| n["text"].as_str()).collect();
+        assert_eq!(texts, ["Ann", "Bo", "Cy"]);
+        Ok(())
+    }
+
+    #[test]
+    fn boxes_with_swapped_ids_do_not_trade_names_once_one_is_moved() -> Result<()> {
+        let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
+        let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+        let (ann, cy) = (first(&s, "Ann")?, first(&s, "Cy")?);
+        // As in a file whose copy was numbered in stacking order: ids and places disagree.
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            for c in children {
+                if c.id == ann {
+                    c.id = cy;
+                } else if c.id == cy {
+                    c.id = ann;
+                }
+            }
+            Ok(())
+        })?;
+        let moved = first(&s, "Bo")?;
+        touch(&mut s, gid, moved, |c| {
+            if let Some(x) = &mut c.xfrm {
+                x.y += 9.0
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
+        let texts: Vec<&str> = nodes["nodes"].as_array().into_iter().flatten().filter_map(|n| n["text"].as_str()).collect();
+        assert_eq!(texts, ["Ann", "Bo", "Cy"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_title_typed_on_the_slide_survives_regeneration_with_its_link() -> Result<()> {
+        let (mut s, gid) = two_leads()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        touch(&mut s, gid, first, |c| {
+            if let Some(r) = c.text.as_mut().and_then(|b| b.paragraphs.first_mut()).and_then(|p| p.runs.first_mut()) {
+                r.text = "Lead engineer".into();
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert!(marked(&s, gid)?.iter().any(|m| m.0 == "Lead engineer" && !m.1.is_empty()));
+        Ok(())
+    }
+
+    /// Every paragraph as (text, linked parts, hover parts, parts with a language).
+    fn marked(s: &Session, gid: ShapeId) -> Result<Vec<(String, String, String, String)>> {
+        let g = shape_of(s, gid)?;
+        let paragraphs = g.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|b| &b.paragraphs);
+        Ok(paragraphs
+            .map(|p| {
+                let pick = |has: &dyn Fn(&deckcraft_model::text::RunProps) -> bool| {
+                    p.runs.iter().filter(|r| has(&r.props)).map(|r| r.text.as_str()).collect::<String>()
+                };
+                (p.text(), pick(&|m| m.link.is_some()), pick(&|m| m.hover.is_some()), pick(&|m| m.lang.is_some()))
+            })
+            .collect())
+    }
+
+    /// The texts whose link, hover action and language are all on the whole of them.
+    fn whole(s: &Session, gid: ShapeId) -> Result<Vec<String>> {
+        let all = marked(s, gid)?;
+        assert!(all.iter().all(|(t, l, h, g)| [l, h, g].iter().all(|m| m.is_empty()) || [l, h, g].iter().all(|m| *m == t)), "{all:?}");
+        Ok(all.into_iter().filter(|m| !m.1.is_empty()).map(|m| m.0).collect())
+    }
+
+    fn layout_to(s: &mut Session, gid: ShapeId, kind: &str) -> Result<()> {
+        s.execute("smartArt.layout", &json!({"id": gid.0, "kind": kind}))?;
+        Ok(())
+    }
+
+    /// A process of five steps with marks on B, D and E; "gear" shows the first three only.
+    fn five_steps() -> Result<(Session, ShapeId)> {
+        let (mut s, gid) = graphic("process", &["A", "B", "C", "D", "E"])?;
+        for t in ["B", "D", "E"] {
+            mark(&mut s, gid, t, 0)?;
+        }
+        Ok((s, gid))
+    }
+
+    #[test]
+    fn hidden_nodes_keep_their_marks_through_layout_switches_and_undo() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        let before = marked(&s, gid)?;
+        layout_to(&mut s, gid, "gear")?;
+        assert_eq!(whole(&s, gid)?, ["B"]);
+        // The outline the command shows doesn't carry them.
+        assert!(!s.execute("smartArt.nodes", &json!({"id": gid.0}))?.to_string().contains("keptMarks"));
+        s.execute("edit.undo", &json!({}))?;
+        assert_eq!(marked(&s, gid)?, before);
+        s.execute("edit.redo", &json!({}))?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(marked(&s, gid)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn job_titles_and_names_keep_their_marks_through_hiding_layouts() -> Result<()> {
+        let (mut s, gid) = graphic("nameTitleOrgChart", &["Ann", "Bo", "Cy", "Di"])?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 1, "title": "Lead"}))?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 3, "title": "Ops"}))?;
+        for t in ["Lead", "Ops", "Ann", "Di"] {
+            mark(&mut s, gid, t, 0)?;
+        }
+        let before = marked(&s, gid)?;
+        layout_to(&mut s, gid, "orgChart")?;
+        assert_eq!(whole(&s, gid)?, ["Ann", "Di"]);
+        layout_to(&mut s, gid, "nameTitleOrgChart")?;
+        assert_eq!(marked(&s, gid)?, before);
+        // Two hiding layouts in a row: titles are hidden first, then the fourth node too.
+        layout_to(&mut s, gid, "orgChart")?;
+        layout_to(&mut s, gid, "gear")?;
+        assert_eq!(whole(&s, gid)?, ["Ann"]);
+        layout_to(&mut s, gid, "nameTitleOrgChart")?;
+        assert_eq!(marked(&s, gid)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn outline_edits_carry_the_marks_of_hidden_nodes() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        layout_to(&mut s, gid, "gear")?;
+        // Removing a shown node brings "D" into view, with its marks.
+        s.execute("smartArt.removeNode", &json!({"id": gid.0, "index": 0}))?;
+        assert_eq!(whole(&s, gid)?, ["B", "D"]);
+        s.execute("smartArt.addNode", &json!({"id": gid.0, "index": 0, "position": "before", "text": "New"}))?;
+        s.execute("smartArt.demote", &json!({"id": gid.0, "index": 4}))?;
+        s.execute("smartArt.promote", &json!({"id": gid.0, "index": 4}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "D", "E"]);
+        // Removing a hidden node takes its marks along and leaves the others'.
+        layout_to(&mut s, gid, "gear")?;
+        s.execute("smartArt.removeNode", &json!({"id": gid.0, "index": 3}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "E"]);
+        layout_to(&mut s, gid, "gear")?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "lines": ["X", "New", "B", "C", "E"]}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "E"]);
+        Ok(())
+    }
+
+    #[test]
+    fn typing_over_a_hidden_node_treats_its_marks_like_shown_ones() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        layout_to(&mut s, gid, "gear")?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 4, "text": "E more"}))?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 3, "text": "Shape"}))?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 3, "text": "D"}))?;
+        layout_to(&mut s, gid, "process")?;
+        let all = marked(&s, gid)?;
+        let e = all.iter().find(|m| m.0 == "E more").map(|m| (m.1.as_str(), m.2.as_str()));
+        assert_eq!(e, Some(("E", "E")));
+        assert!(all.iter().any(|m| m.0 == "D" && m.1.is_empty() && m.2.is_empty()), "{all:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_removed_while_shown_does_not_come_back() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        layout_to(&mut s, gid, "gear")?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "D", "E"]);
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            for p in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs).filter(|p| p.text() == "D") {
+                for r in &mut p.runs {
+                    (r.props.link, r.props.hover, r.props.lang) = (None, None, None);
+                }
+            }
+            Ok(())
+        })?;
+        layout_to(&mut s, gid, "gear")?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "E"]);
         Ok(())
     }
 

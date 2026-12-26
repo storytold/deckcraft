@@ -238,22 +238,30 @@ pub(crate) fn reid(cmd: &str, doc: &mut deckcraft_model::Presentation, shapes: &
         shapes: &mut [Shape],
         map: &mut HashMap<ShapeId, ShapeId>,
         depth: usize,
+        diagram: bool,
     ) -> Result<()> {
         if depth > 64 {
             return Ok(());
         }
-        for s in shapes {
+        let mut order: Vec<&mut Shape> = shapes.iter_mut().collect();
+        // A diagram tells its boxes apart by the order of their ids, however they are stacked:
+        // the copies are numbered in the same order.
+        if diagram {
+            order.sort_by_key(|s| s.id.0);
+        }
+        for s in order {
+            let diagram = s.diagram.is_some();
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad(cmd, NO_ID_SPACE))?);
             map.insert(s.id, id);
             s.id = id;
             if let Some(ch) = s.children_mut() {
-                rec(cmd, doc, ch, map, depth + 1)?;
+                rec(cmd, doc, ch, map, depth + 1, diagram)?;
             }
         }
         Ok(())
     }
     let mut map = HashMap::new();
-    rec(cmd, doc, shapes, &mut map, 0)?;
+    rec(cmd, doc, shapes, &mut map, 0, false)?;
     walk_mut(shapes, &mut |s| {
         if let deckcraft_model::ShapeKind::Connector { start, end } = &mut s.kind {
             for e in [start, end] {
