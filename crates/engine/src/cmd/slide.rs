@@ -1214,7 +1214,7 @@ mod tests {
     fn duplicating_a_slide_past_the_end_changes_nothing() {
         let mut s = two_sections();
         let sections = s.doc().expect("doc").doc.sections.clone();
-        let r = s.execute("slide.duplicate", &json!({"index": u64::MAX})).expect("dup");
+        let r = s.execute("slide.duplicate", &json!({"index": usize::MAX})).expect("dup");
         assert_eq!(r["ids"], json!([]));
         assert_eq!(s.doc().expect("doc").doc.sections, sections);
     }
