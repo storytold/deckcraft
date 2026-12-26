@@ -1,4 +1,4 @@
-use super::editing::unlinked_at_link_end;
+use super::editing::{insert_with_typed_lang, unlinked_at_link_end};
 use super::layout::{ctx_for, layout_for};
 use super::{DocState, Paragraph, Result, Session, TextBody, TextSel, Value, bad, body_of, ed, edit_text, json, str_param, xfrm_of};
 
@@ -191,11 +191,12 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
             let (start, props) = edit_text(s, |body, t| {
                 let (a, b) = t.ordered();
                 let at = ed::delete(body, a, b);
-                let props = if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) };
-                let c = ed::insert(body, at, &text, props.clone());
+                let base_props =
+                    if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at).or_else(|| Some(ed::props_at(body, at))) };
+                let c = insert_with_typed_lang(body, at, &text, base_props.clone());
                 t.anchor = c;
                 t.caret = c;
-                (at, props)
+                (at, base_props)
             })?;
             s.doc_mut()?.composition = Some(crate::Composition { start, len: n, active, props, before, before_selection });
             Ok(json!({"composing": true, "start": [start.0, start.1], "len": n}))
@@ -212,7 +213,7 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
             let (start, len, props) = (c.start, c.len, c.props.clone());
             edit_text(s, |body, t| {
                 ed::delete(body, start, (start.0, start.1 + len));
-                let e = ed::insert(body, start, &text, props);
+                let e = insert_with_typed_lang(body, start, &text, props);
                 t.anchor = e;
                 t.caret = e;
             })?;

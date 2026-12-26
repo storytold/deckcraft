@@ -42,6 +42,12 @@ pub fn is_rtl_script(c: char) -> bool {
     )
 }
 
+/// Is `lang` (BCP 47) a language written right to left?
+pub fn is_rtl_lang(lang: &str) -> bool {
+    let primary = lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+    matches!(primary.as_str(), "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ji" | "ps" | "sd" | "ug" | "dv" | "syr" | "ckb" | "arc")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +87,14 @@ mod tests {
         assert!(!first_strong_is_rtl("Hello\u{061C}"));
         assert!(!first_strong_is_rtl("\u{200E}\u{061C}"));
         assert!(!first_strong_is_rtl("\u{200E}مرحبا"));
+    }
+
+    #[test]
+    fn detects_rtl_language_tags() {
+        assert!(is_rtl_lang("he-IL"));
+        assert!(is_rtl_lang("ar-SA"));
+        assert!(is_rtl_lang("FA_ir"));
+        assert!(!is_rtl_lang("en-US"));
+        assert!(!is_rtl_lang(""));
     }
 }
