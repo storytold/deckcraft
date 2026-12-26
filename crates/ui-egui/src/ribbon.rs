@@ -77,7 +77,7 @@ fn contextual(app: &SlideApp) -> Vec<&'static str> {
     {
         v.push("Shape Format");
     }
-    if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture { .. })) {
+    if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture { .. })) || picture_format::picture_fill_selection(&shapes) {
         v.push("Picture Format");
     }
     if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Table(_))) || st.selection.text.as_ref().is_some_and(|t| t.cell.is_some()) {
@@ -267,6 +267,9 @@ mod drawtable_tests;
 
 #[cfg(test)]
 mod inktoshape_tests;
+
+#[cfg(test)]
+mod picture_fill_tests;
 
 #[cfg(test)]
 mod picture_styles_tests;
