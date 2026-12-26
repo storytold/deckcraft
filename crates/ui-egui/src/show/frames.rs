@@ -551,16 +551,14 @@ fn prepare_transition(
                 show.frames.plan = None;
                 if let Some(q) = &show.frames.queues {
                     q.morphs.reprioritize(|k, priority| (*k == pair).then_some(priority));
-                    if q.morphs.contains(&pair) {
-                        q.morphs.finish(Duration::from_millis(200));
-                    }
+                    // Never wait or rasterize the pair on the UI thread. Until the worker
+                    // finishes, draw the current progress with the normal Morph renderer.
                     while let Some(done) = q.morphs.try_recv() {
                         if done.result.matches(doc, pair) {
                             show.frames.plan = Some(done.result.upload(ctx));
                         }
                     }
                 }
-                show.frames.plan.get_or_insert_with(|| sprites::build(doc.clone(), pair, || false).upload(ctx));
             }
             if sprites::trace() && p == 0.0 {
                 log::info!("Morph object cache ready={}", show.frames.plan.as_ref().is_some_and(|plan| plan.ready()));
@@ -756,6 +754,25 @@ mod tests {
         let hidden = render_frame(&doc, 0, timeline, step, 0.0, size, vec![audio], &[], 0, &[], &[], None);
         assert_ne!(visible.pixels, hidden.pixels, "the fixture's audio glyph must be visible without the hidden mask");
         assert_eq!(source.image.pixels, hidden.pixels, "the fade must not reveal audio hidden on the departing slide");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cold_morph_draws_without_building_a_plan_in_prepare() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("transition.set", &json!({"kind": "morph", "index": 1}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let mut show = Show::new(&doc, 0, false, false);
+        show.frames.shown = Some(0);
+        let enter = show.state.goto(&doc, 1);
+        assert!(show.apply(enter, &doc, 0.0));
+        let ctx = Context::default();
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.1, &[], egui::vec2(96.0, 54.0));
+        assert!(show.frames.plan.is_none());
+        let frame = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        assert!(frame.morph.is_some() && frame.gpu.is_none());
         Ok(())
     }
 }
