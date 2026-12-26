@@ -19,6 +19,7 @@ deckcraft-model = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
 thiserror = { workspace = true }
+zip = { workspace = true }
 
 [dev-dependencies]
 craft-audio = { workspace = true, features = ["flac-encode"] }
@@ -28,4 +29,3 @@ deckcraft-color = { workspace = true }
 deckcraft-geom = { workspace = true }
 image = { workspace = true }
 quick-xml = { workspace = true }
-zip = { workspace = true }

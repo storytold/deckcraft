@@ -2183,8 +2183,7 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
         media: p.media.iter().map(media_item_to).collect(),
         first_slide_number: p.first_slide_number,
         next_id: p.next_id,
-        // The model keeps no subset choice: a save writes whole embedded faces, as before craft-pptx read the flag.
-        save_subset_fonts: false,
+        save_subset_fonts: p.save_subset_fonts,
         embedded_fonts: p
             .embedded_fonts
             .iter()
@@ -2326,6 +2325,8 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
                 bold_italic: f.bold_italic.map(media_id_from),
             })
             .collect(),
+        save_subset_fonts: p.save_subset_fonts,
+        save_subset_fonts_explicit: false,
         table_styles: p.table_styles.into_iter().map(table_style_def_from).collect(),
         tags: p.tags,
         kept_parts: p

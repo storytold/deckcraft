@@ -1010,6 +1010,12 @@ pub struct Presentation {
     pub next_id: u32,
     /// Embedded fonts. The face bytes live in [`Self::media`].
     pub embedded_fonts: Vec<EmbeddedFont>,
+    /// Whether a PPTX save should subset embedded fonts (`p:saveSubsetFonts`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub save_subset_fonts: bool,
+    /// Whether the PPTX explicitly carried `p:saveSubsetFonts`, including an explicit false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub save_subset_fonts_explicit: bool,
     /// Table styles defined in the file (`ppt/tableStyles.xml`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<table::TableStyleDef>,
