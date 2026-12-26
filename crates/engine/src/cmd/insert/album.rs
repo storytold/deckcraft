@@ -344,12 +344,17 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
 }
 
 fn image_px(bytes: &[u8]) -> (f64, f64) {
-    // A metafile's frame gives its aspect; the raster reader can't size it.
+    // A metafile's frame gives its aspect; the raster reader can't size it. The header alone
+    // decides it for EMF and for a placeable WMF whose records leave the mapping alone, so the
+    // records are not played a second time.
     if craft_metafile::is_metafile(bytes)
-        && let Ok(pic) = craft_metafile::parse(bytes)
-        && pic.has_size()
+        && let Ok((w, h)) = metafile_px(bytes)
+        && w.is_finite()
+        && h.is_finite()
+        && w > 0.0
+        && h > 0.0
     {
-        return (f64::from(pic.width), f64::from(pic.height));
+        return (f64::from(w), f64::from(h));
     }
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -358,6 +363,16 @@ fn image_px(bytes: &[u8]) -> (f64, f64) {
         .map(|(w, h)| (w as f64, h as f64))
         .filter(|(w, h)| *w > 0.0 && *h > 0.0)
         .unwrap_or((4.0, 3.0))
+}
+
+/// `size` checks a PICT header before a WMF one, but `parse` plays a WMF first: bytes that
+/// sniff as both keep the WMF size they had. An EMF that sniffs as a PICT too needs neither
+/// detour: both readers try the EMF header first.
+fn metafile_px(bytes: &[u8]) -> std::result::Result<(f32, f32), craft_metafile::Error> {
+    if craft_metafile::is_pict(bytes) && craft_metafile::sniff(bytes) == Some(craft_metafile::Kind::Wmf) {
+        return craft_metafile::parse(bytes).map(|pic| (pic.width, pic.height));
+    }
+    craft_metafile::size(bytes)
 }
 
 fn file_stem(name: &str) -> String {
