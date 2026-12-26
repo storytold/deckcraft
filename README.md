@@ -159,10 +159,17 @@ same verbs:
 ```sh
 deckcraft-cli commands format.          # list commands
 deckcraft-cli run --sample --cmd 'slide.new={"layout":"titleOnly","title":"Hello"}' --save hello.deckcraft
-deckcraft-cli mcp                       # MCP server over stdio (headless)
-deckcraft-cli mcp --connect 7990 --control-token-file PATH   # drive the running app with its token file
-deckcraft-cli mcp --automation-read-root DIR --automation-write-root DIR   # confine the headless agent to folders
 ```
+
+To give an agent DeckCraft, install the CLI with `cargo install --path apps/deckcraft-cli --locked`
+and add it to your MCP client's configuration as a stdio server by the installed binary's full
+path; the client starts it. To let the agent work in your open window, turn on Preferences › AI
+Integrations › Let AI agents use this window (with the suite's `AI-MCP` flag, ArtCraft Launcher ›
+Settings › AI agents instead) and give `mcp --automation-read-root DIR --automation-write-root DIR`
+with folders that hold the window's agent folders, or `mcp --connect PORT` for the window that takes
+agents on that port. To work without a window, give `mcp --headless --automation-read-root DIR
+--automation-write-root DIR`. `mcp` refuses to start without both roots (`--connect` excepted).
+[docs/mcp.md](docs/mcp.md) shows each configuration.
 
 ## Roadmap
 

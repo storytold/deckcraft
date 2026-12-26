@@ -209,21 +209,26 @@ struct AgentsPart {
     /// The settings as the page edits them, under [`crate::agents::PAGE`].
     draft: craft::ui::patterns::preferences::SettingsDraft,
     /// The settings last applied.
-    saved: craft::automation::agents::AgentSettings,
+    saved: crate::agents::AgentPrefs,
     /// The settings when Preferences opened, which Cancel puts back.
-    opening: craft::automation::agents::AgentSettings,
+    opening: crate::agents::AgentPrefs,
     /// Applied and not yet saved by [`pump`].
-    applied: Option<craft::automation::agents::AgentSettings>,
+    applied: Option<crate::agents::AgentPrefs>,
     status: craft::automation::agents::AgentLinkStatus,
     mcp_flag: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AgentsPart {
-    fn new(settings: craft::automation::agents::AgentSettings, status: craft::automation::agents::AgentLinkStatus, mcp_flag: bool) -> Self {
+    fn new(settings: crate::agents::AgentPrefs, status: craft::automation::agents::AgentLinkStatus, mcp_flag: bool) -> Self {
         let mut part = Self { draft: Default::default(), saved: settings.clone(), opening: settings, applied: None, status, mcp_flag };
         part.reset();
         part
+    }
+
+    /// The draft's key of one agent setting.
+    fn key(name: &str) -> String {
+        format!("{}.{name}", crate::agents::PAGE)
     }
 
     /// The draft back to the settings last applied.
@@ -232,23 +237,44 @@ impl AgentsPart {
     }
 
     /// The settings the draft holds.
-    fn edited(&self) -> craft::automation::agents::AgentSettings {
+    fn edited(&self) -> crate::agents::AgentPrefs {
         self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
     }
 
-    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
-    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
-    /// says so, as DeckCraft had no agent settings before the switch. Returns whether the draft changed.
+    /// The page. Without the suite's `AI-MCP` flag: DeckCraft's own consent, *Let AI agents use
+    /// this window* (`connectAgents`), above the framework's no-flag page (Allow Agent Control, the
+    /// veto, and Control Port). With the flag the framework's page alone: the ArtCraft Launcher's
+    /// switch decides. A pass driven by simulated input (an agent's or a `--control` client's clicks
+    /// and keys) never changes either checkbox, so no client grants itself access. Returns whether
+    /// the draft changed.
     fn show(&mut self, ui: &mut Ui) -> bool {
+        let before = self.edited();
+        let mut changed = false;
         if !self.mcp_flag {
+            let on = before.connect_agents;
+            let label = craft::i18n::Word::plain(tl!("Let AI agents use this window"));
+            if let Some(next) = Checkbox::new(Bind::given(on)).label(label).show(ui).events.committed().copied()
+                && next != on
+            {
+                self.draft.set(&Self::key(crate::agents::CONNECT_AGENTS), &next);
+                changed = true;
+            }
             craft::ui::display::Text::new(tl!(
-                "Agents use DeckCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
+                "AI apps on this computer then reach this window through deckcraft-cli mcp, which finds it by itself, while Allow Agent Control below is on too. They open and save files only in the agent folders."
             ))
             .shade(craft::ui::display::Shade::Muted)
             .show(ui);
-            return false;
         }
-        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+        changed |= craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status)
+            .mcp_flag(self.mcp_flag)
+            .show(ui)
+            .changed;
+        if craft::ui::runtime::windows::WindowHost::of(ui.ctx()).injected_pass() {
+            self.draft.set(&Self::key(crate::agents::CONNECT_AGENTS), &before.connect_agents);
+            self.draft.set(&Self::key("allowAgentControl"), &before.settings.allow_agent_control);
+            changed = self.edited() != before;
+        }
+        changed
     }
 }
 
@@ -257,7 +283,7 @@ impl AgentsPart {
 struct PreferencesOk {
     draft: PrefDraft,
     #[cfg(not(target_arch = "wasm32"))]
-    agents: Option<craft::automation::agents::AgentSettings>,
+    agents: Option<crate::agents::AgentPrefs>,
 }
 
 struct PreferencesDialog {
@@ -622,13 +648,11 @@ fn pump_agents(app: &mut SlideApp, host: &mut DialogHost) {
 /// Saves `settings` as the agent settings (`app.agents`), unless they are saved already; a refusal
 /// shows in the status bar.
 #[cfg(not(target_arch = "wasm32"))]
-fn save_agents(app: &mut SlideApp, settings: &craft::automation::agents::AgentSettings) {
+fn save_agents(app: &mut SlideApp, settings: &crate::agents::AgentPrefs) {
     if crate::agents::page_state(app).is_none_or(|(saved, ..)| saved == *settings) {
         return;
     }
-    // Allow Agent Control belongs to the time before the launcher's switch; the page never sets it.
-    let mut given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-    given.remove("allowAgentControl");
+    let given = serde_json::to_value(settings).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
     if let Err(error) = crate::agents::command(app, &Value::Object(given)) {
         app.set_status(error);
     }
@@ -656,8 +680,8 @@ mod agents_ok_tests {
         let mut h = harness(deckcraft_engine::Session::with_new(), crate::Services::default());
         let saved = Arc::new(Mutex::new(Vec::<AgentSettings>::new()));
         let into = saved.clone();
-        let save: crate::agents::SaveFn = Box::new(move |settings| {
-            into.lock().unwrap().push(settings.clone());
+        let save: crate::agents::SaveFn = Box::new(move |prefs| {
+            into.lock().unwrap().push(prefs.settings.clone());
             Ok(())
         });
         let agents = crate::agents::Agents::new(
@@ -677,13 +701,101 @@ mod agents_ok_tests {
         let edited = WindowDialogs::of(&ctx, &WindowKey::main()).with(|host| {
             let part = host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_mut()).expect("the AI Integrations page is there");
             let mut edited = part.edited();
-            edited.when_app_closed = if edited.when_app_closed == WhenAppClosed::Headless { WhenAppClosed::Launch } else { WhenAppClosed::Headless };
+            edited.settings.when_app_closed =
+                if edited.settings.when_app_closed == WhenAppClosed::Headless { WhenAppClosed::Launch } else { WhenAppClosed::Headless };
             part.draft.set(crate::agents::PAGE, &edited);
             assert!(host.confirm::<PreferencesDialog>(&ctx), "OK closes the dialog");
             edited
         });
         h.run_steps(1);
-        assert_eq!(saved.lock().unwrap().last().map(|s| s.when_app_closed), Some(edited.when_app_closed), "the edit is saved");
+        assert_eq!(saved.lock().unwrap().last().map(|s| s.when_app_closed), Some(edited.settings.when_app_closed), "the edit is saved");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Whether the AI Integrations page's draft has Let AI agents use this window ticked (false
+    /// without the page; the test's ticked case shows the page is there).
+    fn consent_ticked(h: &egui_kittest::Harness<'static, crate::SlideApp>) -> bool {
+        WindowDialogs::of(&h.ctx, &WindowKey::main()).with(|host| {
+            host.get_mut::<PreferencesDialog>().and_then(|dialog| dialog.agents.as_ref()).is_some_and(|part| part.edited().connect_agents)
+        })
+    }
+
+    // A simulated click (here a `--control` client's `ui.click`; the agent link injects the same
+    // input) never ticks Let AI agents use this window and saves nothing; the person's own click does.
+    #[test]
+    fn a_simulated_click_cannot_tick_the_consent() {
+        let base = std::env::temp_dir().join(format!("dc-ui-prefs-agents-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("settings")).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(craft::automation::control::ControlChannel::new(receiver)),
+        );
+        let saved = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let into = saved.clone();
+        let save: crate::agents::SaveFn = Box::new(move |prefs| {
+            into.lock().unwrap().push(prefs.connect_agents);
+            Ok(())
+        });
+        // Not started with `--control`: there the person's own change is refused too, so only this
+        // window shows that the page itself tells the two clicks apart.
+        let agents = crate::agents::Agents::new(
+            Some(base.join("settings")),
+            "DeckCraft test".into(),
+            AgentSwitch::fixed(false, false),
+            AgentSettings::default(),
+            save,
+        )
+        .with_default_folder(None);
+        h.state_mut().with_agents(agents);
+        h.run_steps(2);
+        h.state_mut().open_dialog("preferences", json!({}));
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        WindowDialogs::of(&ctx, &WindowKey::main()).with(|host| {
+            if let Some(dialog) = host.get_mut::<PreferencesDialog>() {
+                dialog.state.selected = crate::agents::PAGE.into();
+            }
+        });
+        h.run_steps(3);
+        // The pages share one scrolling column: bring the checkbox into view before clicking it.
+        let checkbox = |h: &egui_kittest::Harness<'static, crate::SlideApp>| {
+            let node = egui_kittest::kittest::Queryable::get_by_role_and_label(h, egui::accesskit::Role::CheckBox, "Let AI agents use this window");
+            node.scroll_to_me();
+        };
+        checkbox(&h);
+        h.run_steps(30);
+        assert!(!consent_ticked(&h), "off by default");
+
+        // The simulated click comes first: once the person lets agents in, the window's agent link
+        // serves the control channel in place of this test's.
+        let (click, reply) = craft::automation::control::ControlRequest::new("ui.click", json!({"label": "Let AI agents use this window"}));
+        sender.send(click).unwrap();
+        let mut answer = None;
+        for _ in 0..30 {
+            h.run_steps(1);
+            if let Ok(a) = reply.try_recv() {
+                answer = Some(a);
+                break;
+            }
+        }
+        h.run_steps(3);
+        assert!(answer.is_some_and(|a| a["ok"] == true), "the click reached the window");
+        assert!(!consent_ticked(&h), "a simulated click ticked the consent");
+        assert!(!saved.lock().unwrap().contains(&true), "a simulated click saved the consent");
+
+        // The person's own clicks tick and untick it.
+        for want in [true, false] {
+            checkbox(&h);
+            h.run_steps(30);
+            egui_kittest::kittest::Queryable::get_by_role_and_label(&h, egui::accesskit::Role::CheckBox, "Let AI agents use this window").click();
+            h.run_steps(3);
+            assert_eq!(consent_ticked(&h), want, "the person's own click");
+        }
+        assert!(saved.lock().unwrap().contains(&true), "the person's click saved the consent");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
