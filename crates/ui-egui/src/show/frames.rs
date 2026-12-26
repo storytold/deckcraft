@@ -12,6 +12,8 @@ use egui::{Color32, ColorImage, Context, Rect, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod sprites;
+
 /// The render identity of a picture owned by the framework store.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum FrameKey {
@@ -89,6 +91,7 @@ pub(crate) struct FrameSource {
 }
 
 struct Queues {
+    morphs: JobQueue<sprites::Pair, sprites::Plan<ColorImage>>,
     next: JobQueue<Key, Prefetch>,
     backdrops: JobQueue<BackKey, Backdrop>,
     previews: JobQueue<NextPreview, PreviewFrame>,
@@ -101,6 +104,7 @@ struct WantedPreview {
 }
 
 struct PaintFrame {
+    gpu: Option<f64>,
     key: Key,
     hidden: Vec<ShapeId>,
     overlay: Option<FrameKey>,
@@ -113,6 +117,7 @@ struct PaintFrame {
 /// Show resources; construction needs neither a UI nor an installed host.
 #[derive(Default)]
 pub(crate) struct ShowFrames {
+    plan: Option<sprites::Plan<egui::TextureHandle>>,
     store: Option<TextureStore<FrameKey>>,
     queues: Option<Queues>,
     wanted: Option<WantedPreview>,
@@ -151,6 +156,7 @@ impl ShowFrames {
             let ctx = ctx.clone();
             let wake = Wake::new(move || ctx.request_repaint());
             self.queues = Some(Queues {
+                morphs: JobQueue::new(host.jobs_shared().clone(), wake.clone(), QueueOptions { name: "show-objects", ..options.next.clone() }),
                 next: JobQueue::new(host.jobs_shared().clone(), wake.clone(), options.next),
                 backdrops: JobQueue::new(host.jobs_shared().clone(), wake.clone(), options.backdrops),
                 previews: JobQueue::new(host.jobs_shared().clone(), wake, options.previews),
@@ -198,7 +204,8 @@ impl ShowFrames {
         if let Some(queues) = &self.queues {
             let remaining = max_jobs.saturating_sub(queues.next.run_inline(max_jobs));
             let remaining = remaining.saturating_sub(queues.backdrops.run_inline(remaining));
-            queues.previews.run_inline(remaining);
+            let remaining = remaining.saturating_sub(queues.previews.run_inline(remaining));
+            queues.morphs.run_inline(remaining);
         }
     }
 
@@ -462,7 +469,8 @@ pub(crate) fn prepare(
         }
         Some(overlay)
     };
-    let mut prepared = PaintFrame { key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+    let mut prepared =
+        PaintFrame { gpu: None, key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
@@ -471,6 +479,27 @@ pub(crate) fn prepare(
     let wanted =
         (!animating && show.trans.is_none() && !show.preview_only).then(|| show.state.peek_next(doc)).flatten().filter(|&next| !has_gifs(doc, next));
     if let Some(queues) = &show.frames.queues {
+        if !cfg!(target_arch = "wasm32") && show.trans.is_none() && sprites::enabled() {
+            let pair = wanted
+                .filter(|&idx| doc.slides.get(idx).and_then(|s| s.transition.as_ref()).is_some_and(|tr| tr.kind == "morph"))
+                .map(|to| sprites::Pair { from: slide, to, size, doc: key.doc });
+            queues.morphs.reprioritize(|queued, priority| (Some(*queued) == pair).then_some(priority));
+            while let Some(done) = queues.morphs.try_recv() {
+                if Some(done.key) == pair && done.result.matches(doc, done.key) {
+                    show.frames.plan = Some(done.result.upload(ctx));
+                }
+            }
+            if let Some(pair) = pair {
+                if !show.frames.plan.as_ref().is_some_and(|p| p.matches(doc, pair)) && !queues.morphs.contains(&pair) {
+                    show.frames.plan = None;
+                    let doc = doc.clone();
+                    queues.morphs.submit(pair, Priority::BACKGROUND, move |cancel| sprites::build(doc, pair, || cancel.is_cancelled()));
+                }
+                queues.morphs.resume();
+            } else {
+                show.frames.plan = None;
+            }
+        }
         let wanted = wanted.map(|slide| entry_key(doc, slide, size));
         queues.next.reprioritize(|queued, priority| (wanted.as_ref() == Some(queued)).then_some(priority));
         if let Some(wanted) = wanted {
@@ -500,7 +529,14 @@ fn prepare_transition(
 ) {
     let Some(tr) = &mut show.trans else { return };
     let p = tr.progress(now);
+    if tr.kind == "morph" && sprites::trace() {
+        log::info!("Morph pass slide={} size={:?} t={:.6} progress={:.5}", frame.key.slide, frame.key.size, now, p);
+    }
     if p >= 1.0 {
+        // Settle the visible transition too. Otherwise the next slide and its object
+        // textures cannot prefetch, and the show keeps repainting an idle slide.
+        show.trans = None;
+        ctx.request_repaint();
         return;
     }
     let (slide, size) = (frame.key.slide, frame.key.size);
@@ -509,6 +545,30 @@ fn prepare_transition(
         && let Some(a) = doc.slides.get(from)
         && let Some(b) = doc.slides.get(slide)
     {
+        if !cfg!(target_arch = "wasm32") && frame.hidden.is_empty() && sprites::enabled() {
+            let pair = sprites::Pair { from, to: slide, size, doc: frame.key.doc };
+            if !show.frames.plan.as_ref().is_some_and(|plan| plan.matches(doc, pair)) {
+                show.frames.plan = None;
+                if let Some(q) = &show.frames.queues {
+                    q.morphs.reprioritize(|k, priority| (*k == pair).then_some(priority));
+                    // Never wait or rasterize the pair on the UI thread. Until the worker
+                    // finishes, draw the current progress with the normal Morph renderer.
+                    while let Some(done) = q.morphs.try_recv() {
+                        if done.result.matches(doc, pair) {
+                            show.frames.plan = Some(done.result.upload(ctx));
+                        }
+                    }
+                }
+            }
+            if sprites::trace() && p == 0.0 {
+                log::info!("Morph object cache ready={}", show.frames.plan.as_ref().is_some_and(|plan| plan.ready()));
+            }
+            if show.frames.plan.as_ref().is_some_and(|plan| plan.ready()) {
+                frame.gpu = Some(p);
+                ctx.request_repaint();
+                return;
+            }
+        }
         let hidden = |id| {
             let state = state_for(tl, id, 0, 0.0, &[], &[]);
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
@@ -583,6 +643,10 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     let slide = kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height);
     let rect = Rect::from_points(&view.quad(slide));
     let image = |texture: CachedTexture| cx.painter.image(texture.id, rect, texture.uv(), Color32::WHITE);
+    if let (Some(p), Some(plan)) = (frame.gpu, &frames.plan) {
+        plan.paint(&cx.painter, rect, p);
+        return;
+    }
     if let Some(texture) = texture(&FrameKey::Frame(frame.key.clone())) {
         image(texture);
     }
@@ -690,6 +754,25 @@ mod tests {
         let hidden = render_frame(&doc, 0, timeline, step, 0.0, size, vec![audio], &[], 0, &[], &[], None);
         assert_ne!(visible.pixels, hidden.pixels, "the fixture's audio glyph must be visible without the hidden mask");
         assert_eq!(source.image.pixels, hidden.pixels, "the fade must not reveal audio hidden on the departing slide");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cold_morph_draws_without_building_a_plan_in_prepare() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("transition.set", &json!({"kind": "morph", "index": 1}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let mut show = Show::new(&doc, 0, false, false);
+        show.frames.shown = Some(0);
+        let enter = show.state.goto(&doc, 1);
+        assert!(show.apply(enter, &doc, 0.0));
+        let ctx = Context::default();
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.1, &[], egui::vec2(96.0, 54.0));
+        assert!(show.frames.plan.is_none());
+        let frame = show.frames.prepared.as_ref().ok_or("no prepared frame")?;
+        assert!(frame.morph.is_some() && frame.gpu.is_none());
         Ok(())
     }
 }

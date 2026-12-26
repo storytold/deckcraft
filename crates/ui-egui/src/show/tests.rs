@@ -739,6 +739,31 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     assert!(!std::sync::Arc::ptr_eq(&back, &show.frames.backdrop(ctx, &edited, key)));
 }
 
+/// #1624: a completed Morph must release the visible show for prefetch and stop the repaint loop.
+#[test]
+fn a_completed_morph_releases_the_visible_show() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("transition.set", &json!({"kind": "morph", "index": 1, "duration": 500})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let frame = |show: &mut Show, now| prepare(show, &doc, &media, ctx, now, &[], room);
+    let _ = frame(&mut show, 0.0);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+    assert_eq!(frame(&mut show, 0.1), Some(0.0));
+    assert_eq!(frame(&mut show, 0.25), Some(0.0));
+    assert_eq!(frame(&mut show, 0.5), Some(0.0));
+    let wake = frame(&mut show, 0.75);
+    assert!(show.trans.is_none(), "the drawn Morph must settle without a hidden tick or a click");
+    assert_eq!(wake, None);
+}
+
 #[test]
 fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     // #33: the incoming render must not overwrite the transition's old picture.
