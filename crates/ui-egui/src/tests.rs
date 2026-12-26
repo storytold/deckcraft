@@ -865,6 +865,188 @@ fn copy_and_cut_commands_reach_the_system_clipboard() {
     assert!(harness.state().session.active().unwrap().doc.slides[0].shapes.iter().all(|s| s.id.0 != title), "and removes the shape");
 }
 
+#[test]
+fn ribbon_copy_and_cut_preserve_slide_selection_scope() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    let id = harness.state().session.active().unwrap().doc.slides[0].id;
+    {
+        let app = harness.state_mut();
+        app.session
+            .select(|_, sel| {
+                sel.slides = vec![id];
+                sel.shapes.clear();
+                sel.text = None;
+            })
+            .unwrap();
+        // The engine deliberately does not infer slide scope from selection alone.
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        assert!(app.session.clipboard.slides.is_empty());
+        app.session.execute("edit.cut", &json!({})).unwrap();
+        app.session.execute("edit.delete", &json!({})).unwrap();
+        assert_eq!(app.session.doc().unwrap().doc.slides.len(), 1);
+    }
+    harness.run_steps(1);
+    harness.get_by_label("Copy").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().session.clipboard.slides[0].id, id);
+    assert_eq!(harness.state().session.doc().unwrap().doc.slides.len(), 1);
+    harness.get_by_label("Cut").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().session.clipboard.slides[0].id, id);
+    assert!(harness.state().session.doc().unwrap().doc.slides.is_empty());
+}
+
+#[test]
+fn bare_copy_and_cut_commands_preserve_slide_selection_scope() {
+    for cut in [false, true] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        let id = h.state().session.doc().unwrap().doc.slides[0].id;
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.session
+            .select(|_, sel| {
+                sel.slides = vec![id];
+                sel.shapes.clear();
+                sel.text = None;
+            })
+            .unwrap();
+        // Native-menu and palette commands have no ribbon-supplied parameters.
+        app.publish_clipboard(&ctx, cut);
+        assert_eq!(app.session.clipboard.slides[0].id, id);
+        assert_eq!(app.session.doc().unwrap().doc.slides.is_empty(), cut);
+    }
+}
+
+#[test]
+fn focused_slide_shortcuts_use_explicit_slide_scope() {
+    for event in [egui::Event::Copy, egui::Event::Cut] {
+        let cut = matches!(event, egui::Event::Cut);
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+        h.run_steps(2);
+        h.event(event);
+        h.run_steps(2);
+        assert_eq!(h.state().session.clipboard.slides.len(), 1);
+        assert_eq!(h.state().session.doc().unwrap().doc.slides.is_empty(), cut);
+    }
+}
+
+#[test]
+fn focused_slide_shortcuts_do_not_override_shape_text_or_empty_selection() {
+    for event in [egui::Event::Copy, egui::Event::Cut] {
+        for selection in ["empty", "shape", "text"] {
+            let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+            h.run_steps(2);
+            let shape = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+            if selection == "text" {
+                let session = &mut h.state_mut().session;
+                session.execute("text.edit", &json!({"id": shape.0})).unwrap();
+                session.execute("text.insert", &json!({"text": "Selected words"})).unwrap();
+                session.execute("text.selectAll", &json!({})).unwrap();
+            } else {
+                h.state_mut()
+                    .session
+                    .select(|_, sel| {
+                        if selection == "empty" {
+                            sel.slides.clear();
+                        }
+                        sel.shapes = if selection == "shape" { vec![shape] } else { vec![] };
+                        sel.text = None;
+                    })
+                    .unwrap();
+            }
+            assert!(!h.state().has_slide_only_selection());
+            h.event(event.clone());
+            h.run_steps(2);
+            assert!(h.state().session.clipboard.slides.is_empty());
+            assert_eq!(h.state().session.clipboard.shapes.len(), usize::from(selection == "shape"));
+            assert_eq!(h.state().session.clipboard.text.is_some(), selection == "text");
+            assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn master_thumbnail_clipboard_shortcuts_never_copy_or_cut_slides() {
+    for params in [json!({"master": 0}), json!({"master": 0, "layout": 0})] {
+        let mut session = Session::with_new();
+        session.execute("view.slideMaster", &params).unwrap();
+        let mut harness = crate::test_harness::harness(session, Services::default());
+        harness.run_steps(2);
+        for event in [egui::Event::Copy, egui::Event::Cut] {
+            harness.query_all_by_role(egui::accesskit::Role::TreeItem).nth(usize::from(params.get("layout").is_some())).unwrap().click();
+            harness.event(event);
+            harness.run_steps(2);
+            assert!(harness.state().session.clipboard.slides.is_empty());
+            assert_eq!(harness.state().session.doc().unwrap().doc.slides.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn delete_slides_requires_thumbnail_focus_and_plain_delete() {
+    for (focused, key, modifiers, removed) in [
+        (false, egui::Key::Delete, egui::Modifiers::NONE, false),
+        (true, egui::Key::Backspace, egui::Modifiers::NONE, false),
+        (true, egui::Key::Delete, egui::Modifiers::SHIFT, false),
+        (true, egui::Key::Delete, egui::Modifiers::CTRL, false),
+        (true, egui::Key::Delete, egui::Modifiers::NONE, true),
+    ] {
+        let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+        harness.run_steps(2);
+        let app = harness.state_mut();
+        let id = app.session.doc().unwrap().doc.slides[0].id;
+        app.session
+            .select(|_, sel| {
+                sel.slides = vec![id];
+                sel.shapes.clear();
+                sel.text = None;
+            })
+            .unwrap();
+        if focused {
+            harness.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+            harness.run_steps(2);
+        }
+        harness.key_press_modifiers(modifiers, key);
+        harness.run_steps(2);
+        assert_eq!(harness.state().session.doc().unwrap().doc.slides.is_empty(), removed);
+    }
+}
+
+#[test]
+fn held_delete_never_repeats_on_render_or_follows_focus() {
+    let mut session = Session::with_new();
+    for _ in 0..2 {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+    h.run_steps(2);
+    let key = |pressed, repeat| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE };
+    h.event(key(true, false));
+    h.run_steps(4);
+    let count = h.state().session.doc().unwrap().doc.slides.len();
+    assert_eq!(count, 2);
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), count);
+    let before = craft::ui::runtime::focus::focused_rec(&h.ctx).map(|rec| (rec.stop.id, rec.stop.part));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_ne!(craft::ui::runtime::focus::focused_rec(&h.ctx).map(|rec| (rec.stop.id, rec.stop.part)), before);
+    h.event(key(true, true));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), count);
+    h.event(key(false, false));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), count);
+}
+
 /// #182: Ctrl+C then Ctrl+V did nothing for objects without text (a rectangle), because
 /// egui-winit drops Ctrl+V when the system clipboard is empty; the context menu worked.
 #[test]
