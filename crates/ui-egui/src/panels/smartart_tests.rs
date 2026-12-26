@@ -139,6 +139,59 @@ fn tab_moves_focus_out_of_text_pane_field_and_buttons_promote_demote() {
 }
 
 #[test]
+fn outline_shortcuts_run_every_chord_in_order_and_keep_mac_option_shift() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build", "Test"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    // Demote Build to level 1 first so Test can legally reach level 2.
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 1);
+
+    line(&h, "Test").click();
+    h.run_steps(2);
+    for key in [egui::Key::ArrowRight, egui::Key::ArrowLeft] {
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: mods });
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: mods });
+    }
+    h.run_steps(3);
+    assert_eq!(levels(&h)[2].1, 0, "Alt+Shift+Right then Alt+Shift+Left in one batch returns Test to level 0");
+
+    // Two demotes in one batch confirm extra matching chords are not discarded.
+    for _ in 0..2 {
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: Some(egui::Key::ArrowRight),
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        });
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: Some(egui::Key::ArrowRight),
+            pressed: false,
+            repeat: false,
+            modifiers: mods,
+        });
+    }
+    h.run_steps(3);
+    assert_eq!(levels(&h)[2].1, 2, "two Alt+Shift+Right presses in one batch both apply");
+
+    // On macOS, Option+Shift+Arrow stays with the text field for word selection.
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    h.run_steps(1);
+    h.key_press_modifiers(mods, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[2].1, 2, "macOS leaves Option+Shift+Left to word selection");
+}
+
+#[test]
 fn home_convert_to_smartart_gallery_converts_the_text() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();

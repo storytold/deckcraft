@@ -15,10 +15,15 @@ struct LineAction {
     take_focus: bool,
 }
 
-/// Consumes `Alt+Shift+Left` (`promote`) or `Alt+Shift+Right` (`demote`) so diagram lines can
-/// change outline level without trapping `Tab` / `Shift+Tab` inside the text field.
-fn take_outline_shortcut(ui: &mut Ui) -> Option<&'static str> {
-    let mut command = None;
+/// Consumes `Alt+Shift+Left` (`promote`) or `Alt+Shift+Right` (`demote`) in event order on
+/// non-macOS systems so diagram lines can change outline level without trapping `Tab` / `Shift+Tab`
+/// inside the text field. On macOS, `Option+Shift+Left/Right` is left to the text field for
+/// word-wise selection; the Promote/Demote buttons remain available.
+fn take_outline_shortcuts(ui: &mut Ui) -> Vec<&'static str> {
+    if ui.ctx().os() == egui::os::OperatingSystem::Mac {
+        return Vec::new();
+    }
+    let mut commands = Vec::new();
     ui.input_mut(|input| {
         input.events.retain(|event| match event {
             egui::Event::Key { key, pressed: true, modifiers, .. }
@@ -26,11 +31,11 @@ fn take_outline_shortcut(ui: &mut Ui) -> Option<&'static str> {
             {
                 match key {
                     egui::Key::ArrowLeft => {
-                        command.get_or_insert("smartArt.promote");
+                        commands.push("smartArt.promote");
                         false
                     }
                     egui::Key::ArrowRight => {
-                        command.get_or_insert("smartArt.demote");
+                        commands.push("smartArt.demote");
                         false
                     }
                     _ => true,
@@ -39,7 +44,7 @@ fn take_outline_shortcut(ui: &mut Ui) -> Option<&'static str> {
             _ => true,
         });
     });
-    command
+    commands
 }
 
 fn pane_buttons(ui: &mut Ui, nodes: &[deckcraft_model::DiagramNode], index: usize) -> Option<(&'static str, usize, bool)> {
@@ -76,8 +81,8 @@ fn pane_buttons(ui: &mut Ui, nodes: &[deckcraft_model::DiagramNode], index: usiz
 }
 
 /// SmartArt Text Pane: one line per node, indented by level. Enter adds a line after, Tab and
-/// Shift+Tab move focus, Alt+Shift+Left and Alt+Shift+Right promote and demote, Backspace in an
-/// empty line removes it.
+/// Shift+Tab move focus, Alt+Shift+Left and Alt+Shift+Right promote and demote on non-macOS
+/// systems (preserving Option+Shift word selection on macOS), Backspace in an empty line removes it.
 pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     let Some((gid, d)) = app.session.active().and_then(deckcraft_engine::cmd::smartart::selected) else {
         Text::new(tl!("Select a Diagram graphic to edit its text.")).show(ui);
@@ -86,7 +91,7 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let focus_key = egui::Id::unique(("smartart-text-pane-focused", gid.0));
     let had_focus = ctx.data(|data| data.get_temp::<bool>(focus_key)).unwrap_or(false);
-    let shortcut = had_focus.then(|| take_outline_shortcut(ui)).flatten();
+    let shortcuts = if had_focus { take_outline_shortcuts(ui) } else { Vec::new() };
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
     let requested_focus = app.smartart_focus;
     let active_row = app.ui.smartart_row;
@@ -132,11 +137,11 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
                     actions.push(LineAction { index: *i, text: Some(after.clone()), structure: None, take_focus: false });
                 }
             }
-            let shortcut_for_row = shortcut.filter(|_| focused_row == Some(*i));
+            let row_shortcuts = if focused_row == Some(*i) { shortcuts.as_slice() } else { &[] };
             let (structure, take_focus) = if out.submitted {
                 (Some(("smartArt.addNode", *i + 1)), true)
-            } else if let Some(command) = shortcut_for_row {
-                (Some((command, *i)), false)
+            } else if let Some(&first) = row_shortcuts.first() {
+                (Some((first, *i)), false)
             } else if out.empty_backspace && d.nodes.get(*i).is_some_and(|node| node.text.is_empty()) && d.nodes.len() > 1 {
                 // TextField::update reports only Backspace on an already empty draft, not the deletion that empties it.
                 (Some(("smartArt.removeNode", i.saturating_sub(1))), true)
@@ -145,6 +150,11 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             };
             if structure.is_some() {
                 actions.push(LineAction { index: *i, text: text.clone(), structure, take_focus });
+                if !out.submitted {
+                    for &command in row_shortcuts.iter().skip(1) {
+                        actions.push(LineAction { index: *i, text: None, structure: Some((command, *i)), take_focus: false });
+                    }
+                }
             }
         }
         if let Some((command, fallback, take_focus)) = buttons {
