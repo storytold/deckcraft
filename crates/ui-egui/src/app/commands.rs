@@ -208,7 +208,9 @@ impl SlideApp {
             }
             "view.collapseRibbon" => self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed,
             "view.dark" => {
-                let on = self.flag(p, self.shown_brightness == crate::Brightness::Dark);
+                // The painted brightness is from the last frame, so it only stands in while following the system.
+                let current = self.ui.brightness.unwrap_or(self.shown_brightness);
+                let on = self.flag(p, current == crate::Brightness::Dark);
                 self.ui.brightness = Some(if on { crate::Brightness::Dark } else { crate::Brightness::Light });
             }
             "view.theme" => {

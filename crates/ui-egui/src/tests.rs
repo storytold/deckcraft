@@ -718,6 +718,23 @@ fn system_appearance_restyles_and_explicit_choices_override_it() {
     assert!(serde_json::to_value(&h.state().ui).unwrap().get("brightness").is_none(), "the saved default still follows the system");
 }
 
+#[test]
+fn appearance_toggles_before_a_frame_start_from_the_choice() {
+    use crate::Brightness::{Dark, Light};
+    let mut h = harness();
+    h.event(egui::Event::SystemTheme(egui::Theme::Light));
+    h.run_steps(2);
+    // No frame runs between the commands: the first toggle starts from the system's painted light, the next ones
+    // from the choice made just before.
+    for expected in [Dark, Light, Dark] {
+        h.state_mut().run("view.dark", json!({})).unwrap();
+        assert_eq!(h.state().ui.brightness, Some(expected));
+    }
+    h.state_mut().run("view.theme", json!({"value": "light"})).unwrap();
+    h.state_mut().run("view.dark", json!({})).unwrap();
+    assert_eq!(h.state().ui.brightness, Some(Dark));
+}
+
 /// Preferences (#752): Cancel, Esc and the window's close button put back what the dialog
 /// changed while it was open; OK keeps it.
 #[test]
