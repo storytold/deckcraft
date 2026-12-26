@@ -51,7 +51,7 @@ fn looping_wraps_within_the_trimmed_range() {
 
 #[test]
 fn mixer_applies_volume_fade_and_channel_mapping() {
-    let pcm = Arc::new(Pcm { rate: 10, channels: 1, samples: vec![1.0; 10] });
+    let pcm = Arc::new(Pcm { rate: 10, channels: 1, samples: vec![1.0; 10], truncated: false });
     let slot: Slot = Arc::new(OnceLock::new());
     let _ = slot.set(Ok(pcm));
     let clip = ClipParams { fade_in: 0.5, volume: 0.5, ..Default::default() };
