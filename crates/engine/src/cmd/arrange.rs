@@ -418,19 +418,305 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// A retained Ungroup entry is the provenance: no extra document snapshot or mutable side table.
+struct RegroupPlan {
+    before: std::sync::Arc<deckcraft_model::Presentation>,
+    selection: crate::Selection,
+    ungrouped: std::sync::Arc<[ShapeId]>,
+    group: ShapeId,
+    members: Vec<ShapeId>,
+}
+
 fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
-    // Regroup the most recently ungrouped objects (from the undo history).
     let st = s.doc()?;
-    let last = st.history.undo.iter().rev().find(|e| e.label == "Ungroup").map(|e| e.selection.shapes.clone());
-    match last {
-        Some(prev_group) => {
-            // The ungroup's selection held the group id; its children are the current selection when nothing else changed.
-            let _ = prev_group;
-            let ids = s.doc()?.selection.shapes.clone();
-            if ids.len() >= 2 { s.execute("arrange.group", &json!({"ids": ids})) } else { Err(bad("arrange.regroup", "nothing to regroup")) }
-        }
-        None => Err(bad("arrange.regroup", "nothing to regroup")),
+    if st.selection.shapes.is_empty() {
+        return Err(bad("arrange.regroup", "nothing to regroup"));
     }
+    let mut current = std::collections::HashMap::new();
+    deckcraft_model::walk(st.shapes(), &mut |sh, _| {
+        current.insert(sh.id, sh);
+    });
+    let mut pending: std::collections::HashSet<_> = st.selection.shapes.iter().copied().collect();
+    let mut required = std::collections::HashSet::new();
+    let mut by_group = std::collections::HashMap::new();
+    let mut plans: Vec<RegroupPlan> = Vec::new();
+    // Discover each entry once, newest first. A later Ungroup must be restored before an
+    // earlier enclosing group can take its wrapper back, independently of selection order.
+    for entry in st.history.undo.iter().rev() {
+        let Some(provenance) = &entry.ungrouped else { continue };
+        let page = crate::Selection { slide: provenance.slide, target: provenance.target, ..Default::default() };
+        if !same_regroup_page(&entry.doc, &page, &st.doc, &st.selection) {
+            continue;
+        }
+        let Some(before) = super::current_shapes(&entry.doc, &page) else { continue };
+        let mut roots = Vec::new();
+        regroup_roots(before, &current, &provenance.ids, &mut roots, 0);
+        if roots.is_empty() {
+            continue;
+        }
+        // Every candidate from this entry shares one copy of its Ungroup targets.
+        let ungrouped: std::sync::Arc<[ShapeId]> = provenance.ids.as_slice().into();
+        for root in roots {
+            if by_group.contains_key(&root.id) {
+                continue;
+            }
+            let mut survives = false;
+            deckcraft_model::walk(root.children(), &mut |sh, _| survives |= current.contains_key(&sh.id));
+            if !survives {
+                continue;
+            }
+            let mut members = Vec::new();
+            regroup_members(root.children(), &provenance.ids, &mut members, 0);
+            let mut covered = Vec::new();
+            for member in members.iter().filter_map(|id| current.get(id)) {
+                if pending.contains(&member.id) {
+                    covered.push(member.id);
+                }
+                deckcraft_model::walk(member.children(), &mut |sh, _| {
+                    if pending.contains(&sh.id) {
+                        covered.push(sh.id);
+                    }
+                });
+            }
+            if !covered.is_empty() {
+                required.insert(root.id);
+                for id in covered {
+                    pending.remove(&id);
+                }
+            }
+            // Keep unselected candidates too: an enclosing plan may need a missing wrapper
+            // that a later Ungroup freed, even when only an outer-only member was selected.
+            by_group.insert(root.id, plans.len());
+            plans.push(RegroupPlan { before: entry.doc.clone(), selection: page.clone(), ungrouped: ungrouped.clone(), group: root.id, members });
+        }
+        if pending.is_empty() {
+            break;
+        }
+    }
+    if !pending.is_empty() {
+        return Err(bad("arrange.regroup", "nothing to regroup"));
+    }
+    let mut dependencies: Vec<usize> = required.iter().filter_map(|id| by_group.get(id).copied()).collect();
+    while let Some(index) = dependencies.pop() {
+        for member in &plans[index].members {
+            if !current.contains_key(member)
+                && let Some(&nested) = by_group.get(member)
+                && nested < index
+                && required.insert(*member)
+            {
+                dependencies.push(nested);
+            }
+        }
+    }
+    plans.retain(|plan| required.contains(&plan.group));
+    let mut claimed = std::collections::HashSet::new();
+    for plan in &plans {
+        if plan.members.iter().any(|id| !claimed.insert(*id)) {
+            return Err(bad("arrange.regroup", "the former groups overlap"));
+        }
+    }
+    s.edit(|doc, sel| {
+        let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.regroup", "no slide"))?;
+        let mut restored = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let before = super::current_shapes(&plan.before, &plan.selection).ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+            let original = deckcraft_model::find_shape(before, plan.group).ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+            let mut present = std::collections::HashSet::new();
+            deckcraft_model::walk(list, &mut |sh, _| {
+                present.insert(sh.id);
+            });
+            let surviving: std::collections::HashSet<_> = plan.members.iter().copied().filter(|id| present.contains(id)).collect();
+            if surviving.len() < 2 {
+                return Err(bad("arrange.regroup", "fewer than two former members survive"));
+            }
+            let first = *surviving.iter().next().ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+            if deckcraft_model::parent_of(before, plan.group) != deckcraft_model::parent_of(list, first) {
+                return Err(bad("arrange.regroup", "the former members have changed parent"));
+            }
+            let parent_depth = regroup_member_depth(list, first, 0).ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+            let siblings = deckcraft_model::sibling_list_mut(list, first).ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+            if siblings.iter().filter(|sh| surviving.contains(&sh.id)).count() != surviving.len() {
+                return Err(bad("arrange.regroup", "the former members are no longer siblings"));
+            }
+            // Take the current shapes, not the historical copies: edits, locks and links survive.
+            let at = siblings.iter().rposition(|sh| surviving.contains(&sh.id)).unwrap_or(0);
+            let insertion = siblings[..=at].iter().filter(|sh| !surviving.contains(&sh.id)).count();
+            let mut members = std::collections::HashMap::with_capacity(surviving.len());
+            let mut remaining = Vec::with_capacity(siblings.len());
+            let mut stacking = std::collections::HashMap::with_capacity(surviving.len() + plan.ungrouped.len());
+            for (rank, sh) in siblings.drain(..).enumerate() {
+                if surviving.contains(&sh.id) {
+                    stacking.insert(sh.id, rank);
+                    members.insert(sh.id, sh);
+                } else {
+                    remaining.push(sh);
+                }
+            }
+            let group = restore_regroup_tree(original, &plan.ungrouped, &mut members, &mut stacking, parent_depth)?
+                .ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+            restored.push(group.id);
+            remaining.insert(insertion, group);
+            *siblings = remaining;
+        }
+        let restored_ids: std::collections::HashSet<_> = restored.iter().copied().collect();
+        let mut outer_depth = None;
+        sel.shapes.clear();
+        // One preorder walk selects only outermost restored wrappers, retaining independent
+        // restored groups without making the next nudge move any member twice.
+        deckcraft_model::walk(list, &mut |sh, depth| {
+            if outer_depth.is_some_and(|outer| depth > outer) {
+                return;
+            }
+            outer_depth = restored_ids.contains(&sh.id).then_some(depth);
+            if outer_depth.is_some() {
+                sel.shapes.push(sh.id);
+            }
+        });
+        sel.text = None;
+        sel.cells = None;
+        Ok(if restored.len() == 1 { json!({"id": restored[0]}) } else { json!({"ids": restored}) })
+    })
+}
+
+/// Stable page identities, rather than indices that slide/master reordering can reuse.
+fn same_regroup_page(
+    before: &deckcraft_model::Presentation,
+    old: &crate::Selection,
+    after: &deckcraft_model::Presentation,
+    new: &crate::Selection,
+) -> bool {
+    use crate::Target;
+    match (old.target, new.target) {
+        (Target::Slides, Target::Slides) => before.slides.get(old.slide).zip(after.slides.get(new.slide)).is_some_and(|(a, b)| a.id == b.id),
+        (Target::Master { master: a }, Target::Master { master: b }) => {
+            before.masters.get(a).zip(after.masters.get(b)).is_some_and(|(a, b)| a.id == b.id)
+        }
+        (Target::Layout { master: a, layout: al }, Target::Layout { master: b, layout: bl }) => before
+            .masters
+            .get(a)
+            .zip(after.masters.get(b))
+            .is_some_and(|(a, b)| a.id == b.id && a.layouts.get(al).zip(b.layouts.get(bl)).is_some_and(|(a, b)| a.id == b.id)),
+        (a @ (Target::Handout | Target::NotesMaster), b) if a == b => {
+            crate::page_master(before, a).zip(crate::page_master(after, b)).is_some_and(|(a, b)| a.id == b.id)
+        }
+        _ => false,
+    }
+}
+
+/// Outermost groups actually removed by this command; an explicitly named nested group is
+/// restored inside its named ancestor, not as a second competing group of the same leaves.
+fn regroup_roots<'a>(
+    before: &'a [Shape],
+    current: &std::collections::HashMap<ShapeId, &Shape>,
+    ids: &[ShapeId],
+    out: &mut Vec<&'a Shape>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    for sh in before {
+        if ids.contains(&sh.id) && sh.is_group() && sh.xfrm.is_some() && !current.contains_key(&sh.id) {
+            out.push(sh);
+        } else {
+            regroup_roots(sh.children(), current, ids, out, depth + 1);
+        }
+    }
+}
+
+fn regroup_members(shapes: &[Shape], ids: &[ShapeId], out: &mut Vec<ShapeId>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    for sh in shapes {
+        if ids.contains(&sh.id) && sh.is_group() && sh.xfrm.is_some() {
+            regroup_members(sh.children(), ids, out, depth + 1);
+        } else {
+            out.push(sh.id);
+        }
+    }
+}
+
+fn regroup_member_depth(shapes: &[Shape], id: ShapeId, depth: usize) -> Option<usize> {
+    if depth > 64 {
+        return None;
+    }
+    for sh in shapes {
+        if sh.id == id {
+            return Some(depth);
+        }
+        if let Some(found) = regroup_member_depth(sh.children(), id, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn restore_regroup_tree(
+    original: &Shape,
+    ids: &[ShapeId],
+    members: &mut std::collections::HashMap<ShapeId, Shape>,
+    stacking: &mut std::collections::HashMap<ShapeId, usize>,
+    depth: usize,
+) -> Result<Option<Shape>> {
+    if depth > MAX_GROUP_DEPTH {
+        return Err(bad("arrange.regroup", format!("groups can be nested at most {MAX_GROUP_DEPTH} deep")));
+    }
+    let mut children = Vec::new();
+    for old in original.children() {
+        if ids.contains(&old.id) && old.is_group() && old.xfrm.is_some() {
+            if let Some(group) = restore_regroup_tree(old, ids, members, stacking, depth + 1)? {
+                children.push(group);
+            }
+        } else if let Some(member) = members.remove(&old.id) {
+            children.push(member);
+        }
+    }
+    if children.is_empty() {
+        return Ok(None);
+    }
+    if children.len() < 2 {
+        return Err(bad("arrange.regroup", "fewer than two former members survive in a group"));
+    }
+    // A restored subtree occupies its frontmost surviving member's position, like Group.
+    // Contiguous member sets keep their complete current order, including nested subtrees.
+    children.sort_unstable_by(|a, b| stacking.get(&a.id).cmp(&stacking.get(&b.id)));
+    let rank = children.last().and_then(|sh| stacking.get(&sh.id)).copied().ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+    stacking.insert(original.id, rank);
+    if group_depth(&children) + depth + 1 > MAX_GROUP_DEPTH {
+        return Err(bad("arrange.regroup", format!("groups can be nested at most {MAX_GROUP_DEPTH} deep")));
+    }
+    let bounds = children
+        .iter()
+        .filter_map(|sh| sh.xfrm.map(|x| x.bounds()))
+        .reduce(|a, b| a.union(b))
+        .ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+    let xfrm = Xfrm::new(bounds.x0, bounds.y0, bounds.width(), bounds.height());
+    // Copy the wrapper only, not its discarded historical descendants.
+    Ok(Some(Shape {
+        id: original.id,
+        name: original.name.clone(),
+        xfrm: Some(xfrm),
+        kind: ShapeKind::Group { children, child: xfrm },
+        geom: original.geom.clone(),
+        ph: original.ph.clone(),
+        fill: original.fill.clone(),
+        line: original.line.clone(),
+        effects: original.effects.clone(),
+        style: original.style.clone(),
+        text: original.text.clone(),
+        hidden: original.hidden,
+        locked: original.locked,
+        text_box: original.text_box,
+        descr: original.descr.clone(),
+        title: original.title.clone(),
+        decorative: original.decorative,
+        click: original.click.clone(),
+        hover: original.hover.clone(),
+        tags: original.tags.clone(),
+        raw_ext: original.raw_ext.clone(),
+        diagram: original.diagram.clone(),
+    }))
 }
 
 /// `to` of arrange.align and arrange.distribute: `Some(true)` for the slide, `Some(false)` for the
