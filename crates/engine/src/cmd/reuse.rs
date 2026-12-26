@@ -222,39 +222,53 @@ fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId
 
 /// Point a link to a reused slide at its copy (`map`: source → destination). A link to a slide
 /// left behind is removed, and a zoom's return to one is cleared, since the source id may name an
-/// unrelated slide of the destination deck; `lost` counts them. Web and relative links stay.
-fn relink(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
-    let Some(link) = h else { return };
+/// unrelated slide of the destination deck. Returns the link as it was when it lost its target or
+/// return, for counting. Web and relative links stay.
+fn relink(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>) -> Option<Hyperlink> {
+    let link = h.as_mut()?;
+    let before = link.clone();
     if let Action::Slide { slide } = &mut link.action {
         let Some(to) = map.get(slide) else {
             *h = None;
-            *lost += 1;
-            return;
+            return Some(before);
         };
         *slide = *to;
     }
     if let Some(z) = link.zoom_return {
         link.zoom_return = map.get(&z).copied();
         if link.zoom_return.is_none() {
-            *lost += 1;
+            return Some(before);
         }
     }
+    None
 }
 
-fn relink_run(r: &mut RunProps, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
-    relink(&mut r.link, map, lost);
-    relink(&mut r.hover, map, lost);
+/// `relink`, adding one to `lost` for each link that lost its target or return.
+fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+    if relink(h, map).is_some() {
+        *lost += 1;
+    }
 }
 
+/// Relink a run's click and hover links; returns those that lost their target or return.
+fn relink_run(r: &mut RunProps, map: &HashMap<SlideId, SlideId>) -> [Option<Hyperlink>; 2] {
+    [relink(&mut r.link, map), relink(&mut r.hover, map)]
+}
+
+/// Relink a text body. One linked range is stored on each of its runs and on the end marks it
+/// covers, so `lost` counts a removed link once per range of adjacent runs and end marks that
+/// carried the same link, not once per run.
 fn relink_text(t: &mut TextBody, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     for lv in t.list_style.levels.iter_mut().flatten() {
-        relink_run(&mut lv.run, map, lost);
+        *lost += relink_run(&mut lv.run, map).iter().flatten().count();
     }
+    let mut prev: [Option<Hyperlink>; 2] = [None, None];
     for p in &mut t.paragraphs {
-        relink_run(&mut p.def_props, map, lost);
-        relink_run(&mut p.end_props, map, lost);
-        for r in &mut p.runs {
-            relink_run(&mut r.props, map, lost);
+        *lost += relink_run(&mut p.def_props, map).iter().flatten().count();
+        for props in p.runs.iter_mut().map(|r| &mut r.props).chain(std::iter::once(&mut p.end_props)) {
+            let cur = relink_run(props, map);
+            *lost += cur.iter().zip(&prev).filter(|(c, was)| c.is_some() && c != was).count();
+            prev = cur;
         }
     }
 }
@@ -265,8 +279,8 @@ fn relink_shapes(shapes: &mut [deckcraft_model::Shape], map: &HashMap<SlideId, S
         return;
     }
     for sh in shapes {
-        relink(&mut sh.click, map, lost);
-        relink(&mut sh.hover, map, lost);
+        relink_counted(&mut sh.click, map, lost);
+        relink_counted(&mut sh.hover, map, lost);
         if let Some(t) = &mut sh.text {
             relink_text(t, map, lost);
         }
@@ -1010,6 +1024,34 @@ mod tests {
         }
         assert_eq!(target, None, "the link to the slide left behind is removed");
         assert_eq!(out.get("lostLinks"), Some(&json!(1)), "and reported: {out}");
+    }
+
+    /// A linked paragraph stores its link on each run and on the paragraph's end mark; reusing it
+    /// without the target removes one link, however its formatting splits it, while a second linked
+    /// range counts on its own.
+    #[test]
+    fn a_linked_paragraph_counts_as_one_lost_link() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"title": "Source two"})).expect("new");
+        src.execute("slide.go", &json!({"index": 0})).expect("go");
+        let shape = src.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 300.0, 160.0], "text": "Go to two"})).expect("insert")
+            ["id"]
+            .clone();
+        src.execute("text.edit", &json!({"id": shape})).expect("edit");
+        src.execute("text.select", &json!({"anchor": [0, 3], "caret": [0, 5]})).expect("select");
+        src.execute("format.bold", &json!({"on": true})).expect("bold");
+        src.execute("text.selectAll", &json!({})).expect("select all");
+        src.execute("insert.hyperlink", &json!({"slide": 1})).expect("link");
+        let one = |src: &mut Session| {
+            let data = src.execute("file.saveBytes", &json!({})).expect("save")["data"].clone();
+            let mut s = Session::with_new();
+            let out = s.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0], "at": 1})).expect("reuse");
+            out.get("lostLinks").cloned()
+        };
+        assert_eq!(one(&mut src), Some(json!(1)), "one linked paragraph is one removed link");
+        src.execute("text.select", &json!({"anchor": [0, 5], "caret": [0, 6]})).expect("select");
+        src.execute("insert.hyperlink", &json!({"url": "https://example.org"})).expect("web link");
+        assert_eq!(one(&mut src), Some(json!(2)), "a web link between them leaves two separate slide links");
     }
 
     /// The list that lets a dialog offer the slides of the other file; picking from it brings in
