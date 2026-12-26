@@ -209,6 +209,17 @@ fn a_radial_gradient_off_centre_ends_on_the_circle_around_the_box() {
     assert!((img.pixel(110, 200)[0] as i32 - img.pixel(490, 200)[0] as i32).abs() <= 2);
 }
 
+#[test]
+fn a_circle_gradient_places_its_focus_inside_the_offset_tile() {
+    let mut sh = radial([0.2, 0.2, 0.8, 0.8]);
+    if let Some(Fill::Gradient(g)) = &mut sh.fill {
+        g.tile = [0.75, 0.5, 0.0, 0.0];
+    }
+    let img = render(vec![sh]);
+    assert!(img.pixel(420, 220)[0] > 240, "focus stays in the tile {:?}", img.pixel(420, 220));
+    assert!(img.pixel(498, 298)[0] < 40, "farthest tile corner reaches the final stop {:?}", img.pixel(498, 298));
+}
+
 fn shadow(sx: f64, sy: f64, kx: f64, align: &str) -> deckcraft_model::style::Shadow {
     deckcraft_model::style::Shadow {
         color: ColorRef::rgb(Rgba::BLACK),
