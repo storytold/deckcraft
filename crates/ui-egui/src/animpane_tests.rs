@@ -2,7 +2,7 @@
 //! delay, dragging its right edge changes the duration, each one undoable command.
 
 use deckcraft_engine::Session;
-use egui::Pos2;
+use egui::{Pos2, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -166,7 +166,7 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
 }
 
 /// Clicks the pane row of effect `n` (1-based), left of its timing bar, with `button`.
-fn click_row(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton) {
+pub(crate) fn click_row(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton) {
     let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, &format!("Timing bar {n}")).rect();
     let pos = egui::pos2(bar.left() - 20.0, bar.center().y);
     h.event(egui::Event::PointerMoved(pos));
@@ -223,4 +223,207 @@ fn preview_rejects_a_from_that_is_not_an_effect_index() {
         assert!(h.state().anim_preview_report().is_none(), "{from}");
     }
     assert_eq!(h.state_mut().run("animation.preview", json!({"from": 1})).unwrap()["from"], 1.0);
+}
+
+/// A text box whose three bullets each have a `effect` effect, the Animations tab and the
+/// Animation Pane open, nothing selected.
+pub(crate) fn bullets_harness(effect: &str) -> Harness<'static, SlideApp> {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let tb = s.execute("insert.textBox", &json!({"rect": [40, 80, 400, 200], "text": "One\nTwo\nThree"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("animation.add", &json!({"effect": effect, "ids": [tb], "paragraphs": [0, 1, 2], "duration": 500})).unwrap();
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1800.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    h.state_mut().ui.tab = "Animations".into();
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
+    h.run_steps(3);
+    h
+}
+
+/// The (paragraph, effect, duration in ms) of every effect on the slide, in order.
+fn effects(h: &Harness<'_, SlideApp>) -> Vec<(Option<u32>, String, u32)> {
+    let d = h.state().session.active().unwrap();
+    d.current_slide().unwrap().animations.iter().map(|a| (a.paragraph, a.effect.clone(), a.duration_ms)).collect()
+}
+
+fn bullets_shape(h: &Harness<'_, SlideApp>) -> u64 {
+    u64::from(h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0)
+}
+
+/// Types `text` into the ribbon's number field `name` and commits it.
+fn type_into(h: &mut Harness<'_, SlideApp>, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, name).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, name).type_text(text);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_ribbon_changes_only_the_clicked_row() {
+    let mut h = bullets_harness("fade");
+    let before = effects(&h);
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    assert_eq!(h.state().anim_row_index(), Some(1));
+    type_into(&mut h, "Duration", "2");
+    let after = effects(&h);
+    assert_ne!(after[1].2, before[1].2, "the clicked row's duration changed");
+    assert_eq!((&after[0], &after[2]), (&before[0], &before[2]), "the other bullets keep theirs");
+}
+
+#[test]
+fn the_ribbon_shows_the_clicked_rows_own_values() {
+    let mut h = bullets_harness("fade");
+    h.state_mut().session.execute("animation.timing", &json!({"index": 1, "duration": 2000})).unwrap();
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Duration").value().unwrap();
+    assert!(shown.contains('2'), "{shown}");
+}
+
+#[test]
+fn add_animation_on_a_clicked_bullet_row_adds_to_that_bullet() {
+    let mut h = bullets_harness("fade");
+    let before = effects(&h);
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    h.get_by_label("Add Animation").click();
+    h.run_steps(3);
+    h.get_all_by_label("Bounce").next().unwrap().click(); // the entrance one, first in the menu
+    h.run_steps(3);
+    let after = effects(&h);
+    assert_eq!(&after[..before.len()], &before[..], "the existing effects stay");
+    assert_eq!(after.get(before.len()).map(|e| (e.0, e.1.as_str())), Some((Some(1), "bounce")), "{after:?}");
+}
+
+#[test]
+fn the_gallery_replaces_only_the_clicked_row() {
+    let mut h = bullets_harness("fade");
+    let before = effects(&h);
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    h.get_all_by_label("Zoom").next().unwrap().click();
+    h.run_steps(3);
+    let after = effects(&h);
+    assert_eq!(after.len(), before.len());
+    assert_eq!((&after[0], &after[2]), (&before[0], &before[2]));
+    assert_eq!((after[1].0, after[1].1.as_str()), (Some(1), "zoom"));
+    // The row stays picked: the next change lands on the same bullet.
+    assert_eq!(h.state().anim_row_index(), Some(1));
+}
+
+#[test]
+fn clicking_the_slide_ends_the_row() {
+    // The pane's first row is a rectangle that stays selected through the click, so only the
+    // press itself can end the row.
+    let mut h = harness();
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    assert_eq!(h.state().anim_row_index(), Some(1));
+    let slide = h.state().slide_rect().unwrap();
+    // The second rectangle sits at [240, 80, 150, 100] on a 960 pt wide slide.
+    let pos = slide.min + egui::vec2(315.0, 130.0) * (slide.width() / 960.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    // The press alone: a click on a selected shape goes on to other things (text editing).
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::default() });
+    h.run_steps(2);
+    let st = h.state().session.active().unwrap();
+    let second = st.current_slide().unwrap().animations[1].shape;
+    assert_eq!((st.selection.shapes.as_slice(), st.selection.text.is_none()), ([second].as_slice(), true), "the press left the shape selected");
+    assert_eq!(h.state().anim_row_index(), None);
+}
+
+#[test]
+fn the_row_does_not_come_back_with_the_shape() {
+    let mut h = bullets_harness("fade");
+    let tb = bullets_shape(&h);
+    let other =
+        h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 80, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    assert_eq!(h.state().anim_row_index(), Some(1));
+    // Another shape, then back: the row is gone, not just hidden.
+    h.state_mut().session.execute("edit.select", &json!({"ids": [other]})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().anim_row_index(), None);
+}
+
+#[test]
+fn the_row_does_not_come_back_with_the_slide() {
+    let mut h = bullets_harness("fade");
+    let tb = bullets_shape(&h);
+    let home = h.state().session.active().unwrap().selection.slide;
+    h.state_mut().session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    h.state_mut().session.execute("slide.go", &json!({"index": home})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+    h.run_steps(2);
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    assert_eq!(h.state().anim_row_index(), Some(1));
+    h.state_mut().session.execute("slide.go", &json!({"index": home + 1})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("slide.go", &json!({"index": home})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().anim_row_index(), None);
+}
+
+#[test]
+fn a_hidden_pane_still_drops_the_row() {
+    // The drop is the app's, not the pane's: it happens with the pane closed.
+    let mut h = bullets_harness("fade");
+    let tb = bullets_shape(&h);
+    let other =
+        h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 80, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [other]})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().anim_pane.picked.is_none());
+}
+
+#[test]
+fn editing_the_text_ends_the_row() {
+    // Deleting "One" renumbers the bullets' effects: the clicked row's index would then name
+    // "Three"'s effect, which looks just like "Two"'s did.
+    let mut h = bullets_harness("fade");
+    click_row(&mut h, 2, egui::PointerButton::Primary);
+    assert_eq!(h.state().anim_row_index(), Some(1));
+    let tb = bullets_shape(&h);
+    h.state_mut().session.execute("text.edit", &json!({"id": tb})).unwrap();
+    h.run_steps(1);
+    assert!(h.state().anim_pane.picked.is_none(), "the row ends when the text edit starts");
+    let s = &mut h.state_mut().session;
+    s.execute("text.select", &json!({"anchor": [0, 0], "caret": [1, 0]})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    s.execute("text.exit", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+    h.run_steps(2);
+    assert_eq!(effects(&h).len(), 2);
+    assert_eq!(h.state().anim_row_index(), None);
+}
+
+#[test]
+fn a_caret_in_a_bullet_targets_that_bullets_effect() {
+    let mut h = bullets_harness("fade");
+    h.state_mut().session.execute("animation.timing", &json!({"index": 1, "duration": 2000})).unwrap();
+    let before = effects(&h);
+    let tb = bullets_shape(&h);
+    let s = &mut h.state_mut().session;
+    s.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+    s.execute("text.edit", &json!({"id": tb})).unwrap();
+    s.execute("text.select", &json!({"anchor": [1, 1], "caret": [1, 1]})).unwrap();
+    h.run_steps(2);
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Duration").value().unwrap();
+    assert!(shown.contains('2'), "the ribbon shows the caret bullet's duration: {shown}");
+    type_into(&mut h, "Duration", "1");
+    let after = effects(&h);
+    assert_ne!(after[1].2, before[1].2);
+    assert_eq!((&after[0], &after[2]), (&before[0], &before[2]));
 }

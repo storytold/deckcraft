@@ -21,10 +21,39 @@ const NAME: ColumnKey = ColumnKey::new("name");
 const TIMING: ColumnKey = ColumnKey::new("timing");
 const REPEAT: ColumnKey = ColumnKey::new("repeat");
 
-/// The effect picked for Play From, scoped to its document and slide.
+/// The pane's transient state: the row last clicked, which Play From starts at and the ribbon acts on.
 #[derive(Default)]
 pub struct AnimPaneState {
-    picked: Option<(u64, usize, usize)>,
+    pub(crate) picked: Option<PickedRow>,
+}
+
+/// An Animation Pane row the person clicked, scoped to its document, slide and effect. It stops
+/// counting when its effect changes place or target, or when the selection moves off it; the app
+/// drops it then (`SlideApp::drop_stale_anim_row`), so it can't come back later.
+#[derive(Clone, Debug)]
+pub(crate) struct PickedRow {
+    doc: u64,
+    slide: usize,
+    pub(crate) index: usize,
+    shape: deckcraft_model::ShapeId,
+    paragraph: Option<u32>,
+}
+
+impl PickedRow {
+    fn new(doc: u64, slide: usize, index: usize, a: &deckcraft_model::Animation) -> Self {
+        Self { doc, slide, index, shape: a.shape, paragraph: a.paragraph }
+    }
+
+    /// Is the row still this effect, and the selection still on its shape with no text selected?
+    /// Text selected means editing, which can renumber the box's effects.
+    pub(crate) fn matches(&self, d: &deckcraft_engine::DocState) -> bool {
+        let sel = &d.selection;
+        d.uid == self.doc
+            && sel.slide == self.slide
+            && sel.text.is_none()
+            && sel.shapes == [self.shape]
+            && d.current_slide().and_then(|s| s.animations.get(self.index)).is_some_and(|a| a.shape == self.shape && a.paragraph == self.paragraph)
+    }
 }
 
 struct Rows {
@@ -61,12 +90,10 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let selected: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| st.selection.shapes.contains(&a.shape)).map(|(i, _)| i).collect();
     // Triggered effects have no position on the click sequence.
     let eligible = |i| selected.contains(&i) && tl.start_of(i).is_some();
-    let from = app
-        .anim_pane
-        .picked
-        .filter(|&(doc, slide, i)| doc == uid && slide == slide_index && eligible(i))
-        .map(|(_, _, i)| i)
-        .or_else(|| (0..anims.len()).find(|&i| eligible(i)));
+    let picked = app.anim_row_index();
+    let from = picked.filter(|&i| eligible(i)).or_else(|| (0..anims.len()).find(|&i| eligible(i)));
+    // With a row picked the ribbon acts on it alone, so only it shows as selected.
+    let shown: Vec<usize> = picked.map_or_else(|| selected.clone(), |i| vec![i]);
     let names = anims
         .iter()
         .map(|a| {
@@ -124,7 +151,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let out = List::<usize>::new("Animations")
         .id_salt(("animations", uid, slide_index))
         .select(SelectMode::Single)
-        .selection(Bind::given(Selection::new(selected.clone(), None, None)))
+        .selection(Bind::given(Selection::new(shown.clone(), None, None)))
         .current(from)
         .header(false)
         .natural_height(true)
@@ -150,7 +177,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 AnimClass::Exit => (Icon::AnimExit, 0),
                 _ => (Icon::AnimPath, 5),
             };
-            let mut row = row.icon(IconSpec::svg(icon.id())).selected(selected.contains(&i));
+            let mut row = row.icon(IconSpec::svg(icon.id())).selected(shown.contains(&i));
             if let Some(b) = &bars[i] {
                 let pair = (Mixed::Same(b.start), Mixed::Same(b.start + b.span));
                 let slider = RangeSlider::new(Bind::given(pair), range.clone())
@@ -184,7 +211,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         let pick = match event {
             CollectionEvent::Selection { change, .. } => match change {
                 SelectionChange::Set(keys) => Some(keys.last().copied()),
-                SelectionChange::Toggle(key) => Some((!selected.contains(&key)).then_some(key)),
+                SelectionChange::Toggle(key) => Some((!shown.contains(&key)).then_some(key)),
                 SelectionChange::Clear => Some(None),
                 _ => None,
             },
@@ -193,8 +220,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         };
         if let Some(pick) = pick {
             if let Some(i) = pick.filter(|&i| i < anims.len()) {
-                app.anim_pane.picked = Some((uid, slide_index, i));
                 run(app, "edit.select", json!({"ids": [anims[i].shape.0]}));
+                app.anim_pane.picked = Some(PickedRow::new(uid, slide_index, i, &anims[i]));
             } else {
                 app.anim_pane.picked = None;
                 run(app, "edit.deselect", json!({}));

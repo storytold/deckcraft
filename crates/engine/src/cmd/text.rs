@@ -284,12 +284,26 @@ fn body_mut<'a>(doc: &'a mut Presentation, sel: &Selection, t: &TextSel) -> Opti
 
 /// Edit the active text body and selection; refits auto-sizing text boxes afterwards.
 pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut TextSel) -> T) -> Result<T> {
+    edit_text_at(s, None, f)
+}
+
+/// [`edit_text`] for an edit that begins at `at` (paragraph, character), when that is not where
+/// the selection starts before or after it: deleting text after a selection. Paragraph effects
+/// use it to tell apart paragraphs with the same text (`paragraph_moves`).
+pub(crate) fn edit_text_at<T>(s: &mut Session, at: Option<(usize, usize)>, f: impl FnOnce(&mut TextBody, &mut TextSel) -> T) -> Result<T> {
     let t0 = s.doc()?.selection.text.clone().ok_or_else(|| bad("text", NO_TEXT_POINT))?;
     // Materialise an inherited placeholder box before editing (so autofit can change it).
     let r = s.edit(|doc, sel| {
         let mut t = t0.clone();
+        // Effects on single paragraphs of this box stay on their paragraphs through the edit.
+        let animated = match sel.target {
+            Target::Slides if !t.notes && t.cell.is_none() => doc.slides.get(sel.slide).and_then(|sl| super::animation::animated_text(sl, t.shape)),
+            _ => None,
+        };
         let body = body_mut(doc, sel, &t).ok_or_else(|| bad("text", "the text being edited is gone"))?;
         let r = f(body, &mut t);
+        let moves = animated
+            .map(|old| super::animation::paragraph_moves(&old, &body.paragraphs, Some(at.unwrap_or_else(|| t0.ordered().0.min(t.ordered().0)))));
         // The saved shrink-on-overflow scale was for the old text: fit the new text afresh. A
         // body whose file carried no `fontScale` keeps none (100 %) here; `fit_shrink_scale`
         // below fills in the computed scale when the new text overflows (#724).
@@ -298,6 +312,9 @@ pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut T
                 *font_scale = Some(1.0);
             }
             *line_reduction = 0.0;
+        }
+        if let (Some(moves), Some(sl)) = (moves, doc.slides.get_mut(sel.slide)) {
+            super::animation::follow_paragraphs(Arc::make_mut(sl), t0.shape, &moves);
         }
         sel.text = Some(t);
         Ok(r)
