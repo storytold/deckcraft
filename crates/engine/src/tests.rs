@@ -1454,6 +1454,376 @@ fn groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack() {
     assert_eq!(depth(&back.slides.last().unwrap().shapes), cmd::arrange::MAX_GROUP_DEPTH);
 }
 
+// Original generated rectangles exercise command coordinates, independently of pointer gestures.
+fn command_space_fixture() -> (Session, [u64; 5]) {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut rect = |x, y| s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, y, 50, 40]})).unwrap()["id"].as_u64().unwrap();
+    let [a, b, c] = [rect(100, 100), rect(200, 160), rect(400, 300)];
+    let inner = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.resize", &json!({"ids": [inner], "w": 300, "h": 150})).unwrap();
+    s.execute("shape.flip", &json!({"ids": [inner], "axis": "horizontal"})).unwrap();
+    s.execute("shape.rotate", &json!({"ids": [inner], "deg": 31})).unwrap();
+    let outer = s.execute("arrange.group", &json!({"ids": [inner, c]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.resize", &json!({"ids": [outer], "w": 650, "h": 400})).unwrap();
+    s.execute("shape.rotate", &json!({"ids": [outer], "deg": -17})).unwrap();
+    s.execute("shape.move", &json!({"ids": [outer], "dx": 130, "dy": 80})).unwrap();
+    (s, [a, b, c, inner, outer])
+}
+
+fn command_space_sites(s: &Session, id: u64, slide: usize) -> Vec<deckcraft_geom::Point> {
+    let st = s.doc().unwrap();
+    let mut sel = st.selection.clone();
+    sel.slide = slide;
+    connect::sites_of(&st.doc, &sel, &st.doc.slides[slide].shapes, ShapeId(u32::try_from(id).unwrap())).unwrap()
+}
+
+fn command_space_bounds(s: &Session, id: u64) -> deckcraft_geom::Rect {
+    let st = s.doc().unwrap();
+    let (shape, parent) = connect::locate(&st.doc, &st.selection, st.shapes(), ShapeId(u32::try_from(id).unwrap())).unwrap();
+    let x = cmd::xfrm_of(&st.doc, &st.selection, shape);
+    (parent * x.affine()).transform_rect_bbox(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h))
+}
+
+#[test]
+fn grouped_member_move_uses_slide_displacements_and_preserves_siblings_connections_and_undo() {
+    use deckcraft_geom::{Point, Vec2};
+    let (mut s, [a, b, c, _, _]) = command_space_fixture();
+    let slide = s.doc().unwrap().selection.slide;
+    let d = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 30, 30]})).unwrap()["id"].as_u64().unwrap();
+    let line = s.execute("shape.connect", &json!({"from": d, "to": a, "fromSite": 3, "toSite": 1})).unwrap()["id"].as_u64().unwrap();
+    let before = [a, b, c].map(|id| command_space_sites(&s, id, slide));
+    // Explicit off-screen targeting must use that slide's ancestors, not the visible slide.
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = s.doc().unwrap().history.undo.len();
+    s.execute("shape.move", &json!({"ids": [a, a], "slide": slide, "dx": 11, "dy": -7})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), history + 1);
+    for (id, was) in [a, b, c].into_iter().zip(&before) {
+        let delta = if id == a { Vec2::new(11.0, -7.0) } else { Vec2::ZERO };
+        let now = command_space_sites(&s, id, slide);
+        assert!(was.iter().zip(now).all(|(p, q)| (q - *p - delta).hypot() < 1e-6), "shape {id} moved in the wrong space");
+    }
+    let st = s.doc().unwrap();
+    let x = deckcraft_model::find_shape(&st.doc.slides[slide].shapes, ShapeId(u32::try_from(line).unwrap())).unwrap().xfrm.unwrap();
+    let end = x.affine() * Point::new(x.w, x.h);
+    assert!((end - command_space_sites(&s, a, slide)[1]).hypot() < 1e-6);
+    s.execute("edit.undo", &json!({})).unwrap();
+    for (id, was) in [a, b, c].into_iter().zip(before) {
+        assert!(was.iter().zip(command_space_sites(&s, id, slide)).all(|(p, q)| (*p - q).hypot() < 1e-6));
+    }
+}
+
+#[test]
+fn grouped_member_alignment_meets_slide_edges_after_composing_ancestors() {
+    for edge in ["left", "center", "right", "top", "middle", "bottom"] {
+        let (mut s, [a, sibling_id, _, _, _]) = command_space_fixture();
+        let slide = s.doc().unwrap().selection.slide;
+        let sibling = command_space_sites(&s, sibling_id, slide);
+        let size = s.doc().unwrap().doc.slide_size;
+        s.execute("arrange.align", &json!({"ids": [a], "edge": edge, "to": "slide"})).unwrap();
+        let b = command_space_bounds(&s, a);
+        let error = match edge {
+            "left" => b.x0,
+            "center" => b.center().x - size.width / 2.0,
+            "right" => b.x1 - size.width,
+            "top" => b.y0,
+            "middle" => b.center().y - size.height / 2.0,
+            _ => b.y1 - size.height,
+        };
+        assert!(error.abs() < 1e-6, "{edge}: {b:?}");
+        assert!(sibling.iter().zip(command_space_sites(&s, sibling_id, slide)).all(|(p, q)| (*p - q).hypot() < 1e-6));
+    }
+}
+
+#[test]
+fn arrangement_across_group_spaces_uses_the_selection_slide_span() {
+    for horizontal in [true, false] {
+        let (mut s, [a, b, c, _, _]) = command_space_fixture();
+        let d = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 30, 30]})).unwrap()["id"].as_u64().unwrap();
+        let ids = [a, c, d];
+        let slide = s.doc().unwrap().selection.slide;
+        let sibling = command_space_sites(&s, b, slide);
+        let before = ids.map(|id| command_space_bounds(&s, id));
+        let reference = before.into_iter().reduce(|a, b| a.union(b)).unwrap();
+        s.execute("arrange.align", &json!({"ids": ids, "edge": "top", "to": "selection"})).unwrap();
+        assert!(ids.iter().all(|id| (command_space_bounds(&s, *id).y0 - reference.y0).abs() < 1e-6));
+        s.execute("edit.undo", &json!({})).unwrap();
+        let history = s.doc().unwrap().history.undo.len();
+        s.execute("arrange.distribute", &json!({"ids": ids, "dir": if horizontal { "horizontal" } else { "vertical" }, "to": "selection"})).unwrap();
+        let mut boxes = ids.map(|id| command_space_bounds(&s, id));
+        boxes.sort_by(|a, b| if horizontal { a.x0.total_cmp(&b.x0) } else { a.y0.total_cmp(&b.y0) });
+        let [first, middle, last] = boxes;
+        let gaps = if horizontal { [middle.x0 - first.x1, last.x0 - middle.x1] } else { [middle.y0 - first.y1, last.y0 - middle.y1] };
+        assert!((gaps[0] - gaps[1]).abs() < 1e-6, "{boxes:?}");
+        let span = first.union(middle).union(last);
+        assert!((if horizontal { span.x0 - reference.x0 } else { span.y0 - reference.y0 }).abs() < 1e-6);
+        assert!((if horizontal { span.x1 - reference.x1 } else { span.y1 - reference.y1 }).abs() < 1e-6);
+        assert!(sibling.iter().zip(command_space_sites(&s, b, slide)).all(|(p, q)| (*p - q).hypot() < 1e-6));
+        assert_eq!(s.doc().unwrap().history.undo.len(), history + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        for (id, was) in ids.into_iter().zip(before) {
+            let now = command_space_bounds(&s, id);
+            assert!((was.x0 - now.x0).abs() < 1e-6 && (was.y0 - now.y0).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn grouped_member_distribution_spans_the_slide_in_both_directions() {
+    for horizontal in [true, false] {
+        let (mut s, [a, _, c, _, _]) = command_space_fixture();
+        let ids = [a, c];
+        let size = s.doc().unwrap().doc.slide_size;
+        s.execute("arrange.distribute", &json!({"ids": ids, "dir": if horizontal { "horizontal" } else { "vertical" }, "to": "slide"})).unwrap();
+        let span = command_space_bounds(&s, a).union(command_space_bounds(&s, c));
+        let (start, end, extent) = if horizontal { (span.x0, span.x1, size.width) } else { (span.y0, span.y1, size.height) };
+        assert!(start.abs() < 1e-6 && (end - extent).abs() < 1e-6, "{span:?}");
+    }
+}
+
+#[test]
+fn command_space_edits_leave_locked_group_members_unchanged() {
+    for (command, params) in [
+        ("shape.move", json!({"dx": 13, "dy": -9})),
+        ("arrange.align", json!({"edge": "left", "to": "slide"})),
+        ("arrange.distribute", json!({"dir": "vertical", "to": "slide"})),
+    ] {
+        let (mut s, [a, b, _, _, _]) = command_space_fixture();
+        let slide = s.doc().unwrap().selection.slide;
+        let before = command_space_sites(&s, a, slide);
+        {
+            let st = s.doc_mut().unwrap();
+            let shapes = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
+            deckcraft_model::find_shape_mut(shapes, ShapeId(u32::try_from(a).unwrap())).unwrap().locked = true;
+        }
+        let mut params = params;
+        params["ids"] = json!([a, b]);
+        s.execute(command, &params).unwrap();
+        assert!(before.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (*p - q).hypot() < 1e-6), "{command} moved a locked member");
+        params["ids"] = json!([a]);
+        let revision = s.doc().unwrap().revision;
+        assert!(s.execute(command, &params).is_err());
+        assert_eq!(s.doc().unwrap().revision, revision);
+    }
+}
+
+#[test]
+fn grouped_align_then_nudge_keeps_large_local_positions_and_slide_limits() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.resize", &json!({"ids": [group], "w": 1})).unwrap();
+    s.execute("arrange.align", &json!({"ids": [a], "edge": "right", "to": "slide"})).unwrap();
+    let slide = s.doc().unwrap().selection.slide;
+    let before = command_space_sites(&s, a, slide);
+    assert!(s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap().x > 100_000.0);
+    for dx in [0.0, 1.0] {
+        s.execute("arrange.nudge", &json!({"ids": [a], "dx": dx})).unwrap();
+        assert!(before.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (q - *p - deckcraft_geom::Vec2::new(dx, 0.0)).hypot() < 1e-6));
+    }
+    s.execute("shape.move", &json!({"ids": [a], "dx": 1_000_000})).unwrap();
+    assert!(command_space_bounds(&s, a).x0 <= 100_000.0 + 1e-6);
+    s.execute("shape.move", &json!({"ids": [a], "x": 1_000_000})).unwrap();
+    assert!(s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap().x <= 100_000.0);
+}
+
+#[test]
+fn mixed_absolute_and_relative_moves_bound_the_replacement_position() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    for mut params in [
+        json!({"x": 0, "dx": 10}),
+        json!({"y": 0, "dy": -10}),
+        json!({"x": 0, "y": 0, "dx": 10, "dy": -10}),
+        json!({"x": -99999, "y": 99999, "dx": -10, "dy": 10}),
+    ] {
+        s.execute("shape.move", &json!({"ids": [id], "x": 99999, "y": -99999})).unwrap();
+        let before = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().xfrm.unwrap();
+        let expected = deckcraft_geom::Point::new(
+            (params["x"].as_f64().unwrap_or(before.x) + params["dx"].as_f64().unwrap_or(0.0)).clamp(-100_000.0, 100_000.0),
+            (params["y"].as_f64().unwrap_or(before.y) + params["dy"].as_f64().unwrap_or(0.0)).clamp(-100_000.0, 100_000.0),
+        );
+        params["ids"] = json!([id]);
+        s.execute("shape.move", &params).unwrap();
+        let after = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().xfrm.unwrap();
+        assert!((deckcraft_geom::Point::new(after.x, after.y) - expected).hypot() < 1e-6, "{params}: {after:?}");
+    }
+}
+
+#[test]
+fn mixed_absolute_and_relative_moves_clip_extreme_overrides() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    for extreme in [1e308, -1e308] {
+        s.execute("shape.move", &json!({"ids": [id], "x": extreme, "y": -extreme})).unwrap();
+        let absolute = command_space_bounds(&s, id);
+        s.execute("shape.move", &json!({"ids": [id], "x": 0, "y": 0})).unwrap();
+        s.execute("shape.move", &json!({"ids": [id], "x": extreme, "y": -extreme, "dx": 0, "dy": 0})).unwrap();
+        let mixed = command_space_bounds(&s, id);
+        assert!(absolute.x0.abs() > 0.0 && absolute.y0.abs() > 0.0);
+        assert!((mixed.origin() - absolute.origin()).hypot() < 1e-6);
+    }
+}
+
+#[test]
+fn mixed_absolute_and_relative_moves_preserve_slide_displacements_in_scaled_groups() {
+    use deckcraft_geom::Vec2;
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 950, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.resize", &json!({"ids": [group], "w": 500, "h": 500})).unwrap();
+    let slide = s.doc().unwrap().selection.slide;
+    for (x, y, dx, dy) in [(99990.0, -99990.0, 10.0, -10.0), (-99990.0, 99990.0, -10.0, 10.0)] {
+        s.execute("shape.move", &json!({"ids": [a], "x": x, "y": y})).unwrap();
+        let base = command_space_sites(&s, a, slide);
+        s.execute("shape.move", &json!({"ids": [a], "x": x, "y": y, "dx": dx, "dy": dy})).unwrap();
+        assert!(
+            base.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (q - *p - Vec2::new(dx, dy)).hypot() < 1e-6),
+            "mixed move lost slide displacement: {dx}, {dy}"
+        );
+    }
+}
+
+#[test]
+fn grouped_relative_moves_preserve_displacements_outside_slide_limits() {
+    use deckcraft_geom::Vec2;
+    for sign in [-1.0, 1.0] {
+        for mixed in [false, true] {
+            let mut s = session();
+            let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+            let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 950, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+            let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+            s.execute("shape.move", &json!({"ids": [group], "x": sign * 90000.0, "y": -sign * 90000.0})).unwrap();
+            let slide = s.doc().unwrap().selection.slide;
+            for delta in [Vec2::ZERO, Vec2::new(5.0, -5.0), Vec2::new(-5.0, 5.0)] {
+                s.execute("shape.move", &json!({"ids": [a], "x": sign * 100000.0, "y": -sign * 100000.0})).unwrap();
+                let origin = command_space_bounds(&s, a).origin();
+                assert!(origin.x.abs() > 100_000.0 && origin.y.abs() > 100_000.0);
+                let before = command_space_sites(&s, a, slide);
+                let sibling = command_space_sites(&s, b, slide);
+                let mut params = json!({"ids": [a], "dx": delta.x, "dy": delta.y});
+                if mixed {
+                    params["x"] = json!(sign * 100000.0);
+                    params["y"] = json!(-sign * 100000.0);
+                }
+                s.execute("shape.move", &params).unwrap();
+                assert!(
+                    before.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (q - *p - delta).hypot() < 1e-6),
+                    "out-of-range move snapped: {params}"
+                );
+                assert!(sibling.iter().zip(command_space_sites(&s, b, slide)).all(|(p, q)| (q - *p).hypot() < 1e-6));
+            }
+        }
+    }
+}
+
+#[test]
+fn command_space_overlap_ignores_locked_targets() {
+    for locked_group in [false, true] {
+        for (command, mut params) in [
+            ("shape.move", json!({"dx": 13})),
+            ("arrange.align", json!({"edge": "left", "to": "slide"})),
+            ("arrange.distribute", json!({"dir": "horizontal", "to": "slide"})),
+        ] {
+            let (mut s, [a, _, _, inner, _]) = command_space_fixture();
+            let locked = if locked_group { inner } else { a };
+            s.execute("shape.lock", &json!({"ids": [locked], "locked": true})).unwrap();
+            if locked_group {
+                s.execute("shape.lock", &json!({"ids": [a], "locked": false})).unwrap();
+            }
+            let slide = s.doc().unwrap().selection.slide;
+            let before = command_space_sites(&s, a, slide);
+            params["ids"] = json!([inner, a]);
+            s.execute(command, &params).unwrap();
+            assert!(before.iter().zip(command_space_sites(&s, a, slide)).any(|(p, q)| (*p - q).hypot() > 1e-6), "{command}");
+            assert!(s.doc().unwrap().shape(ShapeId(locked as u32)).unwrap().locked);
+        }
+    }
+}
+
+#[test]
+fn absolute_member_positions_do_not_require_an_invertible_group_mapping() {
+    let (mut s, [a, _, _, inner, _]) = command_space_fixture();
+    {
+        let st = s.doc_mut().unwrap();
+        let shapes = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
+        deckcraft_model::find_shape_mut(shapes, ShapeId(inner as u32)).unwrap().xfrm.as_mut().unwrap().w = 0.0;
+    }
+    let before = s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap();
+    s.execute("shape.move", &json!({"ids": [a], "x": before.x + 10.0})).unwrap();
+    let after = s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap();
+    assert!((after.x - before.x - 10.0).abs() < 1e-6);
+    assert_eq!((after.y, after.w, after.h), (before.y, before.w, before.h));
+}
+
+#[test]
+fn command_space_failures_refuse_all_targets_before_mutation() {
+    for command in ["shape.move", "arrange.align", "arrange.distribute"] {
+        for failure in ["collapsed", "nonfinite", "overlap", "missing"] {
+            let (mut s, [a, _, c, inner, outer]) = command_space_fixture();
+            if failure == "collapsed" || failure == "nonfinite" {
+                let st = s.doc_mut().unwrap();
+                let shapes = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
+                let shape = deckcraft_model::find_shape_mut(shapes, ShapeId(u32::try_from(inner).unwrap())).unwrap();
+                shape.xfrm.as_mut().unwrap().w = if failure == "collapsed" { 0.0 } else { f64::INFINITY };
+            }
+            let ids = match failure {
+                "overlap" => [outer, a],
+                "missing" => [c, u64::from(u32::MAX)],
+                _ => [c, a],
+            };
+            let before = s.doc().unwrap().doc.clone();
+            let history = s.doc().unwrap().history.undo.len();
+            let revision = s.doc().unwrap().revision;
+            assert!(
+                s.execute(command, &json!({"ids": ids, "dx": 10, "edge": "left", "dir": "horizontal", "to": "slide"})).is_err(),
+                "{command}: {failure}"
+            );
+            assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "{command}: {failure} changed the document");
+            assert_eq!(s.doc().unwrap().history.undo.len(), history);
+            assert_eq!(s.doc().unwrap().revision, revision);
+        }
+    }
+}
+
+#[test]
+fn position_commands_preserve_a_grown_tables_stored_frame() {
+    use deckcraft_geom::{Point, Rect, Vec2};
+    let mut s = session();
+    let id = table_at(&mut s, &[80.0], json!([["first\nsecond\nthird"]]));
+    s.execute("table.rowHeight", &json!({"id": id, "row": 0, "height": 4.0})).unwrap();
+    s.execute("shape.rotate", &json!({"ids": [id], "deg": 37})).unwrap();
+    s.edit(|doc, sel| {
+        let shapes = crate::shapes_mut(doc, sel).unwrap();
+        deckcraft_model::find_shape_mut(shapes, id).unwrap().xfrm.as_mut().unwrap().flip_v = true;
+        Ok(())
+    })
+    .unwrap();
+    let frame = |s: &Session| {
+        let st = s.doc().unwrap();
+        cmd::table::table_frame(st, st.shape(id).unwrap()).unwrap()
+    };
+    assert!(frame(&s).height() > s.doc().unwrap().shape(id).unwrap().xfrm.unwrap().h);
+    let corners = |s: &Session| {
+        let f = frame(s);
+        [f.affine * Point::ZERO, f.affine * Point::new(f.width(), f.height())]
+    };
+    let before = corners(&s);
+    s.execute("shape.move", &json!({"id": id, "dx": 0, "dy": 0})).unwrap();
+    assert!(before.iter().zip(corners(&s)).all(|(a, b)| (b - *a).hypot() < 1e-6), "zero movement changed the rendered table frame");
+    let delta = Vec2::new(13.0, -7.0);
+    s.execute("shape.move", &json!({"id": id, "dx": delta.x, "dy": delta.y})).unwrap();
+    assert!(before.iter().zip(corners(&s)).all(|(a, b)| (b - *a - delta).hypot() < 1e-6), "a position update also resized or recentered the table");
+    s.execute("arrange.align", &json!({"ids": [id], "edge": "left", "to": "slide"})).unwrap();
+    let f = frame(&s);
+    let bounds = f.affine.transform_rect_bbox(Rect::new(0.0, 0.0, f.width(), f.height()));
+    assert!(bounds.x0.abs() < 1e-6, "alignment must measure the drawn rows around the stored transform");
+}
+
 #[test]
 fn align_and_distribute() {
     let mut s = session();

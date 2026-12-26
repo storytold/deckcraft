@@ -5,8 +5,8 @@ use deckcraft_model::{Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, edit_geometry, has_doc, has_selection, has_slide, has_two, id_param, ok, str_param, targets,
-    usize_param, with_param, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, command_space_targets, edit_command_positions, has_doc, has_selection, has_slide, has_two, id_param,
+    ok, str_param, targets, usize_param, with_param, xfrm_of,
 };
 use crate::{Result, Session};
 
@@ -450,32 +450,25 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad("arrange.align", "`edge` must be left, center, right, top, middle or bottom")),
     };
     let to = align_to("arrange.align", p)?;
-    let ids = targets(s, p)?;
-    let st = s.doc()?;
-    let size = st.doc.slide_size;
-    let boxes: Vec<(ShapeId, Xfrm)> = ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x)))).collect();
+    let (target, targets) = command_space_targets(s, p, "arrange.align", true)?;
+    let size = s.doc()?.doc.slide_size;
+    let boxes: std::collections::HashMap<ShapeId, Rect> = targets.iter().map(|x| Ok((x.id, x.bounds("arrange.align")?))).collect::<Result<_>>()?;
     let to_slide = to.unwrap_or(boxes.len() < 2);
-    let reference = if to_slide {
-        Rect::new(0.0, 0.0, size.width, size.height)
-    } else {
-        union_bounds(&boxes.iter().map(|b| b.1).collect::<Vec<_>>()).unwrap_or_default()
-    };
-    edit_geometry(s, p, "arrange.align", |sh| {
-        if let Some(x) = sh.xfrm.as_mut() {
-            let b = x.bounds();
-            let (dx, dy) = match edge.as_str() {
-                "left" => (reference.x0 - b.x0, 0.0),
-                "center" => (reference.center().x - b.center().x, 0.0),
-                "right" => (reference.x1 - b.x1, 0.0),
-                "top" => (0.0, reference.y0 - b.y0),
-                "middle" => (0.0, reference.center().y - b.center().y),
-                "bottom" => (0.0, reference.y1 - b.y1),
-                _ => (0.0, 0.0),
-            };
-            x.x += dx;
-            x.y += dy;
-        }
-        Ok(())
+    let reference =
+        if to_slide { Rect::new(0.0, 0.0, size.width, size.height) } else { boxes.values().copied().reduce(|a, b| a.union(b)).unwrap_or_default() };
+    edit_command_positions(s, &target, "arrange.align", &targets, |sh| {
+        let b = boxes.get(&sh.id).ok_or_else(|| bad("arrange.align", "no such shape"))?;
+        let (dx, dy) = match edge.as_str() {
+            "left" => (reference.x0 - b.x0, 0.0),
+            "center" => (reference.center().x - b.center().x, 0.0),
+            "right" => (reference.x1 - b.x1, 0.0),
+            "top" => (0.0, reference.y0 - b.y0),
+            "middle" => (0.0, reference.center().y - b.center().y),
+            "bottom" => (0.0, reference.y1 - b.y1),
+            _ => (0.0, 0.0),
+        };
+        let delta = sh.local_delta("arrange.align", dx, dy)?;
+        Ok(Point::new(sh.xfrm.x + delta.x, sh.xfrm.y + delta.y))
     })
 }
 
@@ -486,11 +479,9 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad("arrange.distribute", "`dir` must be horizontal or vertical")),
     };
     let to = align_to("arrange.distribute", p)?;
-    let ids = targets(s, p)?;
-    let st = s.doc()?;
-    let size = st.doc.slide_size;
-    let mut boxes: Vec<(ShapeId, Rect)> =
-        ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x).bounds()))).collect();
+    let (target, targets) = command_space_targets(s, p, "arrange.distribute", true)?;
+    let size = s.doc()?.doc.slide_size;
+    let mut boxes: Vec<(ShapeId, Rect)> = targets.iter().map(|x| Ok((x.id, x.bounds("arrange.distribute")?))).collect::<Result<_>>()?;
     let to_slide = to == Some(true) || boxes.len() < 3;
     if boxes.is_empty() {
         return ok();
@@ -506,7 +497,7 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let n = boxes.len();
     let gap = if n > 1 { ((end - start) - total) / (n - 1) as f64 } else { 0.0 };
-    let mut targets_pos: Vec<(ShapeId, f64)> = vec![];
+    let mut targets_pos = std::collections::HashMap::with_capacity(n);
     let mut cur = start;
     if n == 1 {
         let b = boxes.first().map(|b| b.1).unwrap_or_default();
@@ -514,18 +505,13 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     }
     for (id, b) in &boxes {
         let d = cur - if horiz { b.x0 } else { b.y0 };
-        targets_pos.push((*id, d));
+        targets_pos.insert(*id, d);
         cur += (if horiz { b.width() } else { b.height() }) + gap;
     }
-    edit_geometry(s, p, "arrange.distribute", |sh| {
-        if let (Some(x), Some((_, d))) = (sh.xfrm.as_mut(), targets_pos.iter().find(|(i, _)| *i == sh.id)) {
-            if horiz {
-                x.x += d;
-            } else {
-                x.y += d;
-            }
-        }
-        Ok(())
+    edit_command_positions(s, &target, "arrange.distribute", &targets, |sh| {
+        let d = *targets_pos.get(&sh.id).ok_or_else(|| bad("arrange.distribute", "no such shape"))?;
+        let delta = sh.local_delta("arrange.distribute", if horiz { d } else { 0.0 }, if horiz { 0.0 } else { d })?;
+        Ok(Point::new(sh.xfrm.x + delta.x, sh.xfrm.y + delta.y))
     })
 }
 

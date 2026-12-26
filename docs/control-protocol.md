@@ -34,6 +34,16 @@ The client must not automatically retry a timed-out mutation.
 
 Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless noted.
 
+Relative `shape.move` (`dx`/`dy`), Align and Distribute use slide space through ancestor group
+transforms. Absolute `shape.move` (`x`/`y`) stays in the containing space used by the Format
+pane. An unknown ID refuses the entire command before changes. Relative commands also refuse
+invalid mappings and target lists containing both an unlocked group and its unlocked member.
+Absolute-only positions do not require an invertible ancestor mapping. Relative movement limits
+apply in slide space to origins within the limits; an origin already outside them retains the
+requested displacement instead of snapping to a boundary. Absolute position limits remain in
+containing space. Position-only commands preserve stored frame dimensions, including grown tables
+(#3190).
+
 | Method | Params | What it does |
 |---|---|---|
 | `engine.execute` / `ui.menu.invoke` / `command` | `{command, params}` | Run any command (see `engine.commands`; `deckcraft-cli describe COMMAND` documents one) |
