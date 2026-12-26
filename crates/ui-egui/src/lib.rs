@@ -225,6 +225,8 @@ pub struct SlideApp {
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
+    /// Live desktop monitor origins in pixels. Queried only when starting a show with Presenter View enabled.
+    pub display_origins: Option<Box<dyn Fn() -> Vec<[i32; 2]>>>,
     /// Whether the embedding host has disabled Presenter View for this app instance.
     pub(crate) presenter_disabled: bool,
     /// Hide only the community link in the About dialog and File page for embedded Web startup.

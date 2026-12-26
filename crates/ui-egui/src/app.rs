@@ -185,6 +185,7 @@ impl SlideApp {
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
+            display_origins: None,
             presenter_disabled: false,
             hide_about_community_link: false,
             show: None,
