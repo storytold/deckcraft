@@ -55,6 +55,126 @@ pub fn substitutes(family: &str) -> &'static [&'static str] {
     }
 }
 
+/// The faces a run's East Asian or complex-script font stands for when it isn't installed, by the
+/// language and kind its name says, with a letter of the script they draw: Korean, Japanese and
+/// Chinese faces with serifs for the Batang, Myeongjo, Mincho, Song, Ming and Kai families and
+/// without them for the others; Arabic Naskh, sans and Nastaliq faces; Hebrew, Thai and Devanagari
+/// faces with serifs and without. Open faces first, then the systems' own. `f` is lowercase.
+fn script_substitutes(f: &str) -> Option<(char, &'static [&'static str])> {
+    let any = |names: &[&str]| names.iter().any(|n| f.contains(n));
+    // A name ending in a region's letters ("Noto Sans SC") as a word, not the start of a longer one
+    // ("Noto Sans Script").
+    let ends = |names: &[&str]| names.iter().any(|n| f.match_indices(n).any(|(i, _)| f[i + n.len()..].chars().next().is_none_or(|c| c == ' ')));
+    let one = |names: &[&str]| names.contains(&f);
+    // Traditional Chinese before Simplified: "Songti TC", "Kaiti TC", "PingFang TC" and "Heiti TC"
+    // name both.
+    Some(
+        if any(&["細明", "明體", "標楷", "mingliu", "dfkai", "biaukai", "kaiu", "lisong"])
+            || ends(&["songti tc", "kaiti tc", "serif tc", "serif cjk tc"])
+        {
+            ('中', &["Noto Serif TC", "Noto Serif CJK TC", "Source Han Serif TC", "Songti TC", "PMingLiU", "MingLiU"])
+        } else if any(&["正黑", "黑體", "jhenghei"]) || ends(&["pingfang tc", "pingfang hk", "heiti tc", "sans tc", "sans cjk tc"]) {
+            ('中', &["Noto Sans TC", "Noto Sans CJK TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei"])
+        } else if any(&["宋体", "仿宋", "楷体", "simsun", "fangsong", "kaiti", "stsong", "songti"]) || ends(&["serif sc", "serif cjk sc"]) {
+            ('中', &["Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun"])
+        } else if any(&["黑体", "雅黑", "等线", "simhei", "yahei", "dengxian", "pingfang", "heiti", "hiragino sans gb"])
+            || ends(&["sans sc", "sans cjk sc"])
+        {
+            ('中', &["Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "SimHei"])
+        } else if any(&["明朝", "mincho"]) || ends(&["serif jp", "serif cjk jp"]) {
+            (
+                'あ',
+                &[
+                    "Noto Serif JP",
+                    "Noto Serif CJK JP",
+                    "Source Han Serif",
+                    "BIZ UDMincho",
+                    "Shippori Mincho",
+                    "Hiragino Mincho ProN",
+                    "Yu Mincho",
+                    "MS Mincho",
+                    "IPAexMincho",
+                    "IPAMincho",
+                ],
+            )
+        } else if any(&[
+            "ゴシック",
+            "ｺﾞｼｯｸ",
+            "メイリオ",
+            "meiryo",
+            "ms gothic",
+            "ms pgothic",
+            "ms ui gothic",
+            "yu gothic",
+            "yugothic",
+            "hiragino kaku",
+            "hiragino sans",
+            "biz ud",
+            "ipagothic",
+            "ipaexgothic",
+        ]) || ends(&["sans jp", "sans cjk jp"])
+        {
+            (
+                'あ',
+                &[
+                    "Noto Sans JP",
+                    "Noto Sans CJK JP",
+                    "Source Han Sans",
+                    "BIZ UDPGothic",
+                    "BIZ UDGothic",
+                    "Hiragino Sans",
+                    "Hiragino Kaku Gothic ProN",
+                    "Yu Gothic",
+                    "Meiryo",
+                    "MS Gothic",
+                    "IPAexGothic",
+                ],
+            )
+        } else if any(&["바탕", "명조", "궁서", "batang", "myeongjo", "myungjo", "gungsuh"]) || ends(&["serif kr", "serif cjk kr", "han serif k"])
+        {
+            ('가', &["Noto Serif KR", "Noto Serif CJK KR", "Source Han Serif K", "NanumMyeongjo", "Nanum Myeongjo", "AppleMyungjo", "Batang"])
+        } else if any(&["고딕", "굴림", "돋움", "gulim", "dotum", "malgun", "nanum gothic", "nanumgothic", "apple sd gothic"])
+            || ends(&["sans kr", "sans cjk kr", "han sans k"])
+        {
+            ('가', &["Noto Sans KR", "Noto Sans CJK KR", "Source Han Sans K", "NanumGothic", "Nanum Gothic", "Apple SD Gothic Neo", "Malgun Gothic"])
+        } else if any(&["nastaliq", "nastaleeq"]) {
+            ('ب', &["Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Urdu Typesetting"])
+        } else if any(&[
+            "naskh",
+            "traditional arabic",
+            "simplified arabic",
+            "arabic typesetting",
+            "sakkal majalla",
+            "nazanin",
+            "b lotus",
+            "b zar",
+            "b mitra",
+            "b badr",
+        ]) || one(&["lotus", "zar", "mitra", "badr", "yagut", "roya", "andalus", "amiri", "adobe arabic", "scheherazade new"])
+        {
+            ('ب', &["Noto Naskh Arabic", "Amiri", "Scheherazade New", "Traditional Arabic", "Simplified Arabic", "Geeza Pro"])
+        } else if any(&["noto sans arabic", "kufi", "yekan", "iransans", "vazir", "b titr", "b koodak", "b homa"])
+            || one(&["sahel", "shabnam", "samim", "dubai"])
+        {
+            ('ب', &["Noto Sans Arabic", "Vazirmatn", "Noto Kufi Arabic", "Geeza Pro", "Tahoma"])
+        } else if any(&["serif hebrew", "frank ruehl", "frankruehl", "david"]) || one(&["narkisim"]) {
+            ('א', &["Noto Serif Hebrew", "David Libre", "Frank Ruehl CLM", "David"])
+        } else if any(&["sans hebrew", "arial hebrew", "miriam", "gisha", "aharoni"]) {
+            ('א', &["Noto Sans Hebrew", "Arial Hebrew", "Miriam", "Gisha"])
+        } else if any(&["angsana", "eucrosia", "jasmineupc", "kodchiang", "dillenia", "serif thai"]) || one(&["norasi", "kinnari"]) {
+            ('ก', &["Noto Serif Thai", "Angsana New", "Sathu", "Norasi", "Kinnari"])
+        } else if any(&["cordia", "browallia", "leelawadee", "th sarabun", "sans thai", "thonburi"]) {
+            ('ก', &["Noto Sans Thai", "Leelawadee UI", "Thonburi", "Cordia New", "Browallia New"])
+        } else if any(&["kokila", "aparajita", "serif devanagari", "tiro devanagari"]) {
+            ('क', &["Noto Serif Devanagari", "Tiro Devanagari Hindi", "Kokila", "Aparajita"])
+        } else if any(&["mangal", "nirmala", "sans devanagari", "kohinoor devanagari"]) {
+            ('क', &["Noto Sans Devanagari", "Nirmala UI", "Mangal", "Kohinoor Devanagari"])
+        } else {
+            return None;
+        },
+    )
+}
+
 /// Families that are monospaced: when not installed, documents keep a monospaced substitute
 /// ([`substitutes`]) so code blocks and columns stay aligned instead of falling back to
 /// proportional Calibri.
@@ -853,6 +973,16 @@ fn style_italic(style: &str) -> bool {
     s.contains("italic") || s.contains("oblique") || s == "it"
 }
 
+/// The face of `faces` named `style`, or else the nearest to it: upright or italic as it is, then
+/// by weight.
+fn nearest_face(faces: &[&Arc<FontFace>], style: &str) -> Option<Arc<FontFace>> {
+    let ns = norm(style);
+    let (weight, italic) = (style_weight(style), style_italic(style));
+    let distance = |f: &FontFace| (f.weight - weight).abs() + if f.italic != italic { 1000.0 } else { 0.0 };
+    let named = faces.iter().find(|f| norm(&f.style) == ns);
+    named.or_else(|| faces.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))).map(|f| (*f).clone())
+}
+
 impl FontDb {
     /// An isolated database of bundled fonts and fonts discovered only in `font_dirs`.
     /// Neither platform services nor the process catalogue contribute fixture fonts.
@@ -1150,6 +1280,34 @@ impl FontDb {
         self.catalog.faces().iter().filter(|f| f.legacy_family.as_deref().is_some_and(|lf| norm(lf) == key)).cloned().collect()
     }
 
+    /// The installed face a missing East Asian or complex-script `family` is drawn in: one of the
+    /// language and kind its name says ([`script_substitutes`]) that has its script's letters, so a
+    /// slide's text in a Mincho, Song, Batang or Naskh font keeps its look beside text in a Gothic,
+    /// Hei or sans one instead of both coming out in whichever face fallback finds first. `None`
+    /// when `family` is available, its name says no kind, or no face of its kind in `style` is.
+    pub fn script_stand_in(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        let (letter, faces) = script_substitutes(&family.trim().to_lowercase())?;
+        if self.has_family(family) {
+            return None;
+        }
+        // Where system fonts aren't fallbacks, only the faces already loaded stand in, and none is
+        // loaded for it.
+        let system = self.system_fallback_enabled();
+        let (bold, italic) = (style.contains("Bold"), style.contains("Italic"));
+        faces.iter().copied().find_map(|s| {
+            if system && self.has_family(s) {
+                // Loads every installed face of the family, for the choice below.
+                let _ = self.try_family(s, style);
+            }
+            let mut family: Vec<Arc<FontFace>> = self.read_faces().iter().filter(|f| f.family.eq_ignore_ascii_case(s)).cloned().collect();
+            // The faces the run can be drawn in, before the nearest of them is chosen: those with
+            // the script's letter, and no bold or italic the run doesn't have (synthesis can add a
+            // style to a face, not take one away).
+            family.retain(|f| (bold || f.weight < 550.0) && (italic || !f.italic) && f.covers(letter));
+            nearest_face(&family.iter().collect::<Vec<_>>(), style)
+        })
+    }
+
     pub(crate) fn is_loaded(&self, family: &str) -> bool {
         self.read_faces()
             .iter()
@@ -1230,21 +1388,7 @@ impl FontDb {
                 return Some((*f).clone());
             }
         }
-        if cands.is_empty() {
-            return None;
-        }
-        if let Some(f) = cands.iter().find(|f| norm(&f.style) == ns) {
-            return Some((*f).clone());
-        }
-        let (tw, ti) = (style_weight(style), style_italic(style));
-        cands
-            .iter()
-            .min_by(|a, b| {
-                let sa = (a.weight - tw).abs() + if a.italic != ti { 1000.0 } else { 0.0 };
-                let sb = (b.weight - tw).abs() + if b.italic != ti { 1000.0 } else { 0.0 };
-                sa.total_cmp(&sb)
-            })
-            .map(|f| (*f).clone())
+        nearest_face(&cands, style)
     }
 
     /// First face (fallback family first, then load order) that covers `c`; on native, system
@@ -1816,5 +1960,82 @@ mod fallback_coverage_tests {
         let selected = db.fallback_for_filtered('B', u32::MAX, accept).unwrap();
         assert_eq!(selected.family, PREFERRED);
         assert!(!db.is_loaded(OTHER));
+    }
+}
+#[cfg(test)]
+mod script_font_tests {
+    use super::*;
+
+    #[test]
+    fn script_fonts_by_their_kind() {
+        let faces = |f: &str| script_substitutes(&f.to_lowercase()).map(|(_, faces)| faces[0]);
+        for (font, face) in [
+            ("ＭＳ 明朝", "Noto Serif JP"),
+            ("游明朝", "Noto Serif JP"),
+            ("ＭＳ Ｐゴシック", "Noto Sans JP"),
+            ("Meiryo UI", "Noto Sans JP"),
+            ("宋体", "Noto Serif SC"),
+            ("微软雅黑", "Noto Sans SC"),
+            ("新細明體", "Noto Serif TC"),
+            ("Songti TC", "Noto Serif TC"),
+            ("微軟正黑體", "Noto Sans TC"),
+            ("바탕", "Noto Serif KR"),
+            ("함초롬바탕", "Noto Serif KR"),
+            ("맑은 고딕", "Noto Sans KR"),
+            ("Malgun Gothic", "Noto Sans KR"),
+            ("Source Han Serif K", "Noto Serif KR"),
+            ("Source Han Sans K", "Noto Sans KR"),
+            ("Hiragino Sans GB", "Noto Sans SC"),
+            ("Hiragino Sans", "Noto Sans JP"),
+            ("Traditional Arabic", "Noto Naskh Arabic"),
+            ("B Nazanin", "Noto Naskh Arabic"),
+            ("B Yekan", "Noto Sans Arabic"),
+            ("Jameel Noori Nastaleeq", "Noto Nastaliq Urdu"),
+            ("David", "Noto Serif Hebrew"),
+            ("Miriam", "Noto Sans Hebrew"),
+            ("Angsana New", "Noto Serif Thai"),
+            ("Cordia New", "Noto Sans Thai"),
+            ("Kokila", "Noto Serif Devanagari"),
+            ("Mangal", "Noto Sans Devanagari"),
+        ] {
+            assert_eq!(faces(font), Some(face), "{font}");
+        }
+        for font in ["Century Gothic", "Franklin Gothic Book", "Calibri", "Times New Roman", "Tahoma", "Arial", "Noto Sans Script", "Lotus Light"] {
+            assert_eq!(faces(font), None, "{font}");
+        }
+    }
+
+    /// The style of the face that stands in for missing Kokila (Devanagari with serifs) in a run of
+    /// `style`, where the only family of its kind has `faces` (style, weight, italic).
+    fn stand_in(style: &str, faces: &[(&str, f32, bool)]) -> Option<String> {
+        // The CC0 fixture maps only A: its format-4 segment (end, sentinel, pad, start, sentinel,
+        // delta to glyph 1) moves to the letter a Devanagari stand-in has to have.
+        let mut bytes = include_bytes!("../tests/fixtures/legacy-regular.ttf").to_vec();
+        let segment = |c: char| [c as u16, 0xFFFF, 0, c as u16, 0xFFFF, 1u16.wrapping_sub(c as u16)].map(u16::to_be_bytes).concat();
+        let start = bytes.windows(12).position(|w| w == segment('A')).unwrap();
+        bytes[start..start + 12].copy_from_slice(&segment('क'));
+        let bytes: Arc<[u8]> = bytes.into();
+
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.faces.write().unwrap().extend(faces.iter().map(|&(name, weight, italic)| {
+            let face = make_face(FontBytes::Owned(bytes.clone()), 0, "Noto Serif Devanagari".into(), name.into(), Vec::new()).unwrap();
+            Arc::new(FontFace { weight, italic, ..face })
+        }));
+        db.script_stand_in("Kokila", style).map(|f| f.style.clone())
+    }
+
+    #[test]
+    fn a_stand_in_is_the_nearest_face_the_run_can_be_drawn_in() {
+        let (thin, regular) = (("Thin", 100.0, false), ("Regular", 400.0, false));
+        let (semibold, bold, bold_italic) = (("Semibold", 600.0, false), ("Bold", 700.0, false), ("Bold Italic", 700.0, true));
+        // A nearer face that is bolder or more slanted than the run doesn't hide one that isn't.
+        assert_eq!(stand_in("Regular", &[semibold, thin]).as_deref(), Some("Thin"));
+        assert_eq!(stand_in("Italic", &[bold_italic, semibold, thin]).as_deref(), Some("Thin"));
+        assert_eq!(stand_in("Italic", &[bold_italic, regular]).as_deref(), Some("Regular"));
+        // With none, the family is passed over.
+        assert_eq!(stand_in("Regular", &[semibold, bold_italic]), None);
+        // The run's own style still comes first.
+        assert_eq!(stand_in("Bold", &[regular, semibold, bold]).as_deref(), Some("Bold"));
+        assert_eq!(stand_in("Bold Italic", &[bold, regular, bold_italic]).as_deref(), Some("Bold Italic"));
     }
 }
