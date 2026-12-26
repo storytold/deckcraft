@@ -275,6 +275,21 @@ pub(crate) fn remap_animations(anims: &mut Vec<deckcraft_model::Animation>, map:
     });
 }
 
+/// Point copied comments, and their replies, at the copies of their shapes (`map`: old → new);
+/// an anchor whose shape was not copied is cleared.
+pub(crate) fn remap_comments(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>) {
+    fn rec(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        for c in comments {
+            c.shape = c.shape.and_then(|id| map.get(&id).copied());
+            rec(&mut c.replies, map, depth + 1);
+        }
+    }
+    rec(comments, map, 0);
+}
+
 /// Visit every shape mutably, depth-first (groups included, depth-bounded like `walk`).
 fn walk_mut(shapes: &mut [Shape], f: &mut dyn FnMut(&mut Shape)) {
     fn rec(shapes: &mut [Shape], f: &mut dyn FnMut(&mut Shape), depth: usize) {
