@@ -493,11 +493,7 @@ fn main() -> eframe::Result {
             // AutoRecover: reopen what a previous run left unsaved, then keep it current.
             if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
                 app.session.recovery_dir = app_dirs::recovery_dir();
-                if let Ok(v) = app.session.execute("file.recovery.open", &serde_json::json!({}))
-                    && let Some(n) = v.get("opened").and_then(|o| o.as_array()).map(Vec::len).filter(|n| *n > 0)
-                {
-                    app.set_status(format!("Recovered {n} unsaved presentation{} from the last session", if n == 1 { "" } else { "s" }));
-                }
+                app.recover_at_startup();
             }
             if let Some(dictionary) = app_dirs::user_dictionary() {
                 deckcraft_engine::spell::set_user_dictionary_path(dictionary);

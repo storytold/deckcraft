@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.recovery.save", "Save AutoRecover Information", [], None, "{} → {written}", has_doc, recovery_save),
         cmd!(query "file.recovery.list", "Recovered Presentations", [], None, "{} → [{uid, path, title, saved}]", always, recovery_list),
-        cmd!(noundo "file.recovery.open", "Open Recovered Presentations", [], None, "{} → {opened: [document index]}", always, recovery_open),
+        cmd!(noundo "file.recovery.open", "Open Recovered Presentations", [], None, "{} → {opened: [document index], damagedDocuments: [{document, damagedMedia: [message]}], failedEntries: [{uid, title, message}]}", always, recovery_open),
         cmd!(noundo "file.recovery.discard", "Discard Recovered Presentations", [], None, "{uid?: one entry (else all)}", always, recovery_discard),
         cmd!(noundo "file.revert", "Revert", [], None, "{}", has_doc, revert),
         cmd!(noundo "window.next", "Next Window", ["Window"], Some("Cmd+`"), "{index?}", has_doc, next_window),
@@ -421,12 +421,18 @@ fn open_bytes(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Tell the user which pictures, media and slides a damaged file lost, and mark the copy repaired.
-fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
+pub(crate) fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
     if damaged.is_empty() {
         return Ok(());
     }
     let st = s.doc_mut()?;
     st.title = format!("{} (Repaired)", st.title);
+    st.recovery_damage.clone_from(&damaged.media);
+    s.ui_requests.push(crate::UiRequest::Message { text: damage_message(damaged) });
+    Ok(())
+}
+
+pub(crate) fn damage_message(damaged: &Damage) -> String {
     let mut text = String::new();
     let n = damaged.media.len();
     if n > 0 {
@@ -450,8 +456,7 @@ fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
         text.push_str(". ");
     }
     text.push_str("It was opened as a repaired copy; save it under a new name to keep the original file.");
-    s.ui_requests.push(crate::UiRequest::Message { text });
-    Ok(())
+    text
 }
 
 /// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `outline`, `txt`, `pdf`, `gif`).
@@ -682,7 +687,7 @@ pub fn format_for_path(path: &str) -> &'static str {
 /// The active presentation is saved as it is now: no unsaved changes, and `path` (when given)
 /// becomes its file. `file.save` calls it after writing; the web host bridge calls it once the
 /// page has the bytes.
-pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<()> {
+pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<Option<String>> {
     let st = s.doc()?;
     let (uid, snapshot) = (st.uid, st.doc.clone());
     mark_saved_snapshot(s, uid, snapshot, path)
@@ -702,8 +707,11 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let format = format_for_path(&path);
     let bytes = save_bytes(&s.doc()?.doc, format)?;
     write_file(&path, &bytes)?;
-    mark_saved(s, Some(path.clone()))?;
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    let cleanup_warning = mark_saved(s, Some(path.clone()))?;
+    if let Some(warning) = &cleanup_warning {
+        s.ui_requests.push(crate::UiRequest::Message { text: format!("Presentation saved, but recovery cleanup failed: {warning}") });
+    }
+    Ok(json!({"path": path, "bytes": bytes.len(), "cleanupWarning": cleanup_warning}))
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
@@ -980,16 +988,22 @@ fn recovery_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn recovery_open(s: &mut Session, _p: &Value) -> Result<Value> {
     let dir = recovery_dir(s)?;
-    Ok(json!({"opened": crate::recovery::open(s, &dir)?}))
+    Ok(json!(crate::recovery::open(s, &dir)?))
 }
 
 fn recovery_discard(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = recovery_dir(s)?;
     match p.get("uid").and_then(Value::as_u64) {
-        Some(uid) => crate::recovery::discard(&dir, uid),
+        Some(uid) => crate::recovery::discard(&dir, uid)?,
         None => {
+            let mut failures = Vec::new();
             for (uid, _) in crate::recovery::list(&dir) {
-                crate::recovery::discard(&dir, uid);
+                if let Err(error) = crate::recovery::discard(&dir, uid) {
+                    failures.push(error.to_string());
+                }
+            }
+            if !failures.is_empty() {
+                return Err(EngineError::Other(failures.join("\n")));
             }
         }
     }
@@ -1070,7 +1084,13 @@ where
 
 /// Records the serialized snapshot as the saved state of its originating document.
 /// Leaves later edits dirty and never switches or redirects a closed document.
-pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<deckcraft_model::Presentation>, path: Option<String>) -> Result<()> {
+/// Returns a cleanup warning separately: the destination was already successfully saved.
+pub fn mark_saved_snapshot(
+    s: &mut Session,
+    uid: u64,
+    snapshot: std::sync::Arc<deckcraft_model::Presentation>,
+    path: Option<String>,
+) -> Result<Option<String>> {
     validate_presentation_save(path.as_deref(), None)?;
     let st = s.docs.iter_mut().find(|d| d.uid == uid).ok_or_else(|| EngineError::Other("the presentation is closed".into()))?;
     st.saved_doc = snapshot;
@@ -1079,10 +1099,11 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
         st.opened_format = None;
     }
     st.revision += 1;
-    if !st.is_dirty()
+    st.recovery_damage.clear();
+    if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc)
         && let Some(dir) = &s.recovery_dir
     {
-        crate::recovery::discard(dir, uid);
+        return Ok(crate::recovery::discard(dir, uid).err().map(|error| error.to_string()));
     }
-    Ok(())
+    Ok(None)
 }

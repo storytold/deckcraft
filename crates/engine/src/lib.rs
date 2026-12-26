@@ -233,6 +233,8 @@ pub struct DocState {
     /// Fonts the file's text uses that aren't installed, found when it was opened (empty for new
     /// documents); the app mentions them once.
     pub missing_fonts: Vec<String>,
+    /// Media loss retained across recovery checkpoints until the repaired copy is saved.
+    pub(crate) recovery_damage: Vec<String>,
     /// An input method's composition in progress ([`Composition`]).
     pub composition: Option<Composition>,
     /// Review › Compare in progress: the revised copy.
@@ -277,6 +279,7 @@ impl DocState {
             title,
             opened_format: None,
             missing_fonts: Vec::new(),
+            recovery_damage: Vec::new(),
             composition: None,
             compare: None,
             last_duplicate: None,
@@ -287,7 +290,7 @@ impl DocState {
         }
     }
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.doc, &self.saved_doc)
+        !Arc::ptr_eq(&self.doc, &self.saved_doc) || !self.recovery_damage.is_empty()
     }
     pub fn title(&self) -> String {
         self.path
@@ -650,8 +653,10 @@ impl Session {
         let was = self.active().map(|d| d.uid);
         if i < self.docs.len() {
             let d = self.docs.remove(i);
-            if let Some(dir) = &self.recovery_dir {
-                recovery::discard(dir, d.uid);
+            if let Some(dir) = &self.recovery_dir
+                && let Err(error) = recovery::discard(dir, d.uid)
+            {
+                self.ui_requests.push(UiRequest::Message { text: error.to_string() });
             }
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
         }

@@ -146,6 +146,32 @@ fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
     assert!(active.is_dirty());
 }
 
+#[test]
+fn completed_gui_save_exposes_cleanup_warning_without_a_save_failure() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-gui-save-cleanup-warning-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::with_new();
+    session.execute("slide.notes", &json!({"text": "saved with a cleanup warning"})).unwrap();
+    let uid = session.doc().unwrap().uid;
+    session.recovery_dir = Some(dir.clone());
+    std::fs::create_dir_all(dir.join(format!("{uid}.deckcraft"))).unwrap();
+    let destination = dir.join("approved.deckcraft");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: destination.clone(), file_type: None }]));
+    let mut h = files_harness(session, files.clone());
+    let outcome = h.state_mut().save_document(uid);
+    assert!(matches!(outcome, crate::app::files::SaveOutcome::SavedWithCleanupWarning(_)));
+    h.run_steps(3);
+    assert!(!h.state().session.doc().unwrap().is_dirty());
+    assert!(!h.state().dialogs.save_failures.contains_key(&uid));
+    assert!(
+        h.query_all_by_label_contains("recovery cleanup failed").next().is_some(),
+        "the accessibility tree exposes the saved-with-warning status"
+    );
+    let saved = deckcraft_engine::cmd::file::loaded_file("approved.deckcraft", &files.file(&destination).unwrap()).unwrap();
+    assert_eq!(saved.doc.slides[0].notes.text(), "saved with a cleanup warning");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A PNG may omit the background; JPEG remains opaque.
 #[test]
 fn web_png_export_can_leave_the_background_transparent() {

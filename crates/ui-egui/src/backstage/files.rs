@@ -297,7 +297,10 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
             }
             if app.session.recovery_dir.is_some() && clicked(&Button::new(tl!("Recover Unsaved Presentations")).show(ui)) {
                 match app.run("file.recovery.open", json!({})) {
-                    Ok(value) if value.get("opened").and_then(Value::as_array).is_some_and(|opened| opened.is_empty()) => {
+                    Ok(value)
+                        if value.get("opened").and_then(Value::as_array).is_some_and(|opened| opened.is_empty())
+                            && value.get("failedEntries").and_then(Value::as_array).is_none_or(|failed| failed.is_empty()) =>
+                    {
                         app.set_status(tl!("There are no unsaved presentations to recover"));
                     }
                     _ => {}

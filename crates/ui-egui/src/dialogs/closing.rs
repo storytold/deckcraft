@@ -202,7 +202,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
     closing.pending_uid = None;
     let snapshot = closing.pending_snapshot.take();
     Some(match outcome {
-        SaveOutcome::Saved | SaveOutcome::Downloaded => {
+        SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded => {
             let live = live_snapshot(app, uid);
             if live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
                 // The file or download holds the serialized snapshot; a later edit still needs an answer.
@@ -400,6 +400,35 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the later edit keeps the presentation open");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the later edit is asked about");
+    }
+
+    #[test]
+    fn save_and_close_completes_when_only_recovery_cleanup_fails() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-closing-cleanup-warning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut session = Session::with_new();
+        session.execute("slide.notes", &json!({"text": "saved before close"})).unwrap();
+        let uid = session.doc().unwrap().uid;
+        session.recovery_dir = Some(dir.clone());
+        std::fs::create_dir_all(dir.join(format!("{uid}.deckcraft"))).unwrap();
+        let destination = dir.join("approved.deckcraft");
+        let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Saved { path: destination.clone(), file_type: None }]));
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(session, Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed)
+        });
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(6);
+        assert!(h.state().session.documents().is_empty(), "cleanup warnings must not repeat the unsaved-changes prompt");
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
+        assert!(!h.state().dialogs.save_failures.contains_key(&uid));
+        let bytes = files.file(&destination).expect("the destination write succeeded");
+        let saved = deckcraft_engine::cmd::file::loaded_file("approved.deckcraft", &bytes).unwrap();
+        assert_eq!(saved.doc.slides[0].notes.text(), "saved before close");
+        assert!(h.state().status.as_ref().is_some_and(|(message, _)| message.contains("recovery") && !message.contains("Couldn't save")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.

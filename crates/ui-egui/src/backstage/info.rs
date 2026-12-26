@@ -203,7 +203,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
             _ => app.backstage_export_as(format, json!({}), bs.instance.clone()),
         };
         match result {
-            SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,
+            SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded => out.close = true,
             // A failed save has set its status already, as a template the status bar translates;
             // setting the English reason again would lose that. Other failures only give a reason.
             SaveOutcome::Failed(reason) => {
