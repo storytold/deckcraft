@@ -5,6 +5,7 @@ use craft::keymap::CommandRef;
 use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::contract::{BodyCx, Props as _, Show as _};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::{Title, TitleBar, UnsavedMark};
 use serde_json::json;
 
@@ -19,7 +20,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     let dark = app.ui.brightness == crate::state::Brightness::Dark;
     let mut switch_appearance = false;
     // The bar under the OS frame still carries the document's title, centred.
-    TitleBar::new().title_when_native().show_titled(
+    let shown = TitleBar::new().title_when_native().show_titled(
         ui,
         title,
         |ui, _| super::qat::bar(app, ui),
@@ -36,6 +37,10 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             IconButton::command(Icon::Search.id(), "app.palette").label(tl!("Search commands")).show(ui);
         },
     );
+    // The bar only reports Close. The window's close request runs the unsaved-presentation guard.
+    if shown.close_requested {
+        WindowHost::of(ui.ctx()).act(egui::ViewportId::ROOT, WindowAction::Close);
+    }
     if switch_appearance {
         let _ = app.run("view.dark", json!({}));
     }
