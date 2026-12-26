@@ -139,6 +139,118 @@ fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("Couldn't save deck.pptx")));
 }
 
+/// A failed save's message is filled in the interface language where it shows, while the control
+/// channel keeps the English text (#2110).
+#[test]
+fn a_failed_save_says_so_in_the_interface_language() {
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCouldn't save {name}: {error}\t{name} konnte nicht gespeichert werden: {error}\n");
+    let (mut h, _) = host_app(true);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(1);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    app.save();
+    let shown = app.shown_status();
+    let english = app.status.as_ref().map(|(m, _)| m.clone());
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    assert_eq!(shown.as_deref(), Some("deck.pptx konnte nicht gespeichert werden: the page is gone"));
+    assert_eq!(english.as_deref(), Some("Couldn't save deck.pptx: the page is gone"));
+}
+
+/// Saves from File > Save As with the Save button, the page in German and the first files failing
+/// at once, then gives the oldest files still open the `later` answers, and returns the status as
+/// shown and in English.
+fn fail_from_the_save_as_page<const N: usize>(
+    files: ScriptedFiles,
+    slides: usize,
+    file_type: Option<&str>,
+    later: [Picked; N],
+) -> (Option<String>, Option<String>) {
+    // Only the template is translated, so an English reason set as plain text stays English.
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCouldn't save {name}: {error}\t{name} konnte nicht gespeichert werden: {error}\n");
+    let (mut h, got) = host_app_with(files);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.state_mut().open_from_host(Some("deck.pptx"), &pptx(slides));
+    // Opening finishes on a later frame and closes the File view.
+    h.run_steps(3);
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    let page = |h: &egui_kittest::Harness<'static, SlideApp>, label: &str| {
+        let group = h.get_by_role_and_label(egui::accesskit::Role::Group, "File view");
+        // The navigation's own Save comes first; the page's button is the last one.
+        group.query_all_by_role_and_label(egui::accesskit::Role::Button, label).last().expect("the page's button").click();
+    };
+    if let Some(file_type) = file_type {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Save as type").click();
+        h.run_steps(3);
+        h.get_by_label(file_type).click();
+        h.run_steps(3);
+    }
+    page(&h, "Save");
+    h.run_steps(3);
+    assert_eq!(got.requests().len(), slides, "one save per file");
+    for picked in later {
+        let ticket = h.state().pending_files.first().expect("a file still open").ticket;
+        assert!(got.answer_to(ticket, picked));
+        h.state_mut().take_file_answers();
+        h.run_steps(3);
+    }
+    let app = h.state_mut();
+    assert!(app.backstage.is_some(), "a failed save leaves the File view open");
+    let shown = app.shown_status();
+    let english = app.status.as_ref().map(|(m, _)| m.clone());
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    (shown, english)
+}
+
+/// File > Save As keeps the failed save's message in the interface language: it set the English
+/// reason over it, as the page's save can fail before the button's click is handled (#2111).
+#[test]
+fn a_save_that_fails_from_the_save_as_page_says_so_in_the_interface_language() {
+    let files = ScriptedFiles::answering([Picked::Failed("the page is gone".into())]).in_browser().hosted();
+    let (shown, english) = fail_from_the_save_as_page(files, 1, None, []);
+    let (shown, english) = (shown.unwrap(), english.unwrap());
+    assert!(shown.ends_with(" konnte nicht gespeichert werden: the page is gone"), "{shown}");
+    assert!(english.starts_with("Couldn't save ") && english.ends_with(": the page is gone"), "{english}");
+}
+
+/// With a file per slide the first failure is the one reported, in the interface language too.
+#[test]
+fn the_first_of_several_failed_files_is_reported_in_the_interface_language() {
+    let files = ScriptedFiles::answering([Picked::Failed("first".into()), Picked::Failed("second".into())]).in_browser().hosted();
+    let (shown, english) = fail_from_the_save_as_page(files, 2, Some("PNG Pictures, all slides (*.png)"), []);
+    let (shown, english) = (shown.unwrap(), english.unwrap());
+    assert!(shown.ends_with(" konnte nicht gespeichert werden: first"), "{shown}");
+    assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
+}
+
+/// A later file that downloads or is cancelled doesn't replace the first failure, whether that
+/// came at once or was delayed, also while other files are still open (#2111).
+#[test]
+fn a_later_download_does_not_hide_the_first_failed_file() {
+    let failed = || Picked::Failed("first".into());
+    let downloaded = || Picked::Downloaded("second.png".into());
+    let png = Some("PNG Pictures, all slides (*.png)");
+    let check = |(shown, english): (Option<String>, Option<String>)| {
+        let (shown, english) = (shown.unwrap(), english.unwrap());
+        assert!(shown.ends_with(" konnte nicht gespeichert werden: first"), "{shown}");
+        assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
+    };
+    let files = ScriptedFiles::held().in_browser().hosted();
+    files.queue(failed());
+    check(fail_from_the_save_as_page(files, 2, png, [downloaded()]));
+    let files = ScriptedFiles::held().in_browser().hosted();
+    check(fail_from_the_save_as_page(files, 2, png, [failed(), downloaded()]));
+    for later in [[failed(), Picked::Cancelled], [Picked::Cancelled, failed()]] {
+        let files = ScriptedFiles::held().in_browser().hosted();
+        check(fail_from_the_save_as_page(files, 2, png, later));
+    }
+    // The third file has not answered yet.
+    let files = ScriptedFiles::held().in_browser().hosted();
+    check(fail_from_the_save_as_page(files, 3, png, [failed(), downloaded()]));
+}
+
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.
 #[test]
 fn an_edited_start_presentation_stays_open() {
@@ -176,6 +288,28 @@ fn palette_save_goes_to_the_page() {
     assert_eq!(r["path"], "deck.pptx");
     assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
     assert!(!app.session.active().unwrap().is_dirty());
+}
+
+#[test]
+fn hosted_pathless_save_validates_the_requested_format_before_sending_bytes() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    let snapshot = app.session.doc().unwrap().doc.clone();
+    let undo = app.session.doc().unwrap().history.undo.len();
+    for format in ["txt", "pdf", "gif", "outline", "deckcraft"] {
+        let error = app.run("file.save", json!({"format": format})).unwrap_err();
+        assert!(error.contains(if format == "deckcraft" { "does not match" } else { "Export" }), "{format}: {error}");
+        assert!(calls(&got).is_empty(), "invalid Save must not hand a file to the page");
+        assert!(Arc::ptr_eq(&app.session.doc().unwrap().doc, &snapshot));
+        assert!(app.session.doc().unwrap().is_dirty());
+        assert_eq!(app.session.doc().unwrap().history.undo.len(), undo);
+        assert_eq!(path(app).as_deref(), Some("deck.pptx"));
+    }
+    app.run("file.save", json!({"format": "pptx"})).unwrap();
+    assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
+    assert!(!app.session.doc().unwrap().is_dirty());
 }
 
 /// The bug this prevents: `file.save` by id reported the file's name as saved when the page refused it, so an
