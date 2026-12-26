@@ -19,88 +19,127 @@ use crate::panels::{cref_param, effect_presets, run};
 
 /// Shows the Shadow, Reflection, Glow, Soft Edges and 3-D controls.
 pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
-    let fx = sh.effects.clone().unwrap_or_default();
-    Section::fixed(Word::plain(tl!("Shadow"))).id_salt((sh.id.0, "shadow")).show(ui, |ui, _| {
-        if let Some(value) = effect_presets::shadow_row(ui, effect_presets::shadow_preset_id(&fx)) {
-            run(app, "shape.effects", json!({"shadow": value}));
-        }
-        if let Some(shadow) = fx.inner_shadow.as_ref().or(fx.outer_shadow.as_ref()) {
-            color_row(app, ui, &format!("shape:{}:shadow", sh.id.0), "Color", None, |app, color| {
-                run(app, "shape.effects", json!({"shadowProps": {"color": color.as_ref().map(cref_param)}}));
-            });
-            for (label, value, range, unit, key, scale) in [
-                ("Transparency", (1.0 - shadow.color.alpha()) * 100.0, 0.0..=100.0, UnitKind::Percent, "transparency", 0.01),
-                ("Size", shadow.sx * 100.0, 1.0..=200.0, UnitKind::Percent, "size", 0.01),
-                ("Blur", shadow.blur, 0.0..=100.0, UnitKind::Points, "blur", 1.0),
-                ("Angle", shadow.dir, 0.0..=359.0, UnitKind::Degrees, "dir", 1.0),
-                ("Distance", shadow.dist, 0.0..=200.0, UnitKind::Points, "dist", 1.0),
-            ] {
-                if let Some(value) = slider(ui, label, value, range, unit) {
-                    run(app, "shape.effects", json!({"shadowProps": {key: value * scale}}));
-                }
-            }
-        }
-    });
-    Section::fixed(Word::plain(tl!("Reflection"))).id_salt((sh.id.0, "reflection")).show(ui, |ui, _| {
-        let entries = [
-            Entry::new("none", Word::plain("None")),
-            Entry::new("tight", Word::plain("Tight")),
-            Entry::new("half", Word::plain("Half")),
-            Entry::new("full", Word::plain("Full")),
-        ];
-        let current = match fx.reflection.as_ref().map(|reflection| reflection.end_pos) {
-            None => "none",
-            Some(0.35) => "tight",
-            Some(0.55) => "half",
-            Some(0.9) => "full",
-            Some(_) => "",
-        };
-        if let Some(value) = Segmented::new(Word::plain("Reflection"), Bind::given(current), &entries).show(ui).events.committed() {
-            run(app, "shape.effects", json!({"reflection": value}));
-        }
-        if let Some(reflection) = &fx.reflection {
-            for (label, value, range, unit, key, scale) in [
-                ("Transparency", (1.0 - reflection.start_alpha) * 100.0, 0.0..=100.0, UnitKind::Percent, "transparency", 0.01),
-                ("Size", reflection.end_pos * 100.0, 0.0..=100.0, UnitKind::Percent, "size", 0.01),
-                ("Distance", reflection.dist, 0.0..=100.0, UnitKind::Points, "dist", 1.0),
-                ("Blur", reflection.blur, 0.0..=100.0, UnitKind::Points, "blur", 1.0),
-            ] {
-                if let Some(value) = slider(ui, label, value, range, unit) {
-                    run(app, "shape.effects", json!({"reflectionProps": {key: value * scale}}));
-                }
-            }
-        }
-    });
-    Section::fixed(Word::plain(tl!("Glow"))).id_salt((sh.id.0, "glow")).show(ui, |ui, _| {
-        let radius = fx.glow.as_ref().map_or(0.0, |glow| glow.radius);
-        if let Some(value) = effect_presets::glow_row(ui, radius) {
-            run(app, "shape.effects", json!({"glowProps": {"radius": value}}));
-        }
-        if let Some(value) = slider(ui, "Size", radius, 0.0..=150.0, UnitKind::Points) {
-            run(app, "shape.effects", json!({"glowProps": {"radius": value}}));
-        }
-        if let Some(glow) = &fx.glow {
-            color_row(app, ui, &format!("shape:{}:glow", sh.id.0), "Color", None, |app, color| {
-                run(app, "shape.effects", json!({"glowProps": {"color": color.as_ref().map(cref_param)}}));
-            });
-            if let Some(value) = slider(ui, "Transparency", (1.0 - glow.color.alpha()) * 100.0, 0.0..=100.0, UnitKind::Percent) {
-                run(app, "shape.effects", json!({"glowProps": {"transparency": value * 0.01}}));
-            }
-        }
-    });
-    Section::fixed(Word::plain(tl!("Soft Edges"))).id_salt((sh.id.0, "softEdges")).show(ui, |ui, _| {
-        let radius = fx.soft_edge.unwrap_or(0.0);
-        if let Some(value) = effect_presets::soft_edge_row(ui, radius) {
-            run(app, "shape.effects", json!({"softEdges": value}));
-        }
-        if let Some(value) = slider(ui, "Size", radius, 0.0..=50.0, UnitKind::Points) {
-            run(app, "shape.effects", json!({"softEdges": value}));
-        }
-    });
-    three_d_options(app, ui, sh.id.0, fx.raw3d.as_deref());
-    if Button::new(Word::plain(tl!("Reset Effects"))).show(ui).clicked() {
-        run(app, "shape.effects", json!({"reset": true}));
+    let (fx, inherited) = super::resolved_shape_effects(app, sh);
+    if inherited {
+        craft::ui::display::Text::new(Word::plain(tl!("Inherited from layout or master"))).show(ui);
     }
+    ui.add_enabled_ui(!inherited, |ui| {
+        Section::fixed(Word::plain(tl!("Shadow"))).id_salt((sh.id.0, "shadow")).show(ui, |ui, _| {
+            if let Some(value) = effect_presets::shadow_row(ui, effect_presets::shadow_preset_id(&fx)) {
+                run(app, "shape.effects", json!({"shadow": value}));
+            }
+            if let Some(shadow) = fx.inner_shadow.as_ref().or(fx.outer_shadow.as_ref()) {
+                color_row(app, ui, &format!("shape:{}:shadow", sh.id.0), "Color", None, |app, color| {
+                    run(app, "shape.effects", json!({"shadowProps": {"color": color.as_ref().map(cref_param)}}));
+                });
+                for (label, value, range, unit, key, scale) in [
+                    ("Transparency", (1.0 - shadow.color.alpha()) * 100.0, 0.0..=100.0, UnitKind::Percent, "transparency", 0.01),
+                    ("Size", shadow.sx * 100.0, 1.0..=200.0, UnitKind::Percent, "size", 0.01),
+                    ("Blur", shadow.blur, 0.0..=100.0, UnitKind::Points, "blur", 1.0),
+                    ("Angle", shadow.dir, 0.0..=359.0, UnitKind::Degrees, "dir", 1.0),
+                    ("Distance", shadow.dist, 0.0..=200.0, UnitKind::Points, "dist", 1.0),
+                ] {
+                    if let Some(value) = slider(ui, label, value, range, unit) {
+                        run(app, "shape.effects", json!({"shadowProps": {key: value * scale}}));
+                    }
+                }
+            }
+        });
+        Section::fixed(Word::plain(tl!("Reflection"))).id_salt((sh.id.0, "reflection")).show(ui, |ui, _| {
+            let entries = [
+                Entry::new("none", Word::plain("None")),
+                Entry::new("tight", Word::plain("Tight")),
+                Entry::new("half", Word::plain("Half")),
+                Entry::new("full", Word::plain("Full")),
+            ];
+            let current = match fx.reflection.as_ref().map(|reflection| reflection.end_pos) {
+                None => "none",
+                Some(0.35) => "tight",
+                Some(0.55) => "half",
+                Some(0.9) => "full",
+                Some(_) => "",
+            };
+            if let Some(value) = Segmented::new(Word::plain("Reflection"), Bind::given(current), &entries).show(ui).events.committed() {
+                run(app, "shape.effects", json!({"reflection": value}));
+            }
+            if let Some(reflection) = &fx.reflection {
+                for (label, value, range, unit, key, scale) in [
+                    ("Transparency", (1.0 - reflection.start_alpha) * 100.0, 0.0..=100.0, UnitKind::Percent, "transparency", 0.01),
+                    ("Size", reflection.end_pos * 100.0, 0.0..=100.0, UnitKind::Percent, "size", 0.01),
+                    ("Distance", reflection.dist, 0.0..=100.0, UnitKind::Points, "dist", 1.0),
+                    ("Blur", reflection.blur, 0.0..=100.0, UnitKind::Points, "blur", 1.0),
+                ] {
+                    if let Some(value) = slider(ui, label, value, range, unit) {
+                        run(app, "shape.effects", json!({"reflectionProps": {key: value * scale}}));
+                    }
+                }
+            }
+        });
+        Section::fixed(Word::plain(tl!("Glow"))).id_salt((sh.id.0, "glow")).show(ui, |ui, _| {
+            let radius = fx.glow.as_ref().map_or(0.0, |glow| glow.radius);
+            if let Some(value) = effect_presets::glow_row(ui, radius) {
+                run(app, "shape.effects", json!({"glowProps": {"radius": value}}));
+            }
+            if let Some(value) = slider(ui, "Size", radius, 0.0..=150.0, UnitKind::Points) {
+                run(app, "shape.effects", json!({"glowProps": {"radius": value}}));
+            }
+            if let Some(glow) = &fx.glow {
+                color_row(app, ui, &format!("shape:{}:glow", sh.id.0), "Color", None, |app, color| {
+                    run(app, "shape.effects", json!({"glowProps": {"color": color.as_ref().map(cref_param)}}));
+                });
+                if let Some(value) = slider(ui, "Transparency", (1.0 - glow.color.alpha()) * 100.0, 0.0..=100.0, UnitKind::Percent) {
+                    run(app, "shape.effects", json!({"glowProps": {"transparency": value * 0.01}}));
+                }
+            }
+        });
+        Section::fixed(Word::plain(tl!("Soft Edges"))).id_salt((sh.id.0, "softEdges")).show(ui, |ui, _| {
+            let radius = fx.soft_edge.unwrap_or(0.0);
+            if let Some(value) = effect_presets::soft_edge_row(ui, radius) {
+                run(app, "shape.effects", json!({"softEdges": value}));
+            }
+            if let Some(value) = slider(ui, "Size", radius, 0.0..=50.0, UnitKind::Points) {
+                run(app, "shape.effects", json!({"softEdges": value}));
+            }
+        });
+        three_d_options(app, ui, sh.id.0, fx.raw3d.as_deref());
+        if Button::new(Word::plain(tl!("Reset Effects"))).show(ui).clicked() {
+            run(app, "shape.effects", json!({"reset": true}));
+        }
+    });
+}
+
+pub(super) fn text_section(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
+    let (fx, inherited) = super::resolved_text_effects(app, sh);
+    Section::fixed(Word::plain(tl!("Text Effects"))).id_salt((sh.id.0, "text-effects")).show(ui, |ui, _| {
+        if inherited {
+            craft::ui::display::Text::new(Word::plain(tl!("Inherited from text style"))).show(ui);
+        }
+        let shadow = fx.inner_shadow.as_ref().or(fx.outer_shadow.as_ref());
+        ui.add_enabled_ui(!inherited, |ui| {
+            if let Some(on) = craft::ui::choice::Checkbox::new(Bind::given(shadow.is_some()))
+                .label(Word::plain(tl!("Text shadow")))
+                .show(ui)
+                .events
+                .committed()
+                .copied()
+            {
+                run(app, "format.textShadow", json!({"on": on}));
+            }
+        });
+        if let Some(shadow) = shadow {
+            for (label, value) in [
+                ("Transparency", format!("{:.0}%", (1.0 - shadow.color.alpha()) * 100.0)),
+                ("Size", format!("{:.0}%", shadow.sx * 100.0)),
+                ("Blur", format!("{:.1} pt", shadow.blur)),
+                ("Angle", format!("{:.0}°", shadow.dir)),
+                ("Distance", format!("{:.1} pt", shadow.dist)),
+            ] {
+                Field::new(Word::plain(crate::i18n::t(label))).show(ui, |ui, _| {
+                    craft::ui::display::Text::new(value.clone()).show(ui);
+                });
+            }
+        }
+    });
 }
 
 /// An effect amount reads in whole units, so a preset's half-point blur reads "0 pt".
