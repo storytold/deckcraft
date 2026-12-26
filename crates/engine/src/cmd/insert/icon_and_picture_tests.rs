@@ -282,3 +282,27 @@ fn a_named_run_without_a_marker_still_reflows() {
     let mark = s.active().unwrap().doc.slides[1].raw_ext.clone().unwrap_or_default();
     assert!(mark.starts_with("deckcraft-album:"), "{mark}");
 }
+
+/// A picture comes in at the size its file records: the same pixels tagged 288 dpi (PNG `pHYs`,
+/// JPEG JFIF density) land a third as wide and tall as at the 96 dpi used without a tag, and
+/// tagged 48 dpi twice as wide and tall, keeping their aspect either way.
+#[test]
+fn inserted_pictures_take_the_resolution_their_file_records() {
+    let img = deckcraft_render::Image { width: 300, height: 150, pixels: vec![255; 300 * 150 * 4] };
+    let size = |name: &str, bytes: Vec<u8>| {
+        let mut s = Session::with_new();
+        let id = s.execute("insert.picture", &json!({"name": name, "data": base64_encode(&bytes)})).expect("insert")["id"].clone();
+        let st = s.doc().expect("document");
+        let x = st.shapes().iter().find(|sh| json!(sh.id) == id).and_then(|sh| sh.xfrm).expect("the inserted picture");
+        (x.w, x.h)
+    };
+    let untagged = size("plain.png", img.to_png());
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6 * b;
+    for (name, bytes, dpi) in
+        [("dense.png", img.to_png_at(288.0), 288.0), ("dense.jpg", img.to_jpeg_at(90, Some(288.0)), 288.0), ("sparse.png", img.to_png_at(48.0), 48.0)]
+    {
+        let (w, h) = size(name, bytes);
+        let k = 96.0 / dpi;
+        assert!(close(w, untagged.0 * k) && close(h, untagged.1 * k), "{name}: {w} × {h} against {untagged:?} untagged");
+    }
+}
