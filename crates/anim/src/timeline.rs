@@ -87,6 +87,8 @@ enum After {
 #[derive(Clone, Debug)]
 struct Effect {
     timing: EffectTiming,
+    /// End within the step in seconds, converted once from the scheduled millisecond.
+    end: f64,
     /// Shared by every paragraph effect of one animation, so a large motion path is not copied
     /// per paragraph.
     spec: Arc<EffectSpec>,
@@ -241,8 +243,8 @@ impl Timeline {
                 break;
             }
             let mut steps: Vec<StepInfo> = Vec::new();
-            let mut group_begin = 0.0f64;
-            let mut max_end = 0.0f64;
+            let mut group_begin_ms = 0.0f64;
+            let mut max_end_ms = 0.0f64;
             for ai in members {
                 let Some(a) = slide.animations.get(ai) else { continue };
                 if tl.effects.len() >= MAX_EFFECTS {
@@ -282,18 +284,18 @@ impl Timeline {
                 let grays_own_fill = shape.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. })));
                 let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), grays_own_fill, &resolve));
                 let dur = secs(a.duration_ms);
-                let delay = secs(a.delay_ms);
+                let delay_ms = f64::from(a.delay_ms);
                 let until_next_click = a.repeat == u32::MAX;
                 let iterations = if until_next_click || a.repeat <= 1 { 1.0 } else { (a.repeat as f64).min(MAX_ITERATIONS) };
-                // Combine whole milliseconds before converting to seconds, so 6 × 100 ms ends at 0.6 s.
-                let span = f64::from(a.duration_ms) * if a.auto_reverse { 2.0 } else { 1.0 } * iterations / 1000.0;
+                // Keep delays, repeats and chained starts on the same millisecond clock.
+                let span_ms = f64::from(a.duration_ms) * if a.auto_reverse { 2.0 } else { 1.0 } * iterations;
                 let after = match a.after.as_deref() {
                     Some("hide") => After::Hide,
                     Some("hideOnNextClick") => After::HideOnNextClick,
                     Some(c) => Rgba::from_hex(c).map(After::Dim).unwrap_or(After::None),
                     None => After::None,
                 };
-                let mut first_start = 0.0;
+                let mut first_start_ms = 0.0;
                 for (k, para) in paras.iter().enumerate() {
                     let mode = if k == 0 {
                         a.start
@@ -307,8 +309,8 @@ impl Timeline {
                     match mode {
                         AnimStart::OnClick => {
                             steps.push(StepInfo { auto: false, duration: 0.0 });
-                            group_begin = 0.0;
-                            max_end = 0.0;
+                            group_begin_ms = 0.0;
+                            max_end_ms = 0.0;
                         }
                         AnimStart::WithPrevious => {
                             if first_of_seq {
@@ -319,19 +321,25 @@ impl Timeline {
                             if first_of_seq {
                                 steps.push(StepInfo { auto: true, duration: 0.0 });
                             }
-                            group_begin = max_end;
+                            group_begin_ms = max_end_ms;
                         }
                     }
-                    let start = if k > 0 && a.start != AnimStart::OnClick { first_start + k as f64 * PARAGRAPH_STAGGER } else { group_begin + delay };
+                    let start_ms = if k > 0 && a.start != AnimStart::OnClick {
+                        first_start_ms + k as f64 * PARAGRAPH_STAGGER * 1000.0
+                    } else {
+                        group_begin_ms + delay_ms
+                    };
                     if k == 0 {
-                        first_start = start;
+                        first_start_ms = start_ms;
                     }
-                    let end = start + span;
-                    max_end = max_end.max(end);
+                    let end_ms = start_ms + span_ms;
+                    max_end_ms = max_end_ms.max(end_ms);
+                    let start = start_ms / 1000.0;
+                    let end = end_ms / 1000.0;
                     let step = steps.len().saturating_sub(1);
                     if let Some(s) = steps.last_mut() {
                         // Media plays on by itself once started: it holds back an After Previous
-                        // effect (`max_end`), but not the next click (#116).
+                        // effect (`max_end_ms`), but not the next click (#116).
                         s.duration = s.duration.max(if a.class == AnimClass::Media { start } else { end });
                     }
                     tl.effects.push(Effect {
@@ -347,9 +355,10 @@ impl Timeline {
                             until_next_click,
                             auto_reverse: a.auto_reverse,
                             rewind: a.rewind,
-                            span,
+                            span: span_ms / 1000.0,
                             class: a.class,
                         },
+                        end,
                         spec: Arc::clone(&spec),
                         after: after.clone(),
                     });
@@ -531,7 +540,7 @@ impl Timeline {
             };
             let cur = st.tint.unwrap_or(base_color);
             let revert = e.timing.rewind || e.timing.auto_reverse;
-            match status(&e.timing, pstep, pt) {
+            match status(e, pstep, pt) {
                 Status::NotStarted => {}
                 Status::Active(p) => {
                     if e.timing.class == AnimClass::Entrance || e.timing.class == AnimClass::Exit {
@@ -568,7 +577,8 @@ impl Timeline {
     }
 }
 
-fn status(e: &EffectTiming, step: usize, t: f64) -> Status {
+fn status(effect: &Effect, step: usize, t: f64) -> Status {
+    let e = &effect.timing;
     if e.step < step {
         return Status::Done;
     }
@@ -587,7 +597,7 @@ fn status(e: &EffectTiming, step: usize, t: f64) -> Status {
     if dur.is_nan() || dur <= 0.0 || !dur.is_finite() {
         return Status::Done;
     }
-    if !e.until_next_click && local >= e.span {
+    if !e.until_next_click && t >= effect.end {
         return Status::Done;
     }
     let period = if e.auto_reverse { 2.0 * dur } else { dur };
@@ -671,6 +681,48 @@ mod tests {
         let timeline = Timeline::new(&slide, 960.0, 540.0);
         assert_eq!(timeline.locate(0.599).0, 0);
         assert_eq!(timeline.locate(0.600).0, 1);
+    }
+
+    #[test]
+    fn delayed_repeats_end_before_the_next_effect() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 150,
+            delay_ms: 20,
+            repeat: 3,
+            ..Default::default()
+        };
+        let mut slide = Slide { animations: vec![fade.clone()], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(timeline.locate(0.469).0, 0);
+        assert_eq!(timeline.locate(0.470).0, 1);
+
+        slide.animations.push(Animation { shape: ShapeId(2), start: AnimStart::AfterPrevious, ..fade });
+        let chained = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(chained.start_of(1), Some(0.490));
+        assert_eq!(chained.step_duration(0), 0.940);
+    }
+
+    #[test]
+    fn delayed_repeats_stay_finished_while_another_effect_plays() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 690,
+            delay_ms: 60,
+            repeat: 5,
+            ..Default::default()
+        };
+        let longer = Animation { shape: ShapeId(2), start: AnimStart::WithPrevious, duration_ms: 4000, delay_ms: 0, repeat: 1, ..fade.clone() };
+        let slide = Slide { animations: vec![fade, longer], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(timeline.state_at(ShapeId(1), None, 3.509).opacity < 1.0);
+        let done = timeline.state_at(ShapeId(1), None, 3.510);
+        assert!(done.visible);
+        assert_eq!(done.opacity, 1.0);
     }
 
     #[test]
