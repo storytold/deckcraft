@@ -3,6 +3,7 @@
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::behavior::{Proposal, ZoomScheme};
+use craft::keymap::Mods as KeyMods;
 use craft::ui::canvas::{
     Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ScrollBounds, ShownBars, ToolHost, ViewTarget, WheelScheme,
     canvas_space, tool_pass,
@@ -10,6 +11,7 @@ use craft::ui::canvas::{
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, response_of};
 use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::env::{Env, Word};
+use craft::ui::runtime::focus::NudgeMods;
 use craft::ui::style::TypeRole;
 use deckcraft_engine::Target;
 use egui::{Rect, Ui};
@@ -24,6 +26,7 @@ mod media;
 pub(crate) mod picture;
 pub(crate) mod previews;
 mod rulers;
+mod stencil;
 pub(crate) mod text_host;
 pub(crate) mod tool;
 
@@ -67,12 +70,24 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let strips = (app.ui.ruler && !app.anim_preview_active()).then(|| rulers::rulers(app)).flatten();
     let canvas_id = ui.scope_id().with("slide_canvas");
     let strips_clip = ui.clip_rect().intersect(room);
+    // Craft's canvas declares only plain and Shift arrows by default. While the ruler owns the
+    // arrow keys, Alt+Left/Right must reach the tool host to turn it 15°, and Alt+Cmd/Ctrl+Left/
+    // Right for one degree, instead of nudging a shape or letting the app handle the chord.
+    let fine_turns = if app.session.view.ruler.manipulate {
+        NudgeMods::NONE
+            .with(KeyMods { alt: true, ..KeyMods::NONE })
+            .with(KeyMods { alt: true, ..KeyMods::CMD })
+            .with(KeyMods { alt: true, ..KeyMods::CTRL })
+    } else {
+        NudgeMods::NONE
+    };
     let mut canvas = Canvas::new(Word::plain("Slide canvas"))
         .id(canvas_id)
         .document(ViewTarget::new(size).fit_ceiling(scheme.max_device()).scroll(ScrollBounds::FitMargin))
         .view(Bind::given(view))
         .navigation(navigation())
         .keys_to_body(true)
+        .body_nudges(fine_turns)
         .with_rulers(strips)
         .rulers(rulers::ruler_text(app.session.prefs.units), rulers::ruler_text(app.session.prefs.units));
     if jumped {
@@ -82,6 +97,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let shown = canvas.show_at(ui, room, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
         let mut ask = None;
+        let mut stencil_owns = false;
+        let pass = tool_pass(&body.env);
         let mut view = space.target();
         let pages = if empty { Vec::new() } else { vec![PageFrame::new(document)] };
         Pasteboard::new(Word::plain("Slide pasteboard"), &pages).border(PageBorder::Line).show_at(ui, body.rect);
@@ -93,11 +110,23 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         picture::show(app, ui, &space);
         app.perf.render_ms = app.picture.last_render_ms;
         media::show_frames(app, ui, &space);
-        if !app.anim_preview_active() {
+        if app.anim_preview_active() {
+            // The overlay does not run during a preview: drop any grab it was holding so a
+            // release there cannot leave a stale grab for the next press.
+            stencil::forget_grab(ui);
+        } else {
             guides::show_grid(app, ui, &space);
             app.session.tool.guides_visible = app.ui.guides;
             guides::show_guides(app, ui, &space, canvas_id);
             find::show(app, ui, &space);
+            // Draw ▸ Stencils ▸ Ruler: the wheel over its body turns it instead of scrolling, and a
+            // press on it never reaches the slide or the tool. Only a press the canvas's own
+            // background keeps starts a ruler grab: a scrollbar or a popup that took it keeps it.
+            let canvas_press = pass
+                .as_ref()
+                .is_some_and(|pass| pass.press.phase.start().is_some_and(|start| matches!(start.button, craft::behavior::PointerButton::Primary)));
+            stencil::wheel(app, ui, &space);
+            stencil_owns = stencil::overlay(app, ui, &space, canvas_press);
             handles::show(app, ui, &space);
             ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
             text_host::show_selection_ime(app, ui, &space);
@@ -108,7 +137,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             let gifs = picture::slide_gifs(app, ui.input(|input| input.time));
             media::gif_buttons(app, ui, &space, &gifs);
         }
-        if let Some(pass) = tool_pass(&body.env) {
+        if let Some(pass) = pass.filter(|_| !stencil_owns) {
             let result = if !app.anim_preview_active()
                 && let Some(mut dropper) = crate::eyedropper::tool(app)
             {

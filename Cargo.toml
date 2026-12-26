@@ -19,6 +19,9 @@ craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30ab
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "0.1.0" }
 # DrawingML colours, themes, charts, tables and text (craft-libs#778, #792).
 craft-drawingml = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "0.1.0" }
+# Finite-edge geometry for the Draw ruler and stroke extents (storytold/craft-libs#11169). Pinned
+# to the shared PR head until it merges to storytold/craft-libs main, then moved with the rest.
+craft-geom = { git = "https://github.com/alosslessdev/craft-libs", rev = "d9306d81cd3ff014d44dabb35d7e46c56e96d1c3", version = "=0.1.0" }
 # PresentationML PPTX/POTX/PPSX reader and writer (craft-libs#778).
 craft-pptx = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "0.1.0" }
 # The craft facade: UI framework, platform, settings, window and the suite crates DeckCraft's UI uses.

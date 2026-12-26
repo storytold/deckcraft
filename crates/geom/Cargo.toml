@@ -10,5 +10,6 @@ workspace = true
 
 [dependencies]
 craft-drawingml = { workspace = true }
+craft-geom = { workspace = true }
 kurbo = { workspace = true }
 serde = { workspace = true }
