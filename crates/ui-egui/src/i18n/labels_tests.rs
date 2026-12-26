@@ -59,3 +59,61 @@ fn dialog_choices_are_drawn_in_the_interface_language() {
     h.run_steps(3);
     assert_eq!(h.state().ui.zoom, None, "the stored choice is Fit, whatever its label");
 }
+
+/// Translated labels passed as finished strings stay as `tl!` returned them when the host holds
+/// catalogs, instead of being looked up a second time as `Word::plain` (#3246).
+#[test]
+fn translated_labels_are_not_looked_up_again_by_the_host() {
+    use craft::ui::runtime::env::{Label, Word};
+    use egui::accesskit::Role;
+
+    // A fixture reproduces the collision ("Left" -> "Links" -> "Verknüpfungen") even without
+    // embedded catalogs: `Word::plain` triggers the second lookup, while a plain string does not.
+    let embedded: &'static craft_i18n::Embedded =
+        Box::leak(Box::new([("de", "", "@id\tlanguage.name\tDeutsch\n\tLeft\tLinks\n\tLinks\tVerknüpfungen\n")]));
+    let (catalogs, problems) = I18n::new(embedded, &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let de = catalogs.from_code("de").expect("de fixture");
+    let words = craft_i18n::Words::from_i18n(Arc::new(catalogs), de);
+    let shown = words.get(Word::plain("Left"));
+    assert_eq!(shown.as_ref(), "Links");
+    assert_eq!(Label::from(Word::plain("Links")).resolved(&words).as_str(), "Verknüpfungen");
+    assert_eq!(Label::from("Links").resolved(&words).as_str(), "Links");
+    assert_eq!(Label::from(kept_colon("Links")).resolved(&words).as_str(), "Links");
+    assert_eq!(Label::from(kept_colon("Width (cm):")).resolved(&words).as_str(), "Width (cm):");
+
+    // With the real embedded catalogs installed on the host, the same guarantee holds and ribbon
+    // buttons passed as finished strings render in German through that host.
+    if !CRAFT_I18N.is_empty() {
+        let mut h = crate::test_harness::harness_with(
+            Session::with_new(),
+            Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| {
+                platform.host = craft::host::Host::builder(craft::host::AppInfo {
+                    id: "deckcraft",
+                    name: crate::flavor::app_name(),
+                    version: crate::flavor::version(),
+                })
+                .files(Arc::new(craft::host::ScriptedFiles::new()))
+                .i18n(host_i18n())
+                .build();
+            },
+        );
+        let de = Lang::from_code("de").expect("de is offered when catalogs are embedded");
+        h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().host.lang(), host_lang(de));
+        let host_words = craft_i18n::Words::from_i18n(host_i18n(), host_lang(de));
+        for key in ["Left", "Theme"] {
+            let once = tr(de, key);
+            let twice = tr(de, once);
+            if twice != once {
+                assert_eq!(Label::from(Word::plain(once)).resolved(&host_words).as_str(), twice);
+                assert_eq!(Label::from(once).resolved(&host_words).as_str(), once);
+                assert_eq!(Label::from(kept_colon(once)).resolved(&host_words).as_str(), once);
+            }
+        }
+        h.get_by_role_and_label(Role::Button, tr(de, "New Slide"));
+    }
+}

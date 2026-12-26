@@ -1,6 +1,6 @@
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
-use craft::ui::runtime::env::{UnitKind, Word};
+use craft::ui::runtime::env::UnitKind;
 use serde_json::json;
 
 // PLAN: assumed pub(crate) const GRID_SPACING_RANGE: RangeInclusive<f64> (shell-w4, re-exported by shell-w11)
@@ -14,20 +14,17 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "gridOptions", DialogFields::new(), move |fields| {
         let rows = vec![
-            Param::section(Word::plain(tl!("Snap"))),
-            Param::new("snap", Word::plain(tl!("Snap objects to grid")), ParamKind::bool(snap)),
-            Param::new("smart", Word::plain(tl!("Snap objects to other objects")), ParamKind::bool(smart)),
-            Param::number("spacing", Word::plain(tl!("Spacing (pt):")), spacing, 1.0, 2)
+            Param::section(tl!("Snap")),
+            Param::new("snap", tl!("Snap objects to grid"), ParamKind::bool(snap)),
+            Param::new("smart", tl!("Snap objects to other objects"), ParamKind::bool(smart)),
+            Param::number("spacing", crate::i18n::kept_colon(tl!("Spacing (pt):")), spacing, 1.0, 2)
                 .unit(UnitKind::Points)
                 .bounds(Some(*GRID_SPACING_RANGE.start()), Some(*GRID_SPACING_RANGE.end())),
-            Param::section(Word::plain(tl!("Display"))),
-            Param::new("gridlines", Word::plain(tl!("Display grid on screen")), ParamKind::bool(gridlines)),
-            Param::new("guides", Word::plain(tl!("Display drawing guides on screen")), ParamKind::bool(guides)),
+            Param::section(tl!("Display")),
+            Param::new("gridlines", tl!("Display grid on screen"), ParamKind::bool(gridlines)),
+            Param::new("guides", tl!("Display drawing guides on screen"), ParamKind::bool(guides)),
         ];
-        ParamDialog::new("gridOptions", Word::plain(tl!("Grid Options")), rows)
-            .layout(ParamLayout::Document)
-            .caption_column(true)
-            .values(Bind::bound(fields))
+        ParamDialog::new("gridOptions", tl!("Grid Options"), rows).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
     })
     .held_ok()
 }
