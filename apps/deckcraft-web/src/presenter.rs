@@ -168,6 +168,7 @@ impl PopupApp {
                 NextPic::Pending
             },
             slides: GridSource::Pictures(&slides),
+            can_swap_displays: false,
         };
         let mut out = Vec::new();
         presenter_body(ui, cx, &model, &mut out);

@@ -83,6 +83,9 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
 /// Maximum passes to wait for the OS to report a window move before falling back.
 pub(crate) const MAX_DISPLAY_WAIT_FRAMES: u8 = 12;
 
+/// Maximum passes to wait for the OS to exit full screen before moving the window to another display.
+pub(crate) const MAX_FULLSCREEN_EXIT_FRAMES: u8 = 90;
+
 /// Default Presenter View window size in logical points.
 pub(crate) const PRESENTER_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
 
@@ -107,6 +110,7 @@ pub(crate) struct SavedEditor {
 #[derive(Clone, Debug)]
 pub(crate) enum DisplayMove {
     Pending,
+    ExitingFullscreen { target: Monitor, wait_frames: u8 },
     Moving { target: Monitor, wait_frames: u8 },
     Done,
 }
@@ -115,11 +119,28 @@ pub(crate) fn same_monitor(a: &Monitor, b: &Monitor) -> bool {
     a.pos_px == b.pos_px && a.size_px == b.size_px
 }
 
+/// Returns whether `monitor` looks like a laptop's built-in display.
+pub(crate) fn is_builtin_display(monitor: &Monitor) -> bool {
+    let name = monitor.key.name.to_ascii_lowercase();
+    const BUILTIN_SUBSTRINGS: &[&str] = &["built-in", "builtin", "color lcd", "internal", "integrada", "intégré", "integriert", "integrato"];
+    const BUILTIN_PREFIXES: &[&str] = &["edp", "lvds", "dsi"];
+    BUILTIN_SUBSTRINGS.iter().any(|s| name.contains(s)) || BUILTIN_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
 /// Picks distinct displays for the audience show and Presenter View.
+/// Prefers the built-in display for Presenter View and an external display for the audience.
 /// Returns `None` when fewer than two distinct desktop origins exist (single or mirrored displays).
 pub(crate) fn choose_displays(monitors: &[Monitor], editor: Option<&Monitor>) -> Option<DisplayPlan> {
     if monitors.len() < 2 {
         return None;
+    }
+    if let Some(builtin) = monitors.iter().find(|m| is_builtin_display(m)) {
+        let external = editor
+            .and_then(|ed| monitors.iter().find(|m| same_monitor(m, ed) && !is_builtin_display(m) && m.pos_px != builtin.pos_px))
+            .or_else(|| monitors.iter().find(|m| !is_builtin_display(m) && m.pos_px != builtin.pos_px));
+        if let Some(audience) = external {
+            return Some(DisplayPlan { audience: audience.clone(), presenter: builtin.clone() });
+        }
     }
     let presenter_idx = editor
         .and_then(|ed| monitors.iter().position(|m| same_monitor(m, ed)))
@@ -160,7 +181,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = None;
         return true;
     }
-    if matches!(show.display_move, DisplayMove::Moving { .. }) {
+    if show.is_moving_displays() {
         return true;
     }
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
@@ -208,6 +229,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                     Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
                 },
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
+                can_swap_displays: show.presenter_plan.is_some(),
             };
             let plan = show.presenter_plan.as_ref();
             let place_rect = plan.map(|p| presenter_window_rect(&p.presenter));
@@ -237,20 +259,27 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .is_some()
         };
         show.presenter_viewport = viewport;
-        if let (Some(vp), Some(plan)) = (viewport, show.presenter_plan.as_ref())
-            && !show.presenter_placed
-        {
+        if let (Some(vp), Some(plan)) = (viewport, show.presenter_plan.as_ref()) {
             let host = WindowHost::of(ui.ctx());
-            if host.positions_reported() {
-                if let Some(facts) = host.facts(vp) {
-                    let window_center = facts.outer.unwrap_or(facts.inner).center();
-                    if !monitor_rect_pts(&plan.presenter).contains(window_center) {
-                        host.act(vp, WindowAction::SetOuterPosition(presenter_window_rect(&plan.presenter).min));
-                    }
+            if !show.presenter_placed {
+                if !host.positions_reported() {
                     show.presenter_placed = true;
+                } else if let Some(facts) = host.facts(vp) {
+                    let window_center = facts.outer.unwrap_or(facts.inner).center();
+                    if monitor_rect_pts(&plan.presenter).contains(window_center) || show.presenter_place_waits >= MAX_DISPLAY_WAIT_FRAMES {
+                        show.presenter_placed = true;
+                    } else {
+                        if show.presenter_place_waits == 0 {
+                            host.act(vp, WindowAction::SetOuterPosition(presenter_window_rect(&plan.presenter).min));
+                        }
+                        show.presenter_place_waits += 1;
+                        ui.ctx().request_repaint();
+                    }
                 }
-            } else {
-                show.presenter_placed = true;
+            }
+            if show.presenter_placed && !show.presenter_fullscreen {
+                host.act(vp, WindowAction::SetFullscreen(true));
+                show.presenter_fullscreen = true;
             }
         }
         let mut keep = true;
