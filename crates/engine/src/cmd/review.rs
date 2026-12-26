@@ -557,7 +557,9 @@ const COMMON: &[&str] = &[
     "wierd",
 ];
 
-/// The language a check uses: the `lang` parameter, else the first run that says, else US English.
+/// The language a check uses: the `lang` parameter, else the first run with a non-RTL language
+/// tag, else US English. Auto-tagging typed Hebrew/Arabic with `he-IL`/`ar-SA` must not switch
+/// the deck-wide default for untagged Latin runs (#3174).
 fn check_lang(doc: &deckcraft_model::Presentation, p: &Value) -> String {
     if let Some(l) = str_param(p, "lang") {
         return l.to_string();
@@ -568,7 +570,11 @@ fn check_lang(doc: &deckcraft_model::Presentation, p: &Value) -> String {
             if found.is_none()
                 && let Some(t) = &sh.text
             {
-                found = t.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| r.props.lang.clone());
+                found = t
+                    .paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .find_map(|r| r.props.lang.as_deref().filter(|l| !deckcraft_model::bidi::is_rtl_lang(l)).map(str::to_owned));
             }
         });
     }

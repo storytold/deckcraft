@@ -3131,6 +3131,23 @@ fn typing_latin_after_hebrew_clears_auto_rtl_language_tag() {
 }
 
 #[test]
+fn typed_hebrew_does_not_change_default_spell_check_language() {
+    let mut s = session();
+    let id1 = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id1})).unwrap();
+    s.execute("text.insert", &json!({"text": "שלום "})).unwrap();
+    s.execute("text.insert", &json!({"text": "teh"})).unwrap();
+    let id2 = s.execute("insert.textBox", &json!({"rect": [10, 120, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id2})).unwrap();
+    s.execute("text.insert", &json!({"text": "accomodate"})).unwrap();
+    assert_eq!(s.execute("review.dictionary", &json!({})).unwrap()["lang"], "en-US");
+    let v = s.execute("review.spelling", &json!({})).unwrap();
+    let list = v.as_array().unwrap();
+    assert!(list.iter().any(|w| w["word"] == "teh" && w["lang"] == "en-US"), "{v}");
+    assert!(list.iter().any(|w| w["word"] == "accomodate" && w["lang"] == "en-US"), "{v}");
+}
+
+#[test]
 fn digit_only_arabic_indic_input_keeps_inherited_language() {
     let mut s = session();
     let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();

@@ -47,6 +47,9 @@ fn hash_of(v: &impl Hash) -> u64 {
     h.finish()
 }
 
+/// Default spell-check language for untagged runs: the first run with a non-RTL language tag,
+/// else US English. Auto-tagging typed Hebrew/Arabic with `he-IL`/`ar-SA` must not switch the
+/// deck-wide default for untagged Latin runs (#3174).
 fn default_lang(st: &DocState) -> String {
     for sl in &st.doc.slides {
         let mut found = None;
@@ -54,7 +57,11 @@ fn default_lang(st: &DocState) -> String {
             if found.is_none()
                 && let Some(t) = &sh.text
             {
-                found = t.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| r.props.lang.clone());
+                found = t
+                    .paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .find_map(|r| r.props.lang.as_deref().filter(|l| !deckcraft_model::bidi::is_rtl_lang(l)).map(str::to_owned));
             }
         });
         if let Some(l) = found {
@@ -398,5 +405,24 @@ impl Squiggles {
             notes_menu: None,
             ignored: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use deckcraft_engine::Session;
+    use serde_json::json;
+
+    use super::default_lang;
+
+    #[test]
+    fn default_lang_skips_rtl_tags() {
+        let mut s = Session::with_new();
+        let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.execute("text.insert", &json!({"text": "שלום "})).unwrap();
+        s.execute("text.insert", &json!({"text": "Hello"})).unwrap();
+        assert_eq!(default_lang(s.doc().unwrap()), "en-US");
     }
 }
