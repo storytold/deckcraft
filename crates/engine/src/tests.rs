@@ -1471,6 +1471,46 @@ fn align_and_distribute() {
 }
 
 #[test]
+fn distribute_noop_preserves_redo_and_does_not_materialize_inherited_frames() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent"})).unwrap();
+    let id = s.doc().unwrap().shapes().iter().find(|sh| sh.ph_type().is_some()).unwrap().id;
+    s.execute("shape.move", &json!({"ids": [id.0], "dx": 10})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().shape(id).unwrap().xfrm.is_none());
+    let before = s.doc().unwrap().doc.clone();
+    let undo = s.doc().unwrap().history.undo.len();
+    let redo = s.doc().unwrap().history.redo.len();
+    let revision = s.doc().unwrap().revision;
+    assert_eq!(s.execute("arrange.distribute", &json!({"ids": [id.0], "to": "selection"})).unwrap(), json!(1));
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    assert_eq!(s.doc().unwrap().history.redo.len(), redo);
+    assert_eq!(s.doc().unwrap().revision, revision);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().shape(id).unwrap().xfrm.is_some());
+}
+
+#[test]
+fn distribute_only_materializes_placeholders_that_actually_move() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent"})).unwrap();
+    let id = s.doc().unwrap().shapes().iter().find(|sh| sh.ph_type().is_some()).unwrap().id;
+    let frame = {
+        let st = s.doc().unwrap();
+        cmd::xfrm_of(&st.doc, &st.selection, st.shape(id).unwrap())
+    };
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [frame.x + frame.w / 4.0, frame.y, frame.w / 10.0, 20]})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(s.execute("arrange.distribute", &json!({"ids": [id.0, other], "to": "selection"})).unwrap(), json!(2));
+    assert!(s.doc().unwrap().shape(id).unwrap().xfrm.is_none());
+    let moved = s.doc().unwrap().shape(ShapeId(other as u32)).unwrap().xfrm.unwrap();
+    assert!((moved.x + moved.w - frame.x - frame.w).abs() < 1e-6);
+    assert!(moved.x > frame.x + frame.w / 4.0);
+}
+
+#[test]
 fn distribute_wide_middle_stays_in_selection_bounds() {
     let mut s = session();
     let mut ids = vec![];

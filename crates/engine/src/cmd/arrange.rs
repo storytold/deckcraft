@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Distribute",
             ["Arrange", "Align or Distribute"],
             None,
-            "{dir: horizontal|vertical, to?: slide|selection, ids?}",
+            "{dir: horizontal|vertical, to?: slide|selection (default: slide for one/two objects, selection otherwise; explicit scope always wins), ids?}",
             has_selection,
             distribute
         ),
@@ -491,7 +491,7 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     let size = st.doc.slide_size;
     let mut boxes: Vec<(ShapeId, Rect)> =
         ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x).bounds()))).collect();
-    let to_slide = to == Some(true) || boxes.len() < 3;
+    let to_slide = to.unwrap_or(boxes.len() < 3);
     if boxes.is_empty() {
         return ok();
     }
@@ -517,6 +517,19 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
         targets_pos.push((*id, d));
         cur += (if horiz { b.width() } else { b.height() }) + gap;
     }
+    // Keep the result count and locked-target validation, but do not materialize inherited
+    // frames or open an edit for targets that remain where they are.
+    let mut seen = std::collections::HashSet::new();
+    let free: Vec<_> = ids.iter().filter(|id| seen.insert(**id)).filter_map(|id| st.shape(*id)).filter(|sh| !sh.locked).collect();
+    if free.is_empty() {
+        return Err(bad("arrange.distribute", "the object is locked"));
+    }
+    let count = free.len();
+    let moving: Vec<_> = free.iter().filter(|sh| targets_pos.iter().any(|(id, d)| *id == sh.id && *d != 0.0)).map(|sh| sh.id.0).collect();
+    if moving.is_empty() {
+        return Ok(Value::from(count));
+    }
+    let p = &with_param(p, "ids", json!(moving));
     edit_geometry(s, p, "arrange.distribute", |sh| {
         if let (Some(x), Some((_, d))) = (sh.xfrm.as_mut(), targets_pos.iter().find(|(i, _)| *i == sh.id)) {
             if horiz {
@@ -526,7 +539,8 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(Value::from(count))
 }
 
 /// Guides are kept on the slide; a file can hold at most this many.

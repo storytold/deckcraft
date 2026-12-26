@@ -11,7 +11,6 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{self, CommandRef};
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{NumberField, StepArrows};
-use deckcraft_model::ShapeId;
 
 const GROUP: [(&str, &str, Icon); 3] =
     [("Group", "arrange.group", Icon::Group), ("Ungroup", "arrange.ungroup", Icon::Ungroup), ("Regroup", "arrange.regroup", Icon::Group)];
@@ -60,8 +59,10 @@ pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
 
 /// Shows alignment commands and the target choice retained for this selection.
 pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+    let document = app.session.active().map(|d| d.uid);
     let selection = app.session.active().map(|d| d.selection.shapes.clone()).unwrap_or_default();
-    let to_slide = align_to_slide(app.align_to.as_ref(), &selection);
+    let choice = app.align_to.as_ref().filter(|(uid, ids, _)| Some(*uid) == document && ids == &selection);
+    let to_slide = choice.map_or(selection.len() < 2, |(_, _, slide)| *slide);
     let to = if to_slide { "slide" } else { "selection" };
     for (l, e, ic) in [
         ("Align Left", "left", Icon::AlignObjLeft),
@@ -76,24 +77,19 @@ pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     Divider::horizontal().show(ui);
     for (label, dir, icon) in [("Distribute Horizontally", "horizontal", Icon::DistributeH), ("Distribute Vertically", "vertical", Icon::DistributeV)]
     {
-        MenuItem::command(CommandRef::with_params("arrange.distribute", json!({"dir": dir, "to": to}))).label(tl!(label)).icon(icon.id()).show(ui);
+        let mut params = json!({"dir": dir});
+        if choice.is_some() {
+            params["to"] = json!(to);
+        }
+        MenuItem::command(CommandRef::with_params("arrange.distribute", params)).label(tl!(label)).icon(icon.id()).show(ui);
     }
     Divider::horizontal().show(ui);
     let en = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
     for (l, slide) in [("Align to Slide", true), ("Align Selected Objects", false)] {
         if MenuItem::new(tl!(l)).check(to_slide == slide).enabled(en).show(ui).ran {
-            app.align_to = Some((selection.clone(), slide));
+            app.align_to = document.map(|uid| (uid, selection.clone(), slide));
             cx.request_close();
         }
-    }
-}
-
-/// Align to Slide or to the selected objects, as in PowerPoint: one object aligns to the slide and
-/// several to each other, unless the other choice was ticked for this same selection.
-fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) -> bool {
-    match choice {
-        Some((ids, to_slide)) if ids.as_slice() == selection => *to_slide,
-        _ => selection.len() < 2,
     }
 }
 
