@@ -272,6 +272,14 @@ fn the_open_dialog_reads_the_caret_word_and_the_shape_click() {
 }
 
 #[test]
+fn equation_dialog_notes_plain_text_insertion() {
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), Services::default());
+    h.state_mut().open_dialog("equation", Value::Null);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Equations currently insert as plain text").is_some());
+}
+
+#[test]
 fn language_dialog_exposes_selected_listbox_option() {
     use egui::accesskit::Role;
     let mut session = deckcraft_engine::Session::with_new();

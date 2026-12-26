@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 use craft::behavior::{Selection, SelectionModel as _, keyed};
 use craft::text::ui::notes::NotesEditor;
-use craft::theme::ControlSize;
+use craft::theme::{ControlSize, Mode};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Lazy, Pad, Props as _, ReorderRule, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    WordSetCx as _,
+    ThemeScope, WordSetCx as _,
 };
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -21,7 +21,7 @@ use craft::ui::style::{DataColor, FieldLook, Ink, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, PictureEdge, Tile, TileGrid, TileGroup, TileZoom};
 use deckcraft_model::{Presentation, SlideId};
-use egui::{Color32, CornerRadius, Rect, Ui, vec2};
+use egui::{Color32, CornerRadius, Rect, Ui, UiBuilder, vec2};
 use serde_json::json;
 
 use crate::SlideApp;
@@ -326,9 +326,19 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     painter.with_draw(|draw| {
         draw.stroke(&PaintShape::Rect(to_screen(slide_box), CornerRadius::ZERO), StrokeWidth::Thin, draw.role(|color| color.line.frame));
     });
+    let notes_rect = to_screen(notes_box);
     let mut edited = crate::notes::to_notes(&slide.notes);
-    let out = NotesEditor::new(words.notes.clone(), &mut edited).id_salt(("notes-page", uid, slide.id.0)).zoom(k).show_at(ui, to_screen(notes_box));
-    if out.changed {
+    let mut notes_ui = ui.new_child(UiBuilder::new().id_salt(("notes-page-paper", uid, slide.id.0)).max_rect(notes_rect));
+    // The notes box sits on the white printable page, so it reads in the light palette whatever the theme.
+    let changed = Stack::new()
+        .fill()
+        .theme(ThemeScope::new().mode(Mode::Light))
+        .show(&mut notes_ui, |ui, _| {
+            NotesEditor::new(words.notes.clone(), &mut edited).id_salt(("notes-page", uid, slide.id.0)).zoom(k).show_at(ui, notes_rect).changed
+        })
+        .inner
+        .unwrap_or(false);
+    if changed {
         let body = crate::notes::apply(&slide.notes, &edited);
         let _ = app.run("slide.notes", json!({"body": body, "index": index, "coalesce": true}));
     }

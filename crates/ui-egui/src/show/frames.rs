@@ -498,11 +498,12 @@ fn prepare_transition(
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
 ) {
-    let Some(tr) = &mut show.trans else { return };
-    let p = tr.progress(now);
+    let Some(p) = show.trans.as_mut().map(|tr| tr.progress(now)) else { return };
     if p >= 1.0 {
+        show.trans = None;
         return;
     }
+    let Some(tr) = &show.trans else { return };
     let (slide, size) = (frame.key.slide, frame.key.size);
     if tr.kind == "morph"
         && let Some(from) = tr.from
@@ -690,6 +691,63 @@ mod tests {
         let hidden = render_frame(&doc, 0, timeline, step, 0.0, size, vec![audio], &[], 0, &[], &[], None);
         assert_ne!(visible.pixels, hidden.pixels, "the fixture's audio glyph must be visible without the hidden mask");
         assert_eq!(source.image.pixels, hidden.pixels, "the fade must not reveal audio hidden on the departing slide");
+        Ok(())
+    }
+
+    #[test]
+    fn finished_transition_clears_trans_stops_idle_wake_and_resumes_prefetch() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let h = crate::test_harness::harness(session, crate::Services::default());
+        let ctx = &h.ctx;
+        let media = MediaHost::default();
+        let room_px = egui::vec2(96.0, 54.0);
+        let size = render_size(ctx, &doc, room_px);
+        let next_key = entry_key(&doc, 2, size);
+
+        let mut show = Show::new(&doc, 0, false, false);
+        show.frames.initialize(
+            ctx,
+            &h.state().host,
+            ShowFrameOptions {
+                next: QueueOptions { lanes: 0, ..Default::default() },
+                backdrops: QueueOptions { lanes: 0, ..Default::default() },
+                previews: QueueOptions { lanes: 0, ..Default::default() },
+            },
+        );
+        show.frames.shown = Some(0);
+        let enter = show.state.goto(&doc, 1);
+        assert!(show.apply(enter, &doc, 0.0));
+
+        // Prime (p = 0.0), bind clock (p = 0.0), and mid-transition (p = 0.5): transition stays active and blocks prefetch.
+        for now in [0.0, 0.5, 0.75] {
+            let wake = prepare(&mut show, &doc, &media, ctx, now, &[], room_px);
+            assert_eq!(wake, Some(0.0), "active transition must keep requesting frames at {now}");
+            assert!(show.trans.is_some(), "transition must remain active at {now}");
+            let queues = show.frames.queues.as_ref().ok_or("no queues")?;
+            assert!(!queues.next.contains(&next_key), "prefetch must stay blocked while transition runs at {now}");
+        }
+
+        // At p == 1.0 (now = 1.0), transition clears, idle wake stops, and slide 2 prefetch is queued.
+        let wake = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room_px);
+        assert!(show.trans.is_none(), "transition must clear once progress reaches 1.0");
+        assert_eq!(wake, None, "finished transition must stop forcing 0s repaint wakes");
+        assert!(show.frames.queues.as_ref().ok_or("no queues")?.next.contains(&next_key), "next-slide prefetch must resume once transition clears");
+
+        // Once the prefetched frame lands and the pointer idles past POINTER_IDLE, no wake remains.
+        show.frames.run_inline(16);
+        let wake = prepare(&mut show, &doc, &media, ctx, 3.0, &[], room_px);
+        assert_eq!(wake, None);
+        assert_eq!(show.next_wake(&doc, &media, 3.0), None);
+        assert!(!show.frames.queues.as_ref().ok_or("no queues")?.next.contains(&next_key));
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let next_frame = FrameKey::Frame(next_key);
+        assert!(store.state(ctx, &next_frame, next_frame.revision()).shown().is_some(), "slide 2 prefetch must finish and populate the cache");
         Ok(())
     }
 }
