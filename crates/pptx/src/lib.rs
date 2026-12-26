@@ -434,23 +434,27 @@ fn vml_index(pkg: &mut craft_opc::LazyPackage, vml: &str) -> std::collections::H
     out
 }
 
-fn collect_ole_spids(e: &craft_xml::El, out: &mut Vec<(u32, String)>, depth: usize) {
-    if depth > 64 || out.len() >= 10_000 {
-        return;
+/// The `spid` of the legacy OLE object in a kept shape XML, if it has one. Only the
+/// `graphicData` content is searched, as craft-pptx reads it.
+fn ole_spid(xml: &str) -> Option<String> {
+    fn rec(e: &crate::XmlEl, depth: usize) -> Option<&str> {
+        if depth > 64 {
+            return None;
+        }
+        if e.is("oleObj")
+            && let Some(spid) = e.attr("spid").filter(|s| !s.is_empty())
+        {
+            return Some(spid);
+        }
+        e.elements().find_map(|c| rec(c, depth + 1))
     }
-    if e.is(craft_xml::Local("graphicFrame"))
-        && let Some(id) = e
-            .path(&[craft_xml::Local("nvGraphicFramePr"), craft_xml::Local("cNvPr")])
-            .and_then(|c| c.attr_local("id"))
-            .and_then(craft_xml::value::to_u32_lossy)
-        && let Some(ole) = e.find(craft_xml::Local("oleObj"))
-        && let Some(spid) = ole.attr_local("spid").filter(|s| !s.is_empty())
-    {
-        out.push((id, spid.to_string()));
+    // Most Opaque shapes (SmartArt, charts) hold no OLE object: skip the parse for them.
+    if !xml.contains("oleObj") {
+        return None;
     }
-    for c in e.elements() {
-        collect_ole_spids(c, out, depth + 1);
-    }
+    let doc = crate::parse_xml(xml.as_bytes()).ok()?;
+    let gd = doc.root.child("graphic")?.child("graphicData")?;
+    rec(gd, 0).map(str::to_owned)
 }
 
 /// The content type for a media part: the package's `[Content_Types].xml` declaration when it has
@@ -478,33 +482,34 @@ fn apply_ole_vml_previews(
     pkg: &mut craft_opc::LazyPackage,
     types: &craft_opc::ContentTypes,
     slide_path: &str,
-    se: &craft_xml::El,
     pres: &mut Presentation,
     slide_idx: usize,
 ) {
-    let mut ole_spids = Vec::new();
-    collect_ole_spids(se, &mut ole_spids, 0);
-    if ole_spids.is_empty() {
-        return;
-    }
     let slide_rels = pkg.rels(slide_path).unwrap_or_default();
     let vml_targets: Vec<String> = slide_rels.all("vmlDrawing").filter(|r| !r.external).map(|r| r.target.clone()).collect();
     if vml_targets.is_empty() {
+        return;
+    }
+    // Pair each kept OLE frame with its own spid: the file's cNvPr ids may repeat and are
+    // renumbered on import, so a lookup by shape id can land on another object.
+    let mut ole_shapes: Vec<(deckcraft_model::ShapeId, String)> = Vec::new();
+    if let Some(slide) = pres.slides.get(slide_idx) {
+        deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+            if let ShapeKind::Opaque { preview: None, xml, .. } = &sh.kind
+                && let Some(spid) = ole_spid(xml)
+            {
+                ole_shapes.push((sh.id, spid));
+            }
+        });
+    }
+    if ole_shapes.is_empty() {
         return;
     }
     let mut indices = Vec::new();
     for vml in &vml_targets {
         indices.push(vml_index(pkg, vml));
     }
-    for (shape_id, spid) in ole_spids {
-        let needs_preview = pres
-            .slides
-            .get(slide_idx)
-            .and_then(|sl| deckcraft_model::find_shape(&sl.shapes, deckcraft_model::ShapeId(shape_id)))
-            .is_some_and(|sh| matches!(&sh.kind, ShapeKind::Opaque { preview: None, .. }));
-        if !needs_preview {
-            continue;
-        }
+    for (shape_id, spid) in ole_shapes {
         let Some(img_target) = indices.iter().find_map(|idx| idx.get(&spid)).cloned() else {
             continue;
         };
@@ -517,8 +522,9 @@ fn apply_ole_vml_previews(
             continue;
         };
         if let Some(slide_arc) = pres.slides.get_mut(slide_idx)
-            && let Some(sh) = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(slide_arc).shapes, deckcraft_model::ShapeId(shape_id))
+            && let Some(sh) = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(slide_arc).shapes, shape_id)
             && let ShapeKind::Opaque { preview, .. } = &mut sh.kind
+            && preview.is_none()
         {
             *preview = Some(media_id);
         }
@@ -560,7 +566,7 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
         let Ok(se) = craft_drawingml::xmlx::parse(&sb) else { continue };
         if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
-            apply_ole_vml_previews(&mut pkg, &types, &target, &se, pres, i);
+            apply_ole_vml_previews(&mut pkg, &types, &target, pres, i);
         }
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
@@ -1294,5 +1300,41 @@ mod group_fill_roundtrip_tests {
                 children.iter().map(|c| &c.fill).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod ole_spid_tests {
+    use super::ole_spid;
+
+    const FRAME: &str = r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:nvGraphicFramePr><p:cNvPr id="90" name="Object 3"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><p:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj spid="_x0000_s2050" name="Slide" r:id="rIdOle" progId="Thing.1"><p:embed/></p:oleObj></a:graphicData></p:graphic></p:graphicFrame>"#;
+
+    #[test]
+    fn reads_the_spid_of_the_ole_object() {
+        assert_eq!(ole_spid(FRAME).as_deref(), Some("_x0000_s2050"));
+    }
+
+    #[test]
+    fn an_empty_spid_is_no_spid() {
+        let frame = FRAME.replace(r#"spid="_x0000_s2050""#, r#"spid="""#);
+        assert_eq!(ole_spid(&frame), None);
+    }
+
+    #[test]
+    fn no_ole_object_has_no_spid() {
+        let frame = r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sp/></p:graphicFrame>"#;
+        assert_eq!(ole_spid(frame), None);
+    }
+
+    #[test]
+    fn finds_the_object_inside_alternate_content() {
+        // PowerPoint 2010+ nests the spid-bearing oleObj under mc:Choice, so the search must recurse.
+        let nested = r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><p:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><mc:AlternateContent><mc:Choice Requires="v"><p:oleObj spid="_x0000_s2050"><p:embed/></p:oleObj></mc:Choice></mc:AlternateContent></a:graphicData></p:graphic></p:graphicFrame>"#;
+        assert_eq!(ole_spid(nested).as_deref(), Some("_x0000_s2050"));
+    }
+
+    #[test]
+    fn unparseable_xml_has_no_spid() {
+        assert_eq!(ole_spid("<not xml"), None);
     }
 }
