@@ -3,16 +3,46 @@
 
 use deckcraft_model::edit as ed;
 use deckcraft_model::resolve;
-use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, ParaProps, RunProps, Spacing, Strike, TextDir};
-use deckcraft_model::{Effects, Fill, Line, Shape};
+use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, ParaProps, RunProps, Spacing, Strike, TabStop, TextBody, TextDir};
+use deckcraft_model::{ColorRef, ColorTransform, Effects, Fill, Line, SchemeSlot, Shape, ShapeKind};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
-use super::text::{format_body, format_para, format_run};
-use super::*;
-use crate::{Result, Session};
+use super::text::{format_body, format_para, format_run, format_run_levels};
+use super::{
+    CommandSpec, always, bad, base64_decode, bool_or, bool_param, cmd, color_param, edit_shapes, f64_or, f64_param, has_doc, has_text,
+    has_text_or_shapes, ids_param, ok, require_any, str_param,
+};
+use crate::{DocState, Result, Session};
+use deckcraft_model::ShapeId;
+
+mod font;
+mod painter;
+mod paragraph;
+mod ruler;
+mod text_effects;
+
+pub use font::SIZES;
+use font::{
+    bold, caps, clear, color, font, font_dialog, grow, highlight, italic, language, language_all, shrink, size, spacing, strike, subscript,
+    superscript, text_transparency, underline,
+};
+pub use painter::Painted;
+pub(crate) use painter::apply_painted;
+use painter::{font_add, font_rescan, painter_apply, painter_enabled, painter_pick, state};
+// PLAN: assumed paragraph::PARAGRAPH_PT_RANGE: RangeInclusive<f64> (dialogs-w8)
+// PLAN: assumed paragraph::COLUMN_COUNT_RANGE: RangeInclusive<u32> (dialogs-w8)
+pub use paragraph::{COLUMN_COUNT_RANGE, PARAGRAPH_PT_RANGE};
+use paragraph::{
+    align, align_to, anchor, autofit, bullets, columns, direction, level, line_spacing, margins, numbering, paragraph, paragraph_dialog, rtl, wrap,
+};
+use ruler::{ruler, tabs};
+use text_effects::{case, text_outline, text_shadow, text_warp};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "font.add", "Add Font", [], None, "{data: base64 TTF/OTF/TTC} → {faces} added for this session", always, font_add),
+        cmd!(noundo "font.rescan", "Rescan Installed Fonts", ["Home", "Font"], None, "{} → {faces, families} (fonts installed since start-up)", always, font_rescan),
         cmd!("format.bold", "Bold", ["Home", "Font"], Some("Cmd+B"), "{on?: bool}", has_text_or_shapes, bold),
         cmd!("format.italic", "Italic", ["Home", "Font"], Some("Cmd+I"), "{on?: bool}", has_text_or_shapes, italic),
         cmd!(
@@ -35,21 +65,56 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("format.superscript", "Superscript", ["Home", "Font"], Some("Cmd+Shift+="), "{on?: bool}", has_text_or_shapes, superscript),
         cmd!("format.subscript", "Subscript", ["Home", "Font"], Some("Cmd+="), "{on?: bool}", has_text_or_shapes, subscript),
-        cmd!("format.font", "Font", ["Home", "Font"], None, "{family}", has_text_or_shapes, font),
+        cmd!(
+            "format.font",
+            "Font",
+            ["Home", "Font"],
+            None,
+            "{family, eastAsia?: family, complexScript?: family} — `family` is the Latin typeface (`a:latin`); the other two set the East Asian (`a:ea`) and complex-script (`a:cs`) typefaces, which are left alone when not given",
+            has_text_or_shapes,
+            font
+        ),
         cmd!("format.size", "Font Size", ["Home", "Font"], None, "{size: pt}", has_text_or_shapes, size),
         cmd!("format.grow", "Increase Font Size", ["Home", "Font"], Some("Cmd+Shift+."), "{}", has_text_or_shapes, grow),
         cmd!("format.shrink", "Decrease Font Size", ["Home", "Font"], Some("Cmd+Shift+,"), "{}", has_text_or_shapes, shrink),
+        cmd!("format.color", "Font Color", ["Home", "Font"], None, "{color: #RRGGBB|accent1..6|tx1…|{scheme, lumMod…}}", has_text_or_shapes, color),
         cmd!(
-            "format.color",
-            "Font Color",
-            ["Home", "Font"],
+            "format.textTransparency",
+            "Text Transparency",
+            ["Shape Format", "Decorative Text Styles"],
             None,
-            "{color: #RRGGBB | accent1..6 | tx1… | {scheme, lumMod…}}",
+            "{value: 0..1} — 0 opaque, 1 invisible; keeps the text's colour (inherited colours included)",
             has_text_or_shapes,
-            color
+            text_transparency
+        ),
+        cmd!(
+            "format.language",
+            "Language",
+            ["Review", "Language"],
+            None,
+            "{lang?, noProof?: bool} (proofing language of the selected text, and Do Not Check Spelling)",
+            has_text_or_shapes,
+            language
+        ),
+        cmd!(
+            "format.languageAll",
+            "Language for All Text",
+            ["Review", "Language"],
+            None,
+            "{lang?, noProof?: bool} (proofing language of every text in the presentation: slides, tables, notes, masters and layouts, and the default for new text; one undo step)",
+            has_doc,
+            language_all
         ),
         cmd!("format.highlight", "Text Highlight Color", ["Home", "Font"], None, "{color? (absent = none)}", has_text_or_shapes, highlight),
-        cmd!("format.case", "Change Case", ["Home", "Font"], Some("Shift+F3"), "{mode: sentence|lower|upper|title|toggle}", has_text_or_shapes, case),
+        cmd!(
+            "format.case",
+            "Change Case",
+            ["Home", "Font"],
+            Some("Shift+F3"),
+            "{mode?: cycle|sentence|lower|upper|title|toggle} — cycle (Shift+F3, the default) goes lowercase → Capitalize Each Word → UPPERCASE; a caret in a word changes that word",
+            has_text_or_shapes,
+            case
+        ),
         cmd!("format.caps", "Caps", [], None, "{caps: none|small|all}", has_text_or_shapes, caps),
         cmd!(
             "format.spacing",
@@ -61,15 +126,33 @@ pub fn specs() -> Vec<CommandSpec> {
             spacing
         ),
         cmd!("format.clear", "Clear All Formatting", ["Home", "Font"], Some("Cmd+Space"), "{}", has_text_or_shapes, clear),
+        cmd!(
+            "format.fontDialog",
+            "Font…",
+            ["Home", "Font"],
+            Some("Cmd+T"),
+            "{family?, size?: pt, bold?: bool, italic?: bool, underline?: none|sng|dbl|heavy|dotted|dash|wavy, color?, strike?: none|sng|dbl, baseline?: none|super|sub|<fraction>, caps?: none|small|all, spacing?: pt} — with none of these, opens the Font dialog",
+            has_text_or_shapes,
+            font_dialog
+        ),
         cmd!("format.textShadow", "Text Shadow", ["Home", "Font"], None, "{on?: bool}", has_text_or_shapes, text_shadow),
         cmd!(
             "format.textOutline",
             "Text Outline",
-            ["Shape Format", "WordArt Styles"],
+            ["Shape Format", "Decorative Text Styles"],
             None,
             "{color?, width?: pt} (no color = none)",
             has_text_or_shapes,
             text_outline
+        ),
+        cmd!(
+            "format.textWarp",
+            "Text Transform",
+            ["Shape Format", "Decorative Text Styles"],
+            None,
+            "{preset: a prstTxWarp name or none, adj?: [finite raw guide values, at most 8]} — none clears the transform; omitted adj uses the preset's defaults",
+            has_text_or_shapes,
+            text_warp
         ),
         cmd!(
             "format.align",
@@ -107,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Numbering",
             ["Home", "Paragraph"],
             None,
-            "{on?: bool, scheme?: arabicPeriod|arabicParenR|romanUcPeriod|romanLcPeriod|alphaUcPeriod|alphaLcParenR|alphaLcPeriod, start?: n}",
+            "{on?: bool, scheme?: arabicPeriod|arabicParenR|romanUcPeriod|romanLcPeriod|alphaUcPeriod|alphaLcParenR|alphaLcPeriod, start?: n (a numbered paragraph whose start differs from that of the last numbered paragraph at its level begins a new run of numbers at n, as PowerPoint's Start at does), color?, size?: % of text}",
             has_text_or_shapes,
             numbering
         ),
@@ -127,9 +210,28 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paragraph…",
             ["Format"],
             None,
-            "{align?, indentLeft?: pt, indentFirst?: pt (negative = hanging), spaceBefore?: pt, spaceAfter?: pt, lineSpacing?: lines}",
+            "{align?, indentLeft?: pt, indentFirst?: pt (negative = hanging), spaceBefore?: pt, spaceAfter?: pt, lineSpacing?: lines, lineSpacingPt?: pt} (at least one key)",
             has_text_or_shapes,
             paragraph
+        ),
+        cmd!(query "format.ruler", "Ruler", [], None, "{} → {x, y, width, rotated, marginLeft, indent, tabs: [{pos, align}], defaultTab} for the paragraph with the caret (x, y: the text area's top-left in slide pt)", has_text, ruler),
+        cmd!(
+            "format.paragraphDialog",
+            "Paragraph…",
+            ["Home", "Paragraph"],
+            None,
+            "{align?: left|center|right|justify|justLow|distributed, indentLeft?: pt, indentRight?: pt, special?: none|first|hanging, specialBy?: pt, indentFirst?: pt, spaceBefore?: pt, spaceAfter?: pt, spaceBeforeKind?: pts|pct, spaceAfterKind?: pts|pct, lineSpacing?: lines, lineSpacingPt?: pt} — with none of these, opens the Paragraph dialog",
+            has_text_or_shapes,
+            paragraph_dialog
+        ),
+        cmd!(
+            "format.tabs",
+            "Tabs…",
+            ["Home", "Paragraph"],
+            None,
+            "{set?: [{pos, align?}] (replaces all), add?: {pos, align?: l|ctr|r|dec}, move?: {from, to}, remove?: pos, clear?: bool, defaultTab?: pt} on the selected paragraphs; with none of them, opens the Tabs dialog (pos in pt from the text area's left)",
+            has_text_or_shapes,
+            tabs
         ),
         cmd!("format.anchor", "Align Text", ["Home", "Paragraph"], None, "{anchor: top|middle|bottom}", has_text_or_shapes, anchor),
         cmd!(
@@ -141,7 +243,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text_or_shapes,
             direction
         ),
-        cmd!("format.columns", "Columns", ["Home", "Paragraph"], None, "{count, spacing?: pt}", has_text_or_shapes, columns),
+        cmd!(
+            "format.columns",
+            "Columns",
+            ["Home", "Paragraph"],
+            None,
+            "{count?: 1-16, spacing?: pt between columns}; a key left out keeps the shape's value, and with neither the Columns dialog opens",
+            has_text_or_shapes,
+            columns
+        ),
         cmd!("format.autofit", "Autofit", ["Format Shape", "Text Box"], None, "{mode: none|shrink|resize}", has_text_or_shapes, autofit),
         cmd!("format.wrap", "Wrap Text in Shape", ["Format Shape", "Text Box"], None, "{on: bool}", has_text_or_shapes, wrap),
         cmd!(
@@ -149,18 +259,40 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Box Margins",
             ["Format Shape", "Text Box"],
             None,
-            "{left?, top?, right?, bottom?: pt}",
+            "{left?: pt, top?: pt, right?: pt, bottom?: pt} (at least one key)",
             has_text_or_shapes,
             margins
         ),
-        cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool}", has_text_or_shapes, painter_pick),
-        cmd!("format.painterApply", "Paste Formatting", [], Some("Cmd+Shift+V"), "{ids?}", has_text_or_shapes, painter_apply),
+        cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool, on?: bool}", painter_enabled, painter_pick),
+        cmd!(
+            "format.painterApply",
+            "Paste Formatting",
+            [],
+            Some("Cmd+Shift+V"),
+            "{ids?, slide?: zero-based index (requires ids; defaults to current slide)}",
+            has_text_or_shapes,
+            painter_apply
+        ),
         cmd!(query "format.state", "Formatting State", [], None, "{} → the effective formatting at the selection (font, size, bold, …)", has_doc, state),
     ]
 }
 
 fn on_param(p: &Value, current: Option<bool>) -> bool {
     bool_param(p, "on").unwrap_or(!current.unwrap_or(false))
+}
+
+/// The body read for a selected shape with no text edit open: a table's first selected cell
+/// (the whole table without a cell range: its first cell), else the shape's own text.
+/// `current_run` and `current_para` share it so run and paragraph state come from the same
+/// body (#2643).
+fn selected_body<'a>(st: &'a DocState, sh: &'a Shape) -> Option<&'a TextBody> {
+    match &sh.kind {
+        ShapeKind::Table(tb) => {
+            let first = super::table::selected_range(st.selection.cells, sh.id, tb).map_or((0, 0), |(a, _)| a);
+            tb.cell(first.0, first.1).map(|c| &c.text)
+        }
+        _ => sh.text.as_ref(),
+    }
 }
 
 /// The effective run props at the selection (first selected run).
@@ -177,8 +309,9 @@ fn current_run(s: &Session) -> RunProps {
         }
         None => {
             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return RunProps::default() };
-            let para = sh.text.as_ref().and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
-            let rp = para.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+            let body = selected_body(st, &sh);
+            let para = body.and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
+            let rp = para.runs.first().map(|r| r.props.clone()).unwrap_or_else(|| para.end_props.clone());
             (sh, para, rp)
         }
     };
@@ -198,7 +331,7 @@ fn current_para(s: &Session) -> ParaProps {
         }
         None => {
             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return ParaProps::default() };
-            let para = sh.text.as_ref().and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
+            let para = selected_body(st, &sh).and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
             (sh, para)
         }
     };
@@ -208,447 +341,409 @@ fn current_para(s: &Session) -> ParaProps {
     }
 }
 
-fn bold(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = on_param(p, current_run(s).bold);
-    format_run(s, &move |r| r.bold = Some(v))
-}
-fn italic(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = on_param(p, current_run(s).italic);
-    format_run(s, &move |r| r.italic = Some(v))
-}
-fn underline(s: &mut Session, p: &Value) -> Result<Value> {
-    let cur = current_run(s).underline.is_some_and(|u| u != "none");
-    let v = on_param(p, Some(cur));
-    let style = str_param(p, "style").unwrap_or("sng").to_string();
-    format_run(s, &move |r| r.underline = Some(if v { style.clone() } else { "none".into() }))
-}
-fn strike(s: &mut Session, p: &Value) -> Result<Value> {
-    let cur = current_run(s).strike.is_some_and(|x| x != Strike::None);
-    let v = on_param(p, Some(cur));
-    let d = bool_or(p, "double", false);
-    format_run(s, &move |r| {
-        r.strike = Some(if !v {
-            Strike::None
-        } else if d {
-            Strike::Double
-        } else {
-            Strike::Single
-        })
-    })
-}
-fn superscript(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = on_param(p, Some(current_run(s).baseline.unwrap_or(0.0) > 0.0));
-    format_run(s, &move |r| r.baseline = Some(if v { 0.3 } else { 0.0 }))
-}
-fn subscript(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = on_param(p, Some(current_run(s).baseline.unwrap_or(0.0) < 0.0));
-    format_run(s, &move |r| r.baseline = Some(if v { -0.25 } else { 0.0 }))
-}
-fn font(s: &mut Session, p: &Value) -> Result<Value> {
-    let f = str_param(p, "family").ok_or_else(|| bad("format.font", "missing `family`"))?.to_string();
-    format_run(s, &move |r| r.font = Some(f.clone()))
-}
-fn size(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = f64_param(p, "size").ok_or_else(|| bad("format.size", "missing `size`"))?.clamp(1.0, 4000.0);
-    format_run(s, &move |r| r.size = Some(v))
-}
+#[cfg(test)]
+#[path = "ruler_tests.rs"]
+mod ruler_tests;
 
-/// PowerPoint's font size list (grow/shrink steps through it).
-pub const SIZES: [f64; 20] = [8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 54.0, 60.0, 66.0];
+#[cfg(test)]
+mod tests {
+    use deckcraft_model::text::{Align, Caps, ParaProps, Spacing, Strike};
+    use deckcraft_model::{ColorBase, Fill, SchemeSlot};
+    use serde_json::json;
 
-fn step(cur: f64, up: bool) -> f64 {
-    if up {
-        SIZES.iter().copied().find(|v| *v > cur + 0.01).unwrap_or((cur + 8.0).min(4000.0))
-    } else {
-        SIZES.iter().rev().copied().find(|v| *v < cur - 0.01).unwrap_or((cur - 1.0).max(1.0))
-    }
-}
+    use super::*;
+    use crate::{Session, UiRequest};
 
-fn grow_shrink(s: &mut Session, up: bool) -> Result<Value> {
-    // Each run steps from its own size, like PowerPoint.
-    let st = s.doc()?;
-    let ctx_sizes = current_run(s).size.unwrap_or(18.0);
-    let _ = st;
-    let base = ctx_sizes;
-    format_run(s, &move |r| {
-        let cur = r.size.unwrap_or(base);
-        r.size = Some(step(cur, up));
-    })
-}
-fn grow(s: &mut Session, _p: &Value) -> Result<Value> {
-    grow_shrink(s, true)
-}
-fn shrink(s: &mut Session, _p: &Value) -> Result<Value> {
-    grow_shrink(s, false)
-}
-fn color(s: &mut Session, p: &Value) -> Result<Value> {
-    let c = color_param(p, "color").ok_or_else(|| bad("format.color", "missing or invalid `color`"))?;
-    format_run(s, &move |r| r.fill = Some(Fill::solid(c.clone())))
-}
-fn highlight(s: &mut Session, p: &Value) -> Result<Value> {
-    let c = color_param(p, "color");
-    format_run(s, &move |r| r.highlight = c.clone())
-}
-fn caps(s: &mut Session, p: &Value) -> Result<Value> {
-    let c = match str_param(p, "caps").unwrap_or("none") {
-        "small" => Caps::Small,
-        "all" => Caps::All,
-        _ => Caps::None,
-    };
-    format_run(s, &move |r| r.caps = Some(c))
-}
-fn spacing(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = f64_param(p, "pt").unwrap_or(0.0).clamp(-100.0, 400.0);
-    format_run(s, &move |r| r.spacing = Some(v))
-}
-fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
-    format_run(s, &|r| *r = RunProps { lang: r.lang.clone(), link: r.link.clone(), ..Default::default() })
-}
-fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = on_param(p, Some(current_run(s).shadow.is_some()));
-    let sh = deckcraft_model::style::Shadow {
-        color: deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::BLACK).with(deckcraft_color::ColorTransform::Alpha(43000)),
-        blur: 3.0,
-        dist: 2.0,
-        dir: 45.0,
-        inner: false,
-        sx: 1.0,
-        sy: 1.0,
-        kx: 0.0,
-        ky: 0.0,
-        align: String::new(),
-        rotate_with_shape: false,
-    };
-    format_run(s, &move |r| r.shadow = if v { Some(sh.clone()) } else { None })
-}
-fn text_outline(s: &mut Session, p: &Value) -> Result<Value> {
-    let c = color_param(p, "color");
-    let w = f64_or(p, "width", 0.75);
-    format_run(s, &move |r| r.outline = c.clone().map(|c| Line::solid(c, w)))
-}
-
-fn case(s: &mut Session, p: &Value) -> Result<Value> {
-    let mode = str_param(p, "mode").unwrap_or("sentence").to_string();
-    let st = s.doc()?;
-    if let Some(t) = st.selection.text.clone() {
-        let (a, b) = t.ordered();
-        if a == b {
-            return ok();
-        }
-        let m = mode.clone();
-        super::text::edit_text(s, move |body, _| {
-            for pi in a.0..=b.0 {
-                let Some(para) = body.paragraphs.get_mut(pi) else { continue };
-                let n = para.char_len();
-                let from = if pi == a.0 { a.1 } else { 0 };
-                let to = if pi == b.0 { b.1 } else { n };
-                let mut pos = 0;
-                for r in &mut para.runs {
-                    let len = r.char_len();
-                    if r.kind == deckcraft_model::text::RunKind::Text {
-                        let rs = from.max(pos).saturating_sub(pos);
-                        let re = to.min(pos + len).saturating_sub(pos);
-                        if re > rs {
-                            let chars: Vec<char> = r.text.chars().collect();
-                            let mid: String = chars.get(rs..re).map(|c| c.iter().collect()).unwrap_or_default();
-                            let pre: String = chars.get(..rs).map(|c| c.iter().collect()).unwrap_or_default();
-                            let post: String = chars.get(re..).map(|c| c.iter().collect()).unwrap_or_default();
-                            r.text = format!("{pre}{}{post}", ed::change_case(&mid, &m));
-                        }
-                    }
-                    pos += len;
-                }
-            }
+    #[test]
+    fn an_armed_format_painter_can_disarm_without_a_source_but_cannot_rearm() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("shape.insert", &json!({"preset": "rect"}))?;
+        s.execute("format.painter", &json!({"sticky": true}))?;
+        s.select(|_, sel| {
+            sel.shapes.clear();
+            sel.text = None;
         })?;
-        return ok();
-    }
-    edit_shapes(s, &json!({}), "format.case", |sh| {
-        if let Some(t) = sh.text.as_mut() {
-            for para in &mut t.paragraphs {
-                for r in &mut para.runs {
-                    if r.kind == deckcraft_model::text::RunKind::Text {
-                        r.text = ed::change_case(&r.text, &mode);
-                    }
-                }
-            }
-        }
+        assert!(s.execute("format.painter", &json!({})).is_err());
+        assert!(s.painter.is_some(), "a refused pick keeps the armed painter available to disarm");
+        s.execute("format.painter", &json!({"on": false}))?;
+        assert!(s.painter.is_none());
+        assert!(s.execute("format.painter", &json!({})).is_err());
+        assert!(s.painter.is_none());
         Ok(())
-    })
-}
-
-fn align_to(s: &mut Session, a: Align) -> Result<Value> {
-    format_para(s, &move |p| p.props.align = Some(a))
-}
-fn align(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = match str_param(p, "align").unwrap_or("left") {
-        "center" | "centre" | "ctr" => Align::Center,
-        "right" | "r" => Align::Right,
-        "justify" | "just" => Align::Justify,
-        "justifyLow" | "justLow" => Align::JustLow,
-        "distributed" | "dist" => Align::Distributed,
-        _ => Align::Left,
-    };
-    align_to(s, a)
-}
-
-/// Paragraph reading direction. Switching it mirrors left and right alignment, so text that sat
-/// at the start edge stays there.
-fn rtl(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = on_param(p, current_para(s).rtl);
-    format_para(s, &move |para| {
-        if para.props.rtl.unwrap_or(false) != on {
-            para.props.align = match para.props.align {
-                None | Some(Align::Left) => Some(Align::Right),
-                Some(Align::Right) => Some(Align::Left),
-                other => other,
-            };
-        }
-        para.props.rtl = Some(on);
-    })
-}
-
-fn bullets(s: &mut Session, p: &Value) -> Result<Value> {
-    let cur = matches!(current_para(s).bullet, Some(Bullet::Char { .. }));
-    let on = on_param(p, Some(cur));
-    let ch = str_param(p, "char").unwrap_or("•").to_string();
-    let col = color_param(p, "color");
-    let size = f64_param(p, "size").map(|v| v / 100.0);
-    let explicit_char = p.get("char").is_some();
-    format_para(s, &move |para| {
-        if on {
-            para.props.bullet = Some(Bullet::Char { char: ch.clone() });
-            para.props.bullet_font = if explicit_char { Some("Arial".into()) } else { para.props.bullet_font.clone() };
-            if col.is_some() {
-                para.props.bullet_color = col.clone();
-            }
-            if size.is_some() {
-                para.props.bullet_size = size;
-            }
-            if para.props.indent.is_none_or(|i| i >= 0.0) && para.props.margin_left.is_none_or(|m| m == 0.0) {
-                para.props.margin_left = Some(18.0 + 36.0 * para.level as f64);
-                para.props.indent = Some(-18.0);
-            }
-        } else {
-            para.props.bullet = Some(Bullet::None);
-            para.props.indent = Some(0.0);
-            para.props.margin_left = Some(36.0 * para.level as f64);
-        }
-    })
-}
-
-fn numbering(s: &mut Session, p: &Value) -> Result<Value> {
-    let cur = matches!(current_para(s).bullet, Some(Bullet::AutoNum { .. }));
-    let on = on_param(p, Some(cur));
-    let scheme = str_param(p, "scheme").unwrap_or("arabicPeriod").to_string();
-    let start = p.get("start").and_then(Value::as_u64).map(|v| v.clamp(1, 32767) as u32).unwrap_or(1);
-    format_para(s, &move |para| {
-        if on {
-            para.props.bullet = Some(Bullet::AutoNum { scheme: scheme.clone(), start_at: start });
-            para.props.margin_left = Some(27.0 + 36.0 * para.level as f64);
-            para.props.indent = Some(-27.0);
-        } else {
-            para.props.bullet = Some(Bullet::None);
-            para.props.indent = Some(0.0);
-            para.props.margin_left = Some(36.0 * para.level as f64);
-        }
-    })
-}
-
-fn level(s: &mut Session, d: i32) -> Result<Value> {
-    format_para(s, &move |p| {
-        let l = (p.level as i32 + d).clamp(0, 8) as u8;
-        // Explicit indents shift with the level.
-        if l != p.level {
-            if let Some(m) = p.props.margin_left.as_mut() {
-                *m = (*m + 36.0 * d as f64).max(0.0);
-            }
-            p.level = l;
-        }
-    })
-}
-
-fn line_spacing(s: &mut Session, p: &Value) -> Result<Value> {
-    let sp =
-        if let Some(pt) = f64_param(p, "pt") { Spacing::Pts(pt.clamp(0.0, 1584.0)) } else { Spacing::Pct(f64_or(p, "lines", 1.0).clamp(0.0, 9.99)) };
-    format_para(s, &move |para| para.props.line_spacing = Some(sp))
-}
-
-fn paragraph(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = str_param(p, "align").map(|a| match a {
-        "center" => Align::Center,
-        "right" => Align::Right,
-        "justify" => Align::Justify,
-        "distributed" => Align::Distributed,
-        _ => Align::Left,
-    });
-    let ml = f64_param(p, "indentLeft");
-    let ind = f64_param(p, "indentFirst");
-    let sb = f64_param(p, "spaceBefore");
-    let sa = f64_param(p, "spaceAfter");
-    let ls = f64_param(p, "lineSpacing");
-    let lsp = f64_param(p, "lineSpacingPt");
-    format_para(s, &move |para| {
-        if a.is_some() {
-            para.props.align = a;
-        }
-        if ml.is_some() {
-            para.props.margin_left = ml.map(|v| v.max(0.0));
-        }
-        if ind.is_some() {
-            para.props.indent = ind;
-        }
-        if let Some(v) = sb {
-            para.props.space_before = Some(Spacing::Pts(v.max(0.0)));
-        }
-        if let Some(v) = sa {
-            para.props.space_after = Some(Spacing::Pts(v.max(0.0)));
-        }
-        if let Some(v) = ls {
-            para.props.line_spacing = Some(Spacing::Pct(v.clamp(0.0, 9.99)));
-        }
-        if let Some(v) = lsp {
-            para.props.line_spacing = Some(Spacing::Pts(v.max(0.0)));
-        }
-    })
-}
-
-fn anchor(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = match str_param(p, "anchor").unwrap_or("top") {
-        "middle" | "center" | "ctr" => Anchor::Middle,
-        "bottom" | "b" => Anchor::Bottom,
-        _ => Anchor::Top,
-    };
-    format_body(s, &move |b| b.anchor = Some(a))
-}
-fn direction(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = match str_param(p, "dir").unwrap_or("horizontal") {
-        "rotate90" | "vert" => TextDir::Vertical,
-        "rotate270" | "vert270" => TextDir::Vertical270,
-        "stacked" => TextDir::Stacked,
-        _ => TextDir::Horizontal,
-    };
-    format_body(s, &move |b| b.vert = Some(d))
-}
-fn columns(s: &mut Session, p: &Value) -> Result<Value> {
-    let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 16) as u32;
-    let sp = f64_or(p, "spacing", 0.0).max(0.0);
-    format_body(s, &move |b| {
-        b.columns = Some(n);
-        b.col_spacing = Some(sp);
-    })
-}
-fn autofit(s: &mut Session, p: &Value) -> Result<Value> {
-    let m = match str_param(p, "mode").unwrap_or("none") {
-        "shrink" => AutoFit::Shrink { font_scale: 1.0, line_reduction: 0.0 },
-        "resize" | "shape" => AutoFit::Shape,
-        _ => AutoFit::None,
-    };
-    format_body(s, &move |b| b.autofit = Some(m))
-}
-fn wrap(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = bool_or(p, "on", true);
-    format_body(s, &move |b| b.wrap = Some(on))
-}
-fn margins(s: &mut Session, p: &Value) -> Result<Value> {
-    let (l, t, r, b) = (f64_param(p, "left"), f64_param(p, "top"), f64_param(p, "right"), f64_param(p, "bottom"));
-    format_body(s, &move |bp| {
-        if l.is_some() {
-            bp.inset_l = l.map(|v| v.max(0.0));
-        }
-        if t.is_some() {
-            bp.inset_t = t.map(|v| v.max(0.0));
-        }
-        if r.is_some() {
-            bp.inset_r = r.map(|v| v.max(0.0));
-        }
-        if b.is_some() {
-            bp.inset_b = b.map(|v| v.max(0.0));
-        }
-    })
-}
-
-/// Formatting picked up by the Format Painter.
-#[derive(Clone, Debug, Default)]
-pub struct Painted {
-    pub run: Option<RunProps>,
-    pub para: Option<ParaProps>,
-    pub fill: Option<Fill>,
-    pub line: Option<Line>,
-    pub effects: Option<Effects>,
-    pub style: Option<deckcraft_model::ShapeStyle>,
-}
-
-fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.doc()?;
-    let mut painted = Painted::default();
-    if let Some(t) = &st.selection.text {
-        if let Some(b) = super::text::body_of(st, t) {
-            let a = t.ordered().0;
-            painted.run = Some(ed::props_at(b, (a.0, a.1 + 1)));
-            painted.para = b.paragraphs.get(a.0).map(|x| x.props.clone());
-        }
-    } else if let Some(sh) = st.selected_shapes().first() {
-        painted.fill = sh.fill.clone();
-        painted.line = sh.line.clone();
-        painted.effects = sh.effects.clone();
-        painted.style = sh.style.clone();
-        painted.run = sh.text.as_ref().and_then(|t| t.paragraphs.first()).and_then(|p| p.runs.first()).map(|r| r.props.clone());
     }
-    s.painter = Some((painted, bool_or(p, "sticky", false)));
-    Ok(json!({"armed": true}))
-}
 
-pub(crate) fn apply_painted(sh: &mut Shape, p: &Painted) {
-    if p.fill.is_some() || p.style.is_some() {
-        sh.fill.clone_from(&p.fill);
-        sh.line.clone_from(&p.line);
-        sh.effects.clone_from(&p.effects);
-        sh.style.clone_from(&p.style);
+    fn shape() -> Session {
+        let mut s = Session::with_new();
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 240.0, 80.0], "text": "Hello"})).unwrap();
+        s
     }
-    if let (Some(r), Some(t)) = (&p.run, sh.text.as_mut()) {
-        ed::format_all(t, &|rp| *rp = r.clone());
-    }
-}
 
-fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let Some((painted, sticky)) = s.painter.clone() else { return Err(bad("format.painterApply", "pick formatting with the Format Painter first")) };
-    if !sticky {
-        s.painter = None;
+    fn props(s: &Session) -> RunProps {
+        s.doc()
+            .unwrap()
+            .selected_shapes()
+            .first()
+            .and_then(|sh| sh.text.as_ref())
+            .and_then(|t| t.paragraphs.first())
+            .and_then(|p| p.runs.first())
+            .unwrap()
+            .props
+            .clone()
     }
-    if s.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) && ids_param(p, "ids").is_none() {
-        if let Some(r) = painted.run.clone() {
-            format_run(s, &move |rp| *rp = r.clone())?;
-        }
-        if let Some(pp) = painted.para.clone() {
-            format_para(s, &move |para| para.props = pp.clone())?;
-        }
-        return ok();
-    }
-    edit_shapes(s, p, "format.painterApply", |sh| {
-        apply_painted(sh, &painted);
+
+    /// #2643: with a table selected (no text edit open), `format.state` reports the first
+    /// selected cell's paragraph formatting, not the table shape's (empty) text.
+    #[test]
+    fn state_reads_paragraph_state_from_the_selected_table_cell() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        let id = s.execute(
+            "insert.table",
+            &json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 200.0, 80.0], "data": [["Alpha", "Beta"], ["Gamma", "Delta"]]}),
+        )?["id"]
+            .clone();
+        s.execute("text.edit", &json!({"id": id, "cell": [0, 0]}))?;
+        s.execute("text.selectAll", &json!({}))?;
+        s.execute("format.paragraph", &json!({"align": "center"}))?;
+        s.execute("format.bold", &json!({"on": true}))?;
+        s.execute("text.exit", &json!({}))?;
+        let state = s.execute("format.state", &json!({}))?;
+        assert_eq!(state["align"], json!("ctr"), "paragraph state comes from the cell, not the table shape");
+        assert_eq!(state["bold"], json!(true), "run state already read the cell");
         Ok(())
-    })
-}
+    }
 
-fn state(s: &mut Session, _p: &Value) -> Result<Value> {
-    let r = current_run(s);
-    let pp = current_para(s);
-    let st = s.doc()?;
-    let family = super::text::ctx_for(&st.doc, &st.selection).map(|c| resolve::font_family(&c, &r)).unwrap_or_default();
-    Ok(json!({
-        "font": family,
-        "fontRef": r.font,
-        "size": r.size,
-        "bold": r.bold.unwrap_or(false),
-        "italic": r.italic.unwrap_or(false),
-        "underline": r.underline.as_deref().is_some_and(|u| u != "none"),
-        "strike": r.strike.is_some_and(|x| x != Strike::None),
-        "superscript": r.baseline.unwrap_or(0.0) > 0.0,
-        "subscript": r.baseline.unwrap_or(0.0) < 0.0,
-        "align": pp.align.map(|a| a.xml()),
-        "bullets": matches!(pp.bullet, Some(Bullet::Char { .. })),
-        "numbering": matches!(pp.bullet, Some(Bullet::AutoNum { .. })),
-        "lineSpacing": serde_json::to_value(pp.line_spacing).unwrap_or_default(),
-        "painter": s.painter.is_some(),
-    }))
+    #[test]
+    fn font_dialog_applies_character_formatting_in_one_undo() {
+        let mut s = shape();
+        let before = s.doc().unwrap().history.undo.len();
+        s.execute(
+            "format.fontDialog",
+            &json!({
+                "family": "Liberation Serif",
+                "size": 28,
+                "bold": true,
+                "italic": false,
+                "underline": "wavy",
+                "color": "#112233",
+                "strike": "dbl",
+                "baseline": "super",
+                "caps": "small",
+                "spacing": 3
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), before + 1);
+        assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Font…");
+        let r = props(&s);
+        assert_eq!(r.font.as_deref(), Some("Liberation Serif"));
+        assert_eq!(r.size, Some(28.0));
+        assert_eq!(r.bold, Some(true));
+        assert_eq!(r.italic, Some(false));
+        assert_eq!(r.underline.as_deref(), Some("wavy"));
+        assert!(matches!(r.fill, Some(Fill::Solid { color }) if matches!(color.base, ColorBase::Rgb { .. })));
+        assert_eq!(r.strike, Some(Strike::Double));
+        assert_eq!(r.baseline, Some(0.3));
+        assert_eq!(r.caps, Some(Caps::Small));
+        assert_eq!(r.spacing, Some(3.0));
+        s.execute("edit.undo", &json!({})).unwrap();
+        let r = props(&s);
+        assert!(r.font.is_none() && r.size.is_none() && r.bold.is_none() && r.underline.is_none() && r.fill.is_none());
+        assert_eq!(r.strike, None);
+        assert_eq!(r.caps, None);
+    }
+
+    #[test]
+    fn font_dialog_changes_only_the_fields_it_is_given() {
+        let mut s = shape();
+        s.execute("format.bold", &json!({"on": true})).unwrap();
+        s.execute("format.fontDialog", &json!({"size": 22, "color": {"scheme": "accent2", "lumMod": 50000}})).unwrap();
+        let r = props(&s);
+        assert_eq!(r.bold, Some(true));
+        assert_eq!(r.size, Some(22.0));
+        assert!(r.font.is_none() && r.italic.is_none());
+        let Some(Fill::Solid { color }) = r.fill else { panic!("solid fill") };
+        assert!(matches!(color.base, ColorBase::Scheme { slot: SchemeSlot::Accent2 }));
+        assert!(color.mods.iter().any(|m| m.xml_name() == "lumMod"));
+        s.execute("edit.undo", &json!({})).unwrap();
+        let r = props(&s);
+        assert_eq!(r.bold, Some(true));
+        assert!(r.size.is_none() && r.fill.is_none());
+    }
+
+    #[test]
+    fn font_dialog_ok_keeps_the_text_color() {
+        use deckcraft_color::Rgba;
+        let preset = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] }.with(ColorTransform::LumMod(50_000));
+        let system = ColorRef { base: ColorBase::System { name: "windowText".into(), last: Rgba::rgb(0x12, 0x34, 0x56) }, mods: vec![] }
+            .with(ColorTransform::Alpha(60_000));
+        // A transform without a value, and a color that is not opaque.
+        let inverted = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] }.with(ColorTransform::Inv);
+        let translucent = ColorRef { base: ColorBase::System { name: "windowText".into(), last: Rgba::rgba(0x12, 0x34, 0x56, 0x80) }, mods: vec![] };
+        let rgb = ColorRef::rgb(Rgba::rgba(0x12, 0x34, 0x56, 0x80));
+        // A repeated transform, and two transforms in an order that is not alphabetical.
+        let twice = inverted.clone().with(ColorTransform::Inv);
+        let ordered = ColorRef::scheme(SchemeSlot::Accent2).with(ColorTransform::LumOff(20_000)).with(ColorTransform::LumMod(50_000));
+        for color in [preset, system, inverted, translucent, rgb, twice, ordered] {
+            let mut s = shape();
+            let fill = Fill::Solid { color: color.clone() };
+            format_run(&mut s, &|r| r.fill = Some(fill.clone())).unwrap();
+            s.ui_requests.clear();
+            s.execute("format.fontDialog", &json!({})).unwrap();
+            let Some(UiRequest::Dialog { params, .. }) = s.ui_requests.last().cloned() else { panic!("dialog request") };
+            s.execute("format.fontDialog", &json!({"color": params["color"]})).unwrap();
+            assert_eq!(props(&s).fill, Some(Fill::Solid { color }), "{}", params["color"]);
+        }
+    }
+
+    #[test]
+    fn font_dialog_ok_without_color_keeps_colors_a_command_cannot_give() {
+        use deckcraft_color::Rgba;
+        let last = Rgba::rgb(0x12, 0x34, 0x56);
+        let preset = ColorRef { base: ColorBase::Preset { name: "notAColor".into() }, mods: vec![] }.with(ColorTransform::LumMod(50_000));
+        let system = ColorRef { base: ColorBase::System { name: "notAColor".into(), last }, mods: vec![] };
+        // More transforms than a command's `mods` list may carry, as an opened file can hold.
+        let many = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![ColorTransform::Inv; crate::cmd::MAX_COLOR_MODS + 1] };
+        for color in [preset, system, many] {
+            let mut s = shape();
+            let fill = Fill::Solid { color: color.clone() };
+            format_run(&mut s, &|r| r.fill = Some(fill.clone())).unwrap();
+            s.ui_requests.clear();
+            s.execute("format.fontDialog", &json!({})).unwrap();
+            let Some(UiRequest::Dialog { mut params, .. }) = s.ui_requests.last().cloned() else { panic!("dialog request") };
+            // OK with the Color field untouched and another field edited, as the dialog sends it.
+            params.as_object_mut().unwrap().remove("color");
+            params["size"] = json!(20.0);
+            params["bold"] = json!(true);
+            s.execute("format.fontDialog", &params).unwrap();
+            let r = props(&s);
+            assert_eq!((r.size, r.bold), (Some(20.0), Some(true)));
+            assert_eq!(r.fill, Some(Fill::Solid { color }));
+        }
+    }
+
+    #[test]
+    fn font_dialog_color_mods_round_trip_and_unknown_ops_are_errors() {
+        let two = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] }
+            .with(ColorTransform::LumMod(75_000))
+            .with(ColorTransform::LumOff(10_000));
+        let mut s = shape();
+        let fill = Fill::Solid { color: two.clone() };
+        format_run(&mut s, &|r| r.fill = Some(fill.clone())).unwrap();
+        s.ui_requests.clear();
+        s.execute("format.fontDialog", &json!({})).unwrap();
+        let Some(UiRequest::Dialog { params, .. }) = s.ui_requests.last().cloned() else { panic!("dialog request") };
+        assert_eq!(params["color"], json!({"preset": "red", "mods": [{"op": "lumMod", "val": 75_000}, {"op": "lumOff", "val": 10_000}]}));
+        s.execute("format.fontDialog", &json!({"color": params["color"]})).unwrap();
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: two.clone() }));
+        // An unknown op is an error, and the run keeps its color.
+        let n = s.doc().unwrap().history.undo.len();
+        let err = s.execute("format.fontDialog", &json!({"color": {"preset": "red", "mods": [{"op": "sparkle"}]}})).unwrap_err();
+        assert!(err.to_string().contains("color"), "{err}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: two }));
+        // An empty list gives the color with no transforms.
+        s.execute("format.fontDialog", &json!({"color": {"preset": "red", "mods": []}})).unwrap();
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] } }));
+        // A scheme color with a keyed `lumMod` and a list keeps both, the keyed one first.
+        s.execute("format.fontDialog", &json!({"color": {"scheme": "accent2", "lumMod": 75_000, "mods": [{"op": "lumOff", "val": 10_000}]}}))
+            .unwrap();
+        let scheme = ColorRef::scheme(SchemeSlot::Accent2).with(ColorTransform::LumMod(75_000)).with(ColorTransform::LumOff(10_000));
+        assert_eq!(props(&s).fill, Some(Fill::Solid { color: scheme }));
+    }
+
+    #[test]
+    fn font_dialog_with_no_fields_asks_the_ui_to_open() {
+        let mut s = shape();
+        s.execute("format.italic", &json!({"on": true})).unwrap();
+        let rev = s.doc().unwrap().revision;
+        let n = s.doc().unwrap().history.undo.len();
+        s.ui_requests.clear();
+        s.execute("format.fontDialog", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().revision, rev);
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        let Some(UiRequest::Dialog { id, params }) = s.ui_requests.last() else { panic!("dialog request") };
+        assert_eq!(id, "font");
+        assert_eq!(params["italic"], true);
+        assert_eq!(params["bold"], false);
+        assert!(params["family"].as_str().is_some_and(|f| !f.is_empty()));
+        assert!(params["size"].as_f64().is_some_and(|n| n > 0.0));
+    }
+
+    #[test]
+    fn font_dialog_rejects_bad_fields_without_editing() {
+        let mut s = shape();
+        let n = s.doc().unwrap().history.undo.len();
+        let err = s.execute("format.fontDialog", &json!({"underline": "sparkle"})).unwrap_err();
+        assert!(err.to_string().contains("underline"), "{err}");
+        assert!(s.execute("format.fontDialog", &json!({"size": "large"})).is_err());
+        assert!(s.execute("format.fontDialog", &json!({"bold": 1})).is_err());
+        assert!(s.execute("format.fontDialog", &json!({"family": "  "})).is_err());
+        assert!(s.execute("format.fontDialog", &json!({"color": "not-a-color"})).is_err());
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        assert!(props(&s).underline.is_none());
+        s.execute("edit.deselect", &json!({})).unwrap();
+        assert!(s.execute("format.fontDialog", &json!({"bold": true})).is_err());
+    }
+
+    fn para(s: &Session) -> ParaProps {
+        s.doc().unwrap().selected_shapes().first().and_then(|sh| sh.text.as_ref()).and_then(|t| t.paragraphs.first()).unwrap().props.clone()
+    }
+
+    #[test]
+    fn paragraph_dialog_applies_alignment_indent_and_spacing_in_one_undo() {
+        let mut s = shape();
+        let before = s.doc().unwrap().history.undo.len();
+        s.execute(
+            "format.paragraphDialog",
+            &json!({
+                "align": "justify",
+                "indentLeft": 36.0,
+                "indentRight": 18.0,
+                "special": "hanging",
+                "specialBy": 18.0,
+                "spaceBefore": 6.0,
+                "spaceAfter": 8.0,
+                "lineSpacing": 1.5
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), before + 1);
+        assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Paragraph…");
+        let p = para(&s);
+        assert_eq!(p.align, Some(Align::Justify));
+        assert_eq!(p.margin_left, Some(36.0));
+        assert_eq!(p.margin_right, Some(18.0));
+        assert_eq!(p.indent, Some(-18.0));
+        assert_eq!(p.space_before, Some(Spacing::Pts(6.0)));
+        assert_eq!(p.space_after, Some(Spacing::Pts(8.0)));
+        assert_eq!(p.line_spacing, Some(Spacing::Pct(1.5)));
+        s.execute("edit.undo", &json!({})).unwrap();
+        let p = para(&s);
+        assert_eq!(p.align, Some(Align::Center), "undo restores the alignment shape.insert wrote");
+        assert!(p.margin_left.is_none() && p.indent.is_none() && p.space_before.is_none() && p.line_spacing.is_none());
+    }
+
+    #[test]
+    fn paragraph_dialog_first_line_and_exact_spacing_replace_only_those_fields() {
+        let mut s = shape();
+        s.execute("format.paragraphDialog", &json!({"align": "right"})).unwrap();
+        s.execute("format.paragraphDialog", &json!({"special": "first", "specialBy": 27.0, "lineSpacingPt": 20.0})).unwrap();
+        let p = para(&s);
+        assert_eq!(p.align, Some(Align::Right));
+        assert_eq!(p.indent, Some(27.0));
+        assert_eq!(p.line_spacing, Some(Spacing::Pts(20.0)));
+        assert!(p.margin_left.is_none());
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(para(&s).align, Some(Align::Right));
+        assert!(para(&s).indent.is_none());
+    }
+
+    #[test]
+    fn paragraph_dialog_with_no_fields_asks_the_ui_to_open() {
+        let mut s = shape();
+        let rev = s.doc().unwrap().revision;
+        let n = s.doc().unwrap().history.undo.len();
+        s.ui_requests.clear();
+        s.execute("format.paragraphDialog", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().revision, rev);
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        let Some(UiRequest::Dialog { id, params }) = s.ui_requests.last() else { panic!("dialog request") };
+        assert_eq!(id, "paragraph");
+        assert_eq!(params["align"], "center", "a new shape's text is centred");
+        assert_eq!(params["special"], "none");
+        assert_eq!(params["lineKind"], "multiple");
+        assert!(params["lineValue"].as_f64().is_some_and(|v| v > 0.0));
+    }
+
+    #[test]
+    fn paragraph_dialog_rejects_bad_fields_without_editing() {
+        let mut s = shape();
+        let n = s.doc().unwrap().history.undo.len();
+        assert!(s.execute("format.paragraphDialog", &json!({"align": "sparkle"})).unwrap_err().to_string().contains("align"));
+        assert!(s.execute("format.paragraphDialog", &json!({"special": "middle"})).is_err());
+        assert!(s.execute("format.paragraphDialog", &json!({"indentLeft": "wide"})).is_err());
+        assert!(s.execute("format.paragraphDialog", &json!({"lineSpacing": "double"})).is_err());
+        assert!(s.execute("format.paragraphDialog", &json!({"spaceBeforeKind": "lines", "spaceBefore": 4.0})).is_err());
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        assert_eq!(para(&s).align, Some(Align::Center));
+        assert!(para(&s).indent.is_none());
+    }
+
+    fn body(s: &Session) -> deckcraft_model::text::BodyProps {
+        s.doc().unwrap().selected_shapes().first().and_then(|sh| sh.text.as_ref()).map(|t| t.body.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn columns_set_the_number_and_spacing_and_a_left_out_key_keeps_its_value() {
+        let mut s = shape();
+        let n = s.doc().unwrap().history.undo.len();
+        s.execute("format.columns", &json!({"count": 4, "spacing": 36.0})).unwrap();
+        assert_eq!((body(&s).columns, body(&s).col_spacing), (Some(4), Some(36.0)));
+        assert_eq!(s.doc().unwrap().history.undo.len(), n + 1, "one undo step");
+        s.execute("format.columns", &json!({"count": 2})).unwrap();
+        assert_eq!((body(&s).columns, body(&s).col_spacing), (Some(2), Some(36.0)), "the spacing stays");
+        s.execute("format.columns", &json!({"spacing": 9.0})).unwrap();
+        assert_eq!((body(&s).columns, body(&s).col_spacing), (Some(2), Some(9.0)), "the number stays");
+    }
+
+    #[test]
+    fn columns_with_no_fields_open_the_dialog_with_the_shapes_values() {
+        let mut s = shape();
+        s.execute("format.columns", &json!({"count": 3, "spacing": 27.0})).unwrap();
+        let rev = s.doc().unwrap().revision;
+        let n = s.doc().unwrap().history.undo.len();
+        s.ui_requests.clear();
+        s.execute("format.columns", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().revision, rev);
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        let Some(UiRequest::Dialog { id, params }) = s.ui_requests.last() else { panic!("dialog request") };
+        assert_eq!(id, "columns");
+        assert_eq!(params["count"], 3);
+        assert_eq!(params["spacing"], 27.0);
+    }
+
+    #[test]
+    fn columns_reject_a_bad_number_or_spacing_without_editing() {
+        let mut s = shape();
+        let n = s.doc().unwrap().history.undo.len();
+        for p in [json!({"count": 0}), json!({"count": 17}), json!({"count": 2.5}), json!({"count": "two"}), json!({"spacing": "wide"})] {
+            let err = s.execute("format.columns", &p).unwrap_err().to_string();
+            assert!(err.contains("format.columns"), "{p}: {err}");
+        }
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        assert_eq!(body(&s).columns, None);
+    }
+
+    #[test]
+    fn tabs_dialog_sets_stops_in_one_undo_and_opens_with_no_fields() {
+        let mut s = shape();
+        let before = s.doc().unwrap().history.undo.len();
+        s.execute(
+            "format.tabs",
+            &json!({"set": [{"pos": 144.0, "align": "center"}, {"pos": 72.0, "align": "dec"}, {"pos": 72.02, "align": "right"}], "defaultTab": 36.0}),
+        )
+        .unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), before + 1);
+        assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Tabs…");
+        let p = para(&s);
+        let tabs = p.tabs.unwrap();
+        assert_eq!(tabs.len(), 2, "stops within 0.05 pt collapse");
+        assert_eq!(tabs[0].pos, 72.02);
+        assert_eq!(tabs[0].align, "r");
+        assert_eq!(tabs[1].align, "ctr");
+        assert_eq!(p.default_tab, Some(36.0));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(para(&s).tabs.is_none() && para(&s).default_tab.is_none());
+
+        let n = s.doc().unwrap().history.undo.len();
+        s.ui_requests.clear();
+        s.execute("format.tabs", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+        let Some(UiRequest::Dialog { id, params }) = s.ui_requests.last() else { panic!("dialog request") };
+        assert_eq!(id, "tabs");
+        assert!(params["tabs"].as_array().is_some_and(|a| a.is_empty()));
+        assert!(s.execute("format.tabs", &json!({"set": [{"pos": 10.0, "align": "sparkle"}]})).is_err());
+        assert!(s.execute("format.tabs", &json!({"set": "nope"})).is_err());
+        assert_eq!(s.doc().unwrap().history.undo.len(), n);
+    }
 }
