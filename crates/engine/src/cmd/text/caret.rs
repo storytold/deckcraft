@@ -382,15 +382,23 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
-    let id = match id_param(p, "id", "text.get")? {
-        Some(i) => i,
+    let (id, edited_cell) = match id_param(p, "id", "text.get")? {
+        Some(i) => (i, None),
         None => match &st.selection.text {
-            Some(t) => t.shape,
-            None => st.selection.shapes.first().copied().ok_or_else(|| bad("text.get", "missing `id`"))?,
+            Some(t) => (t.shape, t.cell),
+            None => (st.selection.shapes.first().copied().ok_or_else(|| bad("text.get", "missing `id`"))?, None),
         },
     };
     let sh = st.shape(id).ok_or_else(|| bad("text.get", "no such shape"))?;
-    let t = sh.text.clone().unwrap_or_default();
+    let t = match &sh.kind {
+        ShapeKind::Table(tb) => {
+            // A malformed `cell` is an error, never a fall back to the edited cell.
+            let cell = crate::cmd::table::cell_param(p, "cell", "text.get")?.or(edited_cell);
+            let (r, c) = cell.ok_or_else(|| bad("text.get", "no text here (tables need `cell`)"))?;
+            tb.cell(r, c).map(|x| x.text.clone()).ok_or_else(|| bad("text.get", "no such cell"))?
+        }
+        _ => sh.text.clone().unwrap_or_default(),
+    };
     Ok(json!({"text": t.text(), "paragraphs": t.paragraphs.iter().map(|p| json!({"level": p.level, "text": p.text()})).collect::<Vec<_>>()}))
 }
 
@@ -411,5 +419,24 @@ mod select_paragraph_tests {
         let t = s.doc().unwrap().selection.text.clone().unwrap();
         // Clamped to the last (only) paragraph, never past the end of the body.
         assert_eq!((t.anchor, t.caret), ((0, 0), (0, 5)));
+    }
+
+    #[test]
+    fn text_get_reads_table_cell() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("insert.table", &json!({"rows": 2, "cols": 2})).unwrap();
+        s.execute("text.edit", &json!({"cell": [0, 0]})).unwrap();
+        s.execute("text.insert", &json!({"text": "cell A1"})).unwrap();
+        // While the cell is being edited, `text.get {}` reads it.
+        assert_eq!(s.execute("text.get", &json!({})).unwrap()["text"], "cell A1");
+        let id = s.doc().unwrap().selection.text.clone().unwrap().shape;
+        // A cell can also be named without editing; a table with no cell is an error.
+        assert_eq!(s.execute("text.get", &json!({"id": id, "cell": [0, 0]})).unwrap()["text"], "cell A1");
+        assert_eq!(s.execute("text.get", &json!({"id": id, "cell": [1, 1]})).unwrap()["text"], "");
+        assert!(s.execute("text.get", &json!({"id": id})).is_err());
+        assert!(s.execute("text.get", &json!({"id": id, "cell": [9, 9]})).is_err());
+        // A malformed `cell` does not read the cell being edited instead.
+        assert!(s.execute("text.get", &json!({"cell": [0]})).is_err());
     }
 }

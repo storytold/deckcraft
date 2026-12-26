@@ -129,7 +129,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_slide,
             set
         ),
-        cmd!(query "text.get", "Get Text", [], None, "{id?} → {text, paragraphs}", has_slide, get),
+        cmd!(query "text.get", "Get Text", [], None, "{id?, cell?: [r, c]} → {text, paragraphs}; with no id, reads the cell being edited; a table needs a cell", has_slide, get),
     ]
 }
 
