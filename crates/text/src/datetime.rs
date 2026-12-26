@@ -4,8 +4,8 @@
 //! The field types and their formats follow ECMA-376 Part 1, §21.1.2.2.4 (`fld`): `datetime1`
 //! to `datetime13`, written as in PowerPoint's English (United States) Date and Time list.
 //! `datetime` and `datetimeFigureOut` show the language's short date. Numeric dates follow the
-//! run's language; formats with month or day names, or AM/PM, are only computed for English, so
-//! other languages keep the text the file was saved with.
+//! run's language; formats with month or day names, or AM/PM, are only computed for English and
+//! German, so other languages keep the text the file was saved with.
 
 /// A local date and time: what the clock read, or a fixed moment (tests, deterministic output).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,11 @@ impl DateTime {
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+const GERMAN_MONTHS: [&str; 12] =
+    ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+const GERMAN_SHORT_MONTHS: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
+const GERMAN_DAYS: [&str; 7] = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
+
 /// Is field `kind` a date/time field?
 pub fn is_date_field(kind: &str) -> bool {
     kind.starts_with("datetime")
@@ -83,14 +88,41 @@ pub const DATE_KINDS: [&str; 13] = [
     "datetime13",
 ];
 
+/// Whether [`field_text`] can write `kind` in `lang`, whatever the date.
+pub fn can_write(kind: &str, lang: Option<&str>) -> bool {
+    field_text(kind, lang, DateTime::new(2026, 10, 9, 20, 5, 7)).is_some()
+}
+
+/// What `kind` reads in `lang` on one day of each month. Two formats that only read the same now
+/// ("9. Mai 2026", where May has no short form) differ here.
+pub fn year_texts(kind: &str, lang: Option<&str>) -> Vec<Option<String>> {
+    (1..=12).map(|month| field_text(kind, lang, DateTime::new(2026, month, 9, 20, 5, 7))).collect()
+}
+
+/// The [`DATE_KINDS`] of `lang`, for a list of choices: without those that always read the same as
+/// an earlier one ([`year_texts`]).
+pub fn date_kinds(lang: &str) -> Vec<&'static str> {
+    let mut kinds: Vec<(&str, Vec<Option<String>>)> = Vec::new();
+    for kind in DATE_KINDS.into_iter().filter(|kind| can_write(kind, Some(lang))) {
+        let texts = year_texts(kind, Some(lang));
+        if !kinds.iter().any(|(_, t)| *t == texts) {
+            kinds.push((kind, texts));
+        }
+    }
+    kinds.into_iter().map(|(kind, _)| kind).collect()
+}
+
 /// The text date/time field `kind` shows at `now` in a run of language `lang` (BCP 47, e.g.
 /// `en-US`). `None` when `kind` isn't a date/time type this knows, `now` isn't a real date, or
-/// the format needs names in a language other than English: the field keeps its saved text.
+/// the format needs names in a language other than English and German: the field keeps its saved text.
 pub fn field_text(kind: &str, lang: Option<&str>, now: DateTime) -> Option<String> {
     if !now.is_valid() {
         return None;
     }
     let lang = lang.map(str::trim).filter(|l| !l.is_empty()).unwrap_or("en-US").to_ascii_lowercase();
+    if lang == "de" || lang.starts_with("de-") {
+        return german_text(kind, &lang, now);
+    }
     let english = lang == "en" || lang.starts_with("en-");
     let month = MONTHS.get(now.month.checked_sub(1)? as usize)?;
     let mon = month.get(..3)?;
@@ -128,6 +160,35 @@ pub fn field_text(kind: &str, lang: Option<&str>, now: DateTime) -> Option<Strin
         "datetime11" => Some(format!("{}:{mi:02}:{s:02}", now.hour)),
         "datetime12" => named(format!("{h12}:{mi:02} {ampm}")),
         "datetime13" => named(format!("{h12}:{mi:02}:{s:02} {ampm}")),
+        _ => None,
+    }
+}
+
+/// [`field_text`] in German (`lang` in lower case): the day before the month, 24-hour times, and
+/// Austria's names for January.
+fn german_text(kind: &str, lang: &str, now: DateTime) -> Option<String> {
+    let at = now.month.checked_sub(1)? as usize;
+    let (month, mon) = match at {
+        0 if lang == "de-at" => ("Jänner", "Jän."),
+        _ => (*GERMAN_MONTHS.get(at)?, *GERMAN_SHORT_MONTHS.get(at)?),
+    };
+    let day = GERMAN_DAYS.get(now.weekday())?;
+    let (d, y) = (now.day, now.year);
+    let yy = y.rem_euclid(100);
+    let short = short_date(lang, now);
+    let minutes = format!("{:02}:{:02}", now.hour, now.minute);
+    let seconds = format!("{minutes}:{:02}", now.second);
+    match kind {
+        "datetime" | "datetimeFigureOut" | "datetime1" => Some(short),
+        "datetime2" => Some(format!("{day}, {d}. {month} {y}")),
+        "datetime3" | "datetime4" => Some(format!("{d}. {month} {y}")),
+        "datetime5" => Some(format!("{d}. {mon} {y}")),
+        "datetime6" => Some(format!("{month} {y}")),
+        "datetime7" => Some(format!("{mon} {yy:02}")),
+        "datetime8" => Some(format!("{short} {minutes}")),
+        "datetime9" => Some(format!("{short} {seconds}")),
+        "datetime10" | "datetime12" => Some(minutes),
+        "datetime11" | "datetime13" => Some(seconds),
         _ => None,
     }
 }
@@ -183,19 +244,42 @@ mod tests {
     }
 
     #[test]
-    fn language_orders_numeric_dates_and_keeps_names_english_only() {
+    fn language_orders_numeric_dates_and_names_need_a_known_language() {
         assert_eq!(field_text("datetime1", Some("en-GB"), FRI).as_deref(), Some("09/10/2026"));
         assert_eq!(field_text("datetimeFigureOut", Some("de-DE"), FRI).as_deref(), Some("09.10.2026"));
         assert_eq!(field_text("datetime1", Some("ja-JP"), FRI).as_deref(), Some("2026/10/9"));
         assert_eq!(field_text("datetime1", Some("sv-SE"), FRI).as_deref(), Some("2026-10-09"));
         assert_eq!(field_text("datetime10", Some("fr-FR"), FRI).as_deref(), Some("20:05"));
         // Month names in another language: not computed (the field keeps its saved text).
-        assert_eq!(field_text("datetime2", Some("de-DE"), FRI), None);
+        assert_eq!(field_text("datetime2", Some("sv-SE"), FRI), None);
         assert_eq!(field_text("datetime12", Some("fr-FR"), FRI), None);
         assert_eq!(field_text("datetime4", Some("en-GB"), FRI).as_deref(), Some("9 October 2026"));
         assert_eq!(field_text("datetime2", Some("en-GB"), FRI).as_deref(), Some("Friday, 9 October 2026"));
         assert_eq!(field_text("datetime4", Some("en-AU"), FRI).as_deref(), Some("9 October 2026"));
         assert_eq!(field_text("datetime4", Some("en-US"), FRI).as_deref(), Some("October 9, 2026"));
+    }
+
+    #[test]
+    fn german_dates_have_german_names_and_24_hour_times() {
+        for kind in DATE_KINDS {
+            let text = field_text(kind, Some("de-DE"), FRI).unwrap();
+            assert!(!text.contains("PM") && !text.contains("Oct") && !text.contains('/'), "{kind}: {text}");
+        }
+        assert_eq!(field_text("datetime2", Some("de-DE"), FRI).as_deref(), Some("Freitag, 9. Oktober 2026"));
+        assert_eq!(field_text("datetime8", Some("de"), FRI).as_deref(), Some("09.10.2026 20:05"));
+        let january = DateTime::new(2027, 1, 4, 7, 5, 0);
+        assert_eq!(field_text("datetime4", Some("de-AT"), january).as_deref(), Some("4. Jänner 2027"));
+        assert_eq!(field_text("datetime4", Some("de-CH"), january).as_deref(), Some("4. Januar 2027"));
+    }
+
+    #[test]
+    fn listed_kinds_differ_on_some_day_of_the_year() {
+        // German has one long date and one time of each length; the short month differs, though not in May.
+        let german =
+            ["datetime1", "datetime2", "datetime3", "datetime5", "datetime6", "datetime7", "datetime8", "datetime9", "datetime10", "datetime11"];
+        assert_eq!(date_kinds("de-DE"), german);
+        assert_eq!(date_kinds("en-US"), DATE_KINDS);
+        assert_eq!(date_kinds("fr-FR"), ["datetime1", "datetime10", "datetime11"]);
     }
 
     /// The long English dates as PowerPoint on Windows shows them on Tuesday 27 October 2026, read

@@ -48,20 +48,7 @@ fn hash_of(v: &impl Hash) -> u64 {
 }
 
 fn default_lang(st: &DocState) -> String {
-    for sl in &st.doc.slides {
-        let mut found = None;
-        deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-            if found.is_none()
-                && let Some(t) = &sh.text
-            {
-                found = t.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| r.props.lang.clone());
-            }
-        });
-        if let Some(l) = found {
-            return l;
-        }
-    }
-    "en-US".into()
+    deckcraft_engine::deck_lang(&st.doc).unwrap_or_else(|| "en-US".into())
 }
 
 /// A word under a squiggle: `(tag, start, end)`.
