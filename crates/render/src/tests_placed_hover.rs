@@ -269,6 +269,82 @@ fn transparent_picture_paint_does_not_hit_but_its_separate_background_does() {
 }
 
 #[test]
+fn missing_picture_fallback_opacity_matches_owner_hits() {
+    use deckcraft_model::style::PictureFill;
+
+    for missing_media in [false, true] {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("broken-hover.png", "image/png", b"not an image".to_vec()).unwrap();
+        if missing_media {
+            doc.media.clear();
+        }
+        let mut alphas = Vec::new();
+        for alpha in [0.0, 0.5, 1.0] {
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id: ShapeId(726),
+                xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 200.0, 100.0)),
+                fill: None,
+                line: Some(Line::none()),
+                kind: ShapeKind::Picture { fill: PictureFill { media, alpha: Some(alpha), ..Default::default() } },
+                hover: Some(hover()),
+                ..Default::default()
+            }];
+            let placed = place_slide(&doc, 0);
+            let image = render_slide(&doc, 0, &RenderOpts { transparent_background: true, ..Default::default() });
+            assert_eq!(placed.shapes[0].contains(Point::new(150.0, 140.0)), alpha > 0.0);
+            alphas.push(image.pixel(150, 140)[3]);
+            assert_eq!(image.pixel(150, 140)[3] > 0, alpha > 0.0, "the fallback and containment agree");
+            assert_eq!(image.pixel(200, 150)[3] > 0, alpha > 0.0, "the fallback cross respects opacity too");
+        }
+        assert!(alphas[0] < alphas[1] && alphas[1] < alphas[2], "partial opacity also applies to the fallback");
+    }
+}
+
+#[test]
+fn transparent_picture_hover_matches_placeholder_background_precedence() {
+    use deckcraft_model::style::PictureFill;
+    use deckcraft_model::{Placeholder, ShapeStyle};
+
+    let background = Fill::solid(ColorRef::rgb(Rgba::rgb(20, 120, 200)));
+    let style = ShapeStyle::accent(deckcraft_color::SchemeSlot::Accent1);
+    let ph = || Some(Placeholder { kind: PhType::Picture, idx: 11, ..Default::default() });
+    for (layout_fill, layout_style, own_fill, own_style, painted) in [
+        (None, None, None, Some(style.clone()), false),
+        (None, Some(style.clone()), None, None, false),
+        (Some(background.clone()), None, None, None, true),
+        (Some(background.clone()), None, None, Some(style), false),
+        (Some(background.clone()), None, Some(Fill::None), None, false),
+        (None, None, Some(background), None, true),
+    ] {
+        let mut doc = Presentation::default();
+        let lid = doc.slides[0].layout;
+        Arc::make_mut(&mut doc.masters[0]).layouts.iter_mut().find(|l| l.id == lid).unwrap().shapes.push(Shape {
+            id: ShapeId(727),
+            ph: ph(),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 200.0, 100.0)),
+            fill: layout_fill,
+            style: layout_style,
+            line: Some(Line::none()),
+            ..Default::default()
+        });
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+            id: ShapeId(728),
+            ph: ph(),
+            fill: own_fill,
+            style: own_style,
+            line: Some(Line::none()),
+            kind: ShapeKind::Picture { fill: PictureFill { alpha: Some(0.0), ..Default::default() } },
+            hover: Some(hover()),
+            ..Default::default()
+        }];
+        let placed = place_slide(&doc, 0);
+        let image = render_slide(&doc, 0, &RenderOpts::default());
+        assert_eq!(placed.shapes[0].contains(Point::new(200.0, 150.0)), painted);
+        assert_eq!(image.pixel(200, 150) != [255, 255, 255, 255], painted, "background precedence agrees with painting");
+    }
+}
+
+#[test]
 fn generated_glyph_and_picture_markers_hit_only_their_visible_paragraph() {
     use deckcraft_model::text::Bullet;
 
@@ -343,6 +419,49 @@ fn owner_text_hits_cover_both_ligature_characters_without_covering_spaces() {
     }
     let (left, right) = line.spans(2, 3)[0];
     assert!(!placed.shapes[0].contains(text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0)));
+}
+
+#[test]
+fn owner_ligature_hits_follow_the_glyph_heads_paint_across_style_changes() {
+    for head_visible in [false, true] {
+        for tail_visible in [false, true] {
+            let props = |visible| RunProps {
+                font: Some("DejaVu Sans".into()),
+                size: Some(40.0),
+                fill: Some(if visible { Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 0))) } else { Fill::None }),
+                ..Default::default()
+            };
+            let mut body = TextBody::from_text("");
+            body.paragraphs[0].runs =
+                vec![Run { props: props(head_visible), ..Run::new("ل") }, Run { props: props(tail_visible), ..Run::new("ا x") }];
+            let mut doc = Presentation::default();
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id: ShapeId(729),
+                xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 150.0)),
+                fill: None,
+                line: Some(Line::none()),
+                text: Some(body),
+                hover: Some(hover()),
+                ..Default::default()
+            }];
+            let placed = place_slide(&doc, 0);
+            let text = &placed.texts[0];
+            assert!(text.layout.runs.iter().flat_map(|r| &r.cells).any(|&(at, _)| at == 0));
+            assert!(!text.layout.runs.iter().flat_map(|r| &r.cells).any(|&(at, _)| at == 1), "lam-alef actually forms one cluster");
+            let line = &text.layout.lines[0];
+            for (at, painted) in [(0, head_visible), (1, head_visible), (2, false), (3, tail_visible)] {
+                let (left, right) = line.spans(at, at + 1)[0];
+                let point = text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0);
+                assert_eq!(placed.shapes[0].contains(point), painted, "character {at} follows its cluster's glyph paint");
+            }
+            let image = render_slide(&doc, 0, &RenderOpts { transparent_background: true, ..Default::default() });
+            let (left, right) = line.spans(0, 2)[0];
+            let bounds = text.transform.transform_rect_bbox(Rect::new(left, line.top, right, line.bottom));
+            let ink = (bounds.y0.ceil() as u32..bounds.y1.floor() as u32)
+                .any(|y| (bounds.x0.ceil() as u32..bounds.x1.floor() as u32).any(|x| image.pixel(x, y)[3] > 0));
+            assert_eq!(ink, head_visible, "the cluster's actual rendered ink follows the head, not the tail");
+        }
+    }
 }
 
 #[test]

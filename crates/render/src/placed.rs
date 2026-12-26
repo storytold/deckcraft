@@ -319,7 +319,7 @@ fn place(
             hit_bounds: Rect::new(0.0, 0.0, x.w, x.h),
             table: matches!(s.kind, ShapeKind::Table(_)),
             filled: match &s.kind {
-                ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0) > 0.0 || resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
+                ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0) > 0.0 || crate::paint::picture_draws_fill(rctx, s),
                 ShapeKind::Media(clip) => clip.poster.is_some(),
                 ShapeKind::Chart(_) | ShapeKind::Opaque { preview: Some(_), .. } => false,
                 _ => resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
@@ -447,14 +447,24 @@ fn place_text_hits(out: &mut Vec<TextHit>, body: &TextBody, layout: &TextLayout,
     let inverse = inverse(transform);
     let first = out.len();
     let mut regions = Vec::new();
-    // Glyph cells only name cluster heads. Logical characters retain every ligature portion
-    // and let us exclude whitespace without repeatedly scanning the paragraph for each run.
-    let chars: Vec<Vec<char>> = body.paragraphs.iter().map(|p| p.runs.iter().flat_map(|r| r.content().chars()).collect()).collect();
-    for run in &layout.runs {
-        if (run.alpha <= 0.0 || run.color.a == 0) && run.outline.is_none_or(|(color, width)| color.a == 0 || width <= 0.0) {
-            continue;
+    // Glyph cells only name cluster heads. Keep their paint visibility beside the logical
+    // characters so every ligature portion follows the head's paint, not its own model style.
+    let mut chars: Vec<Vec<(char, bool)>> =
+        body.paragraphs.iter().map(|p| p.runs.iter().flat_map(|r| r.content().chars()).map(|ch| (ch, false)).collect()).collect();
+    let visible =
+        |run: &deckcraft_text::GlyphRun| (run.alpha > 0.0 && run.color.a > 0) || run.outline.is_some_and(|(color, width)| color.a > 0 && width > 0.0);
+    for run in layout.runs.iter().filter(|run| visible(run)) {
+        for &(at, _) in &run.cells {
+            if let Some((_, painted)) = chars.get_mut(run.para).and_then(|chars| chars.get_mut(at)) {
+                *painted = true;
+            }
         }
+    }
+    for run in &layout.runs {
         if run.chars.0 == run.chars.1 {
+            if !visible(run) {
+                continue;
+            }
             // Generated glyph markers have no logical characters or caret boxes. Their ink
             // bounds, not the paragraph's hanging indent, supply the owner hit.
             for &(gid, x, y) in &run.glyphs {
@@ -479,7 +489,9 @@ fn place_text_hits(out: &mut Vec<TextHit>, body: &TextBody, layout: &TextLayout,
         let index = first_line + local_index;
         let Some(chars) = chars.get(run.para) else { continue };
         for at in run.chars.0..run.chars.1.min(line.end) {
-            if chars.get(at).is_none_or(|ch| ch.is_whitespace()) {
+            if chars.get(at).is_none_or(|(ch, _)| ch.is_whitespace())
+                || line.cluster_heads.get(at - line.start).and_then(|&head| chars.get(head)).is_none_or(|(_, painted)| !painted)
+            {
                 continue;
             }
             let Some(&(x0, x1)) = line.edges.get(at - line.start).filter(|(x0, x1)| x1 > x0) else { continue };

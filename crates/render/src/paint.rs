@@ -185,11 +185,25 @@ pub fn circle_gradient(focus: [f64; 4], bounds: Rect, tile: Rect) -> peniko::Gra
     peniko::Gradient::new_two_point_radial(f, 0.0, c, r as f32)
 }
 
+/// Pictures draw explicit fills and inherited placeholder fills, but not style-only fills.
+pub(crate) fn picture_draws_fill(rctx: &Ctx, s: &deckcraft_model::Shape) -> bool {
+    let explicit = |sh: &deckcraft_model::Shape| sh.fill.as_ref().is_some_and(|f| !f.is_none());
+    explicit(s)
+        || (s.fill.is_none() && s.style.is_none() && {
+            let (lp, mp) = deckcraft_model::resolve::parents(rctx, s);
+            [lp, mp].into_iter().flatten().find(|p| p.fill.is_some() || p.style.is_some()).is_some_and(explicit)
+        })
+}
+
 /// Draw a picture fill into `bounds` (shape-local) honouring crop and stretch/tile modes; an animated
 /// GIF shows its frame at `gif_time` seconds.
 pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, bounds: Rect, m: Affine, gif_time: Option<f64>) {
+    let alpha = pf.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
     let Some(item) = pres.media(pf.media) else {
-        missing(ctx, bounds);
+        missing(ctx, bounds, m, alpha);
         return;
     };
     let px_scale = crate::scale_of(m);
@@ -211,14 +225,13 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
     let want = (dest.width().abs().max(dest.height().abs()) * px_scale).max(1.0);
     let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
     let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {
-        missing(ctx, bounds);
+        missing(ctx, bounds, m, alpha);
         return;
     };
     let (iw, ih) = (pm.width() as f64, pm.height() as f64);
     if iw < 1.0 || ih < 1.0 {
         return;
     }
-    let alpha = pf.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
     let image = vello_cpu::Image {
         image: vello_cpu::ImageSource::Pixmap(pm.clone()),
         sampler: peniko::ImageSampler { quality: peniko::ImageQuality::High, ..Default::default() },
@@ -347,7 +360,11 @@ fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f6
     }
 }
 
-fn missing(ctx: &mut RenderContext, b: Rect) {
+fn missing(ctx: &mut RenderContext, b: Rect, m: Affine, alpha: f64) {
+    ctx.set_transform(m);
+    if alpha < 0.999 {
+        ctx.push_layer(None, None, Some(alpha as f32), None, None);
+    }
     ctx.set_paint(peniko::Color::from_rgba8(230, 230, 230, 255));
     ctx.fill_rect(&b);
     ctx.set_paint(peniko::Color::from_rgba8(160, 160, 160, 255));
@@ -358,6 +375,9 @@ fn missing(ctx: &mut RenderContext, b: Rect) {
     p.move_to((b.x1, b.y0));
     p.line_to((b.x0, b.y1));
     ctx.stroke_path(&p);
+    if alpha < 0.999 {
+        ctx.pop_layer();
+    }
 }
 
 /// The speaker / film glyph on audio and video objects without a poster.
