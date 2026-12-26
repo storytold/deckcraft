@@ -24,6 +24,9 @@
 //! # Adding a language
 //! 1. craft-i18n gets `locales/<code>/deckcraft.tsv` (its `common.tsv` already names the language).
 //! 2. Add its code to [`LANGUAGES`].
+//! 3. If the default interface faces don't draw its script, add its craft-fonts face to
+//!    `theme::font_definitions` and a check for that face to [`Lang::from_code`], like
+//!    [`georgian_face`].
 //!
 //! The Preferences dropdown, `app.language` and the system-language match pick it up from there.
 //! Until then a catalog craft-i18n already has is embedded but not offered: the interface
@@ -44,7 +47,8 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-/// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
+/// The embedded catalogs for the languages in [`LANGUAGES`]; [`Lang::from_code`] also checks for the
+/// face a language needs. Built on first use;
 /// a locale is parsed on its first lookup.
 static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
@@ -140,7 +144,7 @@ impl Lang {
     }
 
     /// Every language the interface can be shown in: [`LANGUAGES`] in order, those with embedded
-    /// catalogs (English only in a build without craft-i18n).
+    /// catalogs and a face that draws them (English only in a build without craft-i18n).
     pub fn all() -> impl Iterator<Item = Lang> {
         LANGUAGES.iter().filter_map(|l| Lang::from_code(l))
     }

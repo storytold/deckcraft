@@ -1,6 +1,6 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-12-25 · **Change:** minor (Georgian interface on the desktop; previous: minor, Spanish interface, #2607) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-12-25 · **Change:** minor (Georgian interface in builds with its craft-fonts face; previous: minor, Spanish interface, #2607) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-30 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, French interface, #1492) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-13 · **Change:** minor (French interface, #1492; previous: minor, English and German interface, #15; previous: trivial (run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-03 · **Change:** minor (English and German interface, #15; previous: trivial (run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -343,7 +343,7 @@ Detail in [localization-parity.md](localization-parity.md).
   reads the shared craft-i18n catalogs and follows the system language; German covers the ribbon,
   menus, palette, status bar, File tab, dialogs and panes, French (#1492) much of the same, not yet
   native-reviewed, and Spanish (#2607) about as much, with its DeckCraft rows (not the shared rows) native-reviewed.
-  Georgian is offered on the desktop only: web builds embed no Georgian face.
+  Georgian is offered only by builds that embed craft-fonts' Noto Sans Georgian, so not on the web.
   PowerPoint for Mac ships 26 languages: 3–16 h per language plus native review. Beta needs at
   least Simplified Chinese and Japanese as well (~10–17 h: 6–10 and 4–7).
 - **Hangul in the interface needs an installed Korean font** (#101). craft-fonts has no Korean face
@@ -379,7 +379,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-25 | minor | Georgian interface on the desktop; the beta languages still missing are unchanged |
+| 2026-12-25 | minor | Georgian interface in builds that embed its craft-fonts face, not the web; the beta languages still missing are unchanged |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
 | 2026-11-13 | minor | French interface (#1492); localization gap narrowed to three more beta languages |
 | 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |

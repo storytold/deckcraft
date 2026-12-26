@@ -439,6 +439,16 @@ mod tests {
             eprintln!("optional font input absent: native Georgian coverage was not qualified");
             return;
         }
+        // The face is variable and drawn at its default instance, which must be Regular, not Thin.
+        use skrifa::raw::TableProvider;
+        let face = deckcraft_fonts::CRAFT_FONTS.iter().find(|f| f.family == "Noto Sans Georgian").unwrap();
+        let face = skrifa::FontRef::new(face.bytes).unwrap();
+        assert_eq!(face.os2().unwrap().us_weight_class(), 400, "the default instance must be Regular");
+        if let Ok(fvar) = face.fvar() {
+            let axes = fvar.axes().unwrap();
+            let wght = axes.iter().find(|a| a.axis_tag() == skrifa::Tag::new(b"wght")).expect("a wght axis");
+            assert_eq!(wght.default_value().to_f64(), 400.0, "the default instance must be Regular");
+        }
         let ctx = egui::Context::default();
         ctx.set_fonts(super::font_definitions(&[]));
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
