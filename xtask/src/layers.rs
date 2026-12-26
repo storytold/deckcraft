@@ -34,6 +34,8 @@ impl Class {
 /// prefix.
 pub const TABLE: &[(&str, Class)] = &[
     ("geom", Class::Layer(0)),
+    // Audit crate: raw OPC byte scanning (no workspace deps; standalone leaf).
+    ("audit", Class::Standalone),
     // `media` (probe, decode, playback mixer) at L2. Containers, the Opus decoder and the video
     // decoders come from craft-libs (craft-media, craft-audio, craft-video).
     ("media", Class::Layer(2)),

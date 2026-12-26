@@ -43,6 +43,7 @@ deckcraft-engine = { path = "crates/engine" }
 deckcraft-mcp = { path = "crates/mcp" }
 deckcraft-ui-egui = { path = "crates/ui-egui" }
 deckcraft-media = { path = "crates/media" }
+deckcraft-audit = { path = "crates/audit" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
