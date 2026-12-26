@@ -11,6 +11,10 @@ use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed,
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 
+mod trim_preview;
+
+pub(crate) use trim_preview::{TrimPreviewFrame, TrimTarget};
+
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
 
@@ -59,6 +63,8 @@ pub struct MediaHost {
     gifs: HashMap<ShapeId, (f64, Option<f64>)>,
     /// Plays started so far: each voice knows which one started it.
     plays: u64,
+    trim_preview: Option<trim_preview::TrimPreview>,
+    trim_preview_failure: Option<trim_preview::FinishedPreviewFailure>,
 }
 
 /// An animated GIF picture on a slide: its box, play time, frame and seconds to the next frame.
@@ -112,6 +118,8 @@ impl MediaHost {
             durations: HashMap::new(),
             gifs: HashMap::new(),
             plays: 0,
+            trim_preview: None,
+            trim_preview_failure: None,
         }
     }
 
@@ -137,6 +145,8 @@ impl MediaHost {
         self.player.stop_all();
         self.owners.clear();
         self.videos.clear();
+        self.trim_preview = None;
+        self.trim_preview_failure = None;
     }
 
     /// Length of `bytes` in seconds, remembered for this allocation. The map keeps the bytes, and
@@ -277,30 +287,57 @@ impl MediaHost {
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
     /// when the video cannot be decoded (the shape then plays its sound only).
     fn new_feed(&mut self, id: ShapeId, bytes: &Arc<Vec<u8>>) -> Option<VideoFeed> {
-        // One decoder and frame queue per video shape: past the cap a shape plays its sound only.
-        let mut live = self.videos.iter().filter(|(vid, v)| **vid != id && v.feed.is_some()).count();
+        self.admit_video_feed(id, |replace| VideoFeed::new_replacing(Arc::clone(bytes), replace))
+    }
+
+    /// Give the opener a way to take the previous feed after the new one can start.
+    fn admit_video_feed(
+        &mut self,
+        id: ShapeId,
+        open: impl FnOnce(&mut dyn FnMut() -> Option<VideoFeed>) -> deckcraft_media::Result<VideoFeed>,
+    ) -> Option<VideoFeed> {
+        let live = self.live_video_feeds(Some(id));
+        let reclaim_preview = live == MAX_VIDEO_FEEDS && self.trim_preview_has_video_feed();
+        if live >= MAX_VIDEO_FEEDS && !reclaim_preview {
+            log::info!("video {id}: more than {MAX_VIDEO_FEEDS} videos playing; showing no picture");
+            return None;
+        }
+
+        match open(&mut || {
+            if reclaim_preview { self.release_trim_preview_video() } else { self.videos.get_mut(&id).and_then(|video| video.feed.take()) }
+        }) {
+            Ok(feed) => Some(feed),
+            Err(error) => {
+                log::info!("video {id}: {error}");
+                None
+            }
+        }
+    }
+
+    /// Reclaim ended feeds only when we cannot allocate another decoder.
+    fn live_video_feeds(&mut self, exclude: Option<ShapeId>) -> usize {
+        let live = self.videos.iter().filter(|(id, video)| Some(**id) != exclude && video.feed.is_some()).count()
+            + if self.trim_preview_has_video_feed() { 1 } else { 0 };
+        let mut live = live;
         if live >= MAX_VIDEO_FEEDS {
-            // Videos that have ended no longer need their decoder: free it and keep the last
-            // picture (a replay makes a new feed).
-            for (vid, v) in self.videos.iter_mut() {
-                if *vid != id && v.feed.is_some() && self.player.status(key(*vid)).is_some_and(|s| s.state == PlayState::Ended) {
-                    v.feed = None;
+            let ended: Vec<_> = self
+                .videos
+                .iter()
+                .filter(|(id, video)| {
+                    Some(**id) != exclude
+                        && video.feed.is_some()
+                        && self.player.status(key(**id)).is_some_and(|status| status.state == PlayState::Ended)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in ended {
+                if let Some(video) = self.videos.get_mut(&id) {
+                    video.feed = None;
                     live -= 1;
                 }
             }
         }
-        if live >= MAX_VIDEO_FEEDS {
-            log::info!("video {id}: more than {MAX_VIDEO_FEEDS} videos playing; showing no picture");
-            None
-        } else {
-            match VideoFeed::new(bytes.clone()) {
-                Ok(f) => Some(f),
-                Err(e) => {
-                    log::info!("video {id}: {e}");
-                    None
-                }
-            }
-        }
+        live
     }
 
     pub fn pause(&mut self, id: ShapeId) {
@@ -360,6 +397,7 @@ impl MediaHost {
     /// Run the media clocks and apply loop/rewind with monotonic seconds, even when hidden.
     pub fn tick_clock(&mut self, now: f64) {
         self.player.tick(now);
+        self.finish_ended_trim_preview();
         let mut ended = vec![];
         for (id, owned) in &self.owners {
             if let Some(st) = self.player.status(key(*id))
@@ -373,6 +411,10 @@ impl MediaHost {
         for id in ended {
             self.stop(id);
         }
+    }
+
+    pub(crate) fn needs_clock_wake(&self) -> bool {
+        self.player.is_streaming() || self.trim_preview.is_some()
     }
 
     /// Report the voices after applying hidden cues and whether a media wake is needed.
