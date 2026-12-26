@@ -73,7 +73,7 @@ pub struct StepStamp {
 #[derive(Clone, Debug, Default)]
 struct StepInfo {
     auto: bool,
-    duration: f64,
+    duration_ms: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -308,18 +308,18 @@ impl Timeline {
                     let mode = if first_of_seq && matches!(seq, Sequence::Trigger(_)) { AnimStart::OnClick } else { mode };
                     match mode {
                         AnimStart::OnClick => {
-                            steps.push(StepInfo { auto: false, duration: 0.0 });
+                            steps.push(StepInfo { auto: false, duration_ms: 0.0 });
                             group_begin_ms = 0.0;
                             max_end_ms = 0.0;
                         }
                         AnimStart::WithPrevious => {
                             if first_of_seq {
-                                steps.push(StepInfo { auto: true, duration: 0.0 });
+                                steps.push(StepInfo { auto: true, duration_ms: 0.0 });
                             }
                         }
                         AnimStart::AfterPrevious => {
                             if first_of_seq {
-                                steps.push(StepInfo { auto: true, duration: 0.0 });
+                                steps.push(StepInfo { auto: true, duration_ms: 0.0 });
                             }
                             group_begin_ms = max_end_ms;
                         }
@@ -340,7 +340,7 @@ impl Timeline {
                     if let Some(s) = steps.last_mut() {
                         // Media plays on by itself once started: it holds back an After Previous
                         // effect (`max_end_ms`), but not the next click (#116).
-                        s.duration = s.duration.max(if a.class == AnimClass::Media { start } else { end });
+                        s.duration_ms = s.duration_ms.max(if a.class == AnimClass::Media { start_ms } else { end_ms });
                     }
                     tl.effects.push(Effect {
                         timing: EffectTiming {
@@ -399,7 +399,7 @@ impl Timeline {
 
     /// Duration of main step `i` in seconds (0 when out of range).
     pub fn step_duration(&self, i: usize) -> f64 {
-        self.main.get(i).map(|s| s.duration).unwrap_or(0.0)
+        self.main.get(i).map(|s| s.duration_ms / 1000.0).unwrap_or(0.0)
     }
 
     /// Media effects (Play, Pause, Stop) of main step `step` that start after `from` and by `to`
@@ -416,17 +416,23 @@ impl Timeline {
 
     /// Total duration of the main sequence played without pauses.
     pub fn total_duration(&self) -> f64 {
-        self.main.iter().map(|s| s.duration).sum()
+        self.main.iter().map(|s| s.duration_ms).sum::<f64>() / 1000.0
     }
 
     /// Map a time on the "play everything" clock to `(step, t)` for [`Timeline::state`].
     pub fn locate(&self, time: f64) -> (usize, f64) {
-        let mut t = finite_or(time, 0.0).max(0.0);
+        let time = finite_or(time, 0.0).max(0.0);
+        let mut before_ms = 0.0;
         for (i, s) in self.main.iter().enumerate() {
-            if t < s.duration || (t == 0.0 && s.duration == 0.0 && i == 0) {
-                return (i, t);
+            let end_ms = before_ms + s.duration_ms;
+            if time < end_ms / 1000.0 || (time == 0.0 && i == 0) {
+                // At a scheduled millisecond, subtract earlier steps before converting to
+                // seconds. Between milliseconds keep the caller's full playback precision.
+                let ms = (time * 1000.0).round();
+                let local = if time == ms / 1000.0 { (ms - before_ms) / 1000.0 } else { time - before_ms / 1000.0 };
+                return (i, local);
             }
-            t -= s.duration;
+            before_ms = end_ms;
         }
         (self.main.len(), 0.0)
     }
@@ -440,8 +446,8 @@ impl Timeline {
             .map(|e| &e.timing)
             .filter(|e| e.anim == anim && e.sequence == Sequence::Main)
             .min_by(|a, b| a.step.cmp(&b.step).then(a.start.total_cmp(&b.start)))?;
-        let before: f64 = self.main.iter().take(e.step).map(|s| s.duration).sum();
-        Some(before + e.start)
+        let before_ms: f64 = self.main.iter().take(e.step).map(|s| s.duration_ms).sum();
+        Some((before_ms + (e.start * 1000.0).round()) / 1000.0)
     }
 
     /// Shapes that start an interactive sequence when clicked.
@@ -455,7 +461,7 @@ impl Timeline {
     }
 
     pub fn trigger_step_duration(&self, trigger: ShapeId, i: usize) -> f64 {
-        self.triggers.iter().find(|(s, _)| *s == trigger).and_then(|(_, v)| v.get(i)).map(|s| s.duration).unwrap_or(0.0)
+        self.triggers.iter().find(|(s, _)| *s == trigger).and_then(|(_, v)| v.get(i)).map(|s| s.duration_ms / 1000.0).unwrap_or(0.0)
     }
 
     /// All effect timings in sequence order.
@@ -723,6 +729,25 @@ mod tests {
         let done = timeline.state_at(ShapeId(1), None, 3.510);
         assert!(done.visible);
         assert_eq!(done.opacity, 1.0);
+    }
+
+    #[test]
+    fn play_all_keeps_boundaries_after_earlier_clicks() {
+        let fade = Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 50, ..Default::default() };
+        let hide = Animation { shape: ShapeId(2), duration_ms: 60, delay_ms: 10, after: Some("hide".into()), ..fade.clone() };
+        let mut slide = Slide { animations: vec![fade.clone(), hide], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(timeline.state_at(ShapeId(2), None, 0.120_f64.next_down()).visible);
+        assert!(!timeline.state_at(ShapeId(2), None, 0.120).visible);
+        assert_eq!(timeline.locate(0.120), (2, 0.0));
+        assert_eq!(timeline.total_duration(), 0.120);
+        assert_eq!(timeline.start_of(1), Some(0.060));
+
+        // The same instant must finish the effect even if a concurrent effect holds the step open.
+        slide.animations.push(Animation { shape: ShapeId(3), start: AnimStart::WithPrevious, duration_ms: 200, ..fade });
+        let longer = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(longer.locate(0.120), (1, 0.070));
+        assert!(!longer.state_at(ShapeId(2), None, 0.120).visible);
     }
 
     #[test]
