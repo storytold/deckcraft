@@ -39,6 +39,11 @@ impl<'a> Ctx<'a> {
     pub fn for_master(pres: &'a Presentation, master: &'a Master) -> Ctx<'a> {
         Ctx { pres, master, layout: None, owner: Owner::Master, scheme: master.scheme(), color_map: master.color_map.clone() }
     }
+    /// This context drawing with `host`'s colour map: master and layout shapes shown on a slide
+    /// take the map in force on that slide (ECMA-376 Part 1, 19.3.1.6 `clrMapOvr`).
+    pub fn with_colors_of(self, host: &Ctx) -> Ctx<'a> {
+        Ctx { scheme: host.scheme.clone(), color_map: host.color_map.clone(), ..self }
+    }
     pub fn color(&self, c: &ColorRef, ph: Option<Rgba>) -> Rgba {
         let c = match &c.base {
             crate::ColorBase::Scheme { slot } if matches!(slot, SchemeSlot::Bg1 | SchemeSlot::Tx1 | SchemeSlot::Bg2 | SchemeSlot::Tx2) => {
