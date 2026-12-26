@@ -2379,25 +2379,37 @@ fn f1_and_question_mark_toggle_help_overlay() {
     assert!(!h.state().show.as_ref().unwrap().help_open);
     assert!(h.query_all_by_label("Keyboard shortcuts").next().is_none());
 
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Slash);
-    h.run_steps(2);
-    assert!(h.state().show.as_ref().unwrap().help_open);
-
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Slash);
-    h.run_steps(2);
-    assert!(!h.state().show.as_ref().unwrap().help_open);
-
-    h.event(egui::Event::Text("?".into()));
-    h.run_steps(2);
-    assert!(h.state().show.as_ref().unwrap().help_open);
-
-    h.event(egui::Event::Text("?".into()));
-    h.run_steps(2);
-    assert!(!h.state().show.as_ref().unwrap().help_open);
-
-    // Real US keyboards emit Shift+/ and Event::Text("?") in the same frame; only toggle once.
     h.input_mut().events.push(egui::Event::Key {
-        key: egui::Key::Slash,
+        key: egui::Key::Questionmark,
+        physical_key: Some(egui::Key::Slash),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Questionmark,
+        physical_key: Some(egui::Key::Slash),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+
+    h.event(egui::Event::Text("?".into()));
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.event(egui::Event::Text("?".into()));
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+
+    // Real US keyboards emit Shift+? (Questionmark) and Event::Text("?") in the same frame; only toggle once.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Questionmark,
         physical_key: Some(egui::Key::Slash),
         pressed: true,
         repeat: false,
