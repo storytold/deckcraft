@@ -9931,3 +9931,50 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
 }
+
+/// CodeRabbit on #3263: a bitmap-rewrite command must drop the retained SVG, which no longer
+/// depicts the rewritten bitmap; a command that changes nothing keeps it.
+#[test]
+fn bitmap_rewrites_drop_the_retained_svg() {
+    use deckcraft_model::ShapeKind;
+    let mut img = image::RgbaImage::new(80, 60);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (f64::from(x) - 40.0, f64::from(y) - 30.0);
+        *p = if dx * dx + dy * dy < 15.0 * 15.0 {
+            image::Rgba([220, 30, 30, 255])
+        } else {
+            let g = 255 - (x / 2) as u8;
+            image::Rgba([g, g, g, 255])
+        };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.picture", &json!({"name": "a.png", "data": cmd::base64_encode(&png)})).unwrap();
+    // Give the picture a retained SVG, as a PPTX svgBlip import does.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let svg = doc.add_media("a.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+        for slide in doc.slides.iter_mut() {
+            let slide = std::sync::Arc::make_mut(slide);
+            for sh in slide.shapes.iter_mut() {
+                if let ShapeKind::Picture { fill } = &mut sh.kind {
+                    fill.svg = Some(svg);
+                }
+            }
+        }
+    }
+    let svg_of = |s: &Session| match &s.doc().unwrap().selected_shapes()[0].kind {
+        ShapeKind::Picture { fill } => fill.svg,
+        k => panic!("{k:?}"),
+    };
+    assert!(svg_of(&s).is_some());
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    assert_eq!(svg_of(&s), None, "the processed bitmap is not the retained vector");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(svg_of(&s).is_some(), "undo restores the vector with the original bitmap");
+    s.execute("picture.removeBackground", &json!({})).unwrap();
+    assert_eq!(svg_of(&s), None, "the matted bitmap is not the retained vector");
+}
