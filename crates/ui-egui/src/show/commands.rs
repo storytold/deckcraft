@@ -63,6 +63,9 @@ pub(crate) enum ShowCommands {
     /// Open or close this window's slide grid.
     #[command(label = "All slides", default = "G")]
     Grid,
+    /// Show or hide the keyboard shortcut help overlay.
+    #[command(label = "Keyboard shortcuts", default = "F1", default = "?")]
+    Help,
     /// Arm a zoom click or return to the whole slide.
     #[command(label = "Zoom", default = "Z")]
     Zoom,
@@ -125,7 +128,7 @@ pub(crate) fn run_command(
     use ShowCommands::*;
     let presenter = window == ShowWindow::Presenter;
     let grid = if presenter { show.presenter_grid } else { show.grid };
-    if grid && !matches!(command, Grid | Cancel | Back) {
+    if help_blocks(show, presenter, command) || (grid && !matches!(command, Grid | Cancel | Back | Help)) {
         return true;
     }
     let digit = match command {
@@ -174,8 +177,7 @@ pub(crate) fn run_command(
             Some(show.state.prev(doc))
         }
         Cancel | Back => {
-            let cleared = command == Cancel && show.clear_goto();
-            if !cleared && !show.back_out(presenter, zoom) {
+            if !cancel_mode(show, presenter, command == Cancel, zoom) {
                 keep = false;
             }
             None
@@ -214,6 +216,10 @@ pub(crate) fn run_command(
             }
             None
         }
+        Help => {
+            show.help_open = if presenter { show.help_open } else { !show.help_open };
+            None
+        }
         Zoom => {
             show.zoom_key(zoom);
             None
@@ -240,6 +246,18 @@ pub(crate) fn run_command(
         keep &= show.apply(action, doc, now);
     }
     keep
+}
+
+fn help_blocks(show: &Show, presenter: bool, command: ShowCommands) -> bool {
+    !presenter && show.help_open && !matches!(command, ShowCommands::Help | ShowCommands::Cancel | ShowCommands::Back)
+}
+
+fn cancel_mode(show: &mut Show, presenter: bool, clear_typed: bool, zoom: &ShowZoomInputs<'_>) -> bool {
+    if !presenter && show.help_open {
+        show.help_open = false;
+        return true;
+    }
+    (clear_typed && show.clear_goto()) || show.back_out(presenter, zoom)
 }
 
 /// Add one digit through the show's bounded slide-number buffer.

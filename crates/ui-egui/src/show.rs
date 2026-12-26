@@ -68,6 +68,8 @@ pub struct Show {
     blank: Option<Blank>,
     /// See All Slides covers the show until a slide is chosen.
     pub grid: bool,
+    /// Keyboard shortcut help overlay covers the audience show until dismissed.
+    pub help_open: bool,
     /// The Presenter View's own See All Slides: the grid replaces the slide and notes in that window only; the audience keeps the slide.
     pub presenter_grid: bool,
     /// The next click on the slide zooms in there.
@@ -231,6 +233,7 @@ impl Show {
             remote_opened: false,
             blank: None,
             grid: false,
+            help_open: false,
             presenter_grid: false,
             zoom_arm: false,
             pen: false,
@@ -779,6 +782,7 @@ pub(crate) mod bars;
 pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;
+pub(crate) mod help;
 pub(crate) mod tool;
 
 /// The show command scope shared with the browser presenter shell.

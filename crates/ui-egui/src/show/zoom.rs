@@ -32,9 +32,11 @@ impl Show {
         }
     }
 
-    /// Close this window's grid before backing out of an active or armed zoom.
+    /// Close the help overlay or this window's grid before backing out of an active or armed zoom.
     pub(crate) fn back_out(&mut self, presenter: bool, inputs: &ShowZoomInputs<'_>) -> bool {
-        if presenter && self.presenter_grid {
+        if !presenter && self.help_open {
+            self.help_open = false;
+        } else if presenter && self.presenter_grid {
             self.presenter_grid = false;
         } else if !presenter && self.grid {
             self.grid = false;

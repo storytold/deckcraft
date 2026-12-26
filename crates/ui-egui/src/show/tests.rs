@@ -2355,3 +2355,174 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(show.queue_clock_actions(&doc, &media, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
+
+/// #3283: F1, Shift+/ (`?`), text-only `?`, and a combined key+text `?` press each toggle the
+/// help overlay cleanly without double-toggling.
+#[test]
+fn f1_and_question_mark_toggle_help_overlay() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = show_of_three();
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+    assert!(h.query_all_by_label("Keyboard shortcuts").next().is_none());
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+    assert!(h.query_all_by_label("Keyboard shortcuts").next().is_some());
+    assert!(h.query_all_by_label("Next slide or step").next().is_some());
+    assert!(h.query_all_by_label("Black screen").next().is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Close").is_some());
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+    assert!(h.query_all_by_label("Keyboard shortcuts").next().is_none());
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Slash);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Slash);
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+
+    h.event(egui::Event::Text("?".into()));
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.event(egui::Event::Text("?".into()));
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+
+    // Real US keyboards emit Shift+/ and Event::Text("?") in the same frame; only toggle once.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Slash,
+        physical_key: Some(egui::Key::Slash),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.input_mut().events.push(egui::Event::Text("?".into()));
+    h.step();
+    h.step();
+    assert!(h.state().show.as_ref().unwrap().help_open, "key and text in one frame toggle once");
+}
+
+/// #3283: Escape closes the help overlay without ending the show; a second Escape ends it.
+#[test]
+fn escape_closes_help_overlay_without_ending_show() {
+    let mut h = show_of_three();
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("Escape closes the overlay, not the show");
+    assert!(!show.help_open);
+    assert_eq!(show.state.slide, 0);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().show.is_none(), "Escape with the overlay closed still ends the show");
+}
+
+/// #3283: clicking inside the help card absorbs the click; clicking outside or Close dismisses
+/// the overlay without ending the show or advancing the slide.
+#[test]
+fn clicking_outside_or_close_dismisses_help_overlay() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = show_of_three();
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    let inside = pos2(500.0, 350.0);
+    h.hover_at(inside);
+    h.run_steps(1);
+    click_at(&mut h, inside);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open, "clicking inside the card keeps the overlay open");
+    assert_eq!(show.state.slide, 0, "clicking inside the card must not advance the slide");
+
+    let outside = pos2(20.0, 20.0);
+    h.hover_at(outside);
+    h.run_steps(1);
+    click_at(&mut h, outside);
+    let show = h.state().show.as_ref().expect("clicking outside must not end the show");
+    assert!(!show.help_open, "clicking outside closes the overlay");
+    assert_eq!(show.state.slide, 0, "clicking outside must not advance the slide");
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("Close must not end the show");
+    assert!(!show.help_open);
+    assert_eq!(show.state.slide, 0);
+}
+
+/// #3283: help works over the slide grid, blocks navigation while open, and Escape peels off
+/// help before closing the grid.
+#[test]
+fn help_overlay_blocks_navigation_and_works_over_grid() {
+    let mut h = show_of_three();
+    h.key_press(egui::Key::G);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().grid);
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.grid && show.help_open);
+
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.state.slide, 0);
+    assert!(show.grid && show.help_open);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("Escape closes help before grid");
+    assert!(!show.help_open);
+    assert!(show.grid);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("second Escape closes grid before ending");
+    assert!(!show.grid);
+}
+
+/// #3283: audience help closes on Cancel before clearing typed digits or exiting, and ignores
+/// navigation, blanking and digit commands while open.
+#[test]
+fn help_overlay_command_precedence() {
+    let h = show_of_three();
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let view = h.state().show.as_ref().unwrap().view;
+    let pixels_per_point = h.ctx.pixels_per_point();
+    let scheme = craft::ui::runtime::env::Env::of_root(&h.ctx)
+        .view()
+        .get::<craft::behavior::ZoomScheme>()
+        .with_hundred(view.zoom * f64::from(pixels_per_point));
+    let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point, scheme: &scheme };
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.goto = "2".into();
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Audience, &zoom));
+    assert!(show.help_open);
+    for blocked in [ShowCommands::Next, ShowCommands::Previous, ShowCommands::Black, ShowCommands::White, ShowCommands::Digit3] {
+        assert!(run_command(&mut show, &doc, 0.0, blocked, ShowWindow::Audience, &zoom));
+        assert_eq!(show.state.slide, 0);
+        assert!(show.blank.is_none());
+        assert_eq!(show.goto, "2");
+        assert!(show.help_open);
+    }
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Cancel, ShowWindow::Audience, &zoom));
+    assert!(!show.help_open);
+    assert_eq!(show.goto, "2", "Cancel closes help before clearing typed digits");
+}

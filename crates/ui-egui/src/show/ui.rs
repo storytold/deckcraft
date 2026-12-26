@@ -3,7 +3,7 @@ use super::frames::{self, ShowFrameOptions};
 use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
-use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
+use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid, help};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
@@ -85,6 +85,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let mut out = Out { keep: true, actions: vec![] };
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let help_before = show.help_open;
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
@@ -97,6 +98,13 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+    }
+    // Non-US layouts and text-only input may send `?` as Event::Text without a matched chord.
+    if out.keep && show.help_open == help_before && take_question_text(&ctx) {
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Help, ShowWindow::Audience, &pass.zoom);
+    }
+    if out.keep && show.help_open {
+        help::show(ui, &mut show, pass.room);
     }
     let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -118,7 +126,9 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
     let picked =
         grid::sheet(ui, grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source }, show.state.slide, super::zoom::slide_aspect(p.doc));
-    if let Some(index) = picked {
+    if !show.help_open
+        && let Some(index) = picked
+    {
         show.grid = false;
         show.blank = None;
         show.dismiss_zoom(&p.zoom);
@@ -146,7 +156,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
     show.wheel_taken = false;
-    if !show.pen && !show.zoomed {
+    if !show.pen && !show.zoomed && !show.help_open {
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
@@ -372,7 +382,11 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid && !show.help_open).run(
+            ui,
+            pass,
+            &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out },
+        )
     });
     if let Some(view) = reply.view {
         show.view = view;
@@ -390,6 +404,7 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
         (ShowCommands::Black, show.blank == Some(Blank::Black)),
         (ShowCommands::White, show.blank == Some(Blank::White)),
         (ShowCommands::Grid, show.grid),
+        (ShowCommands::Help, show.help_open),
     ] {
         bcx.publish(command, CommandState::new().checked(checked));
     }
@@ -402,6 +417,24 @@ fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now:
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
     }
+}
+
+fn take_question_text(ctx: &egui::Context) -> bool {
+    if ctx.will_discard() {
+        return false;
+    }
+    let mut found = false;
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            if matches!(event, egui::Event::Text(text) if text == "?") {
+                found = true;
+                false
+            } else {
+                true
+            }
+        });
+    });
+    found
 }
 
 fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid: u64, ctx: &egui::Context, now: f64, room: Rect) -> Option<f64> {
