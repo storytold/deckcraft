@@ -142,9 +142,40 @@ mod tests {
         }
         assert!(prefs.undo_limit <= deckcraft_engine::MAX_UNDO_LIMIT);
         assert!(prefs.author.chars().count() < hostile.prefs.author.chars().count());
+        assert!(prefs.author_chosen, "a sanitized non-placeholder saved name is necessarily a choice");
         let (zero, errors) = parse_legacy(&[Ok(Some(br#"{"zoom":0}"#)), Ok(None)])?;
         assert!(errors.is_empty());
         assert!(zero.sanitized().ui.zoom.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn author_provenance_migrates_and_round_trips() -> TestResult {
+        // Files written before `authorChosen` existed: the placeholder is the unfilled default,
+        // while any other saved name is necessarily a person's choice.
+        let (legacy_placeholder, _) = parse_legacy(&[Ok(None), Ok(Some(br#"{"author":"Presenter"}"#))])?;
+        let prefs = legacy_placeholder.sanitized().prefs;
+        assert_eq!(prefs.author, deckcraft_engine::DEFAULT_AUTHOR);
+        assert!(!prefs.author_chosen, "the legacy placeholder remains eligible for first-run autofill");
+
+        let (legacy_name, _) = parse_legacy(&[Ok(None), Ok(Some(br#"{"author":"Ann"}"#))])?;
+        assert!(legacy_name.sanitized().prefs.author_chosen, "a legacy non-placeholder name was chosen");
+
+        // The exact placeholder can itself be chosen, and that choice survives a save and reopen
+        // through the store.
+        let path = dir("author-provenance")?;
+        let mut chosen = Prefs::default();
+        chosen.set_author(deckcraft_engine::DEFAULT_AUTHOR);
+        let (mut store, _) = SettingsStore::open_with(options(&path));
+        store.set(DeckSettings { prefs: chosen, ..Default::default() });
+        store.flush()?;
+        drop(store);
+        let (reopened, _) = SettingsStore::open_with(options(&path));
+        let prefs = &reopened.get().prefs;
+        assert_eq!(prefs.author, deckcraft_engine::DEFAULT_AUTHOR);
+        assert!(prefs.author_chosen, "chosen provenance survives a restart");
+        drop(reopened);
+        std::fs::remove_dir_all(path)?;
         Ok(())
     }
 
