@@ -3932,3 +3932,98 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn bar_chart_long_category_labels_stay_inside_frame() {
+    let cases = [
+        (vec!["A rather long category label one", "A rather long category label two", "Short"], vec![Some(30.0), Some(20.0), Some(10.0)]),
+        (vec!["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Short"], vec![Some(30.0), Some(10.0)]),
+    ];
+    for (cats, vals) in cases {
+        let c = Chart {
+            kind: ChartType::Bar,
+            title: None,
+            legend: None,
+            categories: cats.iter().map(|s| (*s).to_string()).collect(),
+            series: vec![deckcraft_model::chart::Series { name: "Series 1".into(), values: vals, ..Default::default() }],
+            ..Default::default()
+        };
+        let sh =
+            Shape { id: ShapeId(910), xfrm: Some(Xfrm::new(100.0, 60.0, 500.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        let is_ink = |x: u32, y: u32| {
+            let p = img.pixel(x, y);
+            p[0] < 235 || p[1] < 235 || p[2] < 235
+        };
+        for y in 60..460 {
+            for x in 0..99 {
+                assert!(!is_ink(x, y), "category label leaked outside chart frame at ({x}, {y}): {:?}", img.pixel(x, y));
+            }
+        }
+        // Scan strictly inside the category gutter (area.x0 = 120, min plot.x0 = 201, plot.y = 76..415.2)
+        // so the plot axis and value-axis tick labels below plot.y1 cannot satisfy this check.
+        let mut inside_ink = 0usize;
+        for y in 76..414 {
+            for x in 120..199 {
+                if is_ink(x, y) {
+                    inside_ink += 1;
+                }
+            }
+        }
+        assert!(inside_ink > 0, "expected category labels to render inside the chart frame");
+    }
+}
+
+#[test]
+fn bar_chart_dense_multiline_category_labels_stay_in_bands() {
+    let n = 12usize;
+    let cats: Vec<String> = (0..n).map(|i| if i % 2 == 0 { "North\nAmerica\nSales".into() } else { String::new() }).collect();
+    let c = Chart {
+        kind: ChartType::Bar,
+        title: None,
+        legend: None,
+        categories: cats,
+        series: vec![deckcraft_model::chart::Series { name: "Series 1".into(), values: vec![Some(20.0); n], ..Default::default() }],
+        ..Default::default()
+    };
+    let sh = Shape { id: ShapeId(911), xfrm: Some(Xfrm::new(100.0, 60.0, 500.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let is_ink = |x: u32, y: u32| {
+        let p = img.pixel(x, y);
+        p[0] < 235 || p[1] < 235 || p[2] < 235
+    };
+    for y in 60..460 {
+        for x in 0..99 {
+            assert!(!is_ink(x, y), "dense category label leaked outside chart frame at ({x}, {y}): {:?}", img.pixel(x, y));
+        }
+    }
+    // Plot area y is 76..415.2; horizontal bar charts place category i at visual slot n - 1 - i.
+    let plot_y0 = 76.0_f64;
+    let band = (415.2 - plot_y0) / n as f64;
+    for i in 0..n {
+        let s = (n - 1 - i) as f64;
+        let top = (plot_y0 + s * band).ceil() as u32;
+        let bottom = (plot_y0 + (s + 1.0) * band).floor() as u32;
+        // Heights of the runs of consecutive inked rows: one run per visible label line.
+        let mut lines: Vec<u32> = Vec::new();
+        let mut above_inked = false;
+        for y in top..bottom {
+            let inked = (120..199).any(|x| is_ink(x, y));
+            if inked {
+                match lines.last_mut() {
+                    Some(height) if above_inked => *height += 1,
+                    _ => lines.push(1),
+                }
+            }
+            above_inked = inked;
+        }
+        if i % 2 == 0 {
+            assert_eq!(lines.len(), 3, "expected three separate label lines in band {i} (y {top}..{bottom}), line heights {lines:?}");
+            // A line largely cut off by the clip rectangle leaves a much shorter run than the others.
+            let tallest = lines.iter().copied().max().unwrap_or(0);
+            assert!(lines.iter().all(|&h| h * 3 > tallest * 2), "a label line is cut off in band {i} (y {top}..{bottom}), line heights {lines:?}");
+        } else {
+            assert!(lines.is_empty(), "neighbouring category label bled into empty band {i} (y {top}..{bottom})");
+        }
+    }
+}
