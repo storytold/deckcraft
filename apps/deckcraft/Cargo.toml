@@ -41,6 +41,11 @@ winsafe = { version = "0.0.29", features = ["user", "shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 craft = { workspace = true, features = ["platform-apple-events"] }
+# A browsed show's window keeps the slide's shape while it is resized (`window_aspect`):
+# NSWindow.contentAspectRatio. Already in the tree through winit and arboard; safe calls only.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSScreen", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }
