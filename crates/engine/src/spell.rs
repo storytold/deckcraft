@@ -1,7 +1,7 @@
 //! Spell checking with Hunspell-format dictionaries (`xx_YY.aff` + `xx_YY.dic`).
 //!
 //! A subset of Hunspell: `SET` (UTF-8 and ISO-8859-1), `FLAG` (default, `long`, `num`, `UTF-8`),
-//! `PFX`/`SFX` with strip, conditions and cross products, continuation flags on affixes (one
+//! `AF` flag aliases, `PFX`/`SFX` with strip, conditions and cross products, continuation flags on affixes (one
 //! level: a suffix that allows a further suffix), `NEEDAFFIX`, `FORBIDDENWORD`, `NOSUGGEST`,
 //! `KEEPCASE`, `TRY`, `REP` and `WORDCHARS`. Compounding, `ICONV`/`OCONV` and morphology are not
 //! read; words they would accept are reported as misspelt.
@@ -137,77 +137,113 @@ fn parse_flags(s: &str, mode: FlagMode) -> Vec<Flag> {
     }
 }
 
-fn one_flag(s: Option<&str>, mode: FlagMode) -> Option<Flag> {
-    s.and_then(|s| parse_flags(s, mode).first().copied())
-}
-
 impl Dictionary {
     /// Parse a dictionary from the bytes of its `.aff` and `.dic` files.
     pub fn parse(aff: &[u8], dic: &[u8]) -> Dictionary {
+        // A byte order mark would hide the first line's keyword or the word count.
+        let bom = [0xef, 0xbb, 0xbf];
+        let aff = aff.strip_prefix(&bom).unwrap_or(aff);
+        let dic = dic.strip_prefix(&bom).unwrap_or(dic);
         let head = String::from_utf8_lossy(aff);
         let latin1 = head.lines().any(|l| {
             let mut w = l.split_whitespace();
             w.next() == Some("SET") && w.next().is_some_and(|e| e.to_ascii_uppercase().replace('-', "").starts_with("ISO8859"))
         });
-        let aff = decode(aff, latin1);
-        let mode = aff
-            .lines()
-            .find_map(|l| {
-                let mut w = l.split_whitespace();
-                (w.next() == Some("FLAG")).then(|| match w.next() {
-                    Some("long") => FlagMode::Long,
-                    Some("num") => FlagMode::Num,
-                    _ => FlagMode::Char,
-                })
-            })
-            .unwrap_or(FlagMode::Char);
+        // Flag fields are read byte by byte unless the file says `FLAG UTF-8` (hu_HU is `SET UTF-8`
+        // with single bytes above 127 as flags), so both files are kept as one char per byte and
+        // only the text fields are decoded.
+        let raw = |b: &[u8]| -> String { b.iter().map(|b| char::from(*b)).collect() };
+        let text = |s: &str| decode(&s.chars().map(|c| c as u8).collect::<Vec<u8>>(), latin1);
+        let aff = raw(aff);
+        let flag_type = aff.lines().find_map(|l| {
+            let mut w = l.split_ascii_whitespace();
+            (w.next() == Some("FLAG")).then(|| w.next().unwrap_or(""))
+        });
+        let mode = match flag_type {
+            Some("long") => FlagMode::Long,
+            Some("num") => FlagMode::Num,
+            _ => FlagMode::Char,
+        };
+        let utf8_flags = flag_type == Some("UTF-8");
+        // UTF-8 flags are UTF-8 whatever `SET` says about the words.
+        let utf8 = |s: &str| String::from_utf8_lossy(&s.chars().map(|c| c as u8).collect::<Vec<u8>>()).into_owned();
+        let parse_flags = |s: &str| if utf8_flags { parse_flags(&utf8(s), mode) } else { parse_flags(s, mode) };
+        let one_flag = |s: &str| parse_flags(s).first().copied();
         let mut d = Dictionary { compound_min: 3, ..Dictionary::default() };
-        let mut lines = aff.lines().map(|l| l.split('#').next().unwrap_or("")).peekable();
+        // `#` may be a flag, so only a whole line or a field that no record expects is a comment.
+        let mut lines = aff.lines().filter(|l| !l.trim_ascii_start().starts_with('#'));
+        // `AF` flag aliases: with them, a flag field in the .dic and after an affix's `/` is the
+        // 1-based number of an alias line instead of the flags themselves (hu_HU uses them).
+        // Read first, as Hunspell does, so a rule above the table resolves its numbers too.
+        let mut aliases: Vec<Vec<Flag>> = Vec::new();
+        let mut table = lines.clone();
+        let count = table.find_map(|l| {
+            let mut w = l.split_ascii_whitespace();
+            if w.next() != Some("AF") {
+                return None;
+            }
+            w.next()?.parse::<usize>().ok()
+        });
+        for _ in 0..count.unwrap_or(0) {
+            let Some(line) = table.next() else { break };
+            let r: Vec<&str> = line.split_ascii_whitespace().collect();
+            aliases.push(match r.as_slice() {
+                ["AF", f, ..] => parse_flags(f),
+                _ => vec![],
+            });
+        }
+        // A field that is no alias number then has no flags (not the flags it spells), as in Hunspell.
+        let flags = |s: &str, aliases: &[Vec<Flag>]| {
+            if aliases.is_empty() {
+                return parse_flags(s);
+            }
+            s.parse::<usize>().ok().and_then(|n| aliases.get(n.checked_sub(1)?).cloned()).unwrap_or_default()
+        };
         while let Some(l) = lines.next() {
-            let w: Vec<&str> = l.split_whitespace().collect();
+            let w: Vec<&str> = l.split_ascii_whitespace().collect();
             match w.as_slice() {
-                ["TRY", s, ..] => d.try_chars = s.chars().collect(),
-                ["WORDCHARS", s, ..] => d.word_chars = s.chars().collect(),
-                ["FORBIDDENWORD", f, ..] => d.forbidden = one_flag(Some(f), mode),
-                ["NEEDAFFIX", f, ..] | ["PSEUDOROOT", f, ..] => d.need_affix = one_flag(Some(f), mode),
-                ["NOSUGGEST", f, ..] => d.no_suggest = one_flag(Some(f), mode),
-                ["KEEPCASE", f, ..] => d.keep_case = one_flag(Some(f), mode),
-                ["ONLYINCOMPOUND", f, ..] => d.only_in_compound = one_flag(Some(f), mode),
-                ["COMPOUNDFLAG", f, ..] => d.compound = one_flag(Some(f), mode),
-                ["COMPOUNDBEGIN", f, ..] => d.compound_begin = one_flag(Some(f), mode),
-                ["COMPOUNDMIDDLE", f, ..] => d.compound_middle = one_flag(Some(f), mode),
-                ["COMPOUNDEND", f, ..] | ["COMPOUNDLAST", f, ..] => d.compound_end = one_flag(Some(f), mode),
-                ["COMPOUNDPERMITFLAG", f, ..] => d.compound_permit = one_flag(Some(f), mode),
+                ["TRY", s, ..] => d.try_chars = text(s).chars().collect(),
+                ["WORDCHARS", s, ..] => d.word_chars = text(s).chars().collect(),
+                ["FORBIDDENWORD", f, ..] => d.forbidden = one_flag(f),
+                ["NEEDAFFIX", f, ..] | ["PSEUDOROOT", f, ..] => d.need_affix = one_flag(f),
+                ["NOSUGGEST", f, ..] => d.no_suggest = one_flag(f),
+                ["KEEPCASE", f, ..] => d.keep_case = one_flag(f),
+                ["ONLYINCOMPOUND", f, ..] => d.only_in_compound = one_flag(f),
+                ["COMPOUNDFLAG", f, ..] => d.compound = one_flag(f),
+                ["COMPOUNDBEGIN", f, ..] => d.compound_begin = one_flag(f),
+                ["COMPOUNDMIDDLE", f, ..] => d.compound_middle = one_flag(f),
+                ["COMPOUNDEND", f, ..] | ["COMPOUNDLAST", f, ..] => d.compound_end = one_flag(f),
+                ["COMPOUNDPERMITFLAG", f, ..] => d.compound_permit = one_flag(f),
                 ["COMPOUNDMIN", n, ..] => d.compound_min = n.parse::<usize>().unwrap_or(3).max(1),
                 ["COMPOUNDWORDMAX", n, ..] => d.compound_max = n.parse().unwrap_or(0),
-                ["REP", n] => {
+                ["REP", n, ..] => {
                     for _ in 0..n.parse::<usize>().unwrap_or(0) {
                         // The count is the file's claim: stop when the records run out.
                         let Some(line) = lines.next() else { break };
-                        let r: Vec<&str> = line.split_whitespace().collect();
+                        let r: Vec<&str> = line.split_ascii_whitespace().collect();
                         if let [_, a, b, ..] = r.as_slice() {
-                            d.rep.push((a.replace('_', " "), b.replace('_', " ")));
+                            d.rep.push((text(a).replace('_', " "), text(b).replace('_', " ")));
                         }
                     }
                 }
-                [kind @ ("PFX" | "SFX"), flag, cross, n] if n.parse::<usize>().is_ok() => {
+                [kind @ ("PFX" | "SFX"), flag, cross, n, ..] if n.parse::<usize>().is_ok() => {
                     let prefix = *kind == "PFX";
-                    let Some(flag) = one_flag(Some(flag), mode) else { continue };
+                    let Some(flag) = one_flag(flag) else { continue };
                     let cross = cross.eq_ignore_ascii_case("y");
                     for _ in 0..n.parse::<usize>().unwrap_or(0) {
                         let Some(line) = lines.next() else { break };
-                        let r: Vec<&str> = line.split_whitespace().collect();
+                        let r: Vec<&str> = line.split_ascii_whitespace().collect();
                         let [_, _, strip, add, rest @ ..] = r.as_slice() else { continue };
                         let (add, cont) = match add.split_once('/') {
-                            Some((a, c)) => (a, parse_flags(c, mode)),
+                            Some((a, c)) => (a, flags(c, &aliases)),
                             None => (*add, vec![]),
                         };
                         let a = Affix {
                             flag,
                             cross,
-                            strip: if *strip == "0" { String::new() } else { strip.to_string() },
-                            add: if add == "0" { String::new() } else { add.to_string() },
-                            cond: parse_cond(rest.first().copied().unwrap_or(".")),
+                            strip: if *strip == "0" { String::new() } else { text(strip) },
+                            add: if add == "0" { String::new() } else { text(add) },
+                            cond: parse_cond(&text(rest.first().unwrap_or(&"."))),
                             cont,
                         };
                         if prefix { d.pfx.push(a) } else { d.sfx.push(a) }
@@ -216,22 +252,22 @@ impl Dictionary {
                 _ => {}
             }
         }
-        let dic = decode(dic, latin1);
+        let dic = raw(dic);
         for (i, l) in dic.lines().enumerate() {
-            if i == 0 && l.trim().parse::<usize>().is_ok() {
+            if i == 0 && l.trim_ascii().parse::<usize>().is_ok() {
                 continue;
             }
-            let entry = l.split(['\t']).next().unwrap_or("").trim_end();
+            let entry = l.split(['\t']).next().unwrap_or("").trim_ascii_end();
             // Morphological fields follow a space (`word/flags po:noun`).
             let entry = entry.split(' ').next().unwrap_or("");
             if entry.is_empty() {
                 continue;
             }
             let (word, flags) = match entry.split_once('/') {
-                Some((w, f)) if !w.is_empty() => (w, parse_flags(f, mode)),
+                Some((w, f)) if !w.is_empty() => (w, flags(f, &aliases)),
                 _ => (entry, vec![]),
             };
-            d.words.entry(word.to_string()).or_default().push(flags);
+            d.words.entry(text(word)).or_default().push(flags);
         }
         d
     }
@@ -1359,6 +1395,117 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(d.check("dogs"));
         let d = Dictionary::parse(b"SET ISO8859-1\n", b"1\ncaf\xe9\n");
         assert!(d.check("café"));
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_flag_mode() {
+        let aff = "\u{feff}FLAG UTF-8\nSFX é Y 1\nSFX é 0 s .\nSFX á Y 1\nSFX á 0 t .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "\u{feff}1\ncat/é\n".as_bytes());
+        assert!(d.check("cats"));
+        assert!(!d.check("catt"));
+        // A `.dic` mark before the first entry must not stick to the first word.
+        let d = Dictionary::parse(aff.as_bytes(), "\u{feff}cat/é\n".as_bytes());
+        assert!(d.check("cats"));
+    }
+
+    #[test]
+    fn a_stray_byte_or_an_indented_line_does_not_change_how_flags_read() {
+        // One byte that isn't UTF-8, in a word or in a morphological field, spoils that text only:
+        // the byte flags of the other entries stay.
+        let aff = b"SET UTF-8\nFORBIDDENWORD \xe1\nSFX \xe9 Y 1\nSFX \xe9 0 s .\n";
+        for stray in [&b"caf\xe9\n"[..], b"dog po:\xe9\n"] {
+            let mut dic = b"3\ncat/\xe9\nbad/\xe1\n".to_vec();
+            dic.extend_from_slice(stray);
+            let d = Dictionary::parse(aff, &dic);
+            assert!(d.check("cat") && d.check("cats"));
+            assert!(!d.check("bad"));
+        }
+        let d = Dictionary::parse(b"NEEDAFFIX \xe1\nSFX \xe9 Y 1\nSFX \xe9 0 s .\n", b"2\ndog/\xe1\xe9\ncaf\xe9\n");
+        assert!(d.check("dogs") && !d.check("dog"));
+        // An indented `SET` line still names the encoding.
+        let d = Dictionary::parse(b"  SET ISO8859-1\n", b"1\ncaf\xe9\n");
+        assert!(d.check("café"));
+        // `FLAG long` pairs bytes: `é` (two bytes in UTF-8) is one flag, `AB` another.
+        let aff = "SET UTF-8\nFLAG long\nSFX AB Y 1\nSFX AB 0 s .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\ncat/éAB\n".as_bytes());
+        assert!(d.check("cats"));
+    }
+
+    #[test]
+    fn a_flag_field_that_is_no_alias_number_has_no_flags() {
+        let d = Dictionary::parse(b"AF 1\nAF S\nSFX S Y 1\nSFX S 0 s .\n", b"2\nhouse/S\ncat/1\n".as_slice());
+        assert!(d.check("cats"));
+        assert!(d.check("house"));
+        assert!(!d.check("houses"));
+    }
+
+    #[test]
+    fn a_commented_line_inside_a_table_is_no_record() {
+        let aff = "REP 1\n# teh photo\nREP f ph\nSFX S Y 2\n# note 0 x .\nSFX S 0 s .\nSFX S 0 es .\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"1\ncat/S\n".as_slice());
+        assert!(d.check("cats") && d.check("cates"));
+        assert!(!d.check("catx"));
+        assert_eq!(d.rep, [("f".to_string(), "ph".to_string())]);
+    }
+
+    #[test]
+    fn utf8_flags_read_as_utf8_whatever_set_says_about_words() {
+        let aff = "SET ISO8859-1\nFLAG UTF-8\nSFX é Y 1\nSFX é 0 s .\nSFX á Y 1\nSFX á 0 ed .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\ncat/é\n".as_bytes());
+        assert!(d.check("cats"));
+        assert!(!d.check("cated"));
+    }
+
+    #[test]
+    fn an_af_table_below_the_affix_rules_still_resolves_their_numbers() {
+        let aff = "SFX A Y 1\nSFX A 0 ban/1 .\nSFX B Y 1\nSFX B 0 i .\nAF 2\nAF B\nAF A\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"1\nhaz/2\n".as_slice());
+        assert!(d.check("hazban") && d.check("hazbani"));
+    }
+
+    #[test]
+    fn af_aliases_stand_for_flags_in_the_dic_and_after_an_affix() {
+        // hu_HU writes every flag field as an alias number: `ház/2` means the flags of `AF` line 2.
+        let aff = "AF 2\nAF B\nAF AC\nSFX A Y 1\nSFX A 0 ban/1 .\nSFX B Y 1\nSFX B 0 i .\nSFX C Y 1\nSFX C 0 ak .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\nház/2\n".as_bytes());
+        for w in ["ház", "házban", "házak", "házbani"] {
+            assert!(d.check(w), "{w}");
+        }
+        // The number names an alias, not the flag `2`, and a number without a line has no flags.
+        let d = Dictionary::parse(format!("{aff}SFX 2 Y 1\nSFX 2 0 x .\n").as_bytes(), "2\nház/2\nkert/9\n".as_bytes());
+        assert!(!d.check("házx"));
+        assert!(d.check("kert") && !d.check("kertban"));
+    }
+
+    #[test]
+    fn flags_are_bytes_unless_the_file_says_flag_utf8() {
+        // hu_HU is `SET UTF-8`, but its flags are single bytes, many above 127.
+        let aff = b"SET UTF-8\nAF 3\nAF \xe1\nAF \xe9\nAF \xc3\xa9\nSFX \xe1 Y 1\nSFX \xe1 0 ban .\nSFX \xe9 Y 1\nSFX \xe9 0 \xc3\xa9rt .\nSFX \xc3 Y 1\nSFX \xc3 0 nak .\nSFX \xa9 Y 1\nSFX \xa9 0 om .\n";
+        let d = Dictionary::parse(aff, "2\nház/1\nkert/3\n".as_bytes());
+        assert!(d.check("házban"));
+        assert!(!d.check("házért"), "two different bytes must not be the same flag");
+        // Two flag bytes that happen to form one UTF-8 character are still two flags.
+        assert!(d.check("kertnak") && d.check("kertom"));
+        // With `FLAG UTF-8` a character is one flag.
+        let aff = "SET UTF-8\nFLAG UTF-8\nSFX é Y 1\nSFX é 0 s .\nSFX á Y 1\nSFX á 0 t .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\ncat/é\n".as_bytes());
+        assert!(d.check("cats") && !d.check("catt"));
+    }
+
+    #[test]
+    fn a_hash_can_be_a_flag() {
+        // hu_HU's `AF` lines use `#` as a flag and end in a `# n` comment.
+        let aff = "# comment\nAF 1 # comment\nAF A# # 1\nSFX A Y 1 # comment\nSFX A 0 s . # comment\nSFX # Y 1\nSFX # 0 t .\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"1\ncat/1\n");
+        assert!(d.check("cats") && d.check("catt"));
+    }
+
+    #[test]
+    fn an_affix_condition_starting_with_a_hash_is_a_condition() {
+        // The condition is a field the rule expects, so `#x` is the condition, not a comment.
+        let d = Dictionary::parse(b"SFX A Y 1\nSFX A 0 s #x\n", b"2\ncat/A\ncat#x/A\n");
+        assert!(d.check("cat#xs"));
+        assert!(!d.check("cats"));
     }
 
     #[test]
