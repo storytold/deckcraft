@@ -1485,6 +1485,27 @@ fn a_zoom_at_the_slides_top_stays_over_the_fitted_picture() {
     assert!(zoomed > fitted.rect.top() + 1.0, "the slide is not pushed up to the window's top: {zoomed}");
 }
 
+#[test]
+fn presenter_pan_button_moves_the_zoomed_slide_without_advancing() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = show_of_three();
+    let fitted = h.state().show.as_ref().unwrap().view;
+    show_wheel(&mut h, fitted.rect.center(), 4.0, egui::Modifiers::CTRL);
+    h.state_mut().show.as_mut().unwrap().presenter = true;
+    h.run_steps(3);
+    let before = h.state().show.as_ref().unwrap().view;
+    let role = egui::accesskit::Role::Button;
+    h.get_by_role_and_label(role, "Pan right").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(role, "Pan right").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.state.slide, 0);
+    assert!(show.view.center.x > before.center.x && (show.view.center.y - before.center.y).abs() < 0.001);
+    assert_eq!(show.view.zoom, before.zoom);
+}
+
 /// Number keys pressed in the audience window, or in the presenter window when `presenter`, type a slide number
 /// that Escape clears and Enter goes to.
 fn typed_digits_go_to_a_slide(presenter: bool) {
@@ -1916,6 +1937,45 @@ fn disabling_presenter_view_keeps_the_audience_show_available() {
         embedded.run_steps(2);
         assert_eq!(embedded.state().show.as_ref().unwrap().state.slide, 1);
     }
+}
+
+#[test]
+fn popup_pan_tracks_the_fitted_picture_and_rejects_stale_moves() {
+    use craft::ui::runtime::commands::CommandSet;
+    let mut h = show_of_three();
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
+    h.state_mut().services.presenter = Some(Box::new(MockPresenterWindow(bridge.clone())));
+    h.state_mut().show.as_mut().unwrap().presenter = true;
+    let fitted = h.state().show.as_ref().unwrap().view;
+    let top = fitted.to_screen(Point::ZERO).y;
+    assert!(top > fitted.rect.top() + 1.0);
+    let run = |command: ShowCommands| Command::Run { command: command.id().into() };
+    let pan = |slide| Command::Pan { slide, x: 2.0, y: -1.0 };
+    bridge.borrow_mut().commands.extend([run(ShowCommands::Zoom), Command::Zoom { x: 0.5, y: 0.5 }, pan(1)]);
+    step_until(&mut h, || bridge.borrow().last.as_ref().is_some_and(|s| s.zoom_frame.is_some()));
+    let frame = bridge.borrow().last.as_ref().unwrap().zoom_frame.unwrap();
+    let before = h.state().show.as_ref().unwrap().view;
+    assert!((before.center - fitted.center).hypot() < 0.001, "a pan for another slide is stale");
+    assert!((f64::from(frame.span) * before.zoom - fitted.zoom).abs() < 0.001);
+    let presses = crate::presenter::tests::pan_right_twice(bridge.borrow().last.clone().unwrap());
+    assert_eq!(presses.len(), 2);
+    bridge.borrow_mut().commands.extend(presses);
+    step_until(&mut h, || bridge.borrow().last.as_ref().and_then(|s| s.zoom_frame).is_some_and(|f| f.x > frame.x));
+    let twice = bridge.borrow().last.as_ref().unwrap().zoom_frame.unwrap();
+    assert!((twice.x - frame.x - frame.span / 2.0).abs() < 0.001, "two quarter-frame steps must accumulate");
+    bridge.borrow_mut().commands.push(pan(0));
+    step_until(&mut h, || bridge.borrow().last.as_ref().and_then(|s| s.zoom_frame).is_some_and(|f| f.x > frame.x && f.y < frame.y));
+    let corner = bridge.borrow().last.as_ref().unwrap().zoom_frame.unwrap();
+    assert!((corner.x + corner.span / 2.0 - 1.0).abs() < 0.001 && (corner.y - corner.span / 2.0).abs() < 0.001);
+    h.run_steps(2);
+    let moved = h.state().show.as_ref().unwrap().view;
+    assert_eq!(moved.zoom, before.zoom);
+    assert!((moved.to_screen(Point::ZERO).y - top).abs() < 0.5, "stop at the top of the picture, not the window");
+    assert!(moved.center.x > before.center.x);
+    bridge.borrow_mut().commands.extend([run(ShowCommands::Cancel), pan(0)]);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(!show.zoomed && show.view.center == fitted.center);
 }
 
 #[test]

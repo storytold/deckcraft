@@ -1,8 +1,8 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::{Presentation, Show, ShowZoomInputs, Ui};
-use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
+use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta, ZoomFrame};
 use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
-use craft::behavior::kurbo::{Point, Rect, Size};
+use craft::behavior::kurbo::Point;
 use craft::i18n::Word;
 use craft::ui::contract::{Politeness, Show as _};
 use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
@@ -78,8 +78,56 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
+/// The audience paints black bands over the canvas outside the fitted slide. Only the fitted
+/// picture, not the entire visible canvas, contributes to the preview rectangle.
+fn zoom_frame(show: &Show, doc: &Presentation) -> Option<ZoomFrame> {
+    if !show.zoomed || show.zoom_arm || show.ended || show.grid || show.presenter_grid || show.blank.is_some() {
+        return None;
+    }
+    let size = doc.slide_size;
+    let span = (show.fitted_zoom / show.view.zoom) as f32;
+    if !(size.width > 0.0 && size.height > 0.0 && size.width.is_finite() && size.height.is_finite()) {
+        return None;
+    }
+    if !(show.view.center.is_finite() && span > 0.0 && span < 1.0) {
+        return None;
+    }
+    let half = span / 2.0;
+    let x = (show.view.center.x / size.width) as f32;
+    let y = (show.view.center.y / size.height) as f32;
+    Some(ZoomFrame { x: x.clamp(half, 1.0 - half), y: y.clamp(half, 1.0 - half), span })
+}
+
+impl Show {
+    /// Shared by both presenter windows and the control channel. Each step starts from the live
+    /// crop, even when several arrive between popup snapshots. A drag is an absolute target.
+    pub(crate) fn pan(&mut self, doc: &Presentation, command: Command) -> Option<ZoomFrame> {
+        let mut frame = zoom_frame(self, doc)?;
+        let (slide, x, y) = match command {
+            Command::Pan { slide, x, y } => (slide, x, y),
+            Command::PanBy { slide, dx, dy } => (slide, frame.x + dx * frame.span, frame.y + dy * frame.span),
+            _ => return None,
+        };
+        if slide != self.state.slide || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let half = frame.span / 2.0;
+        frame.x = x.clamp(half, 1.0 - half);
+        frame.y = y.clamp(half, 1.0 - half);
+        self.view.center = Point::new(f64::from(frame.x) * doc.slide_size.width, f64::from(frame.y) * doc.slide_size.height);
+        Some(frame)
+    }
+}
+
 /// Shows one presenter pass and returns whether the audience show continues.
-pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut Show, doc: &Arc<Presentation>, now: f64) -> bool {
+pub(super) fn presenter_pass(
+    ui: &mut Ui,
+    app: &mut crate::SlideApp,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+) -> bool {
     // A companion window takes no page room; measuring the page must not drain its link or open a window.
     if craft::ui::runtime::measure::active(ui.ctx()) {
         return true;
@@ -89,15 +137,12 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = None;
         return true;
     }
-    let size = Size::new(doc.slide_size.width, doc.slide_size.height);
-    // The show page scopes the fitted, edge-to-edge scheme; both windows use those same zoom units.
-    let scheme = Env::of(ui).view().get::<craft::behavior::ZoomScheme>();
-    let zoom = ShowZoomInputs { size, pixels_per_point: ui.ctx().pixels_per_point(), scheme: &scheme };
+    let size = zoom.size;
     show.frames.initialize(ui.ctx(), &app.host, super::frames::ShowFrameOptions::default());
 
     let keep = if let Some(link) = app.services.presenter.as_mut() {
         show.presenter_viewport = None;
-        let (keep, message) = remote_pass(ui, show, doc, now, &zoom, link.as_mut());
+        let (keep, message) = remote_pass(ui, show, doc, now, zoom, link.as_mut());
         if let Some(message) = message {
             app.set_status(message);
         }
@@ -124,10 +169,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 grid: show.presenter_grid,
                 zoom_armed: show.zoom_arm,
                 zoomed: show.zoomed,
-                zoom_frame: show.zoom_window().and_then(|rect| {
-                    (size.width.is_finite() && size.width > 0.0 && size.height.is_finite() && size.height > 0.0)
-                        .then(|| Rect::new(rect.x0 / size.width, rect.y0 / size.height, rect.x1 / size.width, rect.y1 / size.height))
-                }),
+                zoom_frame: zoom_frame(show, doc),
                 current: show.frames.current_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
                 next: match next {
                     None => NextPic::End,
@@ -154,7 +196,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = viewport;
         let mut keep = true;
         for command in out {
-            if !apply_command(show, doc, now, command, &zoom) {
+            if !apply_command(show, doc, now, command, zoom) {
                 keep = false;
                 break;
             }
@@ -184,6 +226,9 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
         Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {
             let at = Point::new(f64::from(x.clamp(0.0, 1.0)) * zoom.size.width, f64::from(y.clamp(0.0, 1.0)) * zoom.size.height);
             show.zoom_at(at, zoom);
+        }
+        Command::Pan { .. } | Command::PanBy { .. } => {
+            let _ = show.pan(doc, command);
         }
         Command::Goto { slide } if show.presenter_grid && slide < doc.slides.len() => {
             show.presenter_grid = false;
@@ -250,6 +295,7 @@ fn remote_pass(
             grid: show.presenter_grid,
             zoom_armed: show.zoom_arm,
             zoomed: show.zoomed,
+            zoom_frame: zoom_frame(show, doc),
             current,
             next: next_preview,
             slides: show.presenter_grid.then(|| show.remote_grid.clone()),

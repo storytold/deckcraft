@@ -260,6 +260,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             ok(Value::Null)
         }
         "ui.show.hold" => wrap(hold_show(app, p)),
+        "ui.show.pan" => wrap(pan_show(app, ctx, p)),
         "app.open" => wrap(open_request(app, p)),
         "ui.notify" => {
             let Some(text) = s("text") else { return err("missing `text`") };
@@ -545,6 +546,19 @@ fn hold_show(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
     let show = app.show.as_mut().ok_or("no show is running")?;
     show.set_hold(time);
     Ok(json!({"t": time}))
+}
+
+fn pan_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
+    let slide = params.get("slide").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or("expected a slide index")?;
+    let (Some(dx), Some(dy)) = (f(params, "dx"), f(params, "dy")) else { return Err("expected numeric dx and dy".into()) };
+    if !dx.is_finite() || !dy.is_finite() {
+        return Err("dx and dy must be finite".into());
+    }
+    let doc = &app.session.active().ok_or("no presentation open")?.doc;
+    let show = app.show.as_mut().ok_or("no show is running")?;
+    let frame = show.pan(doc, crate::presenter::Command::PanBy { slide, dx, dy }).ok_or("the requested slide has no visible zoomed view")?;
+    ctx.request_repaint();
+    Ok(json!(frame))
 }
 
 fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
@@ -1061,6 +1075,46 @@ mod tests {
             assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{reply}");
         }
         assert!(harness.state().show.is_none(), "an invalid start never launches a show");
+        Ok(())
+    }
+
+    #[test]
+    fn show_pan_requires_the_current_zoom_and_stops_at_the_picture_edges() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut h = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        let size = h.state().session.active().ok_or("missing document")?.doc.slide_size;
+        h.state_mut().ui.presenter_view = false;
+        h.state_mut().start_show(0, false);
+        h.run_steps(3);
+        let corner = json!({"slide": 0, "dx": 10.0, "dy": -10.0});
+        assert_eq!(call(&mut h, &sender, "ui.show.pan", corner.clone())?["ok"], false);
+        h.key_press(egui::Key::Z);
+        h.run_steps(2);
+        let pos = h.ctx.content_rect().center();
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(2);
+        let before = inspect(h.state(), &h.ctx);
+        for invalid in [json!({"slide": 1, "dx": 1, "dy": 1}), json!({"slide": 0, "dx": 1}), json!({"slide": 0, "dx": 1e39, "dy": 0})] {
+            assert_eq!(call(&mut h, &sender, "ui.show.pan", invalid)?["ok"], false);
+        }
+        assert_eq!(inspect(h.state(), &h.ctx)["showing"]["zoom"], before["showing"]["zoom"]);
+        let reply = call(&mut h, &sender, "ui.show.pan", corner)?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let half = reply["result"]["span"].as_f64().ok_or("missing crop size")? / 2.0;
+        let after = inspect(h.state(), &h.ctx);
+        let zoom = &after["showing"]["zoom"];
+        assert_eq!(zoom["scale"], before["showing"]["zoom"]["scale"]);
+        assert!((zoom["x"].as_f64().ok_or("missing x")? / size.width + half - 1.0).abs() < 0.001);
+        assert!((zoom["y"].as_f64().ok_or("missing y")? / size.height - half).abs() < 0.001);
         Ok(())
     }
 
