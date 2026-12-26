@@ -944,25 +944,49 @@ fn copy_at_a_caret_does_not_offer_the_last_textless_copy_again() {
     assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("other words"));
 }
 
-/// A shape without text pastes as a shape while a text box is being edited, and its invisible
-/// clipboard text never lands in the words.
+/// Shapes without text paste as shapes while a text box is being edited, and their clipboard text
+/// (invisible, or the line break between two empty bodies) never lands in the words.
 #[test]
-fn a_textless_copy_pasted_at_a_caret_adds_the_shape_and_no_character() {
+fn a_textless_copy_pasted_at_a_caret_adds_the_shapes_and_no_character() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let empty: Vec<u32> = h.state().session.active().unwrap().doc.slides[0].shapes.iter().map(|s| s.id.0).collect();
+    assert!(empty.len() > 1, "a title and a subtitle");
+    h.state_mut().run("edit.select", json!({"ids": empty})).unwrap();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let words = ClipboardHandle::of(&h.ctx).read_text().unwrap().unwrap();
+    h.state_mut().run("text.edit", json!({"id": empty[0]})).unwrap();
+    h.run_steps(2);
+    h.event(egui::Event::Paste(words));
+    h.run_steps(2);
+    let slide = &h.state().session.doc().unwrap().doc.slides[0];
+    assert_eq!(slide.shape(deckcraft_model::ShapeId(empty[0])).unwrap().text.as_ref().unwrap().text(), "");
+    assert_eq!(slide.shapes.len(), empty.len() * 2);
+}
+
+/// Another window's marker stands for objects, so Paste and Match Formatting does not put this
+/// window's older words in their place.
+#[test]
+fn paste_and_match_formatting_takes_no_older_words_for_another_windows_textless_copy() {
     let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
     h.run_steps(2);
     let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
-    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied here".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
     h.event(egui::Event::Copy);
     h.run_steps(2);
-    let marker = ClipboardHandle::of(&h.ctx).read_text().unwrap().unwrap();
-    h.state_mut().run("text.edit", json!({"id": title.0})).unwrap();
+    h.state_mut().run("edit.deselect", json!({})).unwrap();
+    h.state_mut().run("edit.deselect", json!({})).unwrap();
     h.run_steps(2);
-    let before = h.state().session.doc().unwrap().doc.slides[0].shapes.len();
-    h.event(egui::Event::Paste(marker));
+    let before = h.state().session.doc().unwrap().doc.slides.clone();
+    let marker = crate::app::clipboard::TEXTLESS_COPY;
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text(marker.into())]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
     h.run_steps(2);
-    let slide = &h.state().session.doc().unwrap().doc.slides[0];
-    assert_eq!(slide.shape(title).unwrap().text.as_ref().unwrap().text(), "");
-    assert_eq!(slide.shapes.len(), before + 1);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides, before);
 }
 
 /// The speaker notes take words only, so a copied shape without text leaves them as they are.

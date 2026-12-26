@@ -67,12 +67,11 @@ impl SlideApp {
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if text.is_empty() {
-            // Copy at a caret copies nothing and keeps the last copy, which must not be offered again.
-            let caret = self.session.active().is_some_and(|d| d.selection.text.is_some());
-            if caret || !self.copied_textless_objects() {
-                return;
-            }
+        // Copy at a caret copies nothing and keeps the last copy, which must not be offered again.
+        let caret = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        let items = if text.is_empty() && (caret || !self.copied_textless_objects()) {
+            return;
+        } else if self.copied_textless_objects() {
             vec![ClipItem::Text(TEXTLESS_COPY.into())]
         } else if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
@@ -86,10 +85,11 @@ impl SlideApp {
         }
     }
 
-    /// Whether the last copy made in this window is shapes or slides without any words.
+    /// Whether the last copy made in this window is shapes or slides without any words. The text of
+    /// several such objects is the line breaks between them.
     fn copied_textless_objects(&self) -> bool {
         let copied = &self.session.clipboard;
-        copied.plain.is_empty() && !(copied.shapes.is_empty() && copied.slides.is_empty())
+        copied.plain.trim().is_empty() && !(copied.shapes.is_empty() && copied.slides.is_empty())
     }
 
     /// Pastes the objects [`TEXTLESS_COPY`] stands for, when they are this window's current copy.
@@ -165,12 +165,13 @@ impl SlideApp {
     pub(crate) fn paste_text(&mut self, ctx: &egui::Context) {
         let result = (|| -> Result<(), String> {
             // The text last copied inside DeckCraft stands in for a host that has no readable system clipboard
-            // (the web app) and for DeckCraft's own sentinel, never for a picture or HTML the user copied elsewhere.
+            // (the web app), never for a picture or HTML the user copied elsewhere. A copy without words has no
+            // text to paste, whichever window made it.
             let clipboard = ClipboardHandle::of(ctx);
             let system = clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty());
             let text = match system {
-                Some(text) if text != TEXTLESS_COPY => text,
-                Some(_) => self.session.clipboard.plain.clone(),
+                Some(text) if text == TEXTLESS_COPY => String::new(),
+                Some(text) => text,
                 None if clipboard.formats().iter().all(|mime| mime.starts_with("text/plain")) => self.session.clipboard.plain.clone(),
                 None => String::new(),
             };
