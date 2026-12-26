@@ -181,12 +181,12 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 app.ui.pane = pv.as_str().map(String::from);
             }
             if let Some(v) = s("view") {
-                app.ui.view = match v {
+                app.set_view(match v {
                     "sorter" => crate::ViewMode::Sorter,
                     "outline" => crate::ViewMode::Outline,
                     "notesPage" => crate::ViewMode::NotesPage,
                     _ => crate::ViewMode::Normal,
-                };
+                });
             }
             if let Some(z) = p.get("zoom") {
                 app.ui.zoom = z
@@ -663,6 +663,9 @@ fn open_context_menu(app: &mut SlideApp, ctx: &egui::Context, params: &Value) ->
         "notes-word" => (crate::ViewMode::Normal, None),
         _ => return Err(format!("unknown part `{part}`")),
     };
+    if part == "sorter-section" {
+        app.sorter.menu_section = document.doc.sections.get(index).map(|section| (document.uid, section.clone()));
+    }
     app.ui.view = view;
     if let Some(pane) = pane {
         app.ui.pane = Some(pane.into());

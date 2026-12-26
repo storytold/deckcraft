@@ -6,6 +6,7 @@ use craft::behavior::{Selection, SelectionModel as _, keyed};
 use craft::text::ui::notes::NotesEditor;
 use craft::theme::ControlSize;
 use craft::ui::buttons::Button;
+use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Lazy, Pad, Props as _, ReorderRule, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     WordSetCx as _,
@@ -20,7 +21,7 @@ use craft::ui::runtime::env::{Env, Label};
 use craft::ui::style::{DataColor, FieldLook, Ink, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, PictureEdge, Tile, TileGrid, TileGroup, TileZoom};
-use deckcraft_model::{Presentation, SlideId};
+use deckcraft_model::{Presentation, Section, SlideId};
 use egui::{Color32, CornerRadius, Rect, Ui, vec2};
 use serde_json::json;
 
@@ -48,6 +49,9 @@ craft::ui::words! {
     }
 }
 
+/// The section menu's part in `SlideApp::pane_menu`, as the control protocol names it.
+pub(crate) const SECTION_MENU: &str = "sorter-section";
+
 /// Sorter-only state, independent of the document.
 #[derive(Debug, Default)]
 pub struct State {
@@ -55,6 +59,8 @@ pub struct State {
     pub collapsed: HashSet<(u64, u32)>,
     /// A section whose title the next pass opens for editing, set by the automation interface.
     pub renaming: Option<usize>,
+    /// The document and section the open section menu acts on. The menu closes when its index holds another section.
+    pub menu_section: Option<(u64, Section)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -182,12 +188,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         if let Some(index) = app.sorter.renaming.take() {
             craft::ui::contract::request_rename(ui.ctx(), opener.id, &Key::Section(index));
         }
-        // PLAN: plan error: panels-w2 must retain pointer GroupMenu requests in CollectionResponse::menu; grid.rs emits them outside the collection menu lifecycle.
-        if let Some(request) = &out.response.menu {
-            match request.key {
-                Key::Slide(id) => crate::thumbs::slide_menu(ui, app, u64::from(id.0), opener, None),
-                Key::Section(index) => section_menu(app, ui, index, opener, &words),
-            }
+        if let Some(Key::Slide(id)) = out.response.menu.as_ref().map(|request| request.key) {
+            crate::thumbs::slide_menu(ui, app, u64::from(id.0), opener, None);
         }
         for event in out.response.events {
             match event {
@@ -244,8 +246,21 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                         let _ = app.run("section.move", json!({"index": index, "to": to}));
                     }
                 }
+                GridEvent::GroupMenu { group, .. } => {
+                    if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key) {
+                        app.sorter.menu_section = doc.sections.get(index).map(|section| (uid, section.clone()));
+                        app.pane_menu = Some((SECTION_MENU.into(), index as u64));
+                    }
+                }
                 _ => {}
             }
+        }
+        // The grid reports a header's menu once, so the app holds the request until the menu closes. The control
+        // protocol's `ui.contextMenu` asks for the same menu.
+        if let Some(index) = app.pane_menu.as_ref().filter(|(part, _)| part == SECTION_MENU).and_then(|(_, index)| usize::try_from(*index).ok()) {
+            let header =
+                out.headers.iter().find(|(group, _)| heads.get(*group).is_some_and(|head| head.key == Key::Section(index))).map(|(_, rect)| *rect);
+            section_menu(app, ui, index, opener, header, &words);
         }
     });
 }
@@ -266,13 +281,23 @@ fn select_slides(app: &mut SlideApp, doc: &Presentation, selection: &Selection<K
     let _ = app.run("slide.selectSlides", json!({"ids": ids, "add": false, "anchor": anchor}));
 }
 
-fn section_menu(app: &mut SlideApp, ui: &mut Ui, index: usize, opener: &egui::Response, words: &SorterWords) {
+/// Shows the requested menu of section `index`, hanging from its `header`, until it closes.
+fn section_menu(app: &mut SlideApp, ui: &mut Ui, index: usize, opener: &egui::Response, header: Option<Rect>, words: &SorterWords) {
     let Some(st) = app.session.active() else { return };
-    let Some(section) = st.doc.sections.get(index) else { return };
+    let held = app.sorter.menu_section.as_ref();
+    let Some(section) = st.doc.sections.get(index).filter(|section| held.is_some_and(|(uid, held)| *uid == st.uid && held == *section)) else {
+        app.pane_menu = None;
+        return;
+    };
     let (name, current, count) = (section.name.clone(), st.selection.slide, st.doc.sections.len());
-    Menu::context(words.section_menu.clone(), opener).id_salt(("sorter-section-menu", index)).show(ui, |ui, _| {
+    let mut menu = Menu::context(words.section_menu.clone(), opener).id_salt(("sorter-section-menu", index)).open(Bind::given(true));
+    if let Some(header) = header {
+        menu = menu.anchor(Anchor::Rect(header));
+    }
+    let out = menu.show(ui, |ui, cx| {
         if MenuItem::new(words.rename_section.clone()).show(ui).ran {
             app.open_dialog("renameSection", json!({"index": index, "name": name}));
+            cx.request_close();
         }
         for (label, command, params, enabled) in [
             (words.add_section.clone(), "section.add", json!({"at": current}), true),
@@ -284,6 +309,9 @@ fn section_menu(app: &mut SlideApp, ui: &mut Ui, index: usize, opener: &egui::Re
             MenuItem::command(CommandRef::with_params(command, params)).label(label).enabled(enabled).show(ui);
         }
     });
+    if out.closed.is_some() {
+        app.pane_menu = None;
+    }
 }
 
 /// Notes Page: a slide and its editable notes on a Letter page.
