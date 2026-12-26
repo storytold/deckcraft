@@ -1,7 +1,7 @@
 //! Keep the vector renderer's object matching, but rasterize each object only once.
 //! The presentation compositor moves the resulting textures at display rate.
-use super::*;
-use deckcraft_model::{ShapeKind, Xfrm};
+use super::{Arc, Color32, ColorImage, Context, Presentation, Rect, RenderOpts, has_gifs};
+use deckcraft_model::{ShapeKind, Xfrm, resolve};
 use deckcraft_render::{SlidePart, render_slide_part};
 use egui::{Mesh, TextureHandle, pos2};
 
@@ -158,11 +158,11 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
                 }
                 _ => None,
             };
-            // A tint would also recolour outlines and shadows.
+            // Check the resolved paint: an explicit no-line overrides a theme outline.
+            let ctx = resolve::Ctx::for_slide(doc, doc.slides.get(idx)?)?;
             if shape.text.as_ref().is_some_and(|t| !t.is_empty())
-                || shape.effects.as_ref().is_some_and(|fx| !fx.is_empty())
-                || shape.line.is_some()
-                || shape.style.is_some()
+                || resolve::effects(&ctx, &shape).0.is_some_and(|fx| !fx.is_empty())
+                || !matches!(resolve::line(&ctx, &shape).0.fill, None | Some(Fill::None))
                 || !matches!(shape.kind, ShapeKind::Shape)
             {
                 return None;
@@ -258,6 +258,34 @@ pub(super) fn trace() -> bool {
 mod tests {
     use super::*;
     use deckcraft_model::{Shape, ShapeId};
+    #[test]
+    fn a_hidden_theme_outline_allows_a_tint_but_a_visible_line_does_not() -> Result<(), &'static str> {
+        use deckcraft_model::{ColorRef, Fill, Line, Rgba, SchemeSlot, ShapeStyle};
+        let mut doc = Presentation::default();
+        let a = Arc::make_mut(doc.slides.first_mut().ok_or("no slide")?);
+        let color = |r| ColorRef::rgb(Rgba::rgb(r, 40, 80));
+        a.shapes = vec![Shape {
+            id: ShapeId(201),
+            name: "!!tint".into(),
+            xfrm: Some(Xfrm::new(50., 70., 120., 60.)),
+            style: Some(ShapeStyle::accent(SchemeSlot::Accent1)),
+            line: Some(Line::none()),
+            fill: Some(Fill::solid(color(30))),
+            ..Default::default()
+        }];
+        let mut b = a.clone();
+        b.shapes[0].fill = Some(Fill::solid(color(240)));
+        doc.slides.push(Arc::new(b));
+        let pair = Pair { from: 0, to: 1, size: (320, 180), doc: 0 };
+        let items = rasterize(&doc, pair, || false).ok_or("no plan")?;
+        assert!(items.iter().any(|s| s.tint.is_some()));
+        for slide in &mut doc.slides {
+            Arc::make_mut(slide).shapes[0].line = Some(Line::solid(color(100), 2.));
+        }
+        assert!(rasterize(&doc, pair, || false).is_none());
+        Ok(())
+    }
+
     #[test]
     fn cached_morph_preserves_object_travel_and_rejects_stale_plans() -> Result<(), &'static str> {
         let mut doc = Presentation::default();
