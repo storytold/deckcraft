@@ -212,9 +212,8 @@ mod tests {
 
     fn tiny_png() -> Vec<u8> {
         let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(8, 8, Rgba([20, 120, 220, 255])))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
+        let img = RgbaImage::from_fn(8, 8, |x, y| if (x + y) % 2 == 0 { Rgba([20, 120, 220, 255]) } else { Rgba([220, 80, 40, 255]) });
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         png
     }
 
