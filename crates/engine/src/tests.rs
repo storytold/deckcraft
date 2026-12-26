@@ -6355,6 +6355,297 @@ fn undo_takes_back_only_the_autocorrect() {
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "hello, ", "the space after the comma leaves the undone word alone");
+
+    // A length-changing correction and a no-history caret move must still use the selection
+    // restored by Undo, not the corrected-side selection recorded for Redo.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "realy,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    assert_eq!(text(&s), "Really,");
+    s.execute("text.move", &json!({"to": "left"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "realy, ", "Undo restores the pre-correction context after a caret move");
+
+    // A second typed punctuation mark keeps its prior behavior and does not trim/re-correct.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "realy,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "."})).unwrap();
+    assert_eq!(text(&s), "realy,.");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "realy,. ", "a second punctuation mark keeps the undone correction from repeating on space");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "realy,.");
+    let chars = text(&s).chars().count();
+    s.replace_text_range(0..chars, "realy,", crate::TextReplaceKind::Pasted).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "Really, ", "pasted text clears the undone context and remains eligible for correction");
+}
+
+/// #2628: a typed space corrects punctuation that arrived with pasted text, with Undo and Redo
+/// still keeping the typed space separate from the correction.
+#[test]
+fn typed_space_corrects_a_pasted_word_with_trailing_punctuation() {
+    let mut s = session();
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text = |s: &Session| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    s.replace_text_range(0..0, "teh,", crate::TextReplaceKind::Pasted).unwrap();
+    assert_eq!(text(&s), "teh,", "pasting does not trigger AutoCorrect");
+
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "The, ", "the typed space corrects the pasted word and keeps its comma");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "teh, ", "Undo restores the pasted spelling but keeps the typed space");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(text(&s), "The, ", "Redo reapplies the correction");
+}
+
+/// #3053: a typed punctuation correction must not cascade through a second custom entry when
+/// the next typed character is a space, while pasted punctuation still gets one correction.
+#[test]
+fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
+    let mut s = session();
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text = |s: &Session| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    let type_text = |s: &mut Session, value: &str| {
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+        for c in value.chars() {
+            s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+        }
+    };
+    let type_through_editor = |s: &mut Session, value: &str| {
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+        for c in value.chars() {
+            let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+            s.replace_text_range(at..at, &c.to_string(), crate::TextReplaceKind::Typed).unwrap();
+        }
+    };
+    s.execute("text.autocorrect", &json!({"on": true, "sentenceCaps": false, "add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar", "baz"]})).unwrap();
+
+    type_text(&mut s, "foo, ");
+    assert_eq!(text(&s), "bar, ", "the space after a typed correction does not cascade");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "bar,", "Undo restores the pre-space punctuation context");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "retyping the undone space does not cascade");
+    type_text(&mut s, "foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "Undo then Redo preserves the corrected punctuation context");
+    type_text(&mut s, "foo,");
+    s.execute("text.move", &json!({"to": "left"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "baz ,", "Redo context at another caret does not suppress a different correction");
+    type_text(&mut s, "foo,, ");
+    assert_eq!(text(&s), "bar,, ", "punctuation-only continuation keeps the correction context");
+    type_text(&mut s, "teh,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.set", &json!({"id": title, "text": "adn,"})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "and, ", "a changed word at the same selection is still corrected");
+    s.execute("text.autocorrect", &json!({"add": ["xxfoo", "changed"]})).unwrap();
+    type_text(&mut s, "x foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "x foo,");
+    assert_eq!(s.doc().unwrap().selection.text.as_ref().unwrap().caret, (0, 6));
+    s.execute("text.set", &json!({"id": title, "text": "xxfoo,"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.text.as_ref().unwrap().caret, (0, 6));
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "changed, ", "a shared suffix at the same caret is a different word");
+    type_text(&mut s, "teh,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.delete_surrounding(1, 0, false).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "teh, ", "Undo of surrounding deletion restores the undone correction context");
+    type_text(&mut s, "foo, foo ");
+    assert_eq!(text(&s), "bar, bar ", "the next word can still be corrected");
+    type_text(&mut s, "foo ");
+    assert_eq!(text(&s), "bar ", "an ordinary typed space still corrects");
+    type_through_editor(&mut s, "foo, ");
+    assert_eq!(text(&s), "bar, ", "the actual editor Typed path also corrects only once");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "bar,", "editor Undo restores its pre-space punctuation context");
+    let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+    s.replace_text_range(at..at, " ", crate::TextReplaceKind::Typed).unwrap();
+    assert_eq!(text(&s), "bar, ", "retyping through the editor path does not cascade");
+    type_text(&mut s, "foo,");
+    let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+    s.replace_text_range(at..at, "x", crate::TextReplaceKind::Composing).unwrap();
+    s.replace_text_range(at..at + 1, "", crate::TextReplaceKind::Composing).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "editor composition cancel restores the punctuation context");
+    type_text(&mut s, "foo,");
+    let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+    s.replace_text_range(at..at, "x", crate::TextReplaceKind::Composing).unwrap();
+    s.replace_text_range(at..at + 1, "x", crate::TextReplaceKind::Committed).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "composition commit Undo restores its punctuation context");
+    type_text(&mut s, "foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+    s.replace_text_range(at..at, "x", crate::TextReplaceKind::Composing).unwrap();
+    s.replace_text_range(at..at + 1, "", crate::TextReplaceKind::Composing).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "foo, ", "composition cancel restores the just-undone correction choice");
+    type_text(&mut s, "foo,");
+    s.finish_text_edit_session(false).unwrap();
+    s.begin_text_edit_session().unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    s.finish_text_edit_session(true).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "cancelling the new text boundary restores punctuation context");
+    s.execute("text.autocorrect", &json!({"add": ["foo", "longer"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["longer", "baz"]})).unwrap();
+    type_text(&mut s, "foo, ");
+    assert_eq!(text(&s), "longer, ", "the follow-up guard uses the corrected caret after a length change");
+    s.execute("text.autocorrect", &json!({"add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar,", "qux,"]})).unwrap();
+    type_text(&mut s, "foo, ");
+    assert_eq!(text(&s), "qux, ", "an explicit whole-token mapping still runs after the space");
+    s.execute("text.autocorrect", &json!({"add": ["foo,", "typed,"]})).unwrap();
+    type_text(&mut s, "foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "typed, ", "Undo's trim guard still allows a whole-token mapping");
+
+    s.execute("text.autocorrect", &json!({"remove": "foo,"})).unwrap();
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    s.replace_text_range(0..0, "foo,", crate::TextReplaceKind::Pasted).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "pasted punctuation still gets one correction");
+}
+
+#[test]
+fn adopted_composition_boundary_restores_autocorrect_context_after_document_switch() {
+    let mut s = session();
+    let first = 0;
+    s.execute("file.new", &json!({})).unwrap();
+    let second = s.active_index().unwrap();
+    assert_ne!(first, second);
+    let second_document = s.docs[second].doc.clone();
+
+    let title_for = |s: &Session| s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text_for = |s: &Session, title: u32| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    s.set_active(first);
+    let title = title_for(&s);
+    s.execute("text.autocorrect", &json!({"on": true, "sentenceCaps": false, "add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar", "baz"]})).unwrap();
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    assert_eq!(text_for(&s, title), "bar,");
+    assert!(s.doc().unwrap().autocorrect_punctuation.is_some(), "typed punctuation leaves a correction guard");
+    let selection_before = s.doc().unwrap().selection.clone();
+    let history_before = s.doc().unwrap().history.undo.len();
+
+    s.execute("text.compose", &json!({"text": "x"})).unwrap();
+    assert_eq!(text_for(&s, title), "bar,x");
+    assert!(s.doc().unwrap().autocorrect_punctuation.is_none(), "composition clears the live correction guard");
+    s.set_active(second);
+    s.set_active(first);
+    assert!(s.doc().unwrap().composition.is_some());
+    s.begin_text_edit_session().unwrap();
+    s.finish_text_edit_session(true).unwrap();
+    assert_eq!(text_for(&s, title), "bar,");
+    assert_eq!(s.doc().unwrap().selection, selection_before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), history_before);
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text_for(&s, title), "bar, ", "the next space must not cascade bar into baz");
+
+    // An undone correction has a separate AutoCorrect context that composition cancellation
+    // must also preserve across an adopted boundary.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text_for(&s, title), "foo,");
+    assert!(s.doc().unwrap().autocorrect_undo.is_some(), "Undo leaves the correction context available");
+    s.execute("text.compose", &json!({"text": "x"})).unwrap();
+    s.set_active(second);
+    s.set_active(first);
+    s.begin_text_edit_session().unwrap();
+    s.finish_text_edit_session(true).unwrap();
+    assert_eq!(text_for(&s, title), "foo,");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text_for(&s, title), "foo, ", "the just-undone correction remains suppressed after cancellation");
+    assert!(std::sync::Arc::ptr_eq(&second_document, &s.docs[second].doc), "switching documents does not mutate the inactive document");
+}
+
+#[test]
+fn undo_restores_autocorrect_context_after_resize_and_ink_erase() {
+    let mut s = session();
+    let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": ""})).unwrap();
+    let id = ShapeId(shape["id"].as_u64().unwrap() as u32);
+    let pointer = |kind, x, y| tools::PointerEvent { kind, x, y, mods: tools::Mods::default(), tol: 3.0, pressure: None };
+    s.set_tool(tools::ToolKind::Ink { mode: "pen".into(), color: deckcraft_model::Rgba::rgb(20, 20, 20), width: 4.0 });
+    s.pointer(pointer(tools::PointerKind::Down, 30.0, 30.0)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Drag, 50.0, 30.0)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Up, 50.0, 30.0)).unwrap();
+    s.set_tool(tools::ToolKind::Select);
+    s.execute("text.autocorrect", &json!({"on": true, "sentenceCaps": false, "add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar", "baz"]})).unwrap();
+    s.execute("text.edit", &json!({"id": id.0})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    let text = |s: &Session| s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().text();
+    assert_eq!(text(&s), "bar,");
+
+    let resize = tools::Hit::Resize { id, handle: 0 };
+    s.pointer_with_hit(pointer(tools::PointerKind::Down, 100.0, 100.0), Some(resize)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Drag, 90.0, 90.0)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Up, 90.0, 90.0)).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Size");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "resize Undo restores the text AutoCorrect context");
+
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "foo,");
+    s.set_tool(tools::ToolKind::Ink { mode: "eraser".into(), color: deckcraft_model::Rgba::rgb(20, 20, 20), width: 4.0 });
+    s.pointer(pointer(tools::PointerKind::Down, 40.0, 30.0)).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Erase");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "foo, ", "ink eraser Undo restores the undone AutoCorrect choice");
 }
 
 #[test]
