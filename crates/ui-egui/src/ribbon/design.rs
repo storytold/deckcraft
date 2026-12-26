@@ -39,7 +39,7 @@ fn theme_gallery(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .iter()
         .zip(&paints)
         .enumerate()
-        .map(|(i, (name, paint))| GalleryItem { key: i, label: name.clone().into(), face: GalleryFace::Paint(&**paint) })
+        .map(|(i, (name, paint))| GalleryItem { key: i, label: tl!(name).to_string().into(), face: GalleryFace::Paint(&**paint) })
         .collect();
     let opened_paint = opened.map(|(theme, _)| move |cx: &ContentPainterCx, r: Rect| paint_theme_tile(cx, r, theme));
     if let (Some((theme, _)), Some(paint)) = (opened, opened_paint.as_ref()) {
@@ -59,7 +59,7 @@ fn theme_gallery(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     return Tile::new(opened_scheme_label(&theme.name)).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, theme));
                 }
                 let th = &themes[i];
-                Tile::new(names[i].clone()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))
+                Tile::new(tl!(&names[i]).to_string()).thumb(ThumbAspect::new(3, 2), move |cx, r| paint_theme_tile(cx, r, th))
             }) {
                 more_pick = Some(items[i].key);
                 cx.request_close();
@@ -94,7 +94,7 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .iter()
             .zip(&paints)
             .enumerate()
-            .map(|(i, (th, paint))| GalleryItem { key: i, label: th.colors.name.clone().into(), face: GalleryFace::Paint(&**paint) })
+            .map(|(i, (th, paint))| GalleryItem { key: i, label: tl!(&th.colors.name).to_string().into(), face: GalleryFace::Paint(&**paint) })
             .collect();
         row.group(RibbonGroup::new("variants", tl!("Variants"), Icon::Themes.id().into()), |ui| {
             if let Some(index) = Gallery::new(tl!("Variants"), &items, current.as_ref())
@@ -108,7 +108,7 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     }
-    row.group(RibbonGroup::new("theme-options", "Customize", Icon::Colors.id().into()), |ui| {
+    row.group(RibbonGroup::new("theme-options", tl!("Customize"), Icon::Colors.id().into()), |ui| {
         ui.horizontal(|ui| {
             let button = Button::new(tl!("Colors")).icon(Icon::Colors.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
             Menu::new(tl!("Colors")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
@@ -128,7 +128,7 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 for (i, cs) in deckcraft_model::theme::builtin_color_schemes().into_iter().enumerate() {
                     let sample = color_scheme_sample(i as u64, &cs);
                     // PLAN: plan error: the widget MenuItem::new takes a label; the two-argument signature belongs to cloud-ui.
-                    if MenuItem::new(cs.name.clone()).sample(ThumbAspect::new(48, 10), sample).show(ui).ran {
+                    if MenuItem::new(tl!(&cs.name).to_string()).sample(ThumbAspect::new(48, 10), sample).show(ui).ran {
                         let _ = app.run("design.colors", json!({"name": cs.name}));
                     }
                 }

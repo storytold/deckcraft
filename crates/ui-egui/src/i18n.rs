@@ -71,8 +71,9 @@ pub const AUTO: &str = "auto";
 /// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
 /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it. French (`fr`) likewise for France, Canada,
 /// Belgium and Switzerland: `fr-FR`, `fr-CA`, `fr_BE.UTF-8` …. Spanish (`es`) is one catalog for
-/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` ….
-pub static LANGUAGES: [&str; 4] = ["en", "de", "fr", "es"];
+/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` …. Russian (`ru`) covers
+/// `ru-RU`, `ru_RU.UTF-8`, etc.
+pub static LANGUAGES: [&str; 5] = ["en", "de", "fr", "es", "ru"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
@@ -284,6 +285,27 @@ pub fn prompts() -> impl Fn(&str) -> String {
 /// A ribbon location (`Home › Font`) in the current language, segment by segment.
 pub fn location(loc: &str) -> String {
     loc.split(" › ").map(t).collect::<Vec<_>>().join(" › ")
+}
+
+/// A slide layout's display name: translates built-in English default names and leaves
+/// user-authored or renamed layout names as written.
+pub fn layout_name(layout: &deckcraft_model::Layout) -> &str {
+    use deckcraft_model::LayoutType;
+    let default_name = match layout.kind {
+        LayoutType::Title => Some("Title Slide"),
+        LayoutType::TitleAndContent => Some("Title and Content"),
+        LayoutType::SectionHeader => Some("Section Header"),
+        LayoutType::TwoContent => Some("Two Content"),
+        LayoutType::Comparison => Some("Comparison"),
+        LayoutType::TitleOnly => Some("Title Only"),
+        LayoutType::Blank => Some("Blank"),
+        LayoutType::ContentWithCaption => Some("Content with Caption"),
+        LayoutType::PictureWithCaption => Some("Picture with Caption"),
+        LayoutType::TitleAndVerticalText => Some("Title and Vertical Text"),
+        LayoutType::VerticalTitleAndText => Some("Vertical Title and Text"),
+        LayoutType::Custom => None,
+    };
+    if default_name == Some(layout.name.as_str()) { t(&layout.name) } else { &layout.name }
 }
 
 /// A test language whose DeckCraft catalog is `source` (catalog format), so tests of lookup code

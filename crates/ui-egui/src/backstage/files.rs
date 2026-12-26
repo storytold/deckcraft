@@ -87,7 +87,7 @@ const BLANK_ZOOM: f64 = 1.5625;
 /// Shows `tiles` as pictures with their names under them in body text, on two lines before a long name is cut; `zoom`
 /// scales the card thumbnail.
 fn show_tiles(app: &mut SlideApp, ui: &mut Ui, label: &'static str, tiles: &[NewTile], zoom: f64) {
-    let source = keyed(tiles, |tile: &NewTile| tile.key.clone()).with_text(|tile| Cow::Borrowed(tile.label.as_str()));
+    let source = keyed(tiles, |tile: &NewTile| tile.key.clone()).with_text(|tile| Cow::Owned(tl!(&tile.label).to_string()));
     let grid = TileGrid::<NewChoice>::new(tl!(label))
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
@@ -102,7 +102,7 @@ fn show_tiles(app: &mut SlideApp, ui: &mut Ui, label: &'static str, tiles: &[New
             return Tile::new("");
         };
         let theme = tile.theme.as_ref();
-        let face = Tile::new(tile.label.clone()).thumb(ThumbAspect::new(16, 9), move |cx, rect| match theme {
+        let face = Tile::new(tl!(&tile.label).to_string()).thumb(ThumbAspect::new(16, 9), move |cx, rect| match theme {
             Some(theme) => crate::ribbon::paint_theme_tile(cx, rect, theme),
             None => {
                 // The thumbnail depicts document paper, independently of the interface theme.
@@ -112,7 +112,7 @@ fn show_tiles(app: &mut SlideApp, ui: &mut Ui, label: &'static str, tiles: &[New
                 ]);
             }
         });
-        if matches!(&tile.key, NewChoice::Template(_)) { face.tooltip(tile.detail.clone()) } else { face }
+        if matches!(&tile.key, NewChoice::Template(_)) { face.tooltip(tl!(&tile.detail).to_string()) } else { face }
     });
     for event in out.response.events {
         if let CollectionEvent::Activate(choice) = event {
