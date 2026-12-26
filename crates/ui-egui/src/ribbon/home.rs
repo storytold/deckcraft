@@ -361,6 +361,13 @@ fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
                 .enabled(commands::resolve(ui.ctx(), "format.direction").enabled)
                 .show(ui);
             Menu::new(Word::plain(tl!("Text Direction"))).opened_by(&direction.response, Trigger::Click).show(ui, |ui, _| {
+                MenuItem::command(CommandRef::with_params("format.rtl", json!({"on": true})))
+                    .label(Word::plain(tl!("Right-to-left paragraph")))
+                    .show(ui);
+                MenuItem::command(CommandRef::with_params("format.rtl", json!({"on": false})))
+                    .label(Word::plain(tl!("Left-to-right paragraph")))
+                    .show(ui);
+                Divider::horizontal().show(ui);
                 for (label, dir) in
                     [("Horizontal", "horizontal"), ("Rotate all text 90°", "rotate90"), ("Rotate all text 270°", "rotate270"), ("Stacked", "stacked")]
                 {
