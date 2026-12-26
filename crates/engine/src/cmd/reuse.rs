@@ -467,7 +467,10 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             new_ids.push(sl.id);
             doc.slides.insert((at + k).min(doc.slides.len()), Arc::new(sl));
         }
-        super::slide::reassign_sections(doc, &new_ids, at);
+        // After a slide in no section the copies stay in none, so the sections keep the slide order.
+        if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
+            super::slide::reassign_sections(doc, &new_ids, at);
+        }
         sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
         sel.shapes.clear();
@@ -1019,6 +1022,31 @@ mod tests {
             s.execute("edit.undo", &json!({})).expect("undo");
             assert_eq!(s.doc().expect("doc").doc.sections, before, "at {at}: undo restores the sections");
         }
+    }
+
+    /// Slides reused after a slide that is in no section join none, so no section gains a slide
+    /// from further down the deck.
+    #[test]
+    fn slides_reused_after_a_slide_in_no_section_join_none() {
+        let src = Session::with_new();
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+        s.edit(|doc, _| {
+            let last = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != last);
+            }
+            Ok(json!({}))
+        })
+        .expect("edit");
+        let before = s.doc().expect("doc").doc.sections.clone();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": 3})).expect("reuse");
+        assert!(out["slides"].as_u64().expect("count") > 0);
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "no section gains the copies");
     }
 
     /// A deck without sections gets none from reusing slides.
