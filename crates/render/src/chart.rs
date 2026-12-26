@@ -16,6 +16,30 @@ use crate::color;
 const SLOTS: [SchemeSlot; 6] =
     [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6];
 
+fn title_layout(rctx: &Ctx, title: &str, size: f64, col: Rgba, rect: Rect) -> deckcraft_text::TextLayout {
+    let mut body = TextBody::from_text(title);
+    body.body.inset_l = Some(0.0);
+    body.body.inset_r = Some(0.0);
+    body.body.inset_t = Some(0.0);
+    body.body.inset_b = Some(0.0);
+    body.body.anchor = Some(Anchor::Top);
+    body.body.wrap = Some(true);
+    for p in &mut body.paragraphs {
+        p.props.align = Some(Align::Center);
+        p.props.bullet = Some(Bullet::None);
+        p.props.margin_left = Some(0.0);
+        p.props.indent = Some(0.0);
+        for run in &mut p.runs {
+            run.props.size.get_or_insert(size);
+            run.props.bold.get_or_insert(false);
+            run.props.fill = Some(Fill::solid(ColorRef::rgb(col)));
+        }
+    }
+    let shape = Shape { text: Some(body.clone()), ..Default::default() };
+    let opts = deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: true };
+    deckcraft_text::layout(rctx, &shape, &body, &opts)
+}
+
 /// Colour of series/point `i`: accents, then darker and lighter rounds.
 pub fn series_color(ctx: &Ctx, c: &Chart, i: usize) -> Rgba {
     let slot = SLOTS.get(i % 6).copied().unwrap_or(SchemeSlot::Accent1);
@@ -49,6 +73,8 @@ enum Paint {
     Pattern(String, Rgba, Rgba),
     /// `a:noFill`: only the outline, if any, shows.
     Nothing,
+    /// A line series' legend key: its colour and width, and whether it carries a marker.
+    Line(Rgba, f64, bool),
 }
 
 /// The paint of fill `f` as a bar or legend key draws it; the palette's `fallback` when the file
@@ -72,6 +98,20 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
         }
         Paint::Pattern(name, fg, bg) => crate::pattern::fill(ctx, name, *fg, *bg, 1.0, &r.to_path(0.1), m),
         Paint::Nothing => {}
+        Paint::Line(c, width, marker) => {
+            // A short stretch of the series' line through the key's middle, with the marker on it.
+            let mid = (r.y0 + r.y1) / 2.0;
+            let mut p = BezPath::new();
+            p.move_to((r.x0, mid));
+            p.line_to((r.x1, mid));
+            ctx.set_transform(m);
+            ctx.set_paint(color(*c, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(width.min(r.height() * 0.4)));
+            ctx.stroke_path(&p);
+            if *marker {
+                ctx.fill_path(&kurbo::Circle::new(((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3).to_path(0.1));
+            }
+        }
     }
 }
 
@@ -95,6 +135,13 @@ fn bar_paint(ctx: &Ctx, c: &Chart, si: usize, pi: usize, s: &deckcraft_model::ch
         return Paint::Color(series_color(ctx, c, pi));
     }
     paint_of(ctx, s.fill.as_ref(), series_color(ctx, c, si))
+}
+
+/// Colour of pie slice `i`: its `<c:dPt>` solid fill, else the palette's. Slices and legend keys share it.
+fn pie_slice_color(ctx: &Ctx, c: &Chart, s: Option<&deckcraft_model::chart::Series>, i: usize) -> Rgba {
+    s.and_then(|s| s.point_fills.iter().find(|(k, _)| *k == i))
+        .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(ctx.color(cc, None)) } else { None })
+        .unwrap_or_else(|| series_color(ctx, c, i))
 }
 
 fn polyline(pts: &[Point]) -> BezPath {
@@ -250,7 +297,24 @@ fn axis_ticks((lo, hi, st): (f64, f64, f64)) -> impl Iterator<Item = f64> {
     (0..=n).map(move |k| lo + k as f64 * st)
 }
 
+/// Most category-by-series cells one chart draws: Excel's 255 series x 32,000 points per series
+/// (8,160,000); ordinary charts hold a few hundred.
+const MAX_CHART_CELLS: usize = 255 * 32_000;
+
+/// Whether the independent category and series lists make the drawing loops multiply past the budget.
+fn over_cell_budget(c: &Chart) -> bool {
+    let ncat = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
+    cells_over_budget(ncat, c.series.len())
+}
+
+fn cells_over_budget(categories: usize, series: usize) -> bool {
+    categories.saturating_mul(series.max(1)) > MAX_CHART_CELLS
+}
+
 pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, w: f64, h: f64) {
+    if over_cell_budget(c) {
+        return;
+    }
     match c.kind {
         // Histograms and Pareto charts are drawn as the column (and line) chart of their bins.
         ChartType::Histogram | ChartType::Pareto => {
@@ -305,15 +369,15 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let title_size = c.title_size.unwrap_or(base * 1.4);
     let mut area = Rect::new(w * 0.04, h * 0.04, w * 0.96, h * 0.96);
     if let Some(t) = &c.title {
-        label(
-            ctx,
-            rctx,
-            m,
-            t,
-            Rect::new(0.0, area.y0, w, area.y0 + title_size * 1.3),
-            LabelStyle { size: title_size, align: Align::Center, anchor: Anchor::Top, col: text_col, bold: false },
-        );
-        area.y0 += title_size * 1.7;
+        let title_rect = Rect::new(0.0, area.y0, w, h);
+        let layout = title_layout(rctx, t, title_size, text_col, title_rect);
+        let advance = title_advance(area, layout.content_height, title_size, base);
+        let title_clip = Rect::new(0.0, area.y0, w, area.y0 + advance);
+        ctx.set_transform(m);
+        ctx.push_clip_layer(&title_clip.to_path(0.1));
+        crate::draw_layout(ctx, &layout, title_rect, m);
+        ctx.pop_layer();
+        area.y0 += advance;
     }
     let pie = matches!(c.kind, ChartType::Pie | ChartType::Doughnut);
     // Legend placed by `c:legendPos`.
@@ -369,9 +433,9 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     };
     let gutter_r = second.filter(|_| !c.y2_hidden).map(|sc| clamp_soft(label_w(true, sc), base * 1.5, area.width() * 0.3)).unwrap_or(0.0);
     let plot = if horiz {
-        Rect::new(area.x0 + gutter, area.y0, area.x1, area.y1 - base * 1.6)
+        Rect::new(area.x0 + gutter, area.y0, area.x1, auto_plot_bottom(area, base, 1.6))
     } else {
-        Rect::new(area.x0 + gutter, area.y0, area.x1 - gutter_r, area.y1 - base * 1.8)
+        Rect::new(area.x0 + gutter, area.y0, area.x1 - gutter_r, auto_plot_bottom(area, base, 1.8))
     };
     if let Some(f) = &c.plot_fill {
         crate::paint::fill_path(ctx, rctx, f, None, &plot.to_path(0.1), plot, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
@@ -477,6 +541,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
             to_axis: &to_axis,
             zero,
             base,
+            text_color: text_col,
             error_marks: &mut err_marks,
         },
     );
@@ -517,6 +582,15 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     ctx.stroke_path(&ax);
 }
 
+fn auto_plot_bottom(area: Rect, base: f64, inset: f64) -> f64 {
+    (area.y1 - base * inset).max(area.y0 + 1.0)
+}
+
+fn title_advance(area: Rect, content_height: f64, size: f64, base: f64) -> f64 {
+    // Reserve the axis-title band and plot inset too, not just one point below the chart title.
+    (content_height + size * 0.4).min((area.height() - base * 3.7 - 1.0).max(0.0))
+}
+
 struct LegendDraw<'a, 'ctx> {
     rctx: &'a Ctx<'ctx>,
     chart: &'a Chart,
@@ -537,37 +611,49 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
     let width = draw.width;
     let Some(pos) = c.legend.as_ref().filter(|_| !legend_items.is_empty()) else { return area };
     let vertical = matches!(pos.as_str(), "l" | "r" | "tr");
-    let item_ws: Vec<f64> = legend_items.iter().map(|(n, _, _)| n.chars().count() as f64 * base * 0.55 + base * 1.6).collect();
+    // Each entry's text: its own size, weight and colour (`c:legendEntry`) over the legend's.
+    let own = |i: usize| c.legend_entries.iter().find(|e| usize::try_from(e.idx).ok() == Some(i));
+    let styles: Vec<(f64, bool, Rgba)> = (0..legend_items.len())
+        .map(|i| {
+            let e = own(i);
+            let size = e.and_then(|e| e.size).filter(|v| v.is_finite() && *v > 0.0).map_or(base, |v| v.min(400.0));
+            let col = e.and_then(|e| e.color.as_ref()).map_or(text_col, |cr| rctx.color(cr, None));
+            (size, e.and_then(|e| e.bold).unwrap_or(false), col)
+        })
+        .collect();
+    let item_ws: Vec<f64> = legend_items.iter().zip(&styles).map(|((n, _, _), (sz, _, _))| n.chars().count() as f64 * sz * 0.55 + sz * 1.6).collect();
+    let tallest = styles.iter().map(|s| s.0).fold(base, f64::max);
     let size = if vertical {
-        (item_ws.iter().copied().fold(0.0, f64::max).min(width * 0.4), legend_items.len() as f64 * base * 1.5)
+        (item_ws.iter().copied().fold(0.0, f64::max).min(width * 0.4), styles.iter().map(|s| s.0 * 1.5).sum::<f64>())
     } else {
-        (item_ws.iter().sum::<f64>().min(width * 0.9), base * 1.4)
+        (item_ws.iter().sum::<f64>().min(width * 0.9), tallest * 1.4)
     };
     let (origin, plot_area) = legend_layout(pos, size, area, base, c.legend_overlay);
     area = plot_area;
     let (mut x, mut y) = (origin.x, origin.y);
-    for (name, paint, outline) in legend_items {
-        let key = Rect::new(x, y + base * 0.3, x + base * 0.7, y + base);
+    for ((name, paint, outline), (sz, bold, col)) in legend_items.iter().zip(&styles) {
+        let (sz, bold, col) = (*sz, *bold, *col);
+        let key = Rect::new(x, y + sz * 0.3, x + sz * 0.7, y + sz);
         fill_with(ctx, paint, key, m);
         if let Some((oc, ow)) = outline.filter(|o| o.1 > 0.0) {
             ctx.set_transform(m);
             ctx.set_paint(color(oc, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(ow.min(base * 0.2)));
+            ctx.set_stroke(kurbo::Stroke::new(ow.min(sz * 0.2)));
             ctx.stroke_path(&key.to_path(0.1));
         }
-        let tw = name.chars().count() as f64 * base * 0.55 + base;
+        let tw = name.chars().count() as f64 * sz * 0.55 + sz;
         label(
             ctx,
             rctx,
             m,
             name,
-            Rect::new(x + base, y, x + base + tw, y + base * 1.3),
-            LabelStyle { size: base, align: Align::Left, anchor: Anchor::Middle, col: text_col, bold: false },
+            Rect::new(x + sz, y, x + sz + tw, y + sz * 1.3),
+            LabelStyle { size: sz, align: Align::Left, anchor: Anchor::Middle, col, bold },
         );
         if vertical {
-            y += base * 1.5;
+            y += sz * 1.5;
         } else {
-            x += tw + base * 0.6;
+            x += tw + sz * 0.6;
         }
     }
     area
@@ -583,7 +669,7 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
         // A map draws its own colour scale.
         vec![]
     } else if pie {
-        c.categories.iter().enumerate().map(|(i, n)| (n.clone(), Paint::Color(series_color(rctx, c, i)), None)).collect()
+        c.categories.iter().enumerate().map(|(i, n)| (n.clone(), Paint::Color(pie_slice_color(rctx, c, c.series.first(), i)), None)).collect()
     } else {
         c.series
             .iter()
@@ -591,7 +677,14 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
             .map(|(i, s)| {
                 let k = c.series_kind(s);
                 let line = !k.is_bar_like() && !matches!(k, ChartType::Area | ChartType::StackedArea | ChartType::FilledRadar);
-                if line {
+                if matches!(k, ChartType::Line | ChartType::LineMarkers | ChartType::StackedLine | ChartType::Radar) {
+                    let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
+                    (
+                        s.name.clone(),
+                        Paint::Line(series_line(rctx, c, i, s), lw, k == ChartType::LineMarkers || (k == ChartType::Radar && s.marker.is_some())),
+                        None,
+                    )
+                } else if line {
                     (s.name.clone(), Paint::Color(series_line(rctx, c, i, s)), None)
                 } else if k.is_bar_like() {
                     let paint = if c.vary_colors && c.series.len() == 1 && s.fill.is_none() {
@@ -857,6 +950,7 @@ struct LineDrawing<'a, 'ctx> {
     to_axis: &'a dyn Fn(bool, f64) -> f64,
     zero: f64,
     base: f64,
+    text_color: Rgba,
     error_marks: &'a mut Vec<(f64, f64, f64, f64, bool)>,
 }
 
@@ -885,10 +979,13 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         let col = if area_kind { series_fill(rctx, c, si, Some(s)) } else { series_line(rctx, c, si, s) };
         let series_stats = s.error_bars.as_ref().map(|_| deckcraft_model::chart::SeriesStats::of(&s.values));
         let mut pts = vec![];
+        // Each point's own value (not the stacked total), for its data label.
+        let mut values = vec![];
         // Whether the series has any x value, found once rather than per point.
         let any_x = s.x_values.iter().flatten().next().is_some();
         for i in 0..ncat {
             let Some(v) = s.values.get(i).copied().flatten() else { continue };
+            let own = v;
             let v = if stacked {
                 let base_v = acc.get(i).copied().unwrap_or(0.0);
                 if let Some(a) = acc.get_mut(i) {
@@ -913,6 +1010,7 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
                 err_marks.push((x, to_axis(sec, lo), to_axis(sec, hi), base * 0.4, s.error_bars.as_ref().is_some_and(|e| e.end_cap)));
             }
             pts.push(Point::new(x, to_axis(sec, v)));
+            values.push(own);
         }
         if pts.is_empty() {
             continue;
@@ -938,6 +1036,22 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
             ctx.set_paint(color(col, 1.0));
             for q in &pts {
                 ctx.fill_path(&kurbo::Circle::new(*q, 3.5).to_path(0.1));
+            }
+        }
+        // A line series that asks for value labels (`c:dLbls/c:showVal`) shows each point's value
+        // just above it, as bars do theirs (#2066). Area series keep none (theirs sit inside the
+        // area), and scatter and bubble series, which also come here, are left as they were.
+        if matches!(kind, ChartType::Line | ChartType::LineMarkers | ChartType::StackedLine) && c.series_data_labels(s) {
+            let gap = base * 0.3 + 3.5;
+            for (q, v) in pts.iter().zip(&values) {
+                label(
+                    ctx,
+                    rctx,
+                    m,
+                    &c.data_label(s, *v),
+                    Rect::new(q.x - 40.0, q.y - gap - base * 1.4, q.x + 40.0, q.y - gap),
+                    LabelStyle { size: base * 0.9, align: Align::Center, anchor: Anchor::Bottom, col: draw.text_color, bold: false },
+                );
             }
         }
     }
@@ -1128,12 +1242,7 @@ fn draw_pie(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
         p.extend(arc.append_iter(0.1));
         p.close_path();
         ctx.set_transform(m);
-        let col = s
-            .point_fills
-            .iter()
-            .find(|(k, _)| *k == i)
-            .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(rctx.color(cc, None)) } else { None })
-            .unwrap_or_else(|| series_color(rctx, c, i));
+        let col = pie_slice_color(rctx, c, Some(s), i);
         ctx.set_paint(color(col, 1.0));
         ctx.fill_path(&p);
         ctx.set_paint(color(Rgba::WHITE, 1.0));
@@ -1426,9 +1535,63 @@ mod tests {
     const AREA: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
     #[test]
+    fn category_by_series_cells_are_budgeted() {
+        assert!(!over_cell_budget(&Chart::sample(ChartType::Column)));
+        // Excel's maximum chart (255 series x 32,000 points) is within the budget; one more point is not.
+        assert_eq!(MAX_CHART_CELLS, 8_160_000);
+        assert!(!cells_over_budget(32_000, 255));
+        assert!(cells_over_budget(32_001, 255));
+        assert!(cells_over_budget(usize::MAX, 2));
+    }
+
+    #[test]
     fn tiny_data_gets_several_ticks() {
         let sc = deckcraft_model::chart::axis_scale(1e-13, 5e-13, None, None, None, 8, true);
         assert!(axis_ticks(sc).count() >= 3, "{sc:?}");
+    }
+
+    #[test]
+    fn chart_titles_wrap_and_report_their_actual_height() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        let two = title_layout(&rctx, "A chart title wrapping onto two lines", 18.0, Rgba::BLACK, Rect::new(0.0, 0.0, 260.0, 280.0));
+        let three = title_layout(
+            &rctx,
+            "A much longer chart title that should wrap into three lines at this width",
+            18.0,
+            Rgba::BLACK,
+            Rect::new(0.0, 0.0, 260.0, 280.0),
+        );
+        assert!(two.lines.len() >= 2);
+        assert!(three.lines.len() >= two.lines.len());
+        assert!(three.content_height > two.content_height);
+    }
+
+    #[test]
+    fn long_chart_title_keeps_a_positive_plot_height() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        let area = Rect::new(0.0, 10.0, 200.0, 90.0);
+        let title = title_layout(
+            &rctx,
+            "A very long chart title that needs more height than the tiny chart provides",
+            18.0,
+            Rgba::BLACK,
+            Rect::new(0.0, area.y0, area.x1, 100.0),
+        );
+        let base = 13.0;
+        let advance = title_advance(area, title.content_height, 18.0, base);
+        let after_title = Rect::new(area.x0, area.y0 + advance, area.x1, area.y1);
+        let axis_area = Rect::new(after_title.x0, after_title.y0, after_title.x1, after_title.y1 - base * 1.9);
+        let plot_bottom = auto_plot_bottom(axis_area, base, 1.8);
+        assert!(plot_bottom - (area.y0 + advance) >= 1.0);
+    }
+
+    #[test]
+    fn tiny_auto_plot_keeps_a_positive_height() {
+        let area = Rect::new(0.0, 0.0, 20.0, 4.0);
+        assert!(auto_plot_bottom(area, 18.0, 1.6) - area.y0 >= 1.0);
+        assert!(auto_plot_bottom(area, 18.0, 1.8) - area.y0 >= 1.0);
     }
 
     #[test]

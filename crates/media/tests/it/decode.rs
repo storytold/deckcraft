@@ -166,6 +166,53 @@ fn ogg_opus() {
     check_tone("opus", &fixture("tone.opus"), 48_000, 1);
 }
 
+/// Ogg Opus timing saturates on a hostile granule position instead of failing, so the end-trim
+/// arithmetic on its total must not overflow either: a three-channel file that ends with a page
+/// carrying the largest granule still probes and decodes.
+#[test]
+fn ogg_opus_with_a_huge_granule_does_not_overflow() {
+    fn seal(mut page: Vec<u8>) -> Vec<u8> {
+        page[22..26].fill(0);
+        let crc = craft_media::ogg::crc32(&page);
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        page
+    }
+    let f = fixture("tone.opus");
+    let mut pages: Vec<Vec<u8>> = Vec::new();
+    let mut at = 0;
+    while at + 27 <= f.len() && &f[at..at + 4] == b"OggS" {
+        let nseg = f[at + 26] as usize;
+        let end = at + 27 + nseg + f[at + 27..at + 27 + nseg].iter().map(|&b| b as usize).sum::<usize>();
+        pages.push(f[at..end].to_vec());
+        at = end;
+    }
+    assert_eq!(at, f.len(), "the fixture is whole pages");
+    // an OpusHead for three channels (mapping family 1), each playing the one mono stream
+    let head = pages[0][28..].to_vec();
+    let mut first = pages[0][..26].to_vec();
+    first.extend_from_slice(&[1, 24]);
+    first.extend_from_slice(&head[..9]);
+    first.push(3);
+    first.extend_from_slice(&head[10..18]);
+    first.extend_from_slice(&[1, 1, 0, 0, 0, 0]);
+    pages[0] = seal(first);
+    // the last page once more, as the next page of the stream, with the largest granule
+    let last = pages.len() - 1;
+    let mut extra = pages[last].clone();
+    pages[last][5] &= !0x04;
+    pages[last] = seal(pages[last].clone());
+    extra[6..14].copy_from_slice(&i64::MAX.to_le_bytes());
+    let seq = u32::from_le_bytes([extra[18], extra[19], extra[20], extra[21]]) + 1;
+    extra[18..22].copy_from_slice(&seq.to_le_bytes());
+    pages.push(seal(extra));
+    let b: Bytes = Arc::new(pages.concat());
+    // craft-media treats a granule past 2^62 as missing: the page continues from the previous one.
+    assert!(probe(&b).is_ok_and(|i| i.duration_ms < 1 << 40), "the out-of-range granule is ignored");
+    let p = audio::decode(&b).expect("decode");
+    assert_eq!(p.channels, 3);
+    assert!(!p.samples.is_empty());
+}
+
 #[test]
 fn wma_is_probed_but_not_decoded() {
     let b = fixture("tone.wma");
@@ -345,11 +392,16 @@ fn player_plays_decoded_audio_through_the_mixer() {
 
 /// Damaged files found by mutation fuzzing the fixtures above (so CC0 like them): each must come
 /// back as an error or as audio — not panic (symphonia's Matroska reader panics on the first two)
-/// and not hang (the MP4 demuxer reported the same error forever on the last two).
+/// and not hang (the MP4 demuxer reported the same error forever on the last two). The last file is
+/// `tone.m4a` rebuilt as a fragmented file with a 4 GB default sample size in its `trex`; after
+/// it comes that file with a 1-byte default and ten runs, with no per-sample fields, that each
+/// claim `u32::MAX` samples.
 #[test]
 fn damaged_media_neither_panics_nor_hangs() {
-    for name in ["damaged/ebml-header.mkv", "damaged/ebml-position.webm", "damaged/demux-loop.mp4", "damaged/demux-loop.m4a"] {
-        let b = fixture(name);
+    let names =
+        ["damaged/ebml-header.mkv", "damaged/ebml-position.webm", "damaged/demux-loop.mp4", "damaged/demux-loop.m4a", "damaged/trex-size.m4a"];
+    let files = names.map(|name| (name.to_string(), fixture(name)));
+    for (name, b) in files.into_iter().chain([("ten entry-less runs of u32::MAX samples".to_string(), entryless_runs())]) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let ok = std::panic::catch_unwind(|| {
@@ -373,6 +425,29 @@ fn damaged_media_neither_panics_nor_hangs() {
     }
 }
 
+/// `damaged/trex-size.m4a` with a 1-byte default sample size in its `trex`, and its one `trun`,
+/// which gives no per-sample fields, claiming `u32::MAX` samples and repeated nine times: before
+/// the guard bounded such runs, symphonia stepped through every sample each one claims.
+fn entryless_runs() -> Bytes {
+    let mut b = fixture("damaged/trex-size.m4a").to_vec();
+    let start = |b: &[u8], kind: &[u8]| b.windows(4).position(|w| w == kind).expect("the box is in the fixture") - 4;
+    let size = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    // `trex`: its header, version and flags, track ID, default description index and duration, then the size.
+    let trex = start(&b, b"trex");
+    b[trex + 24..trex + 28].copy_from_slice(&1u32.to_be_bytes());
+    let trun = start(&b, b"trun");
+    assert_eq!((size(&b, trun), size(&b, trun + 8)), (16, 0), "one run with no per-sample fields");
+    b[trun + 12..trun + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+    let run = b[trun..trun + 16].to_vec();
+    for kind in [b"moof", b"traf"] {
+        let at = start(&b, kind);
+        let grown = size(&b, at) + 9 * 16;
+        b[at..at + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    b.splice(trun + 16..trun + 16, run.repeat(9));
+    Arc::new(b)
+}
+
 /// MP4s whose sample tables were damaged by a mutation fuzzer (from `tone.m4a`, so CC0 like it):
 /// one claims billions of `stsc` entries, one a 4 GB sample. Symphonia reserved that much memory
 /// up front and the process aborted; now they are corrupt files.
@@ -386,4 +461,30 @@ fn mp4_sample_tables_that_overrun_the_file_are_corrupt() {
     for name in ["tone.m4a", "tone-alac.m4a", "clip-h264.mp4", "clip-h264.mov", "clip-hevc.mp4"] {
         assert!(audio::decode(&fixture(name)).is_ok() || name.starts_with("clip"), "{name} still decodes");
     }
+}
+
+/// `stsz-size.m4a` with its mvhd, tkhd and mdhd durations zeroed: `probe_headers` describes the
+/// AAC track but finds no length, so `probe` demuxes it. The 4 GB sample must not reach symphonia.
+#[test]
+fn probe_rejects_damaged_stsz_without_header_duration() {
+    let mut b = fixture("damaged/stsz-size.m4a").to_vec();
+    // The duration fields of mvhd, tkhd and mdhd (all version 0).
+    for at in [4538, 4658, 4790] {
+        b[at..at + 4].copy_from_slice(&[0; 4]);
+    }
+    let b: Bytes = Arc::new(b);
+    let head = probe::probe_headers(&b).expect("our MP4 parser still accepts the file");
+    assert_eq!(head.duration_ms, 0);
+    assert!(head.audio.as_ref().is_some_and(|a| a.decodable && a.sample_rate > 0));
+    assert!(matches!(probe::probe(&b), Err(MediaError::Corrupt(_))), "probe must reject the damaged sample table");
+    // Control: the intact file with the same fields zeroed takes the same demux path, and the
+    // table check must let it through, with the length coming from the demux.
+    let mut intact = fixture("tone.m4a").to_vec();
+    for at in [4538, 4658, 4790] {
+        intact[at..at + 4].copy_from_slice(&[0; 4]);
+    }
+    let intact: Bytes = Arc::new(intact);
+    assert_eq!(probe::probe_headers(&intact).expect("headers parse").duration_ms, 0, "the header gives no length");
+    let info = probe::probe(&intact).expect("an intact MP4 without a header duration still probes");
+    assert!(info.duration_ms > 0, "the demux still finds a length");
 }
