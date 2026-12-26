@@ -8,11 +8,15 @@ description = "DeckCraft fonts: font database (craft-fonts + system), substitute
 [lints]
 workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft = { workspace = true, features = ["platform"] }
+
 [dependencies]
+craft = { workspace = true, features = ["font-catalog"] }
 kurbo = { workspace = true }
 skrifa = { workspace = true }
 harfrust = { workspace = true }
 unicode-bidi = { workspace = true }
 log = { workspace = true }
 # Last-resort face only (Ubuntu Light); no UI code.
-epaint_default_fonts = "0.36"
+epaint_default_fonts = "0.37"

@@ -1,155 +1,200 @@
-//! Status bar (slide counter, language, notes/comments toggles, view buttons, zoom slider) and the
-//! notes pane under the slide.
+//! Slide position, proofing language, view commands and zoom in the shared status bar.
 
-use egui::{Align2, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use craft::behavior::{ZoomScheme, kurbo::Size};
+use craft::theme::variant::Tone;
+use craft::ui::bars::{Bar, BarKind, StatusMessage};
+use craft::ui::buttons::{IconButton, Link, LinkLook, ToggleButton};
+use craft::ui::choice::Segmented;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::{Env, with_env};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::text::ZoomField;
+use craft::ui::value_drag::{Slider, SliderScale};
+use egui::Ui;
 use serde_json::json;
 
-use crate::icons::{self, Icon};
-use crate::theme::{self, Tokens};
+use crate::icons::Icon;
 use crate::{SlideApp, ViewMode};
 
+craft::ui::words! {
+    /// Status readouts and the names of the view and zoom controls.
+    struct StatusWords {
+        status_bar: plain = "Status Bar";
+        window_status_bar: plain = "Window status bar";
+        slide_count: template "status.slideCount" = "Slide {slide} of {count}";
+        slide_master: plain = "Slide Master";
+        language_unchecked: template "status.languageUnchecked" = "{language} (not checked)";
+        language: plain = "Language";
+        notes: plain = "Notes";
+        comments: plain = "Comments";
+        views: plain = "Presentation Views";
+        normal: plain = "Normal";
+        sorter: plain = "Slide Sorter";
+        reading: plain = "Reading View";
+        slide_show: plain = "Slide Show";
+        zoom_out: plain = "Zoom Out";
+        zoom: plain = "Zoom";
+        zoom_in: plain = "Zoom In";
+        zoom_level: plain = "Zoom level";
+        fit: plain = "Fit slide to current window";
+    }
+}
+
+/// Shows slide position, language and transient status beside the view and zoom controls.
 pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    egui::Panel::bottom("status").exact_size(28.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
-        let rect = ui.max_rect();
-        let Some(st) = app.session.active() else { return };
-        let n = st.doc.slides.len();
-        let left = match st.selection.target {
-            deckcraft_engine::Target::Slides => format!("Slide {} of {}", (st.selection.slide + 1).min(n.max(1)), n),
-            _ => "Slide Master".to_string(),
-        };
-        let p = ui.painter();
-        p.text(pos2(rect.min.x + 14.0, rect.center().y), Align2::LEFT_CENTER, &left, theme::font(12.0), t.text_dim);
-        p.text(pos2(rect.min.x + 120.0, rect.center().y), Align2::LEFT_CENTER, "English (United States)", theme::font(12.0), t.text_dim);
-        // Transient status message.
-        if let Some((msg, at)) = app.status.clone() {
-            if crate::now_ms() - at < 6000.0 {
-                p.text(pos2(rect.min.x + 290.0, rect.center().y), Align2::LEFT_CENTER, &msg, theme::font(12.0), t.accent);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-            } else {
-                app.status = None;
-            }
-        }
-        let mut right = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(pos2(rect.max.x - 560.0, rect.min.y), pos2(rect.max.x - 8.0, rect.max.y)))
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        right.spacing_mut().item_spacing.x = 4.0;
-        if small_icon(&mut right, Icon::FitSmall, "Fit slide to current window", false).clicked() {
-            app.ui.zoom = None;
-        }
-        let pct = (app.ui.zoom.unwrap_or(app.canvas_scale) * 100.0).round();
-        let lbl = right.add(egui::Label::new(egui::RichText::new(format!("{pct}%")).size(12.0).color(t.text_dim)).sense(Sense::click()));
-        if lbl.clicked() {
-            app.dialog = Some(crate::dialogs::Dialog::new("zoom"));
-        }
-        if small_icon(&mut right, Icon::ZoomIn, "Zoom In", false).clicked() {
-            let _ = app.run("view.zoomIn", json!({}));
-        }
-        // Slider 10%–400% (log scale).
-        let mut z = app.ui.zoom.unwrap_or(app.canvas_scale).clamp(0.1, 4.0);
-        let mut lz = z.ln();
-        let s = right.add_sized(vec2(110.0, 18.0), egui::Slider::new(&mut lz, (0.1f32).ln()..=(4.0f32).ln()).show_value(false));
-        if s.changed() {
-            z = lz.exp();
-            app.ui.zoom = Some(z);
-        }
-        if small_icon(&mut right, Icon::ZoomOut, "Zoom Out", false).clicked() {
-            let _ = app.run("view.zoomOut", json!({}));
-        }
-        right.add_space(8.0);
-        let view = app.ui.view;
-        if small_icon(&mut right, Icon::ViewShowSmall, "Slide Show", false).clicked() {
-            let i = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
-            app.start_show(i, false);
-        }
-        if small_icon(&mut right, Icon::ViewReadingSmall, "Reading View", false).clicked() {
-            let _ = app.run("view.reading", json!({}));
-        }
-        if small_icon(&mut right, Icon::ViewSorterSmall, "Slide Sorter", view == ViewMode::Sorter).clicked() {
-            app.ui.view = ViewMode::Sorter;
-        }
-        if small_icon(&mut right, Icon::ViewNormalSmall, "Normal", view == ViewMode::Normal).clicked() {
-            app.ui.view = ViewMode::Normal;
-        }
-        right.add_space(8.0);
-        let c_on = app.ui.pane.as_deref() == Some("comments");
-        if labeled(&mut right, Icon::CommentsSmall, "Comments", c_on).clicked() {
-            let _ = app.run("view.pane", json!({"pane": "comments", "toggle": true}));
-        }
-        let n_on = app.ui.notes;
-        if labeled(&mut right, Icon::NotesSmall, "Notes", n_on).clicked() {
-            app.ui.notes = !n_on;
-        }
-        let _ = Stroke::NONE;
-    });
-}
-
-fn small_icon(ui: &mut Ui, icon: Icon, tip: &str, on: bool) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
-    if on || resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(4), if on { t.selected } else { t.hover });
-    }
-    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon, t.text_dim, false);
-    resp.on_hover_text(tip)
-}
-
-fn labeled(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let w = 22.0 + ui.fonts_mut(|f| f.layout_no_wrap(label.into(), theme::font(12.0), t.text).size().x) + 8.0;
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
-    if on || resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(4), if on { t.selected } else { t.hover });
-    }
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 11.0, r.center().y), vec2(15.0, 15.0)), icon, t.text_dim, false);
-    ui.painter().text(pos2(r.min.x + 22.0, r.center().y), Align2::LEFT_CENTER, label, theme::font(12.0), t.text_dim);
-    resp
-}
-
-/// The speaker notes editor under the slide.
-pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
+    let env = Env::of(ui);
+    let words = env.words::<StatusWords>();
     let Some(st) = app.session.active() else { return };
-    if st.selection.target != deckcraft_engine::Target::Slides {
-        return;
-    }
-    let idx = st.selection.slide;
-    let uid = st.uid;
-    let current = st.current_slide().map(|s| s.notes_text()).unwrap_or_default();
-    egui::Panel::bottom("notes")
-        .resizable(true)
-        .default_size(app.ui.notes_height)
-        .size_range(36.0..=400.0)
-        .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(8, 6)))
-        .show(ui, |ui| {
-            app.ui.notes_height = ui.available_height() + 12.0;
-            let rect = ui.max_rect();
-            ui.painter()
-                .line_segment([pos2(rect.min.x - 8.0, rect.min.y - 6.0), pos2(rect.max.x + 8.0, rect.min.y - 6.0)], Stroke::new(1.0, t.separator));
-            // Keep a local buffer per slide; commit when it changes and the field loses focus.
-            if app.notes_buf.0 != uid || app.notes_buf.1 != idx {
-                app.notes_buf = (uid, idx, current.clone());
-            }
-            let id = egui::Id::new("notes_edit");
-            let focused = ui.ctx().memory(|m| m.has_focus(id));
-            if !focused && app.notes_buf.2 != current {
-                app.notes_buf.2 = current.clone();
-            }
-            let mut buf = app.notes_buf.2.clone();
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut buf)
-                    .id(id)
-                    .hint_text("Click to add notes")
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2)
-                    .font(theme::font(13.0)),
+    let count = st.doc.slides.len();
+    let counter = if st.selection.target == deckcraft_engine::Target::Slides {
+        words
+            .slide_count
+            .fill(&[
+                ("slide", &env.format().integer((st.selection.slide + 1).min(count.max(1)) as u64)),
+                ("count", &env.format().integer(count as u64)),
+            ])
+            .into()
+    } else {
+        words.slide_master.clone()
+    };
+    let document = Size::new(st.doc.slide_size.width, st.doc.slide_size.height);
+    let (lang, no_proof) = crate::dialogs::selected_language(app);
+    let language = crate::squiggles::display_lang_name(ui.ctx(), &lang);
+    let language = if no_proof { words.language_unchecked.fill(&[("language", &language)]) } else { language };
+    let message = app.shown_status();
+    // Only a transient message needs waking to expire; the standing notice stays.
+    let expiring = app.fresh_status().is_some();
+    let mut open_language = false;
+    Bar::new(words.status_bar.clone(), BarKind::Status)
+        .trailing(|ui, _| {
+            let env = Env::of(ui);
+            controls(app, ui, &env, &words, document);
+        })
+        .show(ui, |ui, _| {
+            Text::new(counter.clone()).shade(Shade::Muted).show(ui);
+            let link = with_env(
+                ui,
+                |scope| {
+                    scope.values.set(LinkLook::Plain);
+                },
+                |ui| Link::new(language.clone()).shade(Shade::Muted).tooltip(words.language.clone()).show(ui),
             );
-            app.notes_buf.2 = buf.clone();
-            if r.lost_focus() && buf != current {
-                let _ = app.run("slide.notes", json!({"text": buf, "index": idx}));
+            open_language |= link.clicked();
+            if let Some(message) = &message {
+                StatusMessage::new(tl!(message).to_owned()).tone(Tone::Accent).show(ui);
+                if expiring {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
             }
         });
+    if open_language {
+        app.open_dialog("language", json!({}));
+    }
+    // On macOS the empty status bar moves the window, as the title bar does. egui gives a drag to the top widget that
+    // senses one, so a surface over the whole bar would take the zoom slider's drag, and one under the bar is covered
+    // by the bar's own widget. The surface is split into the stretches where no control lies instead.
+    if app.inset_titlebar {
+        // The surfaces of the last pass are in the widget table; they are not controls.
+        let memory = ui.scope_id().with("statusdrags");
+        let last: Vec<egui::Id> = ui.ctx().data(|d| d.get_temp(memory)).unwrap_or_default();
+        let mut surfaces = Vec::new();
+        for (i, stretch) in free_stretches(ui, &last).into_iter().enumerate() {
+            let drag = ui.interact(stretch, ui.scope_id().with(("statusdrag", i)), egui::Sense::DRAG);
+            surfaces.push(drag.id);
+            if i == 0 {
+                // The drag surface is not a button: a full-width Button would be announced as one.
+                drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Window, true, words.window_status_bar.as_str()));
+            }
+            if drag.drag_started() {
+                WindowHost::of(ui.ctx()).act(ui.ctx().viewport_id(), WindowAction::StartMove);
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(memory, surfaces));
+    }
+}
+
+/// The parts of the status bar's strip that no button, link or slider covers, as last drawn (`own` are the drag
+/// surfaces themselves): the bar's own background and its whole-width widgets are not controls.
+fn free_stretches(ui: &Ui, own: &[egui::Id]) -> Vec<egui::Rect> {
+    let strip = ui.max_rect();
+    let mut covered: Vec<(f32, f32)> = ui.ctx().viewport(|v| {
+        v.prev_pass
+            .widgets
+            .get_layer(ui.layer_id())
+            .filter(|w| !own.contains(&w.id))
+            .filter(|w| (w.sense.senses_click() || w.sense.senses_drag()) && w.interact_rect.width() < strip.width() * 0.9)
+            .filter(|w| w.interact_rect.min.y < strip.max.y && w.interact_rect.max.y > strip.min.y)
+            .map(|w| (w.interact_rect.min.x, w.interact_rect.max.x))
+            .collect()
+    });
+    covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut stretches = Vec::new();
+    let mut from = strip.min.x;
+    for (start, end) in covered {
+        if start > from {
+            stretches.push(egui::Rect::from_min_max(egui::pos2(from, strip.min.y), egui::pos2(start, strip.max.y)));
+        }
+        from = from.max(end);
+    }
+    if strip.max.x > from {
+        stretches.push(egui::Rect::from_min_max(egui::pos2(from, strip.min.y), strip.max));
+    }
+    stretches
+}
+
+fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, document: Size) {
+    // PLAN: plan error: ribbon-w3 must publish checked view.notes and view.pane {pane: comments, toggle: true} states
+    ToggleButton::command("view.notes").label(words.notes.clone()).icon(Icon::NotesSmall.id()).show(ui);
+    ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})))
+        .label(words.comments.clone())
+        .icon(Icon::CommentsSmall.id())
+        .show(ui);
+    Divider::vertical().show(ui);
+    let entries = [
+        Entry::new(ViewMode::Normal, words.normal.clone()).icon(Icon::ViewNormalSmall.id()),
+        Entry::new(ViewMode::Sorter, words.sorter.clone()).icon(Icon::ViewSorterSmall.id()),
+        Entry::new(ViewMode::Reading, words.reading.clone()).icon(Icon::ViewReadingSmall.id()),
+    ];
+    let views = Segmented::new(words.views.clone(), Bind::given(app.ui.view), &entries).show(ui);
+    if let Some(view) = views.value() {
+        let command = match view {
+            ViewMode::Normal => Some("view.normal"),
+            ViewMode::Sorter => Some("view.sorter"),
+            ViewMode::Reading => Some("view.reading"),
+            _ => None,
+        };
+        if let Some(command) = command {
+            let _ = app.run(command, json!({}));
+        }
+    }
+    IconButton::command(Icon::ViewShowSmall.id(), "show.fromCurrent").label(words.slide_show.clone()).show(ui);
+    Divider::vertical().show(ui);
+    IconButton::command(Icon::ZoomOut.id(), "view.zoomOut").label(words.zoom_out.clone()).show(ui);
+    let scheme = env.view().get::<ZoomScheme>();
+    let pixels = f64::from(env.scale.0);
+    // PLAN: assumed SlideApp::canvas_scale(&self) -> f32 (canvas-w6)
+    let device = f64::from(app.canvas_scale()) * pixels;
+    let percent = scheme.percent(device);
+    let range = scheme.percent(scheme.min(document).min(device))..=scheme.percent(scheme.max_device().max(device));
+    let slider = Slider::new(Bind::given(percent), range)
+        .scale(SliderScale::Log)
+        .label(words.zoom.clone())
+        .value_text(env.units().zoom_percent(percent))
+        .show(ui);
+    if let Some(percent) = slider.events.landed() {
+        let device = scheme.clamp(scheme.device(*percent), document);
+        app.ui.zoom = Some((device / pixels) as f32);
+    }
+    IconButton::command(Icon::ZoomIn.id(), "view.zoomIn").label(words.zoom_in.clone()).show(ui);
+    let field = ZoomField::new(words.zoom_level.clone(), Some(app.canvas_view), document).show(ui);
+    if let Some(view) = field.view.landed() {
+        app.canvas_view = *view;
+        app.ui.zoom = Some(view.zoom as f32);
+    }
+    if let Some(invalid) = field.invalid_zoom {
+        app.set_status(invalid.message(env));
+    }
+    IconButton::command(Icon::FitSmall.id(), "view.fit").label(words.fit.clone()).show(ui);
 }
