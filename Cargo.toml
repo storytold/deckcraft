@@ -76,6 +76,8 @@ craft-media = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "=0.1.0", default-features = false, features = ["opus-decode"] }
 # H.264, HEVC, VP9 and AV1 decoders.
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "=0.1.0", default-features = false, features = ["h264-decode", "hevc-decode", "vp9-decode", "av1-decode", "threads"] }
+# TIFFs the image crate has no decoder for (indexed colour, craft-tiff's layouts).
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "=0.1.0", default-features = false, features = ["tiff"] }
 # WMF, EMF and EMF+ reader.
 craft-metafile = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "=0.1.0" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "=0.1.0", default-features = false, features = ["write", "write-simple-text"] }

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
+craft-image-codecs = { workspace = true }
 craft-metafile = { workspace = true }
 deckcraft-model = { workspace = true }
 deckcraft-anim = { workspace = true }
