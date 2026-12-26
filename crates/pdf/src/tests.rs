@@ -8,7 +8,7 @@ use kurbo::Rect;
 
 use super::{
     MAX_RASTER_PIXELS, PAPERS, PageLayout, PdfError, PdfOptions, Presentation, export, fill_clear, glyph_text_ranges, handout_boxes,
-    master_text_pieces, master_texts, notes_frames, notes_slide_box, opaque, paper_size, raster_scale, straight,
+    master_text_pieces, master_texts, notes_frames, notes_pages, notes_slide_box, opaque, paper_size, raster_scale, straight,
 };
 use deckcraft_model::text::TextBody;
 
@@ -784,4 +784,300 @@ fn huge_paper_and_long_notes_export_in_bounded_work() {
     Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text(&"ab ".repeat(20_000));
     let bytes = export(&p, &opts(PageLayout::Notes)).expect("export");
     assert!(bytes.starts_with(b"%PDF-"));
+}
+
+/// A deck whose first slide has `words` words of notes, under a notes master whose notes box
+/// has autofit `master`.
+fn notes_deck(words: usize, master: Option<deckcraft_model::text::AutoFit>) -> Presentation {
+    use deckcraft_model::PhType;
+    let mut p = deck(2);
+    p.notes_size = deckcraft_model::Size::new(612.0, 792.0);
+    let mut body = ph(PhType::Body, 72.0, 420.0, 468.0, 300.0, "");
+    if let Some(t) = body.text.as_mut() {
+        t.body.autofit = master;
+    }
+    p.notes_master = Some(Arc::new(deckcraft_model::Master {
+        shapes: vec![ph(PhType::SlideImage, 72.0, 54.0, 468.0, 320.0, ""), body, ph(PhType::SlideNum, 312.0, 750.0, 228.0, 30.0, "<#>")],
+        ..Default::default()
+    }));
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text(&"Notes that run long enough to need room. ".repeat(words / 8));
+    p
+}
+
+/// The page-space top of every glyph run laid out on a notes page.
+fn run_tops(page: &deckcraft_render::PlacedText) -> Vec<f64> {
+    page.layout.runs.iter().filter_map(|r| r.glyphs.first().map(|g| (page.transform * kurbo::Point::new(g.1, g.2 - r.size)).y)).collect()
+}
+
+/// Notes are drawn with their own formatting over the notes master's text styles: family, weight,
+/// slant, size and strikethrough, not one plain size in the app's own font (issues 4 and 8).
+#[test]
+fn notes_pages_draw_notes_with_their_own_formatting() {
+    use deckcraft_model::text::{Paragraph, Run, RunProps, Strike};
+    let families = FontDb::global().families();
+    let (a, b) = (families[0].clone(), families[families.len() - 1].clone());
+    let mut p = notes_deck(0, None);
+    let props = |f: &str| RunProps { font: Some(f.to_string()), ..Default::default() };
+    let para = Paragraph {
+        runs: vec![
+            Run::with("plain ", props(&a)),
+            Run::with("other family ", props(&b)),
+            Run::with("bold ", RunProps { bold: Some(true), ..props(&a) }),
+            Run::with("italic ", RunProps { italic: Some(true), ..props(&a) }),
+            Run::with("small ", RunProps { size: Some(7.0), ..props(&a) }),
+            Run::with("struck", RunProps { strike: Some(Strike::Single), ..props(&a) }),
+        ],
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![para], ..Default::default() };
+    let pages = notes_pages(&p, 0, (612.0, 792.0));
+    assert_eq!(pages.len(), 1);
+    let runs = &pages[0].layout.runs;
+    let run = |word: &str| {
+        let at = [("plain", 0), ("other", 6), ("bold", 19), ("italic", 24), ("small", 31), ("struck", 37)].iter().find(|w| w.0 == word).unwrap().1;
+        runs.iter().find(|r| r.chars.0 <= at && at < r.chars.1).unwrap_or_else(|| panic!("no run for {word}"))
+    };
+    let plain = run("plain");
+    assert_ne!(run("other").face.family, plain.face.family, "the run's own font family");
+    assert!(run("bold").fake_bold || run("bold").face.weight > plain.face.weight);
+    assert!(run("italic").fake_italic || run("italic").face.italic);
+    assert!(run("small").size < plain.size);
+    assert!(!pages[0].layout.decos.is_empty(), "the strikethrough is drawn");
+    // The notes master's text style sizes text that sets none.
+    let mut m = (**p.notes_master.as_ref().unwrap()).clone();
+    m.body_style.set(0, deckcraft_model::text::LevelStyle { run: RunProps { size: Some(30.0), ..Default::default() }, ..Default::default() });
+    p.notes_master = Some(Arc::new(m));
+    let bigger = notes_pages(&p, 0, (612.0, 792.0));
+    assert!(bigger[0].layout.runs.iter().find(|r| r.chars.0 == 0).unwrap().size > plain.size);
+}
+
+/// Notes that don't fit their box continue on extra pages without the slide, from the top of the
+/// page, unless the notes box shrinks text on overflow: the notes slide's own setting first,
+/// then the notes master's.
+#[test]
+fn long_notes_continue_on_extra_pages_or_shrink_as_their_box_says() {
+    use deckcraft_model::text::AutoFit;
+    let paper = (612.0, 792.0);
+    let shrink = AutoFit::Shrink { font_scale: None, line_reduction: 0.0 };
+    let p = notes_deck(900, None);
+    let (slide, area) = notes_frames(&p, paper);
+    let pages = notes_pages(&p, 0, paper);
+    assert!(pages.len() > 1, "long notes continue");
+    let first = run_tops(&pages[0]);
+    assert!(first.iter().all(|&y| y >= area.y0 - 1.0 && y < area.y1), "the first page's notes stay in the notes box");
+    for more in &pages[1..] {
+        let tops = run_tops(more);
+        assert!(!tops.is_empty());
+        assert!(tops.iter().cloned().fold(f64::INFINITY, f64::min) < slide.y1, "an extra page starts at the top, where the slide was");
+        assert!(tops.iter().all(|&y| y >= 0.0 && y < area.y1), "and stays on the page");
+    }
+    assert_eq!(notes_pages(&p, 1, paper).len(), 1, "short notes take one page");
+    // The extra pages are in the PDF, and the next slide's bookmark moves past them.
+    let bytes = export(&p, &opts(PageLayout::Notes)).unwrap();
+    let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
+    assert_eq!(pdf.pages().len(), pages.len() + 1);
+
+    // Shrink on overflow, from the notes master: one page, text smaller than at full size.
+    let shrunk = notes_pages(&notes_deck(900, Some(shrink)), 0, paper);
+    assert_eq!(shrunk.len(), 1);
+    assert!(!shrunk[0].layout.overflow);
+    assert!(shrunk[0].layout.font_scale < 1.0);
+    // The notes slide's own setting wins over the notes master's, either way.
+    let mut own_shrink = notes_deck(900, None);
+    Arc::make_mut(&mut own_shrink.slides[0]).notes.body.autofit = Some(shrink);
+    assert_eq!(notes_pages(&own_shrink, 0, paper).len(), 1);
+    let mut own_none = notes_deck(900, Some(shrink));
+    Arc::make_mut(&mut own_none.slides[0]).notes.body.autofit = Some(AutoFit::None);
+    assert!(notes_pages(&own_none, 0, paper).len() > 1);
+    // Notes too long even at the smallest scale continue on pages instead of running off the page,
+    // and each page carries only the paragraphs it draws, not the whole notes.
+    let mut extreme = notes_deck(0, Some(shrink));
+    let many = 3000;
+    Arc::make_mut(&mut extreme.slides[0]).notes = TextBody::from_text(&vec!["A short line of notes."; many].join("\n"));
+    assert_eq!(extreme.slides[0].notes.paragraphs.len(), many);
+    let pages = notes_pages(&extreme, 0, paper);
+    assert!(pages.len() > 1, "notes that cannot shrink to fit continue");
+    for page in &pages {
+        assert!(run_tops(page).iter().all(|&y| y >= 0.0 && y < paper.1), "and stay on the page");
+    }
+    let mut fixed = extreme.clone();
+    Arc::make_mut(&mut fixed.slides[0]).notes.body.autofit = Some(AutoFit::None);
+    let pages = notes_pages(&fixed, 0, paper);
+    assert!(pages.len() > 1);
+    let carried: usize = pages.iter().map(|pg| pg.body.paragraphs.len()).sum();
+    assert!(carried <= many + pages.len(), "{carried} paragraphs carried for {many}");
+    // Notes past the page cap are left out, not drawn below the last page.
+    Arc::make_mut(&mut fixed.slides[0]).notes = TextBody::from_text(&vec!["A short line of notes."; many * 3].join("\n"));
+    let pages = notes_pages(&fixed, 0, paper);
+    assert_eq!(pages.len(), super::MAX_NOTES_PAGES);
+    for page in &pages {
+        assert!(run_tops(page).iter().all(|&y| y >= 0.0 && y < paper.1), "capped notes stay on their pages");
+    }
+}
+
+/// Notes are drawn as the slide renderer draws text: list markers too, and a bold or italic the
+/// font has no face for, synthesized (an outline thickens, a shear slants).
+#[test]
+fn notes_draw_list_markers_and_synthetic_bold_and_italic() {
+    use deckcraft_model::text::{Bullet, ParaProps, Paragraph, Run, RunProps};
+    use hayro_syntax::content::ops::TypedInstruction;
+    let paper = (612.0, 792.0);
+    let with_notes = |paragraphs: Vec<Paragraph>| {
+        let mut p = notes_deck(0, None);
+        Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs, ..Default::default() };
+        p
+    };
+    let para = |text: &str, props: RunProps| Paragraph { runs: vec![Run::with(text, props)], ..Default::default() };
+    // Families with no bold, and no italic, face: their bold and italic are synthesized. The font
+    // database is shared, so a font another test adds that can't be embedded is passed over.
+    let synthesized = |bold: bool| {
+        FontDb::global()
+            .families()
+            .into_iter()
+            .find(|f| {
+                let props = RunProps { font: Some(f.clone()), bold: Some(bold), italic: Some(!bold), ..Default::default() };
+                notes_pages(&with_notes(vec![para("Aa", props)]), 0, paper).first().is_some_and(|pg| {
+                    pg.layout.runs.iter().any(|r| if bold { r.fake_bold } else { r.fake_italic })
+                        && pg.layout.runs.iter().all(|r| craft_pdf::write::font(r.face.data(), r.face.index(), None).is_ok())
+                })
+            })
+            .expect("a family without that face")
+    };
+    let (no_bold, no_italic) = (synthesized(true), synthesized(false));
+    let deck = |bullet: Option<Bullet>| {
+        with_notes(vec![
+            Paragraph { props: ParaProps { bullet: bullet.clone(), ..Default::default() }, ..para("first", RunProps::default()) },
+            Paragraph { props: ParaProps { bullet, ..Default::default() }, ..para("second", RunProps::default()) },
+            para("bold", RunProps { font: Some(no_bold.clone()), bold: Some(true), ..Default::default() }),
+            para("italic", RunProps { font: Some(no_italic.clone()), italic: Some(true), ..Default::default() }),
+        ])
+    };
+    // Per page: text-showing operators, whether text is filled and stroked, and whether a shear is set.
+    let ops = |p: &Presentation| {
+        let bytes = export(p, &opts(PageLayout::Notes)).unwrap();
+        let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
+        let (mut shows, mut stroked, mut sheared) = (0, false, false);
+        let mut it = pdf.pages()[0].typed_operations();
+        while let Some(op) = it.next() {
+            match op {
+                TypedInstruction::ShowText(_) | TypedInstruction::ShowTexts(_) => shows += 1,
+                TypedInstruction::TextRenderingMode(m) => stroked |= m.0.as_i64() == 2,
+                TypedInstruction::Transform(t) => sheared |= t.1.as_f64().abs() < 1e-6 && t.2.as_f64().abs() > 0.01,
+                _ => {}
+            }
+        }
+        (shows, stroked, sheared)
+    };
+    let (plain, _, _) = ops(&deck(None));
+    let (bulleted, stroked, sheared) = ops(&deck(Some(Bullet::Char { char: "•".into() })));
+    assert!(bulleted > plain, "list markers are drawn: {bulleted} text operators vs {plain} without");
+    assert!(stroked, "synthetic bold thickens the glyphs");
+    assert!(sheared, "synthetic italic slants them");
+}
+
+/// A line is cut onto a page whole: a subscript whose baseline sits below the line's bottom (large
+/// text, exact line spacing) stays on its line's page, and so do the line's underlines,
+/// strikethroughs and highlights.
+#[test]
+fn long_notes_keep_each_line_whole_across_pages() {
+    use deckcraft_model::text::{AutoFit, ParaProps, Paragraph, Run, RunProps, Spacing};
+    let mut p = notes_deck(0, Some(AutoFit::None));
+    let line = Paragraph {
+        props: ParaProps { line_spacing: Some(Spacing::Pts(14.0)), ..Default::default() },
+        runs: vec![
+            Run::with("A", RunProps::default()),
+            Run::with("2", RunProps { size: Some(24.0), baseline: Some(-0.25), underline: Some("sng".into()), ..Default::default() }),
+        ],
+        ..Default::default()
+    };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![line.clone(); 200], ..Default::default() };
+    let pages = notes_pages(&p, 0, (612.0, 792.0));
+    assert!(pages.len() > 1);
+    for (n, page) in pages.iter().enumerate() {
+        let mut per_para: HashMap<usize, usize> = HashMap::new();
+        for r in &page.layout.runs {
+            *per_para.entry(r.para).or_default() += 1;
+        }
+        assert!(per_para.values().all(|&k| k == 2), "page {n}: a line split across pages: {per_para:?}");
+        let decorated: std::collections::HashSet<usize> = page.layout.decos.iter().map(|d| d.para).collect();
+        assert!(decorated.iter().all(|p| per_para.contains_key(p)), "page {n}: an underline left its line");
+        assert_eq!(decorated.len(), per_para.len(), "page {n}: every line keeps its underline");
+    }
+    // One paragraph of many such lines, with line breaks so each subscript sits under the last:
+    // each underline, strikethrough and highlight stays on its line's page.
+    let runs = [
+        Run::with("A ", RunProps::default()),
+        Run::with(
+            "2 ",
+            RunProps {
+                size: Some(24.0),
+                baseline: Some(-0.25),
+                underline: Some("sng".into()),
+                highlight: Some(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xFF, 0xEE, 0x00))),
+                strike: Some(deckcraft_model::text::Strike::Single),
+                ..Default::default()
+            },
+        ),
+        Run { kind: deckcraft_model::text::RunKind::Break, ..Run::new("") },
+    ];
+    let long = Paragraph { props: line.props.clone(), runs: runs.iter().cycle().take(600).cloned().collect(), ..Default::default() };
+    Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![long], ..Default::default() };
+    let paper = (612.0, 792.0);
+    let pages = notes_pages(&p, 0, paper);
+    assert!(pages.len() > 1);
+    let (slide, area) = notes_frames(&p, paper);
+    for (n, page) in pages.iter().enumerate() {
+        // Each decoration lies in its page's text area, as its line does: a highlight covers the
+        // line's box, and an underline may reach a little below it. On another line's page it
+        // would be a whole line outside.
+        let from = if n == 0 { area.y0 } else { slide.y0.min(area.y0) };
+        for d in &page.layout.decos {
+            let r = page.transform.transform_rect_bbox(d.rect);
+            let reach = if d.behind { 0.5 } else { 3.0 };
+            assert!(r.y0 >= from - reach && r.y1 <= area.y1 + reach, "page {n}: a decoration left its line's page: {r:?}");
+        }
+    }
+    let kinds = |behind: bool| pages.iter().flat_map(|pg| &pg.layout.decos).filter(|d| d.behind == behind).count();
+    assert!(kinds(true) > 0 && kinds(false) > 0, "highlights, underlines and strikethroughs are laid out");
+}
+
+/// A wavy underline in notes is drawn as a stroked zigzag, as on the slide, not a straight bar.
+#[test]
+fn notes_draw_wavy_underlines_as_zigzags() {
+    use deckcraft_model::text::{Paragraph, Run, RunProps};
+    use hayro_syntax::content::ops::TypedInstruction;
+    // Stroke operators, line segments and path fills on the notes page, for one run per underline.
+    let ops = |underlines: &[&str]| {
+        let mut p = notes_deck(0, None);
+        let runs =
+            underlines.iter().map(|u| Run::with("underlined notes text ", RunProps { underline: Some((*u).into()), ..Default::default() })).collect();
+        Arc::make_mut(&mut p.slides[0]).notes = TextBody { paragraphs: vec![Paragraph { runs, ..Default::default() }], ..Default::default() };
+        let pdf = hayro_syntax::Pdf::new(export(&p, &opts(PageLayout::Notes)).unwrap()).unwrap();
+        let (mut strokes, mut segments, mut fills) = (0, 0, 0);
+        let mut it = pdf.pages()[0].typed_operations();
+        while let Some(op) = it.next() {
+            match op {
+                TypedInstruction::StrokePath(_) => strokes += 1,
+                TypedInstruction::LineTo(_) => segments += 1,
+                TypedInstruction::FillPathNonZero(_) | TypedInstruction::FillPathNonZeroCompatibility(_) | TypedInstruction::FillPathEvenOdd(_) => {
+                    fills += 1
+                }
+                TypedInstruction::FillAndStrokeNonZero(_)
+                | TypedInstruction::FillAndStrokeEvenOdd(_)
+                | TypedInstruction::CloseFillAndStrokeNonZero(_)
+                | TypedInstruction::CloseFillAndStrokeEvenOdd(_) => {
+                    fills += 1;
+                    strokes += 1;
+                }
+                _ => {}
+            }
+        }
+        (strokes, segments, fills)
+    };
+    let (straight, wavy) = (ops(&["sng"]), ops(&["wavy"]));
+    assert!(wavy.0 > straight.0, "the wavy underline is stroked: {wavy:?} vs {straight:?}");
+    assert!(wavy.1 > straight.1 + 4, "along a zigzag: {wavy:?} vs {straight:?}");
+    // A straight underline's fill must not carry over to a wavy one drawn after it.
+    let mixed = ops(&["sng", "wavy"]);
+    assert_eq!(mixed.2, straight.2, "only the straight underline is filled: {mixed:?} vs {straight:?}");
 }

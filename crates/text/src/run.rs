@@ -79,6 +79,8 @@ pub struct Deco {
     pub behind: bool,
     /// Paragraph the decoration belongs to (by-paragraph animation).
     pub para: usize,
+    /// Index in [`TextLayout::lines`](crate::TextLayout::lines) of the line it is on.
+    pub line_index: usize,
     /// How the line fills `rect`.
     pub line: DecoLine,
 }
