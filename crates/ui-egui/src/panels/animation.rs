@@ -13,7 +13,7 @@ use deckcraft_model::{AnimClass, AnimStart};
 use egui::Ui;
 use serde_json::json;
 
-use super::{animtimeline, run};
+use super::{animtimeline, keyframes, run};
 use crate::{SlideApp, icons::Icon};
 
 const CLICK: ColumnKey = ColumnKey::new("click");
@@ -25,6 +25,20 @@ const REPEAT: ColumnKey = ColumnKey::new("repeat");
 #[derive(Default)]
 pub struct AnimPaneState {
     picked: Option<(u64, usize, usize)>,
+    /// The keyframe timeline under the canvas.
+    pub(crate) keys: keyframes::KeyTimeline,
+}
+
+impl AnimPaneState {
+    /// The effect picked in the pane, when it belongs to document `uid`'s slide `slide`.
+    pub(crate) fn picked_on(&self, uid: u64, slide: usize) -> Option<usize> {
+        self.picked.filter(|&(d, s, _)| d == uid && s == slide).map(|(_, _, i)| i)
+    }
+
+    /// Picks effect `index` of document `uid`'s slide `slide`, as a click on its row does.
+    pub(crate) fn pick(&mut self, uid: u64, slide: usize, index: usize) {
+        self.picked = Some((uid, slide, index));
+    }
 }
 
 struct Rows {
@@ -99,6 +113,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         (false, None) => "▶ Play All",
     };
     if Button::new(label).show(ui).clicked() {
+        keyframes::release(app);
         let params = match (playing, from) {
             (false, Some(i)) => json!({"on": true, "from": i}),
             _ => json!({"on": !playing}),

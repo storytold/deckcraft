@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use deckcraft_model::anim::{BuildRole, TextBuild, paragraph_build_roles};
+use deckcraft_model::anim::{BuildRole, KEYFRAMES_EFFECT, TextBuild, key_action_animation, paragraph_build_roles};
 use deckcraft_model::style::Fill;
 use deckcraft_model::{AnimClass, AnimStart, Animation, ColorScheme, Rgba, SchemeSlot, Shape, ShapeId, Slide, Xfrm};
 
@@ -352,6 +352,39 @@ impl Timeline {
                         spec: Arc::clone(&spec),
                         after: after.clone(),
                     });
+                    if k == 0 && a.effect == KEYFRAMES_EFFECT {
+                        // The effect just pushed: its repeats decide how often the keys are reached.
+                        let (iterations, reverse, until_click) = tl
+                            .effects
+                            .last()
+                            .map_or((1.0, false, false), |e| (e.timing.iterations, e.timing.auto_reverse, e.timing.until_next_click));
+                        let at = KeyActionsAt { anim: ai, sequence: seq, step, start, iterations, reverse, until_click };
+                        push_key_actions(
+                            &mut tl.effects,
+                            steps.last_mut(),
+                            a,
+                            at,
+                            &|id| {
+                                let target = shapes.get(&id).copied();
+                                KeyTarget {
+                                    xf: sanitize_xfrm(
+                                        xfrm_of(id).or_else(|| target.and_then(|s| s.xfrm)).unwrap_or(Xfrm::new(
+                                            sw / 4.0,
+                                            sh / 4.0,
+                                            sw / 2.0,
+                                            sh / 2.0,
+                                        )),
+                                        sw,
+                                        sh,
+                                    ),
+                                    has_text: carries_text(target),
+                                    grays_own_fill: target.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. }))),
+                                }
+                            },
+                            (sw, sh),
+                            &resolve,
+                        );
+                    }
                 }
             }
             match seq {
@@ -613,6 +646,103 @@ fn shape_index(shapes: &[Shape]) -> HashMap<ShapeId, &Shape> {
     out
 }
 
+/// The shape a keyframe action plays on: its box, and what Desaturate needs to know of it.
+struct KeyTarget {
+    xf: Xfrm,
+    has_text: bool,
+    grays_own_fill: bool,
+}
+
+/// Where a keyframes effect sits: its index, sequence, step and start (seconds into the step).
+struct KeyActionsAt {
+    anim: usize,
+    sequence: Sequence,
+    step: usize,
+    start: f64,
+    /// How many times the effect plays, whether each play runs back again, and whether it
+    /// repeats until the next click (then only its first pass is counted).
+    iterations: f64,
+    reverse: bool,
+    until_click: bool,
+}
+
+/// Most passes through its keys a repeating keyframes effect schedules actions for.
+const MAX_KEY_PASSES: usize = 1_000;
+
+/// When the motion reaches a key at `key` seconds, in seconds from the effect's start: once per
+/// play, and again on the way back when each play reverses, within the plays that exist.
+fn key_arrivals(key: f64, dur: f64, at: &KeyActionsAt) -> Vec<f64> {
+    let iterations = if at.until_click || !at.iterations.is_finite() { 1.0 } else { at.iterations.max(0.0) };
+    let period = if at.reverse { 2.0 * dur } else { dur };
+    let total = iterations * period;
+    let passes = (iterations.ceil() as usize).clamp(1, MAX_KEY_PASSES);
+    let mut out = Vec::new();
+    for i in 0..passes {
+        let base = i as f64 * period;
+        for t in [Some(base + key), at.reverse.then_some(base + dur + (dur - key))].into_iter().flatten() {
+            if t <= total + 1e-9 && !out.iter().any(|o: &f64| (o - t).abs() < 1e-9) {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// What a keyframes effect's keyframes do on arrival, as effects of their own timed from the
+/// effect's start, in its step; they lengthen the step but don't hold back After Previous.
+fn push_key_actions(
+    effects: &mut Vec<Effect>,
+    mut step_info: Option<&mut StepInfo>,
+    a: &Animation,
+    at: KeyActionsAt,
+    target_of: &dyn Fn(ShapeId) -> KeyTarget,
+    (sw, sh): (f64, f64),
+    resolve: &dyn Fn(&deckcraft_model::ColorRef) -> Rgba,
+) {
+    // Every arrival of every action, then in time order: the timeline applies effects of one
+    // animation in the order they were pushed, so a later arrival must not come before an
+    // earlier one (a repeat's disappear and appear on one shape).
+    let mut pending: Vec<Effect> = Vec::new();
+    'keys: for key in &a.keyframes {
+        for action in &key.actions {
+            let Some(ev) = key_action_animation(a, key, action) else { continue };
+            let t = target_of(ev.shape);
+            let spec = Arc::new(build_spec(&ev, t.xf, sw, sh, t.has_text, t.grays_own_fill, resolve));
+            let duration = secs(ev.duration_ms);
+            for arrival in key_arrivals(secs(key.at_ms), secs(a.duration_ms), &at) {
+                if effects.len() + pending.len() >= MAX_EFFECTS {
+                    break 'keys;
+                }
+                let start = at.start + arrival;
+                if let Some(s) = step_info.as_deref_mut() {
+                    s.duration = s.duration.max(start + duration);
+                }
+                pending.push(Effect {
+                    timing: EffectTiming {
+                        anim: at.anim,
+                        shape: ev.shape,
+                        paragraph: None,
+                        sequence: at.sequence,
+                        step: at.step,
+                        start,
+                        duration,
+                        iterations: 1.0,
+                        until_next_click: false,
+                        auto_reverse: false,
+                        rewind: false,
+                        span: duration,
+                        class: ev.class,
+                    },
+                    spec: Arc::clone(&spec),
+                    after: After::None,
+                });
+            }
+        }
+    }
+    pending.sort_by(|x, y| x.timing.start.total_cmp(&y.timing.start));
+    effects.append(&mut pending);
+}
+
 /// Does the shape show text? A text box, or any shape whose text body has content (a title or body
 /// placeholder, a field's saved value in a run, an autoshape holding text): Desaturate grays that
 /// text, and tints the fill only if a shape other than a text box has a solid fill of its own
@@ -645,6 +775,8 @@ fn build_spec(
         path,
         has_text,
         grays_own_fill,
+        keys: if a.effect == deckcraft_model::anim::KEYFRAMES_EFFECT { a.keyframes.clone() } else { Vec::new() },
+        span_ms: f64::from(a.duration_ms),
         xf,
         slide_w: sw,
         slide_h: sh,
