@@ -169,8 +169,15 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "inspect_slide",
             "Inspect slide",
-            "One slide's shapes with ids, kinds, boxes [x,y,w,h], placeholder types, text, fills, tables, charts; plus background, transition, animations, notes.",
-            obj(json!({"index": int("Slide index (default: current)")}), &[]),
+            "One slide's shapes with ids, kinds, boxes [x,y,w,h], placeholder types, text, fills, tables, charts; plus background, transition, animations, notes. With master (and layout), that master's or layout's shapes instead; to edit those by id, open it first with run_command view.slideMaster {master, layout}.",
+            obj(
+                json!({
+                    "index": int("Slide index (default: what the view edits: the current slide, the master or layout in Slide Master view, or the handout or notes master in those views)"),
+                    "master": int("Master index: read this master, not a slide"),
+                    "layout": int("Layout index within master: read this layout"),
+                }),
+                &[],
+            ),
             true,
         ),
         tool(
@@ -319,6 +326,23 @@ fn wrap(r: Result<Value, String>) -> ToolResult {
     }
 }
 
+/// A window running an older DeckCraft ignores `master` and `layout` and answers with the current
+/// slide. Such a reply must not pass for the page asked for: its ids would drive the next edits.
+fn asked_page(args: &Value, reply: Value) -> Result<Value, String> {
+    let wanted = |key| args.get(key).filter(|v| !v.is_null());
+    let (master, layout) = (wanted("master"), wanted("layout"));
+    if master.is_none() && layout.is_none() {
+        return Ok(reply);
+    }
+    let kind = if layout.is_some() { "layout" } else { "master" };
+    if reply.pointer("/editing/kind").and_then(Value::as_str) == Some(kind) && reply.get("master") == master && reply.get("layout") == layout {
+        return Ok(reply);
+    }
+    Err(format!(
+        "the DeckCraft window did not return the {kind} asked for; it may be older than this server. Update and restart DeckCraft, then retry"
+    ))
+}
+
 /// Keys other than the tool's schema properties are refused, so a misspelled argument does not
 /// succeed with the tool's defaults. Keys inside a free object such as `run_command`'s `params`
 /// belong to the command and are left for the command to read.
@@ -412,7 +436,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         "save_presentation" => wrap(exec(b, "file.save", a)),
         "export" => wrap(exec(b, "file.export", a)),
         "inspect_document" => wrap(b.call("document.inspect", json!({}))),
-        "inspect_slide" => wrap(exec(b, "slide.inspect", a)),
+        "inspect_slide" => wrap(exec(b, "slide.inspect", a.clone()).and_then(|v| asked_page(&a, v))),
         "render_slide" => match b.call("ui.render", a.clone()) {
             Ok(v) => match v.get("png").and_then(Value::as_str) {
                 Some(png) => {

@@ -62,6 +62,21 @@ fn handshake_and_tool_list() {
     assert!(s.handle_line("{}").is_some());
 }
 
+/// #1152: the tool reads the master and layout shapes that commands edit in Slide Master view.
+#[test]
+fn inspect_slide_reads_masters_and_layouts() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    tool(&mut s, "run_command", json!({"command": "view.slideMaster", "params": {"master": 0, "layout": 0}}));
+    let shown = tool(&mut s, "inspect_slide", json!({}));
+    assert_eq!(shown["editing"]["kind"], "layout");
+    let shapes = shown["shapes"].as_array().unwrap();
+    assert!(!shapes.is_empty() && shapes.iter().all(|shape| shape["id"].is_u64() && shape["box"].is_array()), "{shown}");
+    assert_eq!(tool(&mut s, "inspect_slide", json!({"master": 0, "layout": 0})), shown);
+    assert_eq!(tool(&mut s, "inspect_slide", json!({"master": 0}))["editing"]["kind"], "master");
+    assert_eq!(tool(&mut s, "inspect_slide", json!({"index": 0}))["index"], 0);
+}
+
 /// #2576: the listing names the open presentations.
 #[test]
 fn list_presentations_names_the_open_documents() {
@@ -419,4 +434,22 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[1]["error"]["code"], -32600);
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+}
+
+/// A reply of the right kind but for another master is not the page asked for.
+#[test]
+fn inspect_slide_refuses_another_master() {
+    struct OtherMaster;
+    impl crate::Backend for OtherMaster {
+        fn call(&mut self, _: &str, _: Value) -> Result<Value, String> {
+            Ok(json!({"editing": {"kind": "master"}, "master": 0}))
+        }
+        fn has_ui(&self) -> bool {
+            true
+        }
+        fn describe(&self) -> String {
+            String::new()
+        }
+    }
+    assert!(crate::tools::call_tool(&mut OtherMaster, "inspect_slide", &json!({"master": 1})).is_error);
 }

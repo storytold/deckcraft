@@ -127,7 +127,7 @@ files it was given rather than guarding against other software on the computer.
 | `run_command` | Run one command: `{command, params}` — every menu item, ribbon button and gesture is a command |
 | `batch` | Run several commands in order and stop at the first error |
 | `new_presentation`, `open_presentation`, `save_presentation`, `export` | Files: native `.deckcraft`, PowerPoint `.pptx`, PDF (slides, notes pages, handouts), PNG/JPEG, outline, animated GIF (size, seconds per slide, loop, slides) |
-| `inspect_document`, `inspect_slide` | Structure of the deck / one slide (shapes, text, placeholders, animations) |
+| `inspect_document`, `inspect_slide` | Structure of the deck / one slide (shapes, text, placeholders, animations), or a master or layout with `{master, layout?}`. Without parameters `inspect_slide` reads what the view edits, so also the handout or notes master in those views. If a connected window answers a `master`/`layout` request with anything else (an older DeckCraft returns the current slide), `inspect_slide` reports an error. A request without parameters is not checked this way: the window’s version decides what it returns, so an older window answers with the current slide even in a master view (a reply for a master, layout, handout or notes master has an `editing` field) |
 | `list_presentations` | The open presentations: index, title, path (null when untitled), dirty, active |
 | `render_slide` | A slide as an image the model can look at |
 | `add_slide`, `go_to_slide` | Slides by layout |
