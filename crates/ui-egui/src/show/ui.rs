@@ -63,6 +63,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     begin_show(&mut show, &doc, now);
     show.observe_visible_frame(now, web_time::Instant::now());
+    super::lock_window(app, &ctx, show.reading, &doc);
     show.expire_goto(now);
     // Trigger clocks precede controls and the pointer tool, including passes showing the grid.
     show.tick_triggers(&doc, now);
