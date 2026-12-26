@@ -693,6 +693,14 @@ impl Session {
     fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         if self.depth == 0 {
+            // A refused Save must not settle preedit or change the text/Undo boundary.
+            if self.active().is_some() && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate") {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| if id == "file.save" { self.active().and_then(|st| st.path.as_deref()) } else { None });
+                cmd::file::validate_presentation_save(path, params.get("format").and_then(Value::as_str))?;
+            }
             let text_input = matches!(
                 id,
                 "text.edit"

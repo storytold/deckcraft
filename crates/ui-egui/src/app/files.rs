@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
 use deckcraft_engine::cmd::file::{
-    WRITABLE_EXTENSIONS, check_save_destination_with, format_for_path, mark_saved_snapshot, record_file_baseline, save_bytes,
-    writable_format_for_path,
+    WRITABLE_EXTENSIONS, check_save_destination_with, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format,
+    record_file_baseline, save_bytes,
 };
 use deckcraft_model::Presentation;
 
@@ -89,6 +89,9 @@ struct SaveBatch {
     uid: u64,
     remaining: usize,
     outcome: SaveOutcome,
+    /// The status message of the failure `outcome` holds, so it still shows in the interface
+    /// language after the batch's later files set theirs.
+    failure: Option<crate::i18n::Message>,
     instance: Option<Arc<()>>,
     deferred: bool,
 }
@@ -276,7 +279,12 @@ impl SlideApp {
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
             "gif" => ("gif", "gif", false),
-            other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
+            other => {
+                let message = crate::i18n::Message::Fmt("DeckCraft can't export “{format}”", vec![("format", other.to_string())]);
+                let reason = message.english();
+                self.set_status_message(message);
+                return SaveOutcome::Failed(reason);
+            }
         };
         let suggested = self.suggested_name(ext);
         let files = match format {
@@ -325,7 +333,10 @@ impl SlideApp {
         let preview_path = match self.print_previews.create("deckcraft-print", &format!("{title} (print).pdf")) {
             Ok(path) => path,
             Err(e) => {
-                self.set_status(format!("Couldn't create a private print preview: {e}"));
+                self.set_status_message(crate::i18n::Message::Fmt(
+                    "Couldn't create a private print preview: {error}",
+                    vec![("error", e.to_string())],
+                ));
                 return false;
             }
         };
@@ -450,7 +461,7 @@ impl SlideApp {
         match result {
             Ok(()) => {
                 self.reuse_target = None;
-                self.set_status(format!("Inserted {} slides", picked.len()));
+                self.set_status_message(crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides"));
                 Ok(())
             }
             Err(e) => {
@@ -910,7 +921,10 @@ impl SlideApp {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
             let ext = Path::new(&name).extension().unwrap_or_default().to_string_lossy();
-            self.set_status(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
+            self.set_status_message(crate::i18n::Message::Fmt(
+                "DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}",
+                vec![("original", original.to_string()), ("ext", ext.to_string())],
+            ));
             own = None;
         }
         let bytes = match save_bytes(&snapshot, format) {
@@ -924,7 +938,8 @@ impl SlideApp {
         if !self.host.files().browser_saves()
             && let Some(path) = own.as_ref()
         {
-            let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
+            let batch =
+                Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, failure: None, instance: None, deferred: false }));
             let transfer = SaveTransfer {
                 source: SaveSource::Document(snapshot),
                 export_source: None,
@@ -969,6 +984,15 @@ impl SlideApp {
         SaveOutcome::Failed(reason)
     }
 
+    /// A save of `name` that failed with `error`: the status bar shows the message in the interface
+    /// language, and the outcome and the control channel keep the English text (#2110).
+    fn save_failure(&mut self, name: &str, error: String) -> SaveOutcome {
+        let message = crate::i18n::Message::Fmt("Couldn't save {name}: {error}", vec![("name", name.to_owned()), ("error", error)]);
+        let reason = message.english();
+        self.set_status_message(message);
+        SaveOutcome::Failed(reason)
+    }
+
     fn submit_save(
         &mut self,
         uid: u64,
@@ -995,6 +1019,7 @@ impl SlideApp {
             uid,
             remaining: if browser { files.len() } else { 1 },
             outcome: SaveOutcome::Saved,
+            failure: None,
             instance,
             deferred: false,
         }));
@@ -1076,19 +1101,19 @@ impl SlideApp {
                 });
                 match result {
                     Ok(()) => {
-                        self.set_status(format!("Saved {}", path.display()));
+                        self.set_status_message(crate::i18n::Message::Fmt("Saved {name}", vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
                     }
-                    Err(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+                    Err(e) => self.save_failure(name, e.to_string()),
                 }
             }
             Picked::Downloaded(name) => {
-                self.set_status(format!("Downloaded {name}"));
+                self.set_status_message(crate::i18n::Message::Fmt("Downloaded {name}", vec![("name", name.to_string())]));
                 SaveOutcome::Downloaded
             }
-            Picked::Failed(e) | Picked::Unavailable(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+            Picked::Failed(e) | Picked::Unavailable(e) => self.save_failure(name, e.to_string()),
             Picked::Cancelled => SaveOutcome::Cancelled,
-            _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
+            _ => self.save_failure(name, "the picker did not return a save result".into()),
         };
         if transfer.source.document_snapshot().is_some() {
             self.save_settled(uid, outcome.clone());
@@ -1101,12 +1126,19 @@ impl SlideApp {
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
+        if matches!(outcome, SaveOutcome::Failed(_)) && !matches!(batch.outcome, SaveOutcome::Failed(_)) {
+            batch.failure = self.status_message.clone();
+        }
         batch.outcome = match (&batch.outcome, &outcome) {
             (SaveOutcome::Failed(_), _) | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::Downloaded) => batch.outcome.clone(),
             (_, SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => outcome,
             (SaveOutcome::Downloaded, _) => SaveOutcome::Downloaded,
             _ => outcome,
         };
+        // The status names the failure the outcome does, not the last file's result.
+        if let Some(failure) = batch.failure.clone() {
+            self.set_status_message(failure);
+        }
         if batch.remaining == 0
             && batch.deferred
             && succeeded(&batch.outcome)
@@ -1223,14 +1255,6 @@ impl SlideApp {
         }
         Ok(())
     }
-}
-
-fn is_presentation_save_format(format: &str) -> bool {
-    matches!(format, "deckcraft" | "pptx" | "potx" | "ppsx")
-}
-
-fn presentation_save_format(path: &str) -> Option<&'static str> {
-    writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
 }
 
 /// The name and format for Save, plus the original filename when it needs a separate destination.
