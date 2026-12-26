@@ -21,10 +21,84 @@ const NAME: ColumnKey = ColumnKey::new("name");
 const TIMING: ColumnKey = ColumnKey::new("timing");
 const REPEAT: ColumnKey = ColumnKey::new("repeat");
 
-/// The effect picked for Play From, scoped to its document and slide.
+/// Pane ownership survives an empty effect list; the optional pick only identifies an effect.
 #[derive(Default)]
 pub struct AnimPaneState {
     picked: Option<(u64, usize, usize)>,
+    owner: Option<(u64, usize, deckcraft_model::ShapeId)>,
+    held_delete: [bool; 2],
+}
+
+impl AnimPaneState {
+    pub(crate) fn clear_selection(&mut self) {
+        self.picked = None;
+        self.owner = None;
+    }
+
+    pub(crate) fn retire_released(&mut self, ctx: &egui::Context) {
+        if !self.held_delete.iter().any(|held| *held) {
+            return;
+        }
+        let down = craft::ui::runtime::keys::held(ctx);
+        for (held, key) in self.held_delete.iter_mut().zip([craft::keymap::Key::Delete, craft::keymap::Key::Backspace]) {
+            *held &= down.contains(&key);
+        }
+    }
+}
+
+impl SlideApp {
+    /// Both framework command and canvas-tool deletion routes share this owner.
+    pub(crate) fn delete_pane_effect(&mut self, key: Option<egui::Key>) -> bool {
+        let held = match key {
+            Some(egui::Key::Delete) => Some(0),
+            Some(egui::Key::Backspace) => Some(1),
+            _ => None,
+        };
+        let was_held = held.is_some_and(|held| self.anim_pane.held_delete[held]);
+        if !was_held && self.anim_pane.owner.is_none() {
+            return false;
+        }
+        let owned = self.ui.pane.as_deref() == Some("animation")
+            && self.session.active().is_some_and(|st| {
+                st.selection.text.is_none()
+                    && self
+                        .anim_pane
+                        .owner
+                        .is_some_and(|(uid, slide, shape)| uid == st.uid && slide == st.selection.slide && st.selection.shapes.as_slice() == [shape])
+            });
+        if !owned {
+            self.anim_pane.clear_selection();
+            return was_held;
+        }
+        let pick = self.anim_pane.picked.and_then(|(uid, slide, i)| {
+            let st = self.session.active()?;
+            (uid == st.uid && slide == st.selection.slide)
+                .then(|| st.current_slide()?.animations.get(i).filter(|a| st.selection.shapes.contains(&a.shape)).map(|_| i))
+                .flatten()
+        });
+        if let Some(held) = held {
+            self.anim_pane.held_delete[held] = true;
+        }
+        if let Some(i) = pick {
+            if self.run("animation.remove", json!({"index": i})).is_err() {
+                return true;
+            }
+            let next = self.session.active().and_then(|st| {
+                let animations = &st.current_slide()?.animations;
+                let index = i.min(animations.len().checked_sub(1)?);
+                Some((st.uid, st.selection.slide, index, animations.get(index)?.shape))
+            });
+            self.anim_pane.picked = None;
+            if let Some((uid, slide, index, shape)) = next {
+                let _ = self.run("edit.select", json!({"ids": [shape.0]}));
+                self.anim_pane.picked = Some((uid, slide, index));
+                self.anim_pane.owner = Some((uid, slide, shape));
+            }
+        } else {
+            self.anim_pane.picked = None;
+        }
+        true
+    }
 }
 
 struct Rows {
@@ -61,12 +135,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let selected: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| st.selection.shapes.contains(&a.shape)).map(|(i, _)| i).collect();
     // Triggered effects have no position on the click sequence.
     let eligible = |i| selected.contains(&i) && tl.start_of(i).is_some();
-    let from = app
-        .anim_pane
-        .picked
-        .filter(|&(doc, slide, i)| doc == uid && slide == slide_index && eligible(i))
-        .map(|(_, _, i)| i)
-        .or_else(|| (0..anims.len()).find(|&i| eligible(i)));
+    let pick = app.anim_pane.picked.filter(|&(doc, slide, i)| doc == uid && slide == slide_index && selected.contains(&i)).map(|(_, _, i)| i);
+    let from = pick.filter(|&i| eligible(i)).or_else(|| (0..anims.len()).find(|&i| eligible(i)));
     let names = anims
         .iter()
         .map(|a| {
@@ -124,7 +194,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let out = List::<usize>::new("Animations")
         .id_salt(("animations", uid, slide_index))
         .select(SelectMode::Single)
-        .selection(Bind::given(Selection::new(selected.clone(), None, None)))
+        .selection(Bind::given(Selection::new(pick.into_iter().collect(), None, None)))
         .current(from)
         .header(false)
         .natural_height(true)
@@ -150,7 +220,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 AnimClass::Exit => (Icon::AnimExit, 0),
                 _ => (Icon::AnimPath, 5),
             };
-            let mut row = row.icon(IconSpec::svg(icon.id())).selected(selected.contains(&i));
+            let mut row = row.icon(IconSpec::svg(icon.id())).selected(pick == Some(i));
             if let Some(b) = &bars[i] {
                 let pair = (Mixed::Same(b.start), Mixed::Same(b.start + b.span));
                 let slider = RangeSlider::new(Bind::given(pair), range.clone())
@@ -193,8 +263,9 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         };
         if let Some(pick) = pick {
             if let Some(i) = pick.filter(|&i| i < anims.len()) {
-                app.anim_pane.picked = Some((uid, slide_index, i));
                 run(app, "edit.select", json!({"ids": [anims[i].shape.0]}));
+                app.anim_pane.picked = Some((uid, slide_index, i));
+                app.anim_pane.owner = Some((uid, slide_index, anims[i].shape));
             } else {
                 app.anim_pane.picked = None;
                 run(app, "edit.deselect", json!({}));
