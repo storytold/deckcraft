@@ -216,6 +216,476 @@ fn set_up_slide_show_keeps_the_cursor_visible() {
     }
 }
 
+fn slide_show_range_harness(custom_names: &[&str]) -> egui_kittest::Harness<'static, SlideApp> {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..2 {
+        session.execute("slide.new", &json!({})).unwrap();
+    }
+    session.execute("show.customShow", &json!({"name": "Finale", "slides": [2, 0]})).unwrap();
+    for name in custom_names {
+        session.execute("show.customShow", &json!({"name": name, "slides": [2, 0]})).unwrap();
+    }
+    session.execute("show.setup", &json!({"from": 2, "to": 2})).unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)), |_| {});
+    open_slide_show_setup(&mut harness);
+    harness
+}
+
+fn open_slide_show_setup(harness: &mut egui_kittest::Harness<'static, SlideApp>) {
+    harness.state_mut().run("app.dialog", json!({"id": "setupShow"})).unwrap();
+    harness.run_steps(6);
+}
+
+fn select_slide_show_scope(harness: &mut egui_kittest::Harness<'static, SlideApp>, choice: &str) {
+    use egui_kittest::kittest::Queryable;
+
+    harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").click();
+    harness.run_steps(3);
+    harness.get_by_label(choice).click();
+    harness.run_steps(3);
+}
+
+fn apply_slide_show_setup(harness: &mut egui_kittest::Harness<'static, SlideApp>) {
+    use egui_kittest::kittest::Queryable;
+
+    harness.get_by_label("OK").click();
+    harness.run_steps(2);
+    assert!(crate::dialogs::open_keys(&harness.ctx).is_empty());
+}
+
+#[test]
+fn setup_slide_show_range_displays_saved_bounds() {
+    use egui_kittest::kittest::Queryable;
+
+    let harness = slide_show_range_harness(&[]);
+    assert_eq!(harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").value().as_deref(), Some("Slides 2–2"));
+}
+
+#[test]
+fn setup_slide_show_range_preserves_bounds_when_changing_narration() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("slide.new", json!({})).unwrap();
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert!(doc.show.without_narration);
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
+fn setup_slide_show_range_all_slides_clears_bounds() {
+    let mut harness = slide_show_range_harness(&[]);
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_named_show_and_all_remain_distinct() {
+    let mut harness = slide_show_range_harness(&[]);
+    select_slide_show_scope(&mut harness, "Finale");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("Finale"));
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+    open_slide_show_setup(&mut harness);
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_can_be_reselected_before_confirmation() {
+    let mut harness = slide_show_range_harness(&[]);
+    select_slide_show_scope(&mut harness, "Finale");
+    select_slide_show_scope(&mut harness, "Slides 2–2");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
+fn setup_slide_show_range_cannot_apply_to_another_deck() {
+    use egui_kittest::kittest::Queryable;
+
+    for same_range in [false, true] {
+        let mut harness = slide_show_range_harness(&[]);
+        let opening = harness.state().session.active().unwrap();
+        let opening_uid = opening.uid;
+        let opening_show = opening.doc.show.clone();
+        harness.get_by_label("Keep mouse cursor visible").click();
+        harness.run_steps(3);
+        harness.state_mut().run("file.new", json!({})).unwrap();
+        if same_range {
+            harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+        }
+        let active = harness.state().session.active().unwrap();
+        assert_ne!(active.uid, opening_uid);
+        let other_show = active.doc.show.clone();
+        apply_slide_show_setup(&mut harness);
+        assert_eq!(harness.state().session.active().unwrap().doc.show, other_show);
+        assert_eq!(harness.state().session.documents()[0].doc.show, opening_show);
+        assert!(!harness.state().ui.show_keep_cursor);
+    }
+}
+
+#[test]
+fn setup_slide_show_range_cannot_overwrite_a_newer_scope() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    harness.state_mut().run("show.setup", json!({"from": 1, "to": 3})).unwrap();
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, Some((1, 3)));
+    assert!(!doc.show.without_narration);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_cannot_select_a_show_deleted_while_open() {
+    let mut harness = slide_show_range_harness(&[]);
+    select_slide_show_scope(&mut harness, "Finale");
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
+fn setup_slide_show_range_preserves_an_unavailable_name_until_all_is_chosen() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    open_slide_show_setup(&mut harness);
+    assert_eq!(harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").value().as_deref(), Some("Keep unavailable custom show (Finale)"));
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert!(doc.show.without_narration);
+    assert_eq!(doc.show.custom_show.as_deref(), Some("Finale"));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+
+    open_slide_show_setup(&mut harness);
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_keeps_colliding_custom_names_selectable() {
+    let names = ["range", "Slides 2–2", "All slides", "Custom show (All slides)", "custom:Finale"];
+    let mut harness = slide_show_range_harness(&names);
+    for name in names {
+        select_slide_show_scope(&mut harness, &format!("Custom show ({name})"));
+        apply_slide_show_setup(&mut harness);
+        let doc = &harness.state().session.active().unwrap().doc;
+        assert_eq!(doc.show.custom_show.as_deref(), Some(name));
+        assert_eq!(doc.show.range, None);
+        assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+        open_slide_show_setup(&mut harness);
+    }
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+fn slide_show_setup_control(harness: &mut egui_kittest::Harness<'static, SlideApp>, method: &str, params: serde_json::Value) {
+    let ctx = harness.ctx.clone();
+    crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap().unwrap();
+    harness.run_steps(3);
+}
+
+#[test]
+fn setup_slide_show_range_control_sets_and_reads_the_raw_show_name() {
+    let mut harness = slide_show_range_harness(&[]);
+    slide_show_setup_control(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "custom", "value": "Finale"}));
+    assert_eq!(crate::dialogs::inspect(&harness.ctx)[0]["fields"]["custom"], "Finale");
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("Finale"));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+#[test]
+fn setup_slide_show_range_control_opens_with_a_name_matching_the_range_id() {
+    let mut harness = slide_show_range_harness(&["range", "range:1"]);
+    slide_show_setup_control(&mut harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": "range"}}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("range"));
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+#[test]
+fn setup_slide_show_range_control_opens_with_a_name_matching_the_keep_id() {
+    let mut harness = slide_show_range_harness(&["unavailable", "unavailable:1"]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    slide_show_setup_control(&mut harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": "unavailable"}}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("unavailable"));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+fn retry_deleted_setup_show_on_fresh_dialog(prefill: bool) {
+    // Original synthetic deck with two named shows and a saved range.
+    let mut harness = slide_show_range_harness(&["range"]);
+    slide_show_setup_control(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "custom", "value": "range"}));
+    assert_eq!(crate::dialogs::inspect(&harness.ctx)[0]["fields"]["custom"], "range");
+    slide_show_setup_control(&mut harness, "ui.dialog.cancel", json!({"dialog": "top"}));
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "range", "delete": true})).unwrap();
+    let opening = harness.state().session.active().unwrap().doc.show.clone();
+
+    let (method, params) = if prefill {
+        ("ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": "range", "nn": true, "kc": true}}))
+    } else {
+        open_slide_show_setup(&mut harness);
+        (
+            "ui.dialog.set",
+            json!({"dialog": "top", "fields": [
+                {"field": "nn", "value": true}, {"field": "custom", "value": "range"}, {"field": "kc", "value": true}
+            ]}),
+        )
+    };
+    let ctx = harness.ctx.clone();
+    let reply = crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap();
+    assert!(reply.is_err(), "the deleted raw show name should be refused");
+    harness.run_steps(3);
+    let fields = &crate::dialogs::inspect(&ctx)[0]["fields"];
+    assert_eq!(fields["custom"], "Finale");
+    assert_eq!(fields["nn"], false);
+    assert_eq!(fields["kc"], false);
+    slide_show_setup_control(&mut harness, "ui.dialog.cancel", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show, opening);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+
+    harness.state_mut().run("show.setup", json!({"custom": "", "from": 2, "to": 2})).unwrap();
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+    slide_show_setup_control(&mut harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": ""}}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_reopen_rejects_deleted_raw_name_on_set() {
+    retry_deleted_setup_show_on_fresh_dialog(false);
+}
+
+#[test]
+fn setup_slide_show_range_reopen_rejects_deleted_raw_name_on_open() {
+    retry_deleted_setup_show_on_fresh_dialog(true);
+}
+
+#[test]
+fn setup_slide_show_range_reopen_rejects_deleted_raw_keep_name() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&["unavailable"]);
+    slide_show_setup_control(&mut harness, "ui.dialog.cancel", json!({"dialog": "top"}));
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    for name in ["Finale", "unavailable"] {
+        harness.state_mut().run("show.customShow", json!({"name": name, "delete": true})).unwrap();
+    }
+    let opening = harness.state().session.active().unwrap().doc.show.clone();
+    open_slide_show_setup(&mut harness);
+    assert_eq!(harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").value().as_deref(), Some("Keep unavailable custom show (Finale)"));
+
+    let ctx = harness.ctx.clone();
+    let params = json!({"dialog": "top", "fields": [
+        {"field": "nn", "value": true}, {"field": "custom", "value": "unavailable"}, {"field": "kc", "value": true}
+    ]});
+    let reply = crate::dialogs::control(harness.state_mut(), &ctx, "ui.dialog.set", &params).unwrap();
+    assert!(reply.is_err(), "the deleted show name should not select the retention choice");
+    apply_slide_show_setup(&mut harness);
+    assert_eq!(harness.state().session.active().unwrap().doc.show, opening);
+    assert!(!harness.state().ui.show_keep_cursor);
+}
+
+#[test]
+fn setup_slide_show_range_retains_an_unavailable_name_during_narration_edit() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+    open_slide_show_setup(&mut harness);
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert!(doc.show.without_narration);
+    assert_eq!(doc.show.custom_show.as_deref(), Some("Finale"));
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+
+    open_slide_show_setup(&mut harness);
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_replaces_an_active_named_show_when_selected() {
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+
+    open_slide_show_setup(&mut harness);
+    select_slide_show_scope(&mut harness, "Slides 2–2");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
+fn setup_slide_show_range_keeps_only_one_all_slides_choice_with_an_empty_show_name() {
+    use egui_kittest::kittest::Queryable;
+
+    let offered_choices = |names: &[&str]| {
+        let mut harness = slide_show_range_harness(names);
+        harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").click();
+        harness.run_steps(3);
+        harness.query_all_by_role(egui::Role::ListBoxOption).count()
+    };
+    let normal = offered_choices(&[]);
+    assert!(normal >= 3, "the dropdown is open with All slides, the range, and Finale");
+    assert_eq!(offered_choices(&[""]), normal);
+
+    let mut harness = slide_show_range_harness(&[""]);
+    slide_show_setup_control(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "custom", "value": ""}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+    assert!(doc.custom_shows.iter().any(|show| show.name.is_empty()));
+}
+
+#[test]
+fn setup_slide_show_range_keeps_an_active_unnamed_show_when_editing_narration() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[""]);
+    // A stored presentation can select an unnamed show even though show.setup reserves "".
+    let doc = Arc::make_mut(&mut harness.state_mut().session.active_mut().unwrap().doc);
+    doc.show.custom_show = Some(String::new());
+    doc.show.range = None;
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+
+    open_slide_show_setup(&mut harness);
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert!(doc.show.without_narration);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+fn reject_late_show_using_staged_scope_id(harness: &mut egui_kittest::Harness<'static, SlideApp>) {
+    let opening = harness.state().session.active().unwrap().doc.show.clone();
+    let fields = crate::dialogs::inspect(&harness.ctx);
+    let id = fields[0]["fields"]["custom"].as_str().unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": id, "slides": [2, 0]})).unwrap();
+    slide_show_setup_control(
+        harness,
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [{"field": "nn", "value": true}, {"field": "kc", "value": true}]}),
+    );
+    slide_show_setup_control(harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert_eq!(harness.state().session.active().unwrap().doc.show, opening);
+    assert!(!harness.state().ui.show_keep_cursor);
+
+    slide_show_setup_control(harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": id}}));
+    slide_show_setup_control(harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some(id));
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+#[test]
+fn setup_slide_show_range_rejects_a_late_show_using_the_range_id() {
+    reject_late_show_using_staged_scope_id(&mut slide_show_range_harness(&[]));
+}
+
+#[test]
+fn setup_slide_show_range_rejects_a_late_show_using_the_keep_id() {
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    open_slide_show_setup(&mut harness);
+    reject_late_show_using_staged_scope_id(&mut harness);
+}
+
+#[test]
+fn setup_slide_show_range_survives_cancel_and_pptx_reopen() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    let saved_show = harness.state().session.active().unwrap().doc.show.clone();
+    select_slide_show_scope(&mut harness, "All slides");
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(crate::dialogs::open_keys(&harness.ctx).is_empty());
+    assert_eq!(harness.state().session.active().unwrap().doc.show, saved_show);
+
+    let reopen_pptx = |harness: &mut egui_kittest::Harness<'static, SlideApp>| {
+        let session = &mut harness.state_mut().session;
+        let data = session.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap()["data"].clone();
+        session.execute("file.openBytes", &json!({"name": "Range.pptx", "data": data})).unwrap();
+    };
+    reopen_pptx(&mut harness);
+    open_slide_show_setup(&mut harness);
+    assert_eq!(harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").value().as_deref(), Some("Slides 2–2"));
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    reopen_pptx(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, None);
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
 /// #1130: the Presenter View's All slides button opens the grid in that window, not on the audience screen.
 #[test]
 fn presenter_all_slides_does_not_cover_the_audience_screen() {
