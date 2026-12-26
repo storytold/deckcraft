@@ -90,6 +90,8 @@ struct Voice {
     spec: VoiceSpec,
     t: f64,
     state: PlayState,
+    /// A live unmute attaches decoding without stopping the already-running media clock.
+    clock_while_loading: bool,
 }
 
 impl Voice {
@@ -117,6 +119,12 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    pub fn set_volume(&mut self, key: u64, volume: f64) {
+        if let Some(v) = self.voices.iter_mut().find(|v| v.key == key) {
+            v.spec.clip.volume = volume.clamp(0.0, 1.0) as f32;
+        }
+    }
+
     /// Mix `frames` frames at `rate` into `out` (interleaved, `channels` wide; `None`: advance the
     /// clocks only).
     pub fn mix(&mut self, mut out: Option<&mut [f32]>, frames: usize, channels: usize, rate: u32) {
@@ -126,7 +134,7 @@ impl Mixer {
         let step = 1.0 / rate.max(1) as f64;
         let channels = channels.max(1);
         for v in &mut self.voices {
-            if v.state != PlayState::Playing || v.loading() {
+            if v.state != PlayState::Playing || (v.loading() && !v.clock_while_loading) {
                 continue;
             }
             let dur = v.duration();
@@ -300,6 +308,7 @@ impl Player {
                 v.media_key = media_key;
                 v.spec = spec;
                 if same {
+                    v.clock_while_loading = false;
                     if v.audio.is_none() {
                         v.audio = audio;
                     }
@@ -311,11 +320,12 @@ impl Player {
                 } else {
                     v.audio = audio;
                     v.t = from.unwrap_or_else(|| spec.clip.range(spec.duration).0);
+                    v.clock_while_loading = false;
                 }
                 v.state = PlayState::Playing;
             } else {
                 let t = from.unwrap_or_else(|| spec.clip.range(spec.duration).0);
-                m.voices.push(Voice { key, media_key, audio, spec, t, state: PlayState::Playing });
+                m.voices.push(Voice { key, media_key, audio, spec, t, state: PlayState::Playing, clock_while_loading: false });
             }
         });
         self.ensure_stream();
@@ -369,6 +379,7 @@ impl Player {
             if let Some(v) = m.voices.iter_mut().find(|v| v.key == key) {
                 let (s, e) = v.spec.clip.range(v.duration());
                 v.t = t.clamp(s, if e.is_finite() { e } else { f64::MAX });
+                v.clock_while_loading = false;
                 if v.state == PlayState::Ended {
                     v.state = PlayState::Paused;
                 }
@@ -376,15 +387,35 @@ impl Player {
         });
     }
 
+    /// Change a voice's gain without resetting its clock or playback state.
+    pub fn set_volume(&mut self, key: u64, media_key: u64, bytes: &Bytes, volume: f64) {
+        let audio = (volume > 0.0).then(|| self.slot(media_key, bytes));
+        self.with(|m| {
+            m.set_volume(key, volume);
+            if let Some(v) = m.voices.iter_mut().find(|v| v.key == key)
+                && volume > 0.0
+                && v.audio.is_none()
+            {
+                v.audio = audio;
+                v.spec.audio = true;
+                v.clock_while_loading = true;
+            }
+        });
+    }
+
     pub fn status(&self, key: u64) -> Option<VoiceStatus> {
         self.with(|m| {
             m.voices.iter().find(|v| v.key == key).map(|v| VoiceStatus {
-                state: if v.state == PlayState::Playing && v.loading() { PlayState::Loading } else { v.state },
+                state: if v.state == PlayState::Playing && v.loading() && !v.clock_while_loading { PlayState::Loading } else { v.state },
                 position: v.t,
                 duration: v.duration(),
                 error: v.audio.as_ref().and_then(|s| s.get()).and_then(|r| r.as_ref().err().cloned()),
             })
         })
+    }
+
+    pub fn volume(&self, key: u64) -> Option<f32> {
+        self.with(|m| m.voices.iter().find(|v| v.key == key).map(|v| v.spec.clip.volume))
     }
 
     /// Keys of all voices (playing, paused or ended).
