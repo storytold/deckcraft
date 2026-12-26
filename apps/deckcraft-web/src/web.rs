@@ -226,7 +226,7 @@ impl eframe::App for WebShell {
                             None
                         }
                     };
-                    files.push(DroppedFile { path: None, name, bytes });
+                    files.push(DroppedFile { path: None, name, bytes, handle: None });
                 }
                 drops.dropped(files);
             });

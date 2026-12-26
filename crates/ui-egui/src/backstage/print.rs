@@ -263,6 +263,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
             back: index > 0,
             next: index < last,
             unit: PagerUnit::Page,
+            keys: None,
         })
         .show(ui)
         {

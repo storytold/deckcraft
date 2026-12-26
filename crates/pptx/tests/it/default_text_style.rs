@@ -58,6 +58,24 @@ fn an_empty_presentation_text_style_stays_empty_after_two_saves() {
 }
 
 #[test]
+fn empty_run_effects_block_inherited_effects_but_not_text_formatting() {
+    use deckcraft_model::text::RunProps;
+    let mut p = imported_with_style(r#"<p:defaultTextStyle><a:lvl1pPr><a:defRPr><a:effectLst/></a:defRPr></a:lvl1pPr></p:defaultTextStyle>"#);
+    let parent = RunProps { soft_edge: Some(4.0), bold: Some(true), ..Default::default() };
+    for _ in 0..2 {
+        let mut run = RunProps::default();
+        run.inherit(&p.default_text_style.level(0).expect("explicit level").run);
+        run.inherit(&parent);
+        assert_eq!(run.bold, parent.bold);
+        assert_eq!(run.soft_edge, None, "the nearer empty list blocks the parent's effect");
+        p = deckcraft_pptx::import(&deckcraft_pptx::export(&p).expect("export")).expect("reopen");
+    }
+    let mut legacy: RunProps = serde_json::from_str("{}").expect("older run");
+    legacy.inherit(&parent);
+    assert_eq!(legacy.soft_edge, parent.soft_edge);
+}
+
+#[test]
 fn authored_presentation_text_styles_survive_two_saves() {
     let imported = imported_with_style(r#"<p:defaultTextStyle><a:lvl1pPr><a:defRPr kern="8800"/></a:lvl1pPr></p:defaultTextStyle>"#);
     assert_eq!(imported.default_text_style.level(0).expect("explicit level").run.kern, Some(88.0));

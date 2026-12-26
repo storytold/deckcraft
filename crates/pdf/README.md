@@ -5,7 +5,7 @@ final serialization. Slide rasterization, the selectable text overlay, font disc
 shaping, hyperlinks, bookmarks, notes and handout layout remain app-owned. The existing
 renderer also resolves and rasterizes WMF/EMF pictures before export.
 
-Only the shared `write` feature is enabled, with default features disabled. Krilla retains
+The exporter enables only `write` and `write-simple-text`, with default features disabled. Krilla retains
 its raster-image and simple-text features, including notes/footer shaping. PDF embedding is
 disabled: DeckCraft does not use it. The production exporter has no Hayro parser, interpreter,
 image-decoder, fallback-font or CMap dependencies. Tests use `hayro-syntax` 0.7.2 directly,
@@ -21,14 +21,15 @@ unchanged. Native unwind guards cannot catch WASM aborts or process-wide allocat
 ## Building and validation
 
 Rust 1.95 or newer is required. The workspace pins `craft-pdf` 0.1.0 and its Krilla 0.8.2
-patch to `https://github.com/storytold/craft-libs` revision
-`39adbdf756569c8e03adb747d5e063f468ca98c1`. Both packages resolve from that immutable Git source;
-a sibling checkout is unnecessary. Publish and review this shared-library prerequisite
-before publishing the app migration, so fresh CI and release builds can fetch it.
+patch to the same immutable Craft Libs revision in [Cargo.toml](../../Cargo.toml), so fresh
+CI and release builds can fetch both packages without a sibling checkout.
 
 Run `cargo test -p deckcraft-pdf` for export contracts and `cargo xtask ci` for all workspace
 gates. PDF contract tests also run with `wasm-bindgen-test-runner` on
 `wasm32-unknown-unknown`. The `pdf-deps` gate verifies the two writer source pins,
-retained Krilla image/text features and the development-only parser boundary.
+retained Krilla image/text features and the development-only parser boundary. Workspace
+metadata includes the SDK Windows print adapter's PDF content editor. The gate checks the
+exporter's full production dependency trees separately for the host, WebAssembly and the
+union of all targets, rejecting reader features or a transitive Hayro dependency.
 
 This migration does not add vector slide artwork or change text-shaping/ToUnicode policy.

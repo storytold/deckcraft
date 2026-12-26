@@ -7,7 +7,8 @@ use std::process::Command;
 use serde_json::Value;
 
 const SHARED_REPO: &str = "https://github.com/storytold/craft-libs";
-const SHARED_REV: &str = "c7f3ca30aba60683533097983e3a3a18eace6348";
+// Keep the writer source allowlist in sync when adopting a new workspace SDK.
+const SHARED_REV: &str = "157b024ae1a16324712da6000e53287b01c191ed";
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 pub fn run(root: &Path) -> Result<(), String> {
@@ -30,11 +31,14 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     let version = String::from_utf8(output.stdout).map_err(|e| format!("rustc host: {e}"))?;
     let host = version.lines().find_map(|line| line.strip_prefix("host: ")).ok_or("rustc did not report its host target")?;
-    for (target, parallel) in [(host, true), ("wasm32-unknown-unknown", false)] {
+    for (target, parallel) in [(host, true), ("wasm32-unknown-unknown", false), ("all", true)] {
         let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .current_dir(root)
             .args([
                 "tree",
+                // Keep the repeated-dependency marker plain even under CARGO_TERM_COLOR=always.
+                "--color",
+                "never",
                 "--locked",
                 "--target",
                 target,
@@ -42,9 +46,6 @@ pub fn run(root: &Path) -> Result<(), String> {
                 "normal,build",
                 "--package",
                 "deckcraft-pdf",
-                "--depth",
-                "2",
-                "--no-dedupe",
                 "--prefix",
                 "none",
                 "--format",
@@ -72,8 +73,25 @@ fn validate(metadata: &Value) -> Result<(), String> {
         matches.first().copied().ok_or_else(|| format!("missing {name}"))
     };
     let source = format!("git+{SHARED_REPO}?rev={SHARED_REV}#{SHARED_REV}");
+    // Workspace metadata resolves the SDK's optional print adapter even though it isn't
+    // built by the exporter. The Windows spooler edits embedded fonts with PDF content.
+    let writer = one_package("craft-pdf")?.get("id").and_then(Value::as_str).ok_or("missing writer id")?;
+    let print_content =
+        packages.iter().filter(|p| p["name"] == "craft-print" && p["source"] == source).filter_map(|p| p["dependencies"].as_array()).flatten().any(
+            |d| {
+                d["name"] == "craft-pdf"
+                    && d["source"] == source
+                    && d["target"] == "cfg(windows)"
+                    && d["kind"] == Value::Null
+                    && d["features"].as_array().is_some_and(|f| f.iter().any(|v| v == "content"))
+            },
+        );
+    let mut writer_features = vec!["write", "write-simple-text"];
+    if print_content {
+        writer_features.extend(["content", "cos", "crypt", "default", "filters"]);
+    }
     for (name, version, expected_source, expected_features) in [
-        ("craft-pdf", "0.1.0", source.as_str(), vec!["write", "write-simple-text"]),
+        ("craft-pdf", "0.1.0", source.as_str(), writer_features),
         ("krilla", "0.8.2", source.as_str(), vec!["raster-images", "rayon", "simple-text"]),
         ("hayro-syntax", "0.7.2", REGISTRY, vec!["std"]),
     ] {
@@ -112,7 +130,16 @@ fn validate(metadata: &Value) -> Result<(), String> {
                 return Err("dependency has no kinds".into());
             }
             if kinds.iter().any(|k| k.get("kind").and_then(Value::as_str) != Some("dev")) {
-                pending.push(dep.get("pkg").and_then(Value::as_str).ok_or("dependency has no package id")?);
+                let child = dep.get("pkg").and_then(Value::as_str).ok_or("dependency has no package id")?;
+                // The print adapter's content tokenizer and stream filters introduce
+                // Hayro edges in unified metadata. The production trees below reject both.
+                if print_content
+                    && id == writer
+                    && by_id.get(child).is_some_and(|p| p["name"] == "hayro-syntax" || p["name"] == "craft-stream-codecs")
+                {
+                    continue;
+                }
+                pending.push(child);
             }
         }
     }
@@ -124,16 +151,33 @@ fn validate_target_features(tree: &str, parallel: bool) -> Result<(), String> {
     if parallel {
         expected.insert("rayon");
     }
-    let mut found = false;
-    for (package, features) in tree.lines().filter_map(|line| line.split_once('|')).filter(|(package, _)| package.starts_with("krilla v")) {
-        found = true;
-        let actual: BTreeSet<_> = features.split(',').collect();
-        if actual != expected {
-            return Err(format!("{package}: expected features {expected:?}; got {actual:?}"));
+    let writer = BTreeSet::from(["write", "write-simple-text"]);
+    let mut found_writer = false;
+    let mut found_backend = false;
+    for line in tree.lines() {
+        let (package, features) = line.split_once('|').ok_or("missing dependency features")?;
+        let required = match package.split_whitespace().next() {
+            Some(name) if name == "craft-stream-codecs" || name == "hayro" || name.starts_with("hayro-") => {
+                return Err(format!("unexpected production reader dependency {package}"));
+            }
+            Some("craft-pdf") => {
+                found_writer = true;
+                &writer
+            }
+            Some("krilla") => {
+                found_backend = true;
+                &expected
+            }
+            _ => continue,
+        };
+        // Cargo annotates repeated dependencies with a trailing (*) in the full tree.
+        let actual: BTreeSet<_> = features.trim_end_matches(" (*)").split(',').collect();
+        if &actual != required {
+            return Err(format!("{package}: expected features {required:?}; got {actual:?}"));
         }
     }
-    if !found {
-        return Err("missing Krilla in the exporter's target dependency graph".into());
+    if !(found_writer && found_backend) {
+        return Err("missing craft-pdf or Krilla in the exporter's target dependency graph".into());
     }
     Ok(())
 }
@@ -163,13 +207,38 @@ mod tests {
 
     #[test]
     fn parallel_compression_is_required_only_on_native_targets() {
-        let serial = "krilla v0.8.2 (pinned)|raster-images,simple-text\n";
-        let parallel = "krilla v0.8.2 (pinned)|raster-images,rayon,simple-text\n";
+        let serial = "craft-pdf v0.1.0|write,write-simple-text\nkrilla v0.8.2 (pinned)|raster-images,simple-text\n";
+        let parallel = "craft-pdf v0.1.0|write,write-simple-text\nkrilla v0.8.2 (pinned)|raster-images,rayon,simple-text\n";
         assert!(validate_target_features(serial, false).is_ok());
         assert!(validate_target_features(parallel, true).is_ok());
         assert!(validate_target_features(serial, true).is_err());
         assert!(validate_target_features(parallel, false).is_err());
         assert!(validate_target_features("", false).is_err());
+    }
+
+    #[test]
+    fn windows_print_content_is_separate_from_production_export() {
+        let mut m = metadata();
+        m["resolve"]["nodes"][1]["features"] = json!(["content", "cos", "crypt", "default", "filters", "write", "write-simple-text"]);
+        m["packages"].as_array_mut().unwrap().push(json!({"id":"filters","name":"craft-stream-codecs"}));
+        m["resolve"]["nodes"].as_array_mut().unwrap().push(json!({"id":"filters","deps":[{"pkg":"parser","dep_kinds":[{"kind":null}]}]}));
+        for dep in ["parser", "filters"] {
+            m["resolve"]["nodes"][1]["deps"].as_array_mut().unwrap().push(json!({"pkg":dep,"dep_kinds":[{"kind":null}]}));
+        }
+        assert!(validate(&m).is_err());
+        let source = m["packages"][1]["source"].clone();
+        m["packages"].as_array_mut().unwrap().push(json!({
+            "id":"print","name":"craft-print","source":source,
+            "dependencies":[{"name":"craft-pdf","source":source,"target":"cfg(windows)","kind":null,"features":["content"]}]
+        }));
+        assert!(validate(&m).is_ok());
+
+        let export = "craft-pdf v0.1.0|write,write-simple-text\nkrilla v0.8.2|raster-images,simple-text (*)\n";
+        assert!(validate_target_features(export, false).is_ok());
+        assert!(validate_target_features(&export.replace("|write,", "|content,write,"), false).is_err());
+        for reader in ["hayro-syntax", "hayro-jbig2", "craft-stream-codecs"] {
+            assert!(validate_target_features(&format!("{export}{reader} v0.1.0|std"), false).is_err());
+        }
     }
 
     #[test]

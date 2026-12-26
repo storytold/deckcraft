@@ -749,6 +749,7 @@ fn run_props_to(r: &dm_text::RunProps) -> cd_text::RunProps {
         soft_edge: r.soft_edge,
         no_proof: r.no_proof,
         normalize_height: r.normalize_height,
+        own_effects: r.own_effects,
     }
 }
 
@@ -787,6 +788,7 @@ fn run_props_from(r: cd_text::RunProps) -> dm_text::RunProps {
         inner_shadow: r.inner_shadow.map(shadow_from),
         glow: r.glow.map(glow_from),
         reflection: r.reflection.map(reflection_from),
+        own_effects: r.own_effects,
         soft_edge: r.soft_edge,
         no_proof: r.no_proof,
         normalize_height: r.normalize_height,
@@ -1294,7 +1296,7 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         legend_entries: c
             .legend_entries
             .iter()
-            .map(|e| cd_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to) })
+            .map(|e| cd_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to), deleted: e.deleted })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1317,7 +1319,10 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         y_log_base: c.y_log_base,
         y_format: c.y_format.clone(),
         y_hidden: c.y_hidden,
+        y_deleted: c.y_deleted,
         cat_reversed: c.cat_reversed,
+        cat_hidden: c.cat_hidden,
+        cat_deleted: c.cat_deleted,
         y2_min: c.y2_min,
         y2_max: c.y2_max,
         y2_major: c.y2_major,
@@ -1398,7 +1403,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         legend_entries: c
             .legend_entries
             .into_iter()
-            .map(|e| dm_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.map(color_ref_from) })
+            .map(|e| dm_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.map(color_ref_from), deleted: e.deleted })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1421,7 +1426,10 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         y_log_base: c.y_log_base,
         y_format: c.y_format,
         y_hidden: c.y_hidden,
+        y_deleted: c.y_deleted,
         cat_reversed: c.cat_reversed,
+        cat_hidden: c.cat_hidden,
+        cat_deleted: c.cat_deleted,
         y2_min: c.y2_min,
         y2_max: c.y2_max,
         y2_major: c.y2_major,
