@@ -2336,6 +2336,33 @@ fn a_click_during_a_transition_only_finishes_it() {
     assert_eq!(fade_state(&harness), (1, 0, false, false), "the wheel finishes the fade, the animation waits");
 }
 
+/// #2655: a click on a shape with a click action acts immediately even while a slide transition plays.
+#[test]
+fn a_shape_click_action_acts_during_a_transition() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 3000})).unwrap();
+    let inserted = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 300]})).unwrap();
+    let id = inserted["id"].as_u64().unwrap();
+    session.execute("shape.action", &json!({"id": id, "action": "first"})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(fade_state(&harness), (1, 0, false, true), "slide 2 comes in with its 3 s fade");
+
+    let center = pos2(500.0, 350.0);
+    harness.hover_at(center);
+    harness.run_steps(1);
+    click_at(&mut harness, center);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "clicking the linked shape jumps to slide 1 during the transition");
+}
+
 /// #2084: with Use Timings and an After timing shorter than the time the fade has run, the
 /// input that cuts the fade short draws the revealed slide before the timing moves on.
 #[test]
