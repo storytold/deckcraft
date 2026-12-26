@@ -1730,6 +1730,62 @@ fn escape_cancels_resize_but_keeps_ordinary_escape_behavior() {
     assert!(s.doc().unwrap().selection.text.is_none(), "Escape still exits text editing");
 }
 
+/// Escape cancels a live shape or line creation drag without inserting, deselecting, or adding an undo step.
+#[test]
+fn escape_cancels_shape_creation_drag_without_inserting_or_deselecting() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let (before, selection, undo) = (s.doc().unwrap().shapes().len(), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+
+    let rect_tool = ToolKind::Shape { preset: "rect".into() };
+    s.set_tool(rect_tool.clone());
+    s.pointer(ev(PointerKind::Down, 260.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 380.0, 190.0)).unwrap();
+    assert!(s.tool.preview.is_some() && s.tool.dragging(), "the shape shows its preview while drawn");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.preview.is_none() && !s.tool.dragging(), "the cancelled shape leaves no preview");
+    assert!(s.tool.guides.is_empty() && s.tool.sites.is_empty() && s.tool.glue.is_none());
+    assert_eq!(s.tool.kind, rect_tool, "cancelling keeps the active tool, matching GUI cancel");
+    assert_eq!(s.doc().unwrap().shapes().len(), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    s.pointer(ev(PointerKind::Drag, 420.0, 210.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 420.0, 210.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before, "late release inserts nothing");
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 260.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 380.0, 190.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 380.0, 190.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before + 1, "the next draw inserts normally");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+
+    let (before, undo) = (s.doc().unwrap().shapes().len(), s.doc().unwrap().history.undo.len());
+    s.set_tool(ToolKind::Shape { preset: "line".into() });
+    s.pointer(ev(PointerKind::Down, 400.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 520.0, 160.0)).unwrap();
+    assert!(s.tool.preview.is_some());
+    assert_eq!(s.key("Esc", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.preview.is_none() && !s.tool.dragging());
+    s.pointer(ev(PointerKind::Up, 520.0, 160.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before, "a cancelled line drag inserts no line");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 400.0, 200.0)).unwrap();
+    assert!(s.tool.dragging());
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(!s.tool.dragging());
+    s.pointer(ev(PointerKind::Up, 400.0, 200.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before, "cancelling before moving inserts no default shape");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+}
+
 /// A cancelled move takes its smart guides with it: none is left on the slide for the next tool's gesture.
 #[test]
 fn a_cancelled_move_leaves_no_smart_guide() {
