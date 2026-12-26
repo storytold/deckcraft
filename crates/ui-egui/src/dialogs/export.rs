@@ -130,7 +130,8 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
             let n = app.session.active().map_or(0, |state| state.doc.slides.len()) as i64;
             let (from, to) = (fields.int("gifFrom").unwrap_or(1), fields.int("gifTo").unwrap_or(n));
             if !(1 <= from && from <= to && to <= n) {
-                return Err(crate::i18n::fmt(tl!("Slides: choose a range from 1 to {n}"), &[("n", &n.to_string())]));
+                // English like every other held-form refusal: the control channel returns it as `error`.
+                return Err(format!("Slides: choose a range from 1 to {n}"));
             }
             let size = fields.text("gifSize").unwrap_or("medium");
             let width = if size == "custom" { json!(fields.int("gifWidth").unwrap_or(i64::from(DEFAULT_WIDTH))) } else { json!(size) };

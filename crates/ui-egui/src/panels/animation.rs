@@ -98,7 +98,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         (false, Some(_)) => "▶ Play From",
         (false, None) => "▶ Play All",
     };
-    if Button::new(label).show(ui).clicked() {
+    if Button::new(tl!(label)).show(ui).clicked() {
         let params = match (playing, from) {
             (false, Some(i)) => json!({"on": true, "from": i}),
             _ => json!({"on": !playing}),
@@ -206,7 +206,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         Menu::context("Animation", &out.response).show(ui, |ui, _| {
             for (label, start) in [("Start On Click", "onClick"), ("Start With Previous", "withPrevious"), ("Start After Previous", "afterPrevious")]
             {
-                if MenuItem::new(label).show(ui).ran {
+                if MenuItem::new(tl!(label)).show(ui).ran {
                     run(app, "animation.timing", json!({"index": i, "start": start}));
                 }
             }

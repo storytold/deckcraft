@@ -121,8 +121,8 @@ fn slider_field(
     unit: UnitKind,
     decimals: FieldDecimals,
 ) -> Option<f64> {
-    let mut field = Field::new(Word::plain(crate::i18n::t(label))).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
-        SliderField::new(Word::plain(crate::i18n::t(label)), Bind::given(value), range.clone())
+    let mut field = Field::new(crate::i18n::t(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
+        SliderField::new(crate::i18n::t(label), Bind::given(value), range.clone())
             .layout(SliderFieldLayout::Inline)
             .unit_kind(unit)
             .field_decimals(decimals)
@@ -136,31 +136,27 @@ fn slider_field(
 }
 
 fn number(ui: &mut Ui, label: &'static str, value: f64, step: f64, unit: UnitKind) -> Option<f64> {
-    let mut field = Field::new(Word::plain(crate::i18n::t(label))).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
-        NumberField::new(Word::plain(crate::i18n::t(label)), Bind::given(Some(value)))
-            .step(step)
-            .unit_kind(unit)
-            .step_arrows(StepArrows::Trailing)
-            .show(ui)
+    let mut field = Field::new(crate::i18n::t(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
+        NumberField::new(crate::i18n::t(label), Bind::given(Some(value))).step(step).unit_kind(unit).step_arrows(StepArrows::Trailing).show(ui)
     });
     field.settle(|_, output| output.events.committed().copied().flatten()).flatten().filter(|shown| *shown != value)
 }
 
 fn select(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static str, &str)]) -> Option<String> {
-    let entries: Vec<_> = items.iter().map(|(name, value)| Entry::new((*value).to_owned(), Word::plain(name))).collect();
-    let mut field = Field::new(Word::plain(crate::i18n::t(label)))
+    let entries: Vec<_> = items.iter().map(|(name, value)| Entry::new((*value).to_owned(), crate::i18n::t(name))).collect();
+    let mut field = Field::new(crate::i18n::t(label))
         .layout(FieldLayout::Beside)
         .id_salt(label)
-        .show(ui, |ui, _| Select::new(Word::plain(crate::i18n::t(label)), Bind::given(current.to_owned()), &entries).show(ui));
+        .show(ui, |ui, _| Select::new(crate::i18n::t(label), Bind::given(current.to_owned()), &entries).show(ui));
     field.settle(|_, output| output.events.committed().cloned()).flatten().filter(|picked| picked != current)
 }
 
 fn choice_buttons(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static str, &str)]) -> Option<String> {
-    let mut field = Field::new(Word::plain(crate::i18n::t(label))).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
+    let mut field = Field::new(crate::i18n::t(label)).layout(FieldLayout::Beside).id_salt(label).show(ui, |ui, _| {
         let mut row = Row::new().wrap(true).show(ui, |ui, _| {
             let mut picked = None;
             for (name, value) in items {
-                if Button::new(Word::plain(name)).id_salt(value).show(ui).clicked() {
+                if Button::new(crate::i18n::t(name)).id_salt(value).show(ui).clicked() {
                     picked = Some((*value).to_owned());
                 }
             }
@@ -222,7 +218,18 @@ fn dash_samples(ui: &mut Ui, current: &str) -> Option<String> {
         let mut row = Row::new().show(ui, |ui, _| {
             let mut picked = None;
             for (sample, (name, preset, _)) in DASH_ICONS.iter().zip(DASHES) {
-                if craft::ui::contract::clicked(&IconButton::new(IconSpec::glyph(sample)).label(Word::plain(name)).id_salt(preset).show(ui)) {
+                // The catalog spells these as the Shape Outline menu does; untranslated, keep this pane's wording.
+                let key = match name {
+                    "Round dot" => "Round Dot",
+                    "Dash dot" => "Dash Dot",
+                    "Long dash" => "Long Dash",
+                    other => other,
+                };
+                let label = match crate::ribbon::dash_label(key) {
+                    translated if translated == key => name,
+                    translated => translated,
+                };
+                if craft::ui::contract::clicked(&IconButton::new(IconSpec::glyph(sample)).label(Word::plain(label)).id_salt(preset).show(ui)) {
                     picked = Some(preset.to_owned());
                 }
             }
@@ -234,10 +241,10 @@ fn dash_samples(ui: &mut Ui, current: &str) -> Option<String> {
 }
 
 fn radios(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static str, &str)]) -> Option<String> {
-    let mut group = RadioGroup::new(Word::plain(crate::i18n::t(label)), Bind::given(current.to_owned())).id_salt(label).show(ui, |ui, _| {
+    let mut group = RadioGroup::new(crate::i18n::t(label), Bind::given(current.to_owned())).id_salt(label).show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
             for (name, value) in items {
-                Radio::new((*value).to_owned()).label(Word::plain(name)).show(ui);
+                Radio::new((*value).to_owned()).label(crate::i18n::t(name)).show(ui);
             }
         });
     });
