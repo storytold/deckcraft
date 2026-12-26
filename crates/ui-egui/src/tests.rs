@@ -111,7 +111,7 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
+fn gui_outline_exports_complete_txt_suffixes_before_choosing_crlf() {
     fn two_slide_outline() -> Session {
         let mut session = Session::with_new();
         for (title, body) in [("First", "Overview"), ("Second", "Details\n\tExample")] {
@@ -122,7 +122,6 @@ fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
     }
 
     let crlf = b"First\r\n\tOverview\r\nSecond\r\n\tDetails\r\n\t\tExample\r\n";
-    let lf = b"First\n\tOverview\nSecond\n\tDetails\n\t\tExample\n";
     let browser = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
     let mut h = files_harness(two_slide_outline(), browser.clone());
     assert!(h.state_mut().export_as("outline", json!({})));
@@ -132,14 +131,27 @@ fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
     assert_eq!(paths[0].extension().unwrap(), "txt");
     assert_eq!(browser.file(&paths[0]).unwrap().as_slice(), crlf);
 
-    let names = ["outline.TXT", "outline.md", "outline"];
-    let desktop = Arc::new(ScriptedFiles::answering(names.map(|name| Picked::Saved { path: name.into(), file_type: None })));
+    let mut cleanup = craft::platform::temp::TempFiles::default();
+    let owned = cleanup.create("outline-extension-test", "owned.txt").unwrap();
+    let bare = owned.parent().unwrap().join("outline");
+    let names = [bare.with_extension("TXT"), bare.with_extension("md"), bare.clone()];
+    let desktop = Arc::new(ScriptedFiles::answering(names.iter().map(|path| Picked::Saved { path: path.clone(), file_type: None })));
     let mut h = files_harness(two_slide_outline(), desktop.clone());
     let original = h.state().session.active().unwrap().path.clone();
-    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), lf.as_slice()]) {
+    for name in names {
         let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
         assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
-        assert_eq!(desktop.file(std::path::Path::new(name)).unwrap().as_slice(), expected);
+        let mut completed = name.clone();
+        if name.extension().is_some_and(|ext| ext == "TXT") {
+            completed.set_extension("txt");
+        } else {
+            completed.as_mut_os_string().push(".txt");
+        }
+        // The first uppercase answer and the last bare answer normalize to the same file.
+        // Remove the completed output after observing it so each selection tests a free name.
+        assert_eq!(std::fs::read(&completed).unwrap().as_slice(), crlf);
+        assert!(!name.exists(), "the uncompleted picker answer was not written");
+        std::fs::remove_file(completed).unwrap();
     }
     let active = h.state().session.active().unwrap();
     assert_eq!(active.path, original);
