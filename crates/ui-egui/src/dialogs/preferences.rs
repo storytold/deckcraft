@@ -21,13 +21,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::SlideApp;
-use crate::state::Brightness;
 
 /// The settings restored together when Preferences is cancelled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrefDraft {
-    dark: bool,
+    /// Display theme id: `system`, `light` or `dark`.
+    theme: String,
     ui_scale: f64,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
@@ -81,7 +81,7 @@ autocorrect_flags! {
 pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     let prefs = &app.session.prefs;
     PrefDraft {
-        dark: app.ui.brightness == Brightness::Dark,
+        theme: crate::state::theme_id(app.ui.brightness).to_owned(),
         ui_scale: f64::from(app.ui.ui_scale),
         units: prefs.units,
         smart_guides: prefs.smart_guides,
@@ -102,8 +102,8 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
 
 /// Applies the shared preferences value; persistence belongs to the shell's settings store.
 pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
-    if draft.dark != (app.ui.brightness == Brightness::Dark)
-        && let Err(error) = app.run("view.dark", json!({ "on": draft.dark }))
+    if draft.theme != crate::state::theme_id(app.ui.brightness)
+        && let Err(error) = app.run("view.theme", json!({ "value": draft.theme }))
     {
         app.set_status(error);
     }
@@ -284,7 +284,14 @@ impl PreferencesModel for PreferencesDialog {
         let general = GroupSpec::new(
             Some(tl!("General")),
             vec![
-                RowSpec::new("dark", tl!("Dark appearance"), RowKind::Bool(d.dark)),
+                RowSpec::new(
+                    "theme",
+                    tl!("Appearance"),
+                    RowKind::choice(
+                        d.theme.as_str(),
+                        vec![Entry::new("system", tl!("Use system setting")), Entry::new("light", tl!("Light")), Entry::new("dark", tl!("Dark"))],
+                    ),
+                ),
                 RowSpec::new("uiScale", tl!("Interface size"), RowKind::Custom),
                 RowSpec::new("language", tl!("Interface language"), RowKind::choice(language, languages)),
                 RowSpec::new(

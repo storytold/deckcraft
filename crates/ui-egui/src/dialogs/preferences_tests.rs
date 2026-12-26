@@ -26,7 +26,7 @@ fn open_options(h: &mut Harness<'_, SlideApp>) {
 }
 
 fn dark(app: &SlideApp) -> bool {
-    app.ui.brightness == Brightness::Dark
+    app.shown_brightness == Brightness::Dark
 }
 
 fn request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
@@ -104,7 +104,8 @@ fn options_cancel_puts_the_appearance_and_scale_back() {
     for confirm in [false, true] {
         open_options(&mut h);
         let _ = interface_size(&h);
-        set(&mut h, "dark", json!(!dark_before));
+        set(&mut h, "theme", json!(if dark_before { "light" } else { "dark" }));
+        h.run_steps(2);
         assert_ne!(dark(h.state()), dark_before, "appearance applies with the dialog open");
         set(&mut h, "uiScale", json!(scale_edited));
         assert!((h.state().ui.ui_scale - scale_edited).abs() < f32::EPSILON, "scale applies with the dialog open");

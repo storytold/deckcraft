@@ -683,6 +683,58 @@ fn grid_options_sets_spacing_and_display_or_opens_the_dialog() {
     assert!(crate::dialogs::open_keys(&ctx).iter().any(|key| key == "gridOptions"));
 }
 
+/// Sets the open Preferences dialog's appearance row (`system`, `light` or `dark`) as automation does.
+pub(crate) fn pick_display_theme(h: &mut egui_kittest::Harness<'static, SlideApp>, id: &str) {
+    let ctx = h.ctx.clone();
+    let params = json!({ "dialog": "top", "field": "theme", "value": id });
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &params).expect("a dialog method").expect("the appearance row takes the value");
+    h.run_steps(2);
+}
+
+#[test]
+fn system_appearance_restyles_and_explicit_choices_override_it() {
+    use crate::Brightness::{Dark, Light};
+    let mut h = harness();
+    assert_eq!(h.state().ui.brightness, None);
+    for (theme, expected) in [(egui::Theme::Dark, Dark), (egui::Theme::Light, Light), (egui::Theme::Dark, Dark)] {
+        h.event(egui::Event::SystemTheme(theme));
+        h.run_steps(2);
+        assert_eq!(h.state().shown_brightness, expected);
+    }
+    for invalid in [json!({}), json!({"value": true}), json!({"value": "sepia"})] {
+        assert!(h.state_mut().run("view.theme", invalid).is_err());
+    }
+    assert_eq!(h.state().ui.brightness, None);
+    h.state_mut().run("view.theme", json!({"value": "light"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().shown_brightness, Light);
+    h.state_mut().run("view.theme", json!({"value": "system"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().shown_brightness, Dark);
+
+    let stored: crate::state::UiState = serde_json::from_value(json!({"brightness": "dark"})).unwrap();
+    let round_trip: crate::state::UiState = serde_json::from_value(serde_json::to_value(stored).unwrap()).unwrap();
+    assert_eq!(round_trip.brightness, Some(Dark));
+    assert!(serde_json::to_value(&h.state().ui).unwrap().get("brightness").is_none(), "the saved default still follows the system");
+}
+
+#[test]
+fn appearance_toggles_before_a_frame_start_from_the_choice() {
+    use crate::Brightness::{Dark, Light};
+    let mut h = harness();
+    h.event(egui::Event::SystemTheme(egui::Theme::Light));
+    h.run_steps(2);
+    // No frame runs between the commands: the first toggle starts from the system's painted light, the next ones
+    // from the choice made just before.
+    for expected in [Dark, Light, Dark] {
+        h.state_mut().run("view.dark", json!({})).unwrap();
+        assert_eq!(h.state().ui.brightness, Some(expected));
+    }
+    h.state_mut().run("view.theme", json!({"value": "light"})).unwrap();
+    h.state_mut().run("view.dark", json!({})).unwrap();
+    assert_eq!(h.state().ui.brightness, Some(Dark));
+}
+
 /// Preferences (#752): Cancel, Esc and the window's close button put back what the dialog
 /// changed while it was open; OK keeps it.
 #[test]
@@ -695,7 +747,8 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     let change = |harness: &mut egui_kittest::Harness<'static, SlideApp>| {
         harness.state_mut().run("app.preferences", json!({})).unwrap();
         harness.run_steps(2);
-        for label in ["Dark appearance", "Show smart guides", "Snap objects to grid"] {
+        pick_display_theme(harness, "dark");
+        for label in ["Show smart guides", "Snap objects to grid"] {
             harness
                 .query_all_by_role_and_label(egui::accesskit::Role::CheckBox, label)
                 .next()
@@ -703,7 +756,7 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
                 .click_accesskit();
             harness.run_steps(2);
         }
-        assert_ne!(harness.state().ui.brightness, dark_before, "the dialog previews the appearance");
+        assert_eq!(harness.state().ui.brightness, Some(crate::Brightness::Dark), "the dialog previews the appearance");
         assert_ne!(harness.state().session.prefs.smart_guides, before.smart_guides);
     };
     let unchanged = |harness: &egui_kittest::Harness<'static, SlideApp>, how: &str| {
@@ -733,7 +786,7 @@ fn preferences_cancel_restores_the_settings_done_keeps_them() {
     harness.run_steps(2);
     let s = harness.state();
     assert!(!crate::dialogs::modal_open(&harness.ctx), "Done closes Preferences");
-    assert_ne!(s.ui.brightness, dark_before, "Done keeps the appearance");
+    assert_eq!(s.ui.brightness, Some(crate::Brightness::Dark), "Done keeps the appearance");
     assert_ne!(s.session.prefs.smart_guides, before.smart_guides, "Done keeps smart guides");
     assert_ne!(s.session.prefs.snap_to_grid, before.snap_to_grid, "Done keeps snap to grid");
 }
@@ -2090,14 +2143,14 @@ fn title_bar_appearance_button_names_current_state_and_switches() {
     let mut h = harness();
     h.state_mut().integrated_titlebar = true;
     h.run_steps(2);
-    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    assert_eq!(h.state().shown_brightness, crate::state::Brightness::Light);
     h.get_by_role_and_label(Role::Button, "Light appearance, switch to dark").click();
     h.run_steps(2);
-    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Dark);
+    assert_eq!(h.state().ui.brightness, Some(crate::state::Brightness::Dark));
     assert!(h.query_by_role_and_label(Role::Button, "Light appearance, switch to dark").is_none());
     h.get_by_role_and_label(Role::Button, "Dark appearance, switch to light").click();
     h.run_steps(2);
-    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    assert_eq!(h.state().ui.brightness, Some(crate::state::Brightness::Light));
 }
 
 /// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the

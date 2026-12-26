@@ -170,6 +170,10 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             wrap(app.run("tool.set", params))
         }
         "ui.set" => {
+            let (dark, theme) = match appearance_params(p) {
+                Ok(appearance) => appearance,
+                Err(error) => return err(error),
+            };
             if let Err(error) = set_state_hooks(app, p).and_then(|()| set_pane_and_mode_state(app, p)) {
                 return err(error);
             }
@@ -195,8 +199,15 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .map(|v| v.clamp(*crate::ZOOM_RANGE.start(), *crate::ZOOM_RANGE.end()));
             }
-            if let Some(d) = p.get("dark").and_then(Value::as_bool) {
-                let _ = app.run("view.dark", json!({"on": d}));
+            if let Some(on) = dark
+                && let Err(error) = app.run("view.dark", json!({"on": on}))
+            {
+                return err(error);
+            }
+            if let Some(value) = theme
+                && let Err(error) = app.run("view.theme", json!({"value": value}))
+            {
+                return err(error);
             }
             if let Some(n) = p.get("notes").and_then(Value::as_bool) {
                 app.ui.notes = n;
@@ -760,6 +771,16 @@ fn set_pane_state(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Re
     Ok(json!({"part": part}))
 }
 
+/// The `dark` and `theme` parameters of `ui.set`, checked before anything changes so a refused call changes nothing.
+fn appearance_params(params: &Value) -> Result<(Option<bool>, Option<&str>), String> {
+    let dark = params.get("dark").map(|value| value.as_bool().ok_or("`dark` must be true or false")).transpose()?;
+    let theme = params
+        .get("theme")
+        .map(|value| value.as_str().filter(|id| crate::state::theme_choice(id).is_some()).ok_or("`theme` must be system, light or dark"))
+        .transpose()?;
+    Ok((dark, theme))
+}
+
 fn set_pane_and_mode_state(app: &mut SlideApp, params: &Value) -> Result<(), String> {
     if let Some(value) = params.get("sorterZoom") {
         let zoom = value.as_f64().map(|value| value as f32).ok_or("`sorterZoom` must be a number")?;
@@ -1113,6 +1134,33 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["result"], json!({"on": false, "window": false}));
         assert!(harness.state().ui.presenter_view);
+        Ok(())
+    }
+
+    #[test]
+    fn ui_set_refuses_a_bad_appearance_and_changes_nothing() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        let before = harness.state().ui.clone();
+
+        for bad in [json!({"theme": "sepia"}), json!({"theme": true}), json!({"theme": null}), json!({"dark": "yes"}), json!({"dark": null})] {
+            let mut params = bad.clone();
+            params["notes"] = json!(!before.notes);
+            params["paneWidth"] = json!(before.pane_width + 20.0);
+            let reply = call(&mut harness, &sender, "ui.set", params)?;
+            assert_eq!(reply["ok"], false, "{bad}: {reply}");
+            let ui = &harness.state().ui;
+            assert_eq!((ui.brightness, ui.notes, ui.pane_width), (before.brightness, before.notes, before.pane_width), "{bad} changes nothing");
+        }
+
+        let reply = call(&mut harness, &sender, "ui.set", json!({"theme": "dark"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(harness.state().ui.brightness, Some(crate::Brightness::Dark));
         Ok(())
     }
 

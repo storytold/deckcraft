@@ -14,7 +14,7 @@ use crate::{Services, SlideApp};
 
 fn harness() -> Harness<'static, SlideApp> {
     let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
-    h.state_mut().ui.brightness = Default::default();
+    h.state_mut().ui.brightness = Some(crate::Brightness::Light);
     h.run_steps(3);
     h
 }
