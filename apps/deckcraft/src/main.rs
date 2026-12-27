@@ -540,6 +540,7 @@ struct BuiltinDisplays {
 
 #[cfg(any(target_os = "macos", test))]
 impl BuiltinDisplays {
+    #[cfg(target_os = "macos")]
     fn is_empty(&self) -> bool {
         self.product_ids.is_empty() && self.sizes_px.is_empty()
     }
