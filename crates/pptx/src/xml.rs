@@ -87,6 +87,28 @@ impl El {
     pub fn path(&self, path: &[&str]) -> Option<&El> {
         path.iter().try_fold(self, |cur, name| cur.child(name))
     }
+
+    /// The first descendant named `local`, depth first.
+    pub fn find(&self, local: &str) -> Option<&El> {
+        self.elements().find_map(|e| if e.is(local) { Some(e) } else { e.find(local) })
+    }
+
+    /// All text inside, in document order.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for c in &self.children {
+            match c {
+                Node::Text(t) => out.push_str(t),
+                Node::El(e) => out.push_str(&e.text()),
+            }
+        }
+        out
+    }
+
+    /// Attribute `name` as a `u32`.
+    pub fn u32(&self, name: &str) -> Option<u32> {
+        self.attr(name)?.trim().parse().ok()
+    }
 }
 
 #[derive(Clone, Debug, Default)]

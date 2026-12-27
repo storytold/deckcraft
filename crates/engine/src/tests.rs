@@ -1840,7 +1840,8 @@ fn writable_format_for_path_rejects_formats_deckcraft_does_not_write() {
     assert_eq!(f("a.txt"), Some("txt"));
     assert_eq!(f("a.md"), Some("outline"));
     assert_eq!(f("a.gif"), Some("gif"));
-    for path in ["a.odp", "a.bmp", "a.svg", "a.outline", "a", "dir.v2/a"] {
+    assert_eq!(f("a.odp"), Some("odp"));
+    for path in ["a.bmp", "a.svg", "a.outline", "a", "dir.v2/a"] {
         assert_eq!(f(path), None, "{path}");
     }
 }
@@ -3918,6 +3919,19 @@ mod copy_remap {
     /// A 4 by 4 PNG of one color.
     fn solid_png(rgb: [u8; 3]) -> Vec<u8> {
         deckcraft_render::Image { width: 4, height: 4, pixels: [rgb[0], rgb[1], rgb[2], 255].repeat(16) }.to_png()
+    }
+
+    /// A shape too large to draw at full scale comes as a coarser picture of the same size.
+    #[test]
+    fn paste_as_picture_keeps_a_huge_shapes_size() {
+        let mut s = Session::with_new();
+        let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 10_000, 1_000]})).unwrap();
+        select(&mut s, &[ShapeId(r["id"].as_u64().or_else(|| r["ids"][0].as_u64()).unwrap() as u32)]);
+        s.execute("edit.copy", &json!({})).unwrap();
+        let r = s.execute("edit.pasteSpecial", &json!({"as": "picture"})).unwrap();
+        let x = shape(&s, 0, ShapeId(r["id"].as_u64().or_else(|| r["ids"][0].as_u64()).unwrap() as u32)).xfrm.unwrap();
+        // The picture has a small margin round the shape.
+        assert!((10_000.0..10_050.0).contains(&x.w) && (1_000.0..1_050.0).contains(&x.h), "{x:?}");
     }
 
     #[test]
@@ -9398,7 +9412,7 @@ fn unsupported_save_paths_are_refused_and_write_nothing() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-ext-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["a.pptm", "a.ppt", "a.pot", "a.potm", "a.pps", "a.ppsm", "a.odp", "a.xml", "a.svg", "a.bmp", "a"] {
+    for name in ["a.pptm", "a.ppt", "a.pot", "a.potm", "a.pps", "a.ppsm", "a.xml", "a.svg", "a.bmp", "a"] {
         let mut s = Session::new();
         sample::open_sample(&mut s).unwrap();
         let path = dir.join(name).to_string_lossy().to_string();
@@ -9443,7 +9457,7 @@ fn unsupported_extensionless_save_is_refused_even_with_an_explicit_format() {
 fn save_bytes_rejects_an_unknown_format() {
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
-    let err = s.execute("file.saveBytes", &json!({"format": "odp"})).unwrap_err();
+    let err = s.execute("file.saveBytes", &json!({"format": "svg"})).unwrap_err();
     assert!(err.to_string().contains("unknown save format"), "{err}");
     assert!(s.execute("file.saveBytes", &json!({"format": "deckcraft"})).is_ok());
 }
@@ -9986,4 +10000,137 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     let kids = smartart_child_ids(&s, &r["id"]);
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
+}
+
+#[test]
+fn odp_save_names_what_it_cannot_keep() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 80]})).unwrap();
+    s.execute("animation.set", &json!({"effect": "fly", "class": "entrance"})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+    let lost = |s: &mut Session| s.execute("file.saveBytes", &json!({"format": "odp"})).unwrap()["lost"].as_array().cloned().unwrap();
+    assert_eq!(lost(&mut s), Vec::<Value>::new());
+    s.execute("transition.set", &json!({"kind": "vortex", "option": "r"})).unwrap();
+    assert_eq!(lost(&mut s).len(), 1, "an option the format drops");
+    s.execute("transition.set", &json!({"kind": "morph"})).unwrap();
+    assert_eq!(lost(&mut s).len(), 1, "a transition the format lacks");
+}
+
+#[test]
+fn exports_odp_with_text_shapes_pictures_and_notes() {
+    let mut s = session();
+    s.execute("slide.fromOutline", &json!({"text": "Quarterly review\n\tRevenue up 12%\n\t\tEurope led\n\tHiring on track\n"})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rightArrow", "rect": [500, 300, 200, 80], "text": "Next"})).unwrap();
+    s.execute("shape.fill", &json!({"color": "#2e6fd8"})).unwrap();
+    s.execute("arrange.rotate", &json!({"angle": 30})).ok();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100, 380, 120, 80]})).unwrap();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    s.execute("insert.picture", &json!({"data": png, "name": "dot.png", "rect": [700, 40, 100, 100]})).unwrap();
+    s.execute("picture.crop", &json!({"left": 0.25, "right": 0.25})).unwrap();
+    s.execute("slide.notes", &json!({"text": "Mention the Berlin office"})).unwrap();
+    s.execute("transition.set", &json!({"kind": "push", "option": "l", "duration": 700})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "roundRect", "rect": [250, 380, 200, 90]})).unwrap();
+    s.execute("shape.fill", &json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#0000ff"]], "angle": 90}})).unwrap();
+    s.execute("shape.line", &json!({"width": 3, "color": "#000000", "dash": "dash"})).unwrap();
+    s.execute("insert.table", &json!({"rows": 3, "cols": 3, "rect": [40, 40, 400, 120]})).unwrap();
+    s.execute("insert.chart", &json!({"type": "bar", "rect": [480, 180, 220, 110]})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [740, 380, 120, 80]})).unwrap();
+    s.execute("shape.fill", &json!({"pattern": {"preset": "dnDiag", "fg": "#000000", "bg": "#ffff00"}})).unwrap();
+    s.execute("animation.set", &json!({"effect": "fade", "class": "entrance"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("deckcraft-odp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = std::env::var("ODP_OUT").map(std::path::PathBuf::from).unwrap_or_else(|_| dir.join("deck.odp"));
+    s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[30..38], b"mimetype");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("application/vnd.oasis.opendocument.presentation"));
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut read = |name: &str| {
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut out).unwrap();
+        out
+    };
+    let content = read("content.xml");
+    let styles = read("styles.xml");
+    assert!(content.contains("<table:table>") && content.matches("<table:table-cell ").count() == 9, "a 3×3 table");
+    // Named as LibreOffice names a push to the left.
+    assert!(content.contains("smil:type=\"pushWipe\"") && content.contains("smil:subtype=\"fromLeft\""));
+    assert!(content.contains("fo:clip=\"rect(") && content.contains("draw:fill=\"gradient\"") && content.contains("draw:stroke=\"dash\""));
+    assert!(styles.contains("<draw:gradient ") && styles.contains("draw:start-color=\"#ff0000\"") && styles.contains("<draw:stroke-dash "));
+    assert!(
+        content.contains("<draw:object xlink:href=\"./Object 1\"") && content.contains("ObjectReplacements/Object 1"),
+        "a chart object, and its picture"
+    );
+    assert!(styles.contains("<draw:hatch ") && content.contains("draw:fill=\"hatch\""));
+    assert!(content.contains("presentation:preset-id=\"ooo-entrance-fade-in\"") && content.contains("smil:targetElement=\"shape"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A LibreOffice transition with no preset is kept until another is picked, and a .pptx save
+/// says it became the nearest one.
+#[test]
+fn odf_transitions_are_reported_for_pptx_and_cleared_by_a_new_pick() {
+    use deckcraft_model::anim::{OdfTransition, Transition};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut p = (*s.doc().unwrap().doc).clone();
+    let odf = OdfTransition { kind: "snakeWipe".into(), subtype: "topLeftHorizontal".into(), ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.slides[0]).transition = Some(Transition { kind: "wipe".into(), odf: Some(odf), ..Default::default() });
+    let data = crate::cmd::base64_encode(&crate::cmd::file::odp_report(&p, "odp").unwrap().0);
+    s.execute("file.openBytes", &json!({"name": "x.odp", "data": data})).unwrap();
+    let lost = |s: &mut Session, f: &str| s.execute("file.saveBytes", &json!({"format": f})).unwrap()["lost"].as_array().cloned().unwrap_or_default();
+    assert!(lost(&mut s, "odp").is_empty());
+    assert_eq!(lost(&mut s, "pptx").len(), 1);
+    let path = std::env::temp_dir().join(format!("deckcraft-odf-lost-{}.pptx", std::process::id()));
+    let written = s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(written["lost"].as_array().map(Vec::len), Some(1), "an export to a file says so too");
+    let saved = s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(saved["lost"].as_array().map(Vec::len), Some(1), "and so does a save");
+    let _ = std::fs::remove_file(&path);
+    s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+    assert!(lost(&mut s, "pptx").is_empty());
+}
+
+/// A turned chart that becomes a picture is drawn upright: its frame turns it.
+#[test]
+fn an_odp_picture_of_a_turned_chart_is_not_turned_twice() {
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::{Shape, ShapeKind};
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let chart = deckcraft_model::chart::Chart { kind: deckcraft_model::chart::ChartType::Funnel, ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![Shape {
+        id: ShapeId(9_000),
+        xfrm: Some(Xfrm { rot: 90.0, ..Xfrm::new(100.0, 100.0, 300.0, 100.0) }),
+        kind: ShapeKind::Chart(Box::new(chart)),
+        ..Default::default()
+    }];
+    let (back, _) = crate::cmd::file::open_checked("x.odp", &crate::cmd::file::odp_report(&p, "odp").unwrap().0).unwrap();
+    let s = &back.slides[0].shapes[0];
+    let ShapeKind::Picture { fill } = &s.kind else { panic!("{:?}", s.kind) };
+    let img = deckcraft_render::decode_image(&back.media(fill.media).unwrap().data).unwrap();
+    let x = s.xfrm.unwrap();
+    assert!(x.w > x.h && img.width() > img.height(), "{x:?}, {} by {}", img.width(), img.height());
+}
+
+/// A clip in an .odp gets its length from the media itself: the file doesn't hold it.
+#[test]
+fn an_opened_odp_knows_its_clips_length() {
+    let mut wav = b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0".to_vec();
+    wav.resize(wav.len() + 8000, 128);
+    let mut p = (*Session::with_new().doc().unwrap().doc).clone();
+    let media = p.add_media("beep.wav", "audio/wav", wav).unwrap();
+    let clip = deckcraft_model::MediaClip { media, ..Default::default() };
+    let shape = deckcraft_model::Shape {
+        id: deckcraft_model::ShapeId(900),
+        xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 50.0, 50.0)),
+        kind: deckcraft_model::ShapeKind::Media(clip),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(shape);
+    let (back, damage) = crate::cmd::file::open_checked("x.odp", &crate::cmd::file::odp_report(&p, "odp").unwrap().0).unwrap();
+    assert!(damage.is_empty());
+    let length =
+        back.slides[0].shapes.iter().find_map(|s| if let deckcraft_model::ShapeKind::Media(m) = &s.kind { Some(m.duration_ms) } else { None });
+    assert!(length.is_some_and(|ms| ms > 0), "{length:?}");
 }

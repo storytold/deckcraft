@@ -1076,3 +1076,41 @@ fn byte_only_powerpoint_open_does_not_suggest_a_native_directory() {
     assert!(request.directory.is_none(), "a byte-only browser open does not supply a local folder");
     assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
 }
+
+/// File > Open offers and opens OpenDocument files, and a save that turns their own transitions
+/// into the nearest PowerPoint one says so, whichever way the format was picked.
+#[test]
+fn opendocument_files_open_and_a_reduced_save_says_so() {
+    use deckcraft_model::anim::{OdfTransition, Transition};
+    let mut p = (*Session::with_new().doc().unwrap().doc).clone();
+    let odf = OdfTransition { kind: "snakeWipe".into(), subtype: "topLeftHorizontal".into(), ..Default::default() };
+    Arc::make_mut(&mut p.slides[0]).transition = Some(Transition { kind: "wipe".into(), odf: Some(odf), ..Default::default() });
+    for ext in ["odp", "otp", "fodp"] {
+        let (bytes, _) = deckcraft_engine::cmd::file::save_report(&p, ext).unwrap();
+        let name = format!("talk.{ext}");
+        let saved = |path: &str| Picked::Saved { path: path.into(), file_type: None };
+        let answers = [Picked::Contents(vec![(name, bytes)]), saved("a.pptx"), saved("b.deckcraft"), saved("c.pptx")];
+        let files = Arc::new(ScriptedFiles::answering(answers));
+        let mut h = harness(Session::new(), files.clone());
+        h.state_mut().pick_and_open();
+        h.run_steps(3);
+        assert!(files.requests()[0].filters.iter().any(|f| f.extensions.iter().any(|e| e == ext)), "{ext} is offered");
+        assert_eq!(h.state().session.active().map(|d| d.doc.slides.len()), Some(1), "{ext} opens");
+        let warns = |h: &mut Harness<'static, SlideApp>| {
+            let shown = h.state_mut().shown_status().unwrap_or_default();
+            (shown.contains("couldn't keep everything"), shown)
+        };
+        h.state_mut().save_as_dialog("pptx");
+        let (warned, shown) = warns(&mut h);
+        assert!(warned, "Save As a.pptx: {shown}");
+        h.state_mut().save_as_dialog("pptx");
+        let (warned, shown) = warns(&mut h);
+        assert!(!warned, "b.deckcraft keeps it: {shown}");
+        h.state_mut().save_as_dialog("deckcraft");
+        let (warned, shown) = warns(&mut h);
+        assert!(warned, "c.pptx picked for a DeckCraft save: {shown}");
+        h.state_mut().save();
+        let (warned, shown) = warns(&mut h);
+        assert!(warned, "Save over c.pptx: {shown}");
+    }
+}

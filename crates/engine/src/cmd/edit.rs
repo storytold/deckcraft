@@ -583,7 +583,9 @@ fn paste_picture(s: &mut Session) -> Result<Value> {
     const SCALE: f64 = 2.0;
     let img = deckcraft_render::render_shape(&doc, &slide, gid, SCALE).ok_or_else(|| bad("edit.pasteSpecial", "the shapes could not be drawn"))?;
     // render_shape draws the bounds plus an 8 pt margin (room for shadows and outlines).
-    let (w, h) = (img.width as f64 / SCALE, img.height as f64 / SCALE);
+    // Something very large comes smaller than asked, to fit the largest picture.
+    let scale = SCALE.min(img.width.max(img.height) as f64 / (b.width().max(b.height()) + 16.0));
+    let (w, h) = (img.width as f64 / scale, img.height as f64 / scale);
     let same_slide = clip.shapes.iter().any(|c| st.shape(c.id).is_some());
     let off = if same_slide { s.prefs.duplicate_offset } else { 0.0 };
     let png = img.to_png();

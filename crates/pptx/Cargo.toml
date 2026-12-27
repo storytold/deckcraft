@@ -14,6 +14,8 @@ craft-pptx.workspace = true
 craft-opc.workspace = true
 craft-xml.workspace = true
 craft-cfb.workspace = true
+craft-odf.workspace = true
+log.workspace = true
 craft-drawingml.workspace = true
 deckcraft-model = { workspace = true }
 deckcraft-geom = { workspace = true }

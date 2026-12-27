@@ -30,6 +30,21 @@ pub struct Transition {
     /// Unmodelled transition XML kept for round-trip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// An OpenDocument transition with no preset of its own (`kind` is the nearest one), which an
+    /// .odp save writes back as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub odf: Option<OdfTransition>,
+}
+
+/// An OpenDocument slide transition: SMIL `type`, `subtype`, direction and fade colour.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OdfTransition {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub subtype: String,
+    pub reverse: bool,
+    pub fade_color: Option<String>,
 }
 
 impl Default for Transition {
@@ -44,6 +59,7 @@ impl Default for Transition {
             sound_loop: false,
             stop_sound: false,
             raw: None,
+            odf: None,
         }
     }
 }
