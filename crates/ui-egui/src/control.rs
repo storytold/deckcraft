@@ -639,6 +639,9 @@ fn icon_sheet(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         None => "",
         Some(value) => value.as_str().ok_or("`filter` must be text")?,
     };
+    if open {
+        app.palette_open = false;
+    }
     app.icon_sheet = open.then(|| filter.to_owned());
     ctx.request_repaint();
     Ok(json!({"open": open, "icons": crate::icon_sheet::matching(filter).count()}))
@@ -1061,6 +1064,40 @@ mod tests {
             assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{reply}");
         }
         assert!(harness.state().show.is_none(), "an invalid start never launches a show");
+        Ok(())
+    }
+
+    #[test]
+    fn opening_icon_sheet_or_dialog_closes_palette() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let mut harness =
+            harness_with(session, crate::Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)), |platform| {
+                platform.control = Some(ControlChannel::new(receiver))
+            });
+
+        harness.state_mut().run("app.palette", json!({}))?;
+        harness.run_steps(1);
+        assert!(harness.state().palette_open);
+
+        let reply = call(&mut harness, &sender, "ui.iconSheet", json!({"open": true}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(harness.state().icon_sheet.is_some());
+        assert!(!harness.state().palette_open, "opening the icon sheet closes the command palette");
+
+        let reply = call(&mut harness, &sender, "ui.iconSheet", json!({"open": false}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        harness.state_mut().run("app.palette", json!({}))?;
+        assert!(harness.state().palette_open);
+        harness.state_mut().icon_sheet = Some(String::new());
+        harness.run_steps(1);
+        assert!(!harness.state().palette_open, "an open icon sheet closes the command palette on the next frame");
+
+        harness.state_mut().icon_sheet = None;
+        harness.state_mut().run("app.palette", json!({}))?;
+        assert!(harness.state().palette_open);
+        harness.state_mut().open_dialog("about", json!({}));
+        assert!(!harness.state().palette_open, "opening a dialog closes the command palette");
         Ok(())
     }
 

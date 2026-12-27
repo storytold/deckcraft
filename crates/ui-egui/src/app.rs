@@ -537,6 +537,9 @@ impl SlideApp {
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
         doc_window::show(self, ui);
         toast::note_missing_fonts(self);
+        if self.icon_sheet.is_some() {
+            self.palette_open = false;
+        }
         if self.palette_open {
             let entries = menus::palette_entries(&self.session);
             let env = craft::ui::runtime::env::Env::of(ui);
