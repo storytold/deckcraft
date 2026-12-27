@@ -476,17 +476,10 @@ fn convert(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let (Some(input), Some(out)) = (args.first(), args.get(1)) else { return Err("convert needs IN and OUT".into()) };
-    let fmt = output_format(out)?;
+    output_format(out)?;
     let mut s = Session::new();
     open(&mut s, Some(input), false)?;
-    let r = if matches!(fmt, "png" | "jpeg") {
-        s.execute("file.export", &json!({"path": out, "slide": 0}))
-    } else if fmt == "gif" {
-        s.execute("file.export", &json!({"path": out}))
-    } else {
-        s.execute("file.saveAs", &json!({"path": out}))
-    };
-    r.map_err(|e| e.to_string())?;
+    s.execute("file.export", &json!({"path": out, "slide": 0})).map_err(|e| e.to_string())?;
     outln!("{out}");
     Ok(())
 }
@@ -626,6 +619,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     for p in save.iter().chain(&export) {
         output_format(p)?;
+    }
+    if let Some(path) = save.as_deref() {
+        deckcraft_engine::cmd::file::validate_presentation_save(Some(path), None).map_err(|e| e.to_string())?;
     }
     // Every --cmd is read before the presentation is opened and before any runs (file.open and
     // file.new included), so a malformed one leaves nothing half done and is reported ahead of an

@@ -94,6 +94,8 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             };
             let output = Gallery::new("Transitions", &items, selected.as_ref())
                 .tiles(8, 4)
+                // Wide slide-proportioned tiles so visible transition names read whole instead of truncating to 1-2 letters.
+                .aspect(ThumbAspect::new(2, 1))
                 .caption(CaptionPlace::Below)
                 .more(GalleryMore::Body(&mut more))
                 .show(ui);
@@ -294,16 +296,20 @@ pub(super) fn transition_effect_rows(kind: &str, current: Option<&str>) -> Vec<(
 
 #[cfg(test)]
 mod tests {
+    use deckcraft_engine::Session;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use serde_json::json;
 
     /// The Apply To All button on a slide with no transition removes every slide's transition,
     /// and on a slide with one copies it, where the bare command refuses the empty source.
     #[test]
     fn apply_to_all_from_a_slide_without_a_transition_clears_every_slide() {
-        let mut s = deckcraft_engine::Session::with_new();
+        let mut s = Session::with_new();
         s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
         s.execute("slide.new", &json!({})).unwrap();
-        let has = |s: &deckcraft_engine::Session| s.active().unwrap().current_slide().unwrap().transition.is_some();
+        let has = |s: &Session| s.active().unwrap().current_slide().unwrap().transition.is_some();
         assert!(!has(&s), "the new slide has no transition");
         assert!(s.execute("transition.applyAll", &json!({})).is_err());
         s.execute("transition.applyAll", &super::apply_all_params(has(&s))).unwrap();
@@ -312,5 +318,22 @@ mod tests {
         s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
         s.execute("transition.applyAll", &super::apply_all_params(has(&s))).unwrap();
         assert!(s.active().unwrap().doc.slides.iter().all(|sl| sl.transition.as_ref().is_some_and(|t| t.kind == "fade")));
+    }
+
+    #[test]
+    fn transition_gallery_tiles_are_wide_enough_for_captions() {
+        let mut h = crate::test_harness::harness_with(
+            Session::with_new(),
+            crate::Services::default(),
+            Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+            |_| {},
+        );
+        h.state_mut().ui.tab = "Transitions".into();
+        h.run_steps(4);
+        for label in ["None", "Morph", "Fade", "Push", "Wipe", "Split", "Reveal", "Cut"] {
+            let rect = h.get_by_role_and_label(Role::RadioButton, label).rect();
+            assert!(rect.width() >= 48.0, "transition tile {label:?} is only {} px wide", rect.width());
+        }
+        assert!(h.query_by_label("Scroll ribbon right").is_none(), "Transitions ribbon fits within 1440 px without scrolling");
     }
 }

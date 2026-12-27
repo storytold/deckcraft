@@ -307,3 +307,37 @@ fn notes_menu_language_dialog_and_repeated_words() {
     let st = h.state().session.active().unwrap().clone();
     assert!(h.state_mut().squiggles.settle(&st).is_empty(), "nothing in text marked Do Not Check is flagged, repeats included");
 }
+
+#[test]
+fn missing_dictionary_note_omits_paths_and_hunspell_jargon() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut session = Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap()["id"].as_u64().unwrap();
+    let sid = deckcraft_model::ShapeId(id as u32);
+    session
+        .edit(|doc, _| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let sh = deckcraft_model::find_shape_mut(&mut sl.shapes, sid).unwrap();
+            for r in sh.text.as_mut().unwrap().paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+                r.props.lang = Some("zz-ZZ".into());
+            }
+            Ok(())
+        })
+        .unwrap();
+    let info = session.execute("review.dictionary", &json!({})).unwrap();
+    assert_eq!(info["available"].as_bool(), Some(false));
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("No dictionary installed for zz-ZZ. Only common misspellings are checked.").is_some());
+    assert!(h.query_by_label_contains("Hunspell").is_none());
+    assert!(h.query_by_label_contains(".aff").is_none());
+    assert!(h.query_by_label_contains(".dic").is_none());
+    for folder in info["folders"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+        if !folder.is_empty() {
+            assert!(h.query_by_label_contains(folder).is_none(), "spelling dialog leaked folder path {folder}");
+        }
+    }
+}

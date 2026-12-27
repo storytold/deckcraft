@@ -210,3 +210,7 @@ rect, text}`, `shape.connect {from, to, preset}`, `shape.freeform {points, close
 `hlink`, `folHlink`, plus the resolved `text` and `background`) and fonts, so a diagram can use
 the scheme names `accent1`…`accent6` or those hex values instead of hard-coding colours.
 `deckcraft-cli describe COMMAND` prints any command's parameters.
+
+`add_slide` and `slide.new` reject nonempty text when the layout has no matching placeholder.
+For example, Blank accepts neither title nor body text, and Title Only accepts just a title.
+The error identifies the unsupported field and no slide is added. Empty strings are allowed.
