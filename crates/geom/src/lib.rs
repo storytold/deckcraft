@@ -13,6 +13,11 @@ pub use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as KurboShape, Size,
 // Placement, units and preset and warp geometry are DrawingML's, shared in craft-libs
 // (`craft_drawingml`, craft-libs#778 and #792).
 pub use craft_drawingml::{EMU_PER_CM, EMU_PER_IN, EMU_PER_PT, Xfrm, emu_to_pt, group_child_affine, preset, pt_to_emu, warp};
+// Finite-edge geometry, stroke extents and finite-segment snapping are shared in craft-libs
+// (`craft_geom::edge`, craft-libs#11169); the app keeps its own policy around them.
+pub use craft_geom::edge::{
+    EdgeDistances, EdgeLine, StrokeExtrema, outline_contact, segment_distance, snap_outline, snap_outlines, snap_outlines_along,
+};
 use serde::{Deserialize, Serialize};
 
 /// Display units for measurements (inches on US English systems, centimetres elsewhere).
@@ -76,17 +81,6 @@ fn split_number(t: &str) -> Option<(f64, &str)> {
     Some((n, t.get(end..).unwrap_or("")))
 }
 
-/// Distance from `p` to the segment `a`–`b`.
-pub fn dist_to_segment(p: Point, a: Point, b: Point) -> f64 {
-    let ab = b - a;
-    let len2 = ab.hypot2();
-    if len2 < 1e-12 {
-        return (p - a).hypot();
-    }
-    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
-    (p - (a + ab * t)).hypot()
-}
-
 /// Is `p` within `tol` of the outline of `path` (flattened)?
 pub fn near_path(path: &BezPath, p: Point, tol: f64) -> bool {
     let mut hit = false;
@@ -102,13 +96,13 @@ pub fn near_path(path: &BezPath, p: Point, tol: f64) -> bool {
                 last = q;
             }
             PathEl::LineTo(q) => {
-                if dist_to_segment(p, last, q) <= tol {
+                if segment_distance(p, last, q) <= tol {
                     hit = true;
                 }
                 last = q;
             }
             PathEl::ClosePath => {
-                if dist_to_segment(p, last, start) <= tol {
+                if segment_distance(p, last, start) <= tol {
                     hit = true;
                 }
                 last = start;
@@ -201,8 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn segment_distance() {
-        assert!((dist_to_segment(Point::new(5.0, 5.0), Point::new(0.0, 0.0), Point::new(10.0, 0.0)) - 5.0).abs() < 1e-9);
-        assert!((dist_to_segment(Point::new(0.0, 3.0), Point::new(0.0, 0.0), Point::new(0.0, 0.0)) - 3.0).abs() < 1e-9);
+    fn distance_to_a_segment() {
+        assert!((segment_distance(Point::new(5.0, 5.0), Point::new(0.0, 0.0), Point::new(10.0, 0.0)) - 5.0).abs() < 1e-9);
+        assert!((segment_distance(Point::new(0.0, 3.0), Point::new(0.0, 0.0), Point::new(0.0, 0.0)) - 3.0).abs() < 1e-9);
     }
 }

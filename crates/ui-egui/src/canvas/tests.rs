@@ -656,3 +656,530 @@ fn a_deck_with_no_slides_shows_each_pane_once() {
         .collect();
     assert!(clashes.is_empty(), "egui reported id clashes: {clashes:?}");
 }
+
+/// #1964: Ctrl/Cmd + wheel over the ruler body is a zoom gesture: it must not also turn the ruler.
+#[test]
+fn a_zoom_gesture_over_the_ruler_does_not_turn_it() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &serde_json::json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let r = h.state().slide_rect().unwrap();
+    let k = h.state().canvas_scale();
+    let on_body = r.min + vec2((before.x as f32 - 100.0) * k, before.y as f32 * k);
+    h.event(Event::PointerMoved(on_body));
+    h.run_steps(1);
+    let zoom = h.state().canvas_scale();
+    ctrl_wheel(&mut h, 1.0);
+    assert!(h.state().canvas_scale() > zoom * 1.01, "the wheel zoomed the canvas");
+    assert_eq!(h.state().session.view.ruler.angle, before.angle, "the ruler did not turn as well");
+}
+
+/// #1964: a popup over the ruler body takes the hover, so the wheel belongs to the popup and the
+/// ruler keeps its angle.
+#[test]
+fn an_open_menu_over_the_ruler_keeps_the_wheel_away_from_it() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &serde_json::json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let r = h.state().slide_rect().unwrap();
+    let k = h.state().canvas_scale();
+    let on_body = r.min + vec2((before.x as f32 - 100.0) * k, before.y as f32 * k);
+    h.hover_at(on_body);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: on_body, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Cut").count() >= 2, "the context menu opened over the ruler body");
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(wheel);
+    h.run_steps(3);
+    assert_eq!(h.state().session.view.ruler.angle, before.angle, "the ruler kept its angle under the menu");
+    // Closing the menu gives the wheel back to the ruler.
+    h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert!((h.state().session.view.ruler.angle - before.angle).abs() > 1e-6, "the wheel turns it again");
+}
+
+/// #1964: the canvas hands Shift+F6 to the engine, so the arrows move the ruler.
+#[test]
+fn shift_f6_lets_the_arrows_move_the_ruler() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    h.event(Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.manipulate, "the canvas handed Shift+F6 to the engine");
+    h.event(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.x - before.x - 6.0).abs() < 1e-6, "the arrow moved the ruler: {before:?} -> {after:?}");
+}
+
+/// #1964: with the ruler in manipulation mode Alt+Ctrl/Cmd+Left and Right turn it by a degree.
+#[test]
+fn alt_ctrl_right_turns_the_ruler_by_a_degree() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.manipulate, "manipulation mode is on");
+    h.event(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT | Modifiers::CTRL });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 1.0).abs() < 1e-6, "the fine turn reached the engine: {after:?}");
+}
+
+/// #1964: with the ruler in manipulation mode Alt+Left and Right turn it by 15 degrees.
+#[test]
+fn alt_right_turns_the_ruler_fifteen_degrees() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.manipulate, "manipulation mode is on");
+    h.event(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 15.0).abs() < 1e-6, "the Alt arrow turned the ruler: {after:?}");
+}
+
+/// #1964: Escape leaves ruler manipulation even with no shapes selected.
+#[test]
+fn escape_leaves_ruler_manipulation_without_a_selection() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.manipulate, "manipulation mode is on");
+    assert!(h.state().session.active().unwrap().selection.shapes.is_empty(), "nothing is selected");
+    h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(!h.state().session.view.ruler.manipulate, "Escape left manipulation: {:?}", h.state().session.view.ruler);
+}
+
+/// #1964: a dial click whose press and release arrive in one frame still opens the angle editor.
+#[test]
+fn a_dial_click_completed_in_one_frame_opens_the_angle_editor() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    h.hover_at(dial);
+    h.run_steps(1);
+    // Both button events in the same frame: egui reports the click, not a held pointer.
+    h.input_mut().events.push(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.input_mut().events.push(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    h.run_steps(2);
+    // The field is open: the typed angle replaces it.
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the typed angle: {:?}", h.state().session.view.ruler);
+}
+
+/// #1964: a pointer that wobbles on the dial is a click, so the angle is typed rather than turned.
+#[test]
+fn a_wobbling_click_on_the_dial_types_the_angle() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    h.hover_at(dial);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // A wobble of a pixel is not a turn.
+    h.event(Event::PointerMoved(dial + vec2(1.0, 0.0)));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: dial + vec2(1.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 45.0).abs() < 1e-6, "the dial did not turn: {:?}", h.state().session.view.ruler);
+    // The field is open: the typed angle replaces it.
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the typed angle: {:?}", h.state().session.view.ruler);
+}
+
+/// #1964: a drag that starts on the degree dial turns the ruler, whether or not the canvas's
+/// own press winner saw the press on that raw egui widget.
+#[test]
+fn dragging_the_dial_turns_the_ruler() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let press = screen(h.state(), 310.0, 200.0);
+    let moved = screen(h.state(), 300.0, 210.0);
+    h.hover_at(press);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(3);
+    h.event(Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    // The press and drag are f32 screen points, so the bearing has a small rounding error.
+    assert!((after.angle - 135.0).abs() < 1e-3, "a quarter turn around the dial: {after:?}");
+}
+
+/// #1964: a control-channel write during a body drag is kept, not overwritten by the held grab.
+#[test]
+fn an_external_ruler_write_during_a_body_drag_is_kept() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let body = screen(h.state(), 400.0, 200.0);
+    let moved = screen(h.state(), 420.0, 200.0);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // A client places the ruler while the button is still down.
+    h.state_mut().session.execute("draw.ruler", &json!({"x": 700.0})).unwrap();
+    h.run_steps(1);
+    assert!((h.state().session.view.ruler.x - 700.0).abs() < 1e-6, "the held grab kept the client's placement: {:?}", h.state().session.view.ruler);
+    // The drag continues from the client's placement, by the pointer's step.
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.x - 720.0).abs() < 1e-3, "the next step applies to the client's placement: {after:?}");
+}
+
+/// #1964: a control-channel angle during a dial drag is kept, not overwritten by the held grab.
+#[test]
+fn an_external_ruler_write_during_a_dial_drag_is_kept() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let press = screen(h.state(), 310.0, 200.0);
+    let quarter = screen(h.state(), 300.0, 210.0);
+    h.hover_at(press);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(quarter));
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 135.0).abs() < 1e-3, "the dial turned: {:?}", h.state().session.view.ruler);
+    // A client turns the ruler while the button is still down.
+    h.state_mut().session.execute("draw.ruler", &json!({"angle": 90.0})).unwrap();
+    h.run_steps(1);
+    assert!((h.state().session.view.ruler.angle - 90.0).abs() < 1e-6, "the held grab kept the client's angle: {:?}", h.state().session.view.ruler);
+    // A further pointer step turns from the client's angle.
+    h.event(Event::PointerMoved(screen(h.state(), 290.0, 200.0)));
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 180.0).abs() < 1e-3, "the next step applies to the client's angle: {after:?}");
+    // A concurrent placement while the pointer is stationary does not turn it either: both
+    // bearings are measured about the ruler's current centre.
+    h.state_mut().session.execute("draw.ruler", &json!({"x": 290.0})).unwrap();
+    h.run_steps(1);
+    assert!(
+        (h.state().session.view.ruler.angle - after.angle).abs() < 1e-6,
+        "a placement did not turn the held dial: {:?} -> {:?}",
+        after,
+        h.state().session.view.ruler
+    );
+}
+
+/// #1964: a grab held when an animation preview starts is dropped with the overlay, so the
+/// release during the preview cannot leave a stale grab for the next press.
+#[test]
+fn a_grab_is_dropped_when_an_animation_preview_takes_over() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [50.0, 50.0, 100.0, 50.0]})).unwrap();
+    h.state_mut().session.execute("animation.set", &json!({"effect": "fade", "duration": 4000})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let body = screen(h.state(), 400.0, 200.0);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // The preview starts while the button is held and takes the overlay away.
+    h.state_mut().run("animation.preview", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().anim_preview.is_some(), "the preview is running");
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.state_mut().run("animation.preview", json!({"on": false})).unwrap();
+    h.run_steps(1);
+    // A press away from the ruler must start fresh: the stale grab cannot move the ruler.
+    let off = screen(h.state(), 100.0, 400.0);
+    h.hover_at(off);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(off + vec2(20.0, 20.0)));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: off + vec2(20.0, 20.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.view.ruler.x, before.x, "the stale grab did not move the ruler: {:?}", h.state().session.view.ruler);
+}
+
+#[test]
+fn the_dial_opens_the_angle_editor_from_the_keyboard() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    // The dial takes the keyboard focus, as any other control does.
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique(super::stencil::DIAL_ID)));
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the keyboard typed the angle: {:?}", h.state().session.view.ruler);
+}
+
+/// #1964: the ruler's token-derived colours keep their contrast in both themes: the body stands
+/// apart from the white slide, the scale and edge marks read on the body, the readout is text,
+/// and the dial's accent marks are controls.
+#[test]
+fn the_ruler_colours_keep_their_contrast_in_both_themes() {
+    let slide = egui::Color32::WHITE;
+    for (name, tokens) in [("light", crate::theme::Tokens::light()), ("dark", crate::theme::Tokens::dark())] {
+        let c = super::stencil::RulerColours::from_tokens(&tokens);
+        let body = over(c.body, slide);
+        let body_vs_slide = contrast_ratio(body, slide);
+        assert!(body_vs_slide >= 1.2, "the {name} theme's ruler body stands apart from the slide: {body_vs_slide:.2}");
+        let scale = contrast_ratio(c.label, body);
+        assert!(scale >= 4.5, "the {name} theme's scale text contrast is {scale:.2}: {:?} on {body:?}", c.label);
+        let edge = contrast_ratio(c.edge, body);
+        assert!(edge >= 3.0, "the {name} theme's edge marks contrast is {edge:.2}: {:?} on {body:?}", c.edge);
+        let readout = contrast_ratio(c.dial_fg, c.dial_bg);
+        assert!(readout >= 4.5, "the {name} theme's readout contrast is {readout:.2}: {:?} on {:?}", c.dial_fg, c.dial_bg);
+        let marks = contrast_ratio(c.dial_tick, c.dial_bg);
+        assert!(marks >= 3.0, "the {name} theme's dial mark contrast is {marks:.2}: {:?} on {:?}", c.dial_tick, c.dial_bg);
+        assert!(over(c.shadow, slide).r() < 255, "the {name} theme's shadow darkens the slide");
+    }
+}
+
+/// `top` composited over the opaque colour `under`.
+fn over(top: egui::Color32, under: egui::Color32) -> egui::Color32 {
+    let [tr, tg, tb, ta] = top.to_srgba_unmultiplied();
+    let [ur, ug, ub, _] = under.to_srgba_unmultiplied();
+    let a = u32::from(ta);
+    let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
+    egui::Color32::from_rgb(mix(tr, ur), mix(tg, ug), mix(tb, ub))
+}
+
+/// #1964: the degree dial and the exact-angle editor are labelled controls in the accessibility
+/// tree, and the keyboard drives both: focus the dial, open the editor, cancel with Escape,
+/// reopen with Space, type an angle and commit it with Return.
+#[test]
+fn the_dial_and_angle_editor_are_keyboard_and_accessibility_tree_controls() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    {
+        let dial = h.get_by_role_and_label(Role::Button, "Ruler angle");
+        let node = dial.accesskit_node();
+        assert!(!node.is_disabled(), "the dial is an enabled control");
+        assert_eq!(node.numeric_value(), Some(45.0), "the dial exposes the current angle");
+    }
+    // Focus the dial through the accessibility tree and open the editor with the keyboard.
+    h.get_by_role_and_label(Role::Button, "Ruler angle").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    {
+        let editor = h.get_by_role_and_label(Role::TextInput, "Ruler angle");
+        let node = editor.accesskit_node();
+        assert!(!node.data().is_read_only(), "the angle field is editable");
+        assert_eq!(node.data().placeholder(), Some("0-360"), "the numeric range is its hint");
+        assert!(editor.is_focused(), "the editor takes the keyboard focus");
+    }
+    // Escape closes the editor without changing the angle.
+    h.get_by_role_and_label(Role::TextInput, "Ruler angle").type_text("30");
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 45.0).abs() < 1e-6, "Escape kept the angle: {:?}", h.state().session.view.ruler);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ruler angle").is_none(), "the editor closed");
+    // Space opens it again; Return commits the typed angle.
+    h.get_by_role_and_label(Role::Button, "Ruler angle").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Ruler angle").type_text("30");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the keyboard typed the angle: {:?}", h.state().session.view.ruler);
+}
+
+/// The WCAG contrast ratio of two opaque colours.
+fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+    let luminance = |c: egui::Color32| {
+        let channel = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// #1964: the grab belongs to the primary button: another button's release does not end it.
+#[test]
+fn the_ruler_keeps_the_grab_until_the_primary_button_is_released() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let body = screen(h.state(), before.x + 200.0, before.y);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(body + vec2(20.0, 0.0)));
+    h.run_steps(2);
+    let dragged = h.state().session.view.ruler;
+    assert!(dragged.x > before.x, "the ruler followed the pointer: {before:?} -> {dragged:?}");
+    // Another button's release does not end the grab.
+    h.event(Event::PointerButton { pos: body + vec2(20.0, 0.0), button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(body + vec2(40.0, 0.0)));
+    h.run_steps(2);
+    let still = h.state().session.view.ruler;
+    assert!(still.x > dragged.x, "the grab is still live: {dragged:?} -> {still:?}");
+    // The primary release ends it.
+    h.event(Event::PointerButton { pos: body + vec2(40.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let ended = h.state().session.view.ruler;
+    h.event(Event::PointerMoved(body + vec2(60.0, 0.0)));
+    h.run_steps(2);
+    assert_eq!(h.state().session.view.ruler.x, ended.x, "the grab ended with the primary button: {ended:?}");
+}
+
+/// #1964: with the pen the ruler is a guide, so the stroke starts on the slide; a grab that is
+/// still open is dropped, and it does not come back when the pointer tool returns.
+#[test]
+fn the_pen_draws_over_the_ruler_body_and_drops_an_open_grab() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let body = screen(h.state(), before.x + 200.0, before.y);
+    // A grab on the body with the pointer tool.
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // The pen takes over before the button is released: the open grab is dropped.
+    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Ink { mode: "pen".into(), color: deckcraft_color::Rgba::rgb(10, 10, 10), width: 3.0 });
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    // The pointer tool returns: the dropped grab must not come back and move the ruler.
+    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Select);
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.view.ruler.x, after.x, "the stale grab did not move the ruler: {after:?}");
+}
+
+/// #1964: a wheel notch during a ruler body drag belongs to the grab: it neither turns the ruler
+/// nor scrolls the canvas out from under the drag.
+#[test]
+fn a_wheel_during_a_ruler_drag_does_not_turn_it() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let slide = h.state().slide_rect().unwrap();
+    let body = screen(h.state(), before.x + 100.0, before.y);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let moved = body + vec2(20.0, 0.0);
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(2);
+    let dragged = h.state().session.view.ruler;
+    assert!(dragged.x > before.x, "the grab moved the ruler: {before:?} -> {dragged:?}");
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let after = h.state().session.view.ruler;
+    assert_eq!(after.angle, dragged.angle, "the wheel did not turn a ruler being dragged: {dragged:?} -> {after:?}");
+    assert!((after.x - dragged.x).abs() < 1e-6, "the wheel did not displace the grab's centre: {dragged:?} -> {after:?}");
+    assert_eq!(h.state().slide_rect(), Some(slide), "the claimed wheel did not pan the slide");
+}
+
+/// #1964: with Ink selected the dial is a hover-only control, so a press at its centre starts a
+/// stroke on the slide instead of being withheld by a foreign click widget.
+#[test]
+fn ink_starts_a_stroke_at_the_dial() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Ink { mode: "pen".into(), color: deckcraft_color::Rgba::rgb(10, 10, 10), width: 3.0 });
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    h.hover_at(dial);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.ink_preview.len(), 1, "the pen received the press: {:?}", h.state().session.tool.ink_preview);
+    h.event(Event::PointerMoved(dial + vec2(12.0, 0.0)));
+    h.run_steps(2);
+    assert!(h.state().session.tool.ink_preview.len() >= 2, "the stroke grew from the dial press");
+}
+
+/// #1964: the angle field asks for the keyboard focus until it has it and then stops, so clicking
+/// away commits the typed angle and closes the field.
+#[test]
+fn clicking_away_from_the_angle_field_commits_it() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    click(&mut h, dial);
+    h.run_steps(2);
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    // Clicking away from the field leaves it: the angle is committed and the field closes.
+    let away = screen(h.state(), 100.0, 100.0);
+    click(&mut h, away);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the angle was committed: {:?}", h.state().session.view.ruler);
+}

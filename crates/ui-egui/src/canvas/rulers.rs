@@ -23,6 +23,15 @@ pub(super) fn ruler_text(unit: Unit) -> RulerText {
     RulerText::new(RulerUnits::new(1.0 / unit.points_per_unit(), ticks).with_labels(TickLabels::Signed), kind)
 }
 
+/// The stencil ruler's tick scale: a labelled tick every inch with quarter-inch ticks, or every
+/// centimetre with half-centimetre ticks; points and pixels use the inch rule.
+pub(super) fn tick_steps(unit: Unit) -> (f64, u32) {
+    match unit {
+        Unit::Centimeters => (unit.points_per_unit(), 2),
+        _ => (72.0, 4),
+    }
+}
+
 /// A label every inch with quarter-inch ticks.
 fn inch_steps(points_per_inch: f64) -> (f64, u32) {
     whole_steps(points_per_inch, 4)
