@@ -292,10 +292,15 @@ fn child_box(group: &Xfrm, ch: &Xfrm, c: &Xfrm) -> Xfrm {
     let a = deckcraft_geom::group_child_affine(group, Rect::new(ch.x, ch.y, ch.x + ch.w, ch.y + ch.h));
     let sx = if ch.w.abs() > 1e-9 { group.w / ch.w } else { 1.0 };
     let sy = if ch.h.abs() > 1e-9 { group.h / ch.h } else { 1.0 };
-    let (w, h) = (c.w * sx, c.h * sy);
+    // The group scales the child as already turned, so its edges are scaled, not its box (exact
+    // for quarter turns; a skew has no place in a box).
+    let (sin, cos) = c.rot.to_radians().sin_cos();
+    let along = deckcraft_geom::Vec2::new(sx * cos, sy * sin);
+    let (w, h) = (c.w * along.hypot(), c.h * (sx * sin).hypot(sy * cos));
+    let rot = along.y.atan2(along.x).to_degrees();
     let mid = a * deckcraft_geom::Point::new(c.x + c.w / 2.0, c.y + c.h / 2.0);
     // One flip turns the child's own rotation the other way.
-    let turn = if group.flip_h != group.flip_v { -c.rot } else { c.rot };
+    let turn = if group.flip_h != group.flip_v { -rot } else { rot };
     Xfrm {
         x: mid.x - w / 2.0,
         y: mid.y - h / 2.0,

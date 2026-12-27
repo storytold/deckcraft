@@ -25,12 +25,16 @@ const MAX_SHAPES: usize = 20_000;
 const MAX_GROUP_DEPTH: usize = 16;
 const MAX_MASTERS: usize = 200;
 const MAX_TABLE: usize = 1_000;
+/// Most table cells in a file, its tables together.
+const MAX_FILE_CELLS: usize = 200_000;
 const MAX_ANIMATIONS: usize = 2_000;
 const MAX_EFFECT_NODES: usize = 64;
 const MAX_PARAGRAPHS: usize = 100_000;
 const MAX_RUNS: usize = 100_000;
-/// Most bytes of text that repeats (`text:s`, repeated table cells) may add to a file's own.
+/// Most bytes that repeats (`text:s`, repeated table cells) may add to a file's own content.
 const MAX_REPEATED_TEXT: usize = 32 << 20;
+/// What an element in a repeated cell counts for: about a run or paragraph with its properties.
+const ELEMENT_COST: usize = 512;
 /// Archive bounds: entry count, one file, and everything inflated together.
 const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
@@ -230,16 +234,31 @@ struct Ctx<'a> {
     paras: HashMap<String, (ShapeId, u32)>,
     /// The current page's click sounds: (shape, mouse-over, package path).
     sounds: Vec<(ShapeId, bool, String)>,
-    /// Bytes of repeated text that may still be added ([`MAX_REPEATED_TEXT`]).
-    text_left: std::cell::Cell<usize>,
+    /// Bytes of repeated content that may still be added ([`MAX_REPEATED_TEXT`]); `None` once
+    /// some was refused.
+    text_left: std::cell::Cell<Option<usize>>,
+    /// Table cells that may still be added ([`MAX_FILE_CELLS`]).
+    cells_left: std::cell::Cell<usize>,
+    /// What chart data may still be added.
+    charts: crate::odp_chart::Budget,
+    /// What was cut to fit a limit.
+    cuts: std::cell::RefCell<std::collections::BTreeSet<&'static str>>,
 }
 
 impl Ctx<'_> {
-    /// Takes `bytes` of repeated text from what the file may still add; false when it is spent.
-    fn take_text(&self, bytes: usize) -> bool {
-        let left = self.text_left.get().checked_sub(bytes);
-        self.text_left.set(left.unwrap_or(0));
+    /// Takes `bytes` of repeated content from what the file may still add; false once it is spent.
+    fn take_text(&self, bytes: impl FnOnce() -> usize) -> bool {
+        let Some(left) = self.text_left.get() else { return false };
+        let left = left.checked_sub(bytes());
+        self.text_left.set(left);
+        if left.is_none() {
+            self.cut("repeated text past the limit was left out");
+        }
         left.is_some()
+    }
+    /// Notes what a limit cut.
+    fn cut(&self, what: &'static str) {
+        self.cuts.borrow_mut().insert(what);
     }
 }
 
@@ -294,19 +313,12 @@ fn import_package(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError
         ids: HashMap::new(),
         paras: HashMap::new(),
         sounds: Vec::new(),
-        text_left: std::cell::Cell::new(MAX_REPEATED_TEXT),
+        text_left: std::cell::Cell::new(Some(MAX_REPEATED_TEXT)),
+        cells_left: std::cell::Cell::new(MAX_FILE_CELLS),
+        charts: crate::odp_chart::Budget::default(),
+        cuts: Default::default(),
     };
-    let named: Vec<(String, String)> = cx.styles.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for (name, path) in named.into_iter().take(MAX_MASTERS) {
-        if !path.contains("://")
-            && let Some(data) = entry(&mut cx.zip, &path, MAX_MEDIA)
-        {
-            let file = path.rsplit('/').next().unwrap_or(&path).to_string();
-            if let Some(media) = p.add_media(&file, mime_for(&file), data) {
-                cx.images.insert(name, media);
-            }
-        }
-    }
+    fill_images(&mut cx, &mut p);
     // Master pages use styles.xml's automatic styles, whose names content.xml may reuse: read
     // them before content's styles are added.
     // Each master page becomes a master with one layout of its name.
@@ -315,6 +327,9 @@ fn import_package(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError
     let mut master_fields: HashMap<String, Vec<Shape>> = HashMap::new();
     let mut masters = Vec::new();
     if let Some(ms) = styles_doc.as_ref().and_then(|d| d.root.child("master-styles")) {
+        if ms.children_named("master-page").nth(MAX_MASTERS).is_some() {
+            cx.cut("some master pages past the limit were left out");
+        }
         for mp in ms.children_named("master-page").take(MAX_MASTERS) {
             let Some(name) = mp.attr("name") else { continue };
             let (Some(base_master), Some(base)) = (p.masters.first().cloned(), p.layout(layout).map(|(_, l)| l.clone())) else { break };
@@ -423,26 +438,45 @@ fn import_package(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError
     }
     resolve_jumps(&mut p);
     if let Some(settings) = pres.child("settings") {
-        show_settings(&mut p, settings);
+        show_settings(&cx, &mut p, settings);
     }
     if p.slides.is_empty()
         && let Some(s) = defaults::new_slide(&mut p, layout)
     {
         p.slides.push(Arc::new(s));
     }
-    let cut = cut_to_fit(pres.children_named("page").count(), cx.shapes);
+    let cut = cut_to_fit(&cx, pres.children_named("page").count());
     Ok((p, cut))
 }
 
-/// What a file of `pages` slides, `shapes` of its shapes read, lost to the limits.
-fn cut_to_fit(pages: usize, shapes: usize) -> Vec<String> {
+/// Adds the fill pictures the styles name to the presentation.
+fn fill_images(cx: &mut Ctx, p: &mut Presentation) {
+    let named: Vec<(String, String)> = cx.styles.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if named.len() > MAX_MASTERS {
+        cx.cut("some fill pictures past the limit were left out");
+    }
+    for (name, path) in named.into_iter().take(MAX_MASTERS) {
+        if !path.contains("://")
+            && let Some(data) = entry(&mut cx.zip, &path, MAX_MEDIA)
+        {
+            let file = path.rsplit('/').next().unwrap_or(&path).to_string();
+            if let Some(media) = p.add_media(&file, mime_for(&file), data) {
+                cx.images.insert(name, media);
+            }
+        }
+    }
+}
+
+/// What a file of `pages` slides lost to the limits.
+fn cut_to_fit(cx: &Ctx, pages: usize) -> Vec<String> {
     let mut cut = Vec::new();
     if pages > MAX_PAGES {
         cut.push(format!("{pages} slides, of which only the first {MAX_PAGES} were read"));
     }
-    if shapes >= MAX_SHAPES {
-        cut.push(format!("more than {MAX_SHAPES} shapes, the rest of which were left out"));
+    if cx.charts.is_cut() {
+        cx.cut("some chart data past the limit was left out");
     }
+    cut.extend(cx.cuts.borrow().iter().map(|c| c.to_string()));
     cut
 }
 
@@ -543,16 +577,21 @@ fn animations(cx: &Ctx, root: &El) -> Vec<deckcraft_model::anim::Animation> {
     out
 }
 
+/// What [`Ctx::cut`] notes for animations past a limit.
+const CUT_EFFECTS: &str = "some animations past the limit were left out";
+
 fn effects_in(cx: &Ctx, el: &El, out: &mut Vec<deckcraft_model::anim::Animation>, depth: usize) {
-    if depth > 8 || out.len() >= MAX_ANIMATIONS {
+    if depth > 8 {
+        cx.cut(CUT_EFFECTS);
         return;
     }
     for c in el.elements() {
-        if out.len() >= MAX_ANIMATIONS {
-            return;
-        }
         if c.attr("preset-class").is_some() {
             if let Some(a) = effect(cx, c) {
+                if out.len() >= MAX_ANIMATIONS {
+                    cx.cut(CUT_EFFECTS);
+                    return;
+                }
                 out.push(a);
             }
         } else if c.is("par") || c.is("seq") {
@@ -564,7 +603,7 @@ fn effects_in(cx: &Ctx, el: &El, out: &mut Vec<deckcraft_model::anim::Animation>
 fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
     use deckcraft_model::anim::{AnimClass, AnimStart, Animation};
     let mut nodes = Vec::new();
-    collect_nodes(par, &mut nodes, 0);
+    collect_nodes(cx, par, &mut nodes, 0);
     let target = par.attr("targetElement").or_else(|| nodes.iter().find_map(|n| n.attr("targetElement")))?;
     let (shape, paragraph) = match cx.ids.get(target) {
         Some(id) => (*id, None),
@@ -649,16 +688,18 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
 }
 
 /// The animation nodes under an effect, depth first.
-fn collect_nodes<'a>(el: &'a El, out: &mut Vec<&'a El>, depth: usize) {
+fn collect_nodes<'a>(cx: &Ctx, el: &'a El, out: &mut Vec<&'a El>, depth: usize) {
     if depth > 8 {
+        cx.cut(CUT_EFFECTS);
         return;
     }
     for c in el.elements() {
         if out.len() >= MAX_EFFECT_NODES {
+            cx.cut(CUT_EFFECTS);
             return;
         }
         if c.is("par") || c.is("seq") || c.is("iterate") {
-            collect_nodes(c, out, depth + 1);
+            collect_nodes(cx, c, out, depth + 1);
         } else {
             out.push(c);
         }
@@ -1121,9 +1162,12 @@ fn intro_sound(cx: &mut Ctx, p: &mut Presentation, root: &El, slide: &mut deckcr
 }
 
 /// `presentation:settings`: looping, manual advance, the show to run and the custom shows.
-fn show_settings(p: &mut Presentation, s: &El) {
+fn show_settings(cx: &Ctx, p: &mut Presentation, s: &El) {
     let names: HashMap<&str, deckcraft_model::SlideId> = p.slides.iter().rev().map(|sl| (sl.name.as_str(), sl.id)).collect();
     let mut shows = Vec::new();
+    if s.children_named("show").nth(1000).is_some() {
+        cx.cut("some custom shows past the limit were left out");
+    }
     for c in s.children_named("show").take(1000) {
         let Some(name) = c.attr("name").filter(|n| !n.trim().is_empty()) else { continue };
         let slides = c.attr("pages").unwrap_or("").split(',').filter_map(|n| names.get(n.trim()).copied()).take(MAX_PAGES).collect();
@@ -1158,6 +1202,12 @@ fn para_ids(cx: &mut Ctx, el: &El, shape: ShapeId, n: &mut u32, depth: usize) {
 
 fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, depth: usize) {
     if cx.shapes >= MAX_SHAPES || depth > MAX_GROUP_DEPTH {
+        if matches!(
+            el.local(),
+            "g" | "frame" | "rect" | "ellipse" | "circle" | "custom-shape" | "polygon" | "polyline" | "path" | "line" | "connector"
+        ) {
+            cx.cut("some shapes past the limit were left out");
+        }
         return;
     }
     let style = el.attr("style-name");
@@ -1220,7 +1270,7 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 && !href.contains("://")
                 && let Some(xml) = entry(&mut cx.zip, &format!("{}/content.xml", href.trim_start_matches("./").trim_end_matches('/')), MAX_XML)
                 && let Ok(doc) = crate::xml::parse(&xml)
-                && let Some(chart) = crate::odp_chart::read(&doc.root)
+                && let Some(chart) = crate::odp_chart::read(&doc.root, &cx.charts)
             {
                 let Some(mut sh) = new_shape(p, name, x) else { return };
                 sh.kind = ShapeKind::Chart(Box::new(chart));
@@ -1228,9 +1278,9 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
                 return;
             }
             // A table, before its preview picture.
-            if let Some(t) = el.child("table") {
+            if let Some(t) = el.child("table").and_then(|t| table(cx, t)) {
                 let Some(mut sh) = new_shape(p, name, x) else { return };
-                sh.kind = ShapeKind::Table(table(cx, t));
+                sh.kind = ShapeKind::Table(t);
                 push_shape(cx, out, sh, el);
                 return;
             }
@@ -1597,55 +1647,82 @@ fn svg_path_geometry(el: &El) -> Geom {
 
 /// The `name` elements of a table and how often each repeats (`repeated`), up to [`MAX_TABLE`] in
 /// all, taken out of their header and group wrappers.
-fn table_parts<'a>(el: &'a El, name: &str, repeated: &str, out: &mut Vec<(&'a El, usize)>, left: &mut usize, depth: usize) {
+fn table_parts<'a>(cx: &Ctx, el: &'a El, name: &str, out: &mut Vec<(&'a El, usize)>, left: &mut usize, depth: usize) {
+    let repeated = if name == "table-row" { "number-rows-repeated" } else { "number-columns-repeated" };
     if depth > 8 {
+        cx.cut(CUT_TABLE);
         return;
     }
     for e in el.elements() {
-        if *left == 0 {
-            return;
-        }
         if e.is(name) {
-            let n = repeats(e, repeated).min(*left);
+            let wanted = repeats(e, repeated);
+            let n = wanted.min(*left);
+            if n < wanted {
+                cx.cut(CUT_TABLE);
+            }
+            if n == 0 {
+                return;
+            }
             *left -= n;
             out.push((e, n));
         } else if matches!(
             e.local(),
             "table-rows" | "table-header-rows" | "table-row-group" | "table-columns" | "table-header-columns" | "table-column-group"
         ) {
-            table_parts(e, name, repeated, out, left, depth + 1);
+            table_parts(cx, e, name, out, left, depth + 1);
         }
     }
 }
 
 fn repeats(el: &El, attr: &str) -> usize {
-    el.attr(attr).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE)
+    el.attr(attr).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1)
 }
 
-/// A row's cells, each as often as it repeats.
+/// What an element and its content count for when they repeat.
+fn cost(el: &El) -> usize {
+    let own = |n: &Node| match n {
+        Node::Text(t) => t.len(),
+        Node::El(e) => ELEMENT_COST.saturating_add(cost(e)),
+    };
+    el.children.iter().map(own).fold(0, usize::saturating_add)
+}
+
+/// A row's cells, each as often as it repeats (without end: the caller takes [`MAX_TABLE`]).
 fn row_cells(row: &El) -> impl Iterator<Item = (&El, usize)> {
     let cells = row.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell"));
-    cells.flat_map(|c| (0..repeats(c, "number-columns-repeated")).map(move |k| (c, k))).take(MAX_TABLE)
+    cells.flat_map(|c| (0..repeats(c, "number-columns-repeated")).map(move |k| (c, k)))
 }
 
-/// A `table:table`: column widths, row heights, cell text and fill, and merged cells.
-fn table(cx: &Ctx, t: &El) -> Table {
+/// What [`Ctx::cut`] notes for table rows, columns and cells past a limit.
+const CUT_TABLE: &str = "some table rows or columns past the limit were left out";
+
+/// A `table:table`: column widths, row heights, cell text and fill, and merged cells. `None`
+/// when the file's tables already hold all the cells they may.
+fn table(cx: &Ctx, t: &El) -> Option<Table> {
     let (mut col_els, mut left) = (Vec::new(), MAX_TABLE);
-    table_parts(t, "table-column", "number-columns-repeated", &mut col_els, &mut left, 0);
+    table_parts(cx, t, "table-column", &mut col_els, &mut left, 0);
     let mut cols = Vec::new();
     for (c, n) in col_els {
         let w = cx.styles.get("table-column", c.attr("style-name"), "column-width").and_then(|v| length(&v)).filter(|w| *w > 0.0).unwrap_or(72.0);
         cols.resize(cols.len() + n, w.min(4000.0));
     }
     let (mut row_els, mut left) = (Vec::new(), MAX_TABLE);
-    table_parts(t, "table-row", "number-rows-repeated", &mut row_els, &mut left, 0);
+    table_parts(cx, t, "table-row", &mut row_els, &mut left, 0);
     let n_rows = MAX_TABLE - left;
-    let widest = row_els.iter().map(|(r, _)| row_cells(r).count()).max().unwrap_or(0);
+    let widest = row_els.iter().map(|(r, _)| row_cells(r).take(MAX_TABLE).count()).max().unwrap_or(0);
     if cols.len() < widest {
         cols.resize(widest, 72.0);
     }
     // Only the rows `Table::normalize` keeps are built.
-    let kept = n_rows.min((deckcraft_model::table::MAX_CELLS / cols.len().max(1)).max(1));
+    let across = cols.len().max(1);
+    let kept = n_rows.min((deckcraft_model::table::MAX_CELLS / across).max(1)).min(cx.cells_left.get() / across);
+    if kept < n_rows || row_els.iter().any(|(r, _)| row_cells(r).nth(MAX_TABLE).is_some()) {
+        cx.cut(CUT_TABLE);
+    }
+    if kept < n_rows.min(1) {
+        return None;
+    }
+    cx.cells_left.set(cx.cells_left.get() - kept * across);
     let template = t.attr("template-name").and_then(|n| cx.styles.templates.get(n));
     let mut rows: Vec<Row> = Vec::new();
     // How far down each column's merges reach: a covered cell above that row is `v_merge`.
@@ -1656,13 +1733,13 @@ fn table(cx: &Ctx, t: &El) -> Table {
             .get("table-row", r.attr("style-name"), "row-height")
             .or_else(|| cx.styles.get("table-row", r.attr("style-name"), "min-row-height"));
         let mut row = Row { height: height.and_then(|v| length(&v)).unwrap_or(0.0).clamp(0.0, 4000.0), cells: vec![] };
-        let n_cols = row_cells(r).count();
-        for (ci, (c, repeat)) in row_cells(r).enumerate() {
+        let n_cols = row_cells(r).take(MAX_TABLE).count();
+        for (ci, (c, repeat)) in row_cells(r).take(MAX_TABLE).enumerate() {
             let mut cell = Cell::new("");
             if c.is("covered-table-cell") {
                 cell.h_merge = true;
             } else {
-                if copy + repeat == 0 || cx.take_text(c.text().len()) {
+                if copy + repeat == 0 || cx.take_text(|| cost(c)) {
                     cell.text = text_body(cx, c, false);
                 }
                 let st = c.attr("style-name");
@@ -1709,7 +1786,7 @@ fn table(cx: &Ctx, t: &El) -> Table {
     }
     let mut table = Table { cols, rows, style: "grid".into(), first_row: false, band_row: false, ..Default::default() };
     table.normalize();
-    table
+    Some(table)
 }
 
 /// The template cell style for a cell at (row, rows) and (column, columns), as the table's
@@ -1894,13 +1971,18 @@ fn text_body_in(cx: &Ctx, el: &El, bullets: bool, list_style: Option<&str>) -> T
     TextBody { paragraphs: paras, ..Default::default() }
 }
 
+/// What [`Ctx::cut`] notes for paragraphs and runs past a limit.
+const CUT_TEXT: &str = "some text past the limit was left out";
+
 /// `level`: `None` outside any list, else the list depth (0 for the outermost).
 fn collect_paras(cx: &Ctx, el: &El, level: Option<u8>, list: ListCtx, out: &mut Vec<Paragraph>, depth: usize) {
     if depth > 24 {
+        cx.cut(CUT_TEXT);
         return;
     }
     for c in el.elements() {
         if out.len() >= MAX_PARAGRAPHS {
+            cx.cut(CUT_TEXT);
             return;
         }
         match c.local() {
@@ -1912,6 +1994,7 @@ fn collect_paras(cx: &Ctx, el: &El, level: Option<u8>, list: ListCtx, out: &mut 
                     let header = item.is("list-header");
                     for ic in item.elements() {
                         if out.len() >= MAX_PARAGRAPHS {
+                            cx.cut(CUT_TEXT);
                             return;
                         }
                         match ic.local() {
@@ -2027,6 +2110,7 @@ fn paragraph(cx: &Ctx, el: &El, level: Option<u8>, header: bool, list: ListCtx) 
 
 fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize) {
     if depth > 24 {
+        cx.cut(CUT_TEXT);
         return;
     }
     let push = |runs: &mut Vec<Run>, t: &str, props: &RunProps| {
@@ -2041,6 +2125,7 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
     };
     for n in &el.children {
         if runs.len() >= MAX_RUNS {
+            cx.cut(CUT_TEXT);
             return;
         }
         match n {
@@ -2078,7 +2163,7 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
                 }
                 "s" => {
                     let n = c.u32("c").unwrap_or(1).clamp(1, 1000) as usize;
-                    push(runs, &" ".repeat(if cx.take_text(n - 1) { n } else { 1 }), props);
+                    push(runs, &" ".repeat(if cx.take_text(|| n - 1) { n } else { 1 }), props);
                 }
                 "tab" => push(runs, "\t", props),
                 "line-break" => runs.push(Run { text: String::new(), props: props.clone(), kind: RunKind::Break }),

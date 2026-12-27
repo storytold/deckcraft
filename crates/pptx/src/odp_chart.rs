@@ -475,11 +475,44 @@ fn cell_value(c: &El) -> (Option<f64>, String) {
 
 type Grid = Vec<Vec<(Option<f64>, String)>>;
 
+/// What a point's own fill counts for in [`MAX_POINTS`].
+const FILL_POINTS: usize = 8;
+/// Most chart data in a file, in units of a point's 16 bytes.
+const MAX_POINTS: usize = 2_000_000;
+
+/// The chart data a file's charts may still add, and whether any was refused.
+pub struct Budget {
+    left: std::cell::Cell<usize>,
+    cut: std::cell::Cell<bool>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self { left: std::cell::Cell::new(MAX_POINTS), cut: Default::default() }
+    }
+}
+
+impl Budget {
+    fn take(&self, points: usize) -> bool {
+        let left = self.left.get().checked_sub(points);
+        match left {
+            Some(l) => self.left.set(l),
+            None => self.cut.set(true),
+        }
+        left.is_some()
+    }
+    pub fn is_cut(&self) -> bool {
+        self.cut.get()
+    }
+}
+
 /// The local table as rows of cells, repeats expanded (up to [`MAX_CELLS`]).
-fn table_grid(t: &El) -> Grid {
+fn table_grid(t: &El, budget: &Budget) -> Grid {
     let mut rows = Vec::new();
     let mut left = (MAX_CELLS, MAX_REPEATED_TEXT);
-    grid_rows(t, &mut rows, &mut left, 0);
+    if !grid_rows(t, &mut rows, &mut left, 0) {
+        budget.cut.set(true);
+    }
     rows
 }
 
@@ -494,14 +527,15 @@ fn take(left: &mut (usize, usize), cells: usize, text: usize) -> bool {
     }
 }
 
-/// `left`: the cells, and the bytes of repeated text, that may still be added.
-fn grid_rows(el: &El, rows: &mut Grid, left: &mut (usize, usize), depth: usize) {
+/// `left`: the cells, and the bytes of repeated text, that may still be added. False when they
+/// didn't hold the whole table.
+fn grid_rows(el: &El, rows: &mut Grid, left: &mut (usize, usize), depth: usize) -> bool {
     if depth > 4 {
-        return;
+        return false;
     }
     for c in el.elements() {
         match c.local() {
-            "table-header-rows" | "table-rows" | "table-row-group" => grid_rows(c, rows, left, depth + 1),
+            "table-header-rows" | "table-rows" | "table-row-group" if !grid_rows(c, rows, left, depth + 1) => return false,
             "table-row" => {
                 let reps = c.attr("number-rows-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
                 let mut row = Vec::new();
@@ -509,23 +543,24 @@ fn grid_rows(el: &El, rows: &mut Grid, left: &mut (usize, usize), depth: usize) 
                     let n = cell.attr("number-columns-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
                     let v = cell_value(cell);
                     if !take(left, n, v.1.len().saturating_mul(n - 1)) {
-                        return;
+                        return false;
                     }
                     row.resize(row.len() + n, v);
                 }
                 let text = row.iter().map(|v: &(Option<f64>, String)| v.1.len()).sum::<usize>();
                 if !take(left, row.len().saturating_mul(reps - 1), text.saturating_mul(reps - 1)) {
-                    return;
+                    return false;
                 }
                 rows.resize(rows.len() + reps, row);
             }
             _ => {}
         }
     }
+    true
 }
 
-/// Read a chart object's `content.xml` (`doc`).
-pub fn read(doc: &El) -> Option<Chart> {
+/// Read a chart object's `content.xml` (`doc`), its data taken from `budget`.
+pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
     let chart = doc.path(&["body", "chart", "chart"])?;
     let mut st: HashMap<String, HashMap<String, String>> = HashMap::new();
     if let Some(a) = doc.child("automatic-styles") {
@@ -541,10 +576,15 @@ pub fn read(doc: &El) -> Option<Chart> {
         }
     }
     let prop = |el: &El, k: &str| el.attr("style-name").and_then(|n| st.get(n)).and_then(|p| p.get(k)).cloned();
-    let grid = chart.child("table").map(table_grid).unwrap_or_default();
+    let grid = chart.child("table").map(|t| table_grid(t, budget)).unwrap_or_default();
     let cell = |c: usize, r: usize| grid.get(r).and_then(|row| row.get(c));
+    // A cell's text, paid for by its size.
+    let text = |c: usize, r: usize| cell(c, r).filter(|v| budget.take(2 + v.1.len() / 16)).map(|v| v.1.clone());
     let values = |r: &str| -> Vec<Option<f64>> {
-        parse_range(r).map(|cells| cells.into_iter().map(|(c, r)| cell(c, r).and_then(|v| v.0)).collect()).unwrap_or_default()
+        parse_range(r)
+            .filter(|cells| budget.take(cells.len()))
+            .map(|cells| cells.into_iter().map(|(c, r)| cell(c, r).and_then(|v| v.0)).collect())
+            .unwrap_or_default()
     };
     let class = chart.attr("class").unwrap_or("chart:bar");
     let class = class.rsplit(':').next().unwrap_or(class);
@@ -627,7 +667,9 @@ pub fn read(doc: &El) -> Option<Chart> {
     }
     let mut series = Vec::new();
     let mut kinds = Vec::new();
-    let mut fills_left = MAX_CELLS;
+    if plot.iter().flat_map(|p| p.children_named("series")).nth(255).is_some() {
+        budget.cut.set(true);
+    }
     for s in plot.iter().flat_map(|p| p.children_named("series")).take(255) {
         let own = s.attr("class").map(|k| k.rsplit(':').next().unwrap_or(k).to_string()).unwrap_or_else(|| class.to_string());
         let own = if class == "ring" && own == "circle" { "ring".to_string() } else { own };
@@ -635,16 +677,13 @@ pub fn read(doc: &El) -> Option<Chart> {
         let domains: Vec<Vec<Option<f64>>> = s
             .children_named("domain")
             .filter_map(|d| d.attr("cell-range-address"))
+            // No chart type reads more than two.
+            .take(2)
             .map(values)
             // An empty column: the points are numbered.
             .map(|v| if v.iter().all(Option::is_none) { vec![] } else { v })
             .collect();
-        let name = s
-            .attr("label-cell-address")
-            .and_then(parse_range)
-            .and_then(|v| v.first().and_then(|&(c, r)| cell(c, r)))
-            .map(|v| v.1.clone())
-            .unwrap_or_default();
+        let name = s.attr("label-cell-address").and_then(parse_range).and_then(|v| v.first().and_then(|&(c, r)| text(c, r))).unwrap_or_default();
         let mut se = Series { name, ..Default::default() };
         match own.as_str() {
             "bubble" => {
@@ -670,10 +709,8 @@ pub fn read(doc: &El) -> Option<Chart> {
         for dp in s.children_named("data-point") {
             let reps = dp.attr("repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 10_000);
             if let Some(col) = prop(dp, "fill-color").and_then(|v| Rgba::from_hex(v.trim_start_matches('#'))) {
-                // Only points the series has, and no more of them than a table may hold.
-                let n = reps.min(se.values.len().saturating_sub(at)).min(fills_left);
-                fills_left -= n;
-                for k in 0..n {
+                // Only points the series has.
+                for k in (0..reps.min(se.values.len().saturating_sub(at))).take_while(|_| budget.take(FILL_POINTS)) {
                     se.point_fills.push((at + k, Fill::solid(ColorRef::rgb(col))));
                 }
             }
@@ -709,10 +746,10 @@ pub fn read(doc: &El) -> Option<Chart> {
     }
     let rows = series.iter().map(|s| s.values.len().max(s.sizes.len())).max().unwrap_or(0);
     c.categories = match cat_range.as_deref().and_then(parse_range) {
-        Some(cells) => cells.into_iter().map(|(c, r)| cell(c, r).map(|v| v.1.clone()).unwrap_or_default()).collect(),
+        Some(cells) => cells.into_iter().map(|(c, r)| text(c, r).unwrap_or_default()).collect(),
         // The table's first column, else numbers.
         None if !matches!(kind, ChartType::Scatter | ChartType::Bubble) => {
-            (1..=rows).map(|i| cell(0, i).map(|v| v.1.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| i.to_string())).collect()
+            (1..=rows).map(|i| text(0, i).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| i.to_string())).collect()
         }
         None => vec![],
     };
@@ -733,7 +770,7 @@ mod tests {
     fn reads_series_laid_out_in_rows() {
         let xml = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:chart><chart:chart chart:class="chart:bar"><chart:plot-area><chart:axis chart:dimension="x"><chart:categories table:cell-range-address="local-table.$B$1:.$D$1"/></chart:axis><chart:series chart:values-cell-range-address="local-table.$B$2:.$D$2" chart:label-cell-address="local-table.$A$2"/></chart:plot-area><table:table table:name="local-table"><table:table-rows><table:table-row><table:table-cell/><table:table-cell><text:p>Oct</text:p></table:table-cell><table:table-cell><text:p>Nov</text:p></table:table-cell><table:table-cell><text:p>Dec</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Size</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="12"/><table:table-cell office:value-type="float" office:value="14"/><table:table-cell office:value-type="float" office:value="13"/></table:table-row></table:table-rows></table:table></chart:chart></office:chart></office:body></office:document-content>"#;
         let doc = crate::xml::parse(xml.as_bytes()).unwrap();
-        let c = super::read(&doc.root).unwrap();
+        let c = super::read(&doc.root, &Default::default()).unwrap();
         assert_eq!(c.categories, ["Oct", "Nov", "Dec"]);
         assert_eq!(c.series[0].values.len(), 3);
         assert_eq!(c.series[0].name, "Size");
@@ -743,7 +780,7 @@ mod tests {
         let color = |_: &super::ColorRef| deckcraft_color::Rgba::rgb(9, 9, 9);
         let xml = super::write(c, &|_| deckcraft_color::Rgba::rgb(1, 2, 3), &color, 300.0, 200.0);
         let doc = crate::xml::parse(xml.unwrap().as_bytes()).expect("well-formed");
-        super::read(&doc.root).unwrap()
+        super::read(&doc.root, &Default::default()).unwrap()
     }
 
     #[test]
@@ -790,9 +827,29 @@ mod tests {
             r##"<o:document-content xmlns:o="o" xmlns:chart="c" xmlns:table="t" xmlns:text="x" xmlns:style="s" xmlns:draw="d"><o:automatic-styles><style:style style:name="p"><style:graphic-properties draw:fill-color="#ff0000"/></style:style></o:automatic-styles><o:body><o:chart><chart:chart chart:class="chart:bar"><chart:plot-area>{series}</chart:plot-area><table:table><table:table-row table:number-rows-repeated="100"><table:table-cell table:number-columns-repeated="1000"><text:p>{long}</text:p></table:table-cell></table:table-row></table:table></chart:chart></o:chart></o:body></o:document-content>"##
         );
         let doc = crate::xml::parse(xml.as_bytes()).unwrap();
-        let c = super::read(&doc.root).unwrap();
+        let c = super::read(&doc.root, &Default::default()).unwrap();
         assert!(c.series.iter().all(|s| !s.point_fills.is_empty() && s.point_fills.len() <= s.values.len()));
-        let grid = super::table_grid(doc.root.find("table").unwrap());
+        let grid = super::table_grid(doc.root.find("table").unwrap(), &Default::default());
         assert!(grid.iter().flatten().map(|v| v.1.len()).sum::<usize>() <= 2 * super::MAX_REPEATED_TEXT);
+    }
+
+    /// Ranges far longer than the table, named again and again.
+    #[test]
+    fn ranges_stay_within_the_file_budget() {
+        let range = r#""local-table.$A$1:.$A$9999""#;
+        let domains = format!("<chart:domain table:cell-range-address={range}/>").repeat(500);
+        let series = format!("<chart:series chart:values-cell-range-address={range}>{domains}</chart:series>").repeat(50);
+        let xml = format!(
+            r#"<o:document-content xmlns:o="o" xmlns:chart="c" xmlns:table="t"><o:body><o:chart><chart:chart chart:class="chart:bubble"><chart:plot-area>{series}</chart:plot-area></chart:chart></o:chart></o:body></o:document-content>"#
+        );
+        let doc = crate::xml::parse(xml.as_bytes()).unwrap();
+        let budget = super::Budget::default();
+        // Unread domains cost nothing: one such chart fits, and many don't.
+        super::read(&doc.root, &budget).unwrap();
+        assert!(!budget.is_cut());
+        let charts: Vec<_> = (0..5).map(|_| super::read(&doc.root, &budget).unwrap()).collect();
+        assert!(budget.is_cut());
+        let points = charts.iter().flat_map(|c| &c.series).map(|s| s.values.len() + s.x_values.len() + s.sizes.len()).sum::<usize>();
+        assert!(points <= super::MAX_POINTS);
     }
 }

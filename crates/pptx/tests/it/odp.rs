@@ -716,6 +716,8 @@ fn flips_turned_groups_and_hidden_shapes_survive_a_save() {
         shape("in line", xf(50.0, 150.0, 0.0, false, true), line()),
     ];
     let child = Xfrm::new(0.0, 0.0, 400.0, 200.0);
+    // Twice as wide and no taller: a quarter turn swaps which edge that stretches.
+    let quarter = shape("quarter", xf(-10.0, 30.0, 90.0, false, false), ShapeKind::Shape);
     let group = |x: f64, rot: f64, flip_h: bool| Xfrm { rot, flip_h, ..Xfrm::new(x, 200.0, 200.0, 100.0) };
     let mut hidden = shape("hidden", xf(5.0, 5.0, 0.0, false, false), ShapeKind::Shape);
     hidden.hidden = true;
@@ -724,6 +726,7 @@ fn flips_turned_groups_and_hidden_shapes_survive_a_save() {
         shape("picture", xf(10.0, 90.0, 0.0, true, true), picture()),
         shape("line", xf(300.0, 20.0, 90.0, true, false), line()),
         shape("group", group(100.0, 40.0, true), ShapeKind::Group { children: kids, child }),
+        shape("stretched", group(400.0, 20.0, true), ShapeKind::Group { children: vec![quarter], child: Xfrm::new(0.0, 0.0, 100.0, 100.0) }),
         hidden,
     ];
     // Every shape's place on the slide, by name, through the groups it is in.
@@ -839,8 +842,41 @@ fn repeats_cannot_outgrow_their_budget() {
         r#"<draw:rect xml:id="s" {FRAME}/><anim:par presentation:node-type="timing-root"><anim:seq presentation:node-type="main-sequence">{}</anim:seq></anim:par>"#,
         effects.repeat(3_000)
     );
-    let count = import_page("", &body).slides[0].animations.len();
+    let (p, cut) = report(&body);
+    let count = p.slides[0].animations.len();
     assert!((1..=2_000).contains(&count), "{count}");
+    assert!(!cut.is_empty(), "effects left out are reported");
+
+    // Cells without text still hold runs, and many tables add up.
+    let breaks = "<text:line-break/>".repeat(1_000);
+    let rows = |cell: &str| {
+        format!(
+            r#"<draw:frame {FRAME}><table:table><table:table-row table:number-rows-repeated="100"><table:table-cell table:number-columns-repeated="1000">{cell}</table:table-cell></table:table-row></table:table></draw:frame>"#
+        )
+    };
+    let tables = |p: &deckcraft_model::Presentation| -> Vec<deckcraft_model::table::Table> {
+        p.slides[0].shapes.iter().filter_map(|s| if let ShapeKind::Table(t) = &s.kind { Some(t.clone()) } else { None }).collect()
+    };
+    let (p, cut) = report(&rows(&format!("<text:p>{breaks}</text:p>")));
+    let runs: usize = tables(&p)[0].rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.text.paragraphs).map(|p| p.runs.len()).sum();
+    assert!(runs < 1_000_000 && !cut.is_empty(), "{runs} runs");
+    let (p, cut) = report(&rows("").repeat(20));
+    let all = tables(&p);
+    assert!(!all.is_empty() && all.len() < 20 && !cut.is_empty(), "{} tables", all.len());
+}
+
+fn report(body: &str) -> (deckcraft_model::Presentation, Vec<String>) {
+    deckcraft_pptx::import_odp_report(&package("<x/>", &page("", body))).expect("import")
+}
+
+/// As many shapes as a file may have are all read, and nothing is said to be missing.
+#[test]
+fn a_file_that_just_fits_loses_nothing() {
+    let shapes = |n: usize| format!("<draw:rect {FRAME}/>").repeat(n);
+    let (p, cut) = report(&shapes(20_000));
+    assert!(cut.is_empty(), "{cut:?}");
+    let (q, cut) = report(&shapes(20_001));
+    assert!(q.slides[0].shapes.len() == p.slides[0].shapes.len() && !cut.is_empty());
 }
 
 #[test]
