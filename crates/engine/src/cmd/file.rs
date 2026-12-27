@@ -475,6 +475,10 @@ pub fn odp_report(doc: &Presentation, f: &str) -> Result<(Vec<u8>, Vec<String>)>
         let mut one = sl.clone();
         let mut s = sh.clone();
         s.xfrm = Some(deckcraft_model::resolve::Ctx::for_slide(p, sl).map(|c| deckcraft_model::resolve::xfrm(&c, sh)).unwrap_or_default());
+        // The picture's frame turns it.
+        if let Some(x) = &mut s.xfrm {
+            x.rot = 0.0;
+        }
         one.shapes = vec![s];
         deckcraft_render::render_shape_tight(p, &one, sh.id, 2.0).map(|img| img.to_png())
     };

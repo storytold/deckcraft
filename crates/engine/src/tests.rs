@@ -3921,6 +3921,19 @@ mod copy_remap {
         deckcraft_render::Image { width: 4, height: 4, pixels: [rgb[0], rgb[1], rgb[2], 255].repeat(16) }.to_png()
     }
 
+    /// A shape too large to draw at full scale comes as a coarser picture of the same size.
+    #[test]
+    fn paste_as_picture_keeps_a_huge_shapes_size() {
+        let mut s = Session::with_new();
+        let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 10_000, 1_000]})).unwrap();
+        select(&mut s, &[ShapeId(r["id"].as_u64().or_else(|| r["ids"][0].as_u64()).unwrap() as u32)]);
+        s.execute("edit.copy", &json!({})).unwrap();
+        let r = s.execute("edit.pasteSpecial", &json!({"as": "picture"})).unwrap();
+        let x = shape(&s, 0, ShapeId(r["id"].as_u64().or_else(|| r["ids"][0].as_u64()).unwrap() as u32)).xfrm.unwrap();
+        // The picture has a small margin round the shape.
+        assert!((10_000.0..10_050.0).contains(&x.w) && (1_000.0..1_050.0).contains(&x.h), "{x:?}");
+    }
+
     #[test]
     fn paste_as_picture_into_a_deck_with_a_colliding_media_id_draws_the_copied_picture() {
         let mut a = Session::with_new();
@@ -10077,6 +10090,27 @@ fn odf_transitions_are_reported_for_pptx_and_cleared_by_a_new_pick() {
     let _ = std::fs::remove_file(&path);
     s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
     assert!(lost(&mut s, "pptx").is_empty());
+}
+
+/// A turned chart that becomes a picture is drawn upright: its frame turns it.
+#[test]
+fn an_odp_picture_of_a_turned_chart_is_not_turned_twice() {
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::{Shape, ShapeKind};
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let chart = deckcraft_model::chart::Chart { kind: deckcraft_model::chart::ChartType::Funnel, ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![Shape {
+        id: ShapeId(9_000),
+        xfrm: Some(Xfrm { rot: 90.0, ..Xfrm::new(100.0, 100.0, 300.0, 100.0) }),
+        kind: ShapeKind::Chart(Box::new(chart)),
+        ..Default::default()
+    }];
+    let (back, _) = crate::cmd::file::open_checked("x.odp", &crate::cmd::file::odp_report(&p, "odp").unwrap().0).unwrap();
+    let s = &back.slides[0].shapes[0];
+    let ShapeKind::Picture { fill } = &s.kind else { panic!("{:?}", s.kind) };
+    let img = deckcraft_render::decode_image(&back.media(fill.media).unwrap().data).unwrap();
+    let x = s.xfrm.unwrap();
+    assert!(x.w > x.h && img.width() > img.height(), "{x:?}, {} by {}", img.width(), img.height());
 }
 
 /// A clip in an .odp gets its length from the media itself: the file doesn't hold it.
