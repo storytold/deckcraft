@@ -266,8 +266,12 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                     show.presenter_placed = true;
                 } else if let Some(facts) = host.facts(vp) {
                     let window_center = facts.outer.unwrap_or(facts.inner).center();
-                    if monitor_rect_pts(&plan.presenter).contains(window_center) || show.presenter_place_waits >= MAX_DISPLAY_WAIT_FRAMES {
+                    if monitor_rect_pts(&plan.presenter).contains(window_center) {
                         show.presenter_placed = true;
+                    } else if show.presenter_place_waits >= MAX_DISPLAY_WAIT_FRAMES {
+                        // Stop retrying without full-screening Presenter View over the audience display.
+                        show.presenter_placed = true;
+                        show.presenter_fullscreen = true;
                     } else {
                         if show.presenter_place_waits == 0 {
                             host.act(vp, WindowAction::SetOuterPosition(presenter_window_rect(&plan.presenter).min));

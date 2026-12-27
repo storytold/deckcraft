@@ -232,8 +232,15 @@ impl SlideApp {
                         wait_frames: 0,
                     });
                 }
-                if already_there || already_fullscreen {
+                if already_there {
                     show.display_move = show::DisplayMove::Done;
+                    return;
+                }
+                if already_fullscreen {
+                    // Exit full screen before moving: macOS ignores moves once a window is in a full-screen Space.
+                    host.act(root, WindowAction::SetFullscreen(false));
+                    show.display_move = show::DisplayMove::ExitingFullscreen { target: plan.audience, wait_frames: 0 };
+                    ctx.request_repaint();
                     return;
                 }
                 if let Some(f) = facts
@@ -249,20 +256,29 @@ impl SlideApp {
             show::DisplayMove::ExitingFullscreen { target, wait_frames } => {
                 let facts = host.facts(root);
                 let exited = facts.is_some_and(|f| f.state != WindowState::Fullscreen);
-                if exited || wait_frames >= show::MAX_FULLSCREEN_EXIT_FRAMES {
+                if exited {
                     if facts.is_some_and(|f| f.state == WindowState::Maximized) {
                         host.act(root, WindowAction::SetMaximized(false));
                     }
                     host.act(root, WindowAction::SetOuterPosition(show::audience_target_pos(&target)));
                     show.display_move = show::DisplayMove::Moving { target, wait_frames: 0 };
+                    ctx.request_repaint();
+                } else if wait_frames >= show::MAX_FULLSCREEN_EXIT_FRAMES {
+                    // Fail conservatively: do not move a stuck fullscreen window or fullscreen Presenter View over it.
+                    show.presenter_plan = None;
+                    show.display_move = show::DisplayMove::Done;
                 } else {
                     show.display_move = show::DisplayMove::ExitingFullscreen { target, wait_frames: wait_frames + 1 };
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
             }
             show::DisplayMove::Moving { target, wait_frames } => {
                 let arrived = host.monitor_of(root).is_some_and(|m| show::same_monitor(&m, &target));
-                if arrived || wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
+                if arrived {
+                    show.display_move = show::DisplayMove::Done;
+                } else if wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
+                    // Fail conservatively: do not fullscreen Presenter View onto a display where the root window stayed.
+                    show.presenter_plan = None;
                     show.display_move = show::DisplayMove::Done;
                 } else {
                     show.display_move = show::DisplayMove::Moving { target, wait_frames: wait_frames + 1 };
@@ -296,8 +312,10 @@ impl SlideApp {
             return;
         }
         let current = facts.outer.unwrap_or(facts.inner).min;
-        if (current - saved.outer.min).length() <= 4.0 || saved.wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
+        if (current - saved.outer.min).length() <= 4.0 {
             host.act(root, WindowAction::SetMaximized(true));
+        } else if saved.wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
+            // Stop retrying conservatively without maximizing on the wrong display.
         } else {
             saved.wait_frames += 1;
             self.editor_restore = Some(saved);

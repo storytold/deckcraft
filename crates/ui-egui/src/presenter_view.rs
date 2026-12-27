@@ -128,7 +128,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     ToggleButton::command(command).enabled(works(command)).show(ui);
                 }
                 if model.can_swap_displays {
-                    Button::command(ShowCommands::SwapDisplays).label(Word::plain(tl!("Swap Displays"))).show(ui);
+                    Button::command(ShowCommands::SwapDisplays).label(Word::plain(tl!("Swap Displays"))).enabled(!model.grid).show(ui);
                 }
             });
             let aspect = slide_aspect(model.aspect);

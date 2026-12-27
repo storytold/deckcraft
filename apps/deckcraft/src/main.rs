@@ -634,13 +634,35 @@ fn tag_builtin_monitors(system: Arc<dyn craft::window::system::WindowSystem>) ->
     if system.monitors().len() < 2 {
         return system;
     }
-    let builtins = std::process::Command::new("/usr/sbin/system_profiler")
+    let builtins = match std::process::Command::new("/usr/sbin/system_profiler")
         .args(["SPDisplaysDataType", "-json"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_builtin_displays(&o.stdout))
-        .unwrap_or_default();
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            if let Some(mut stdout) = child.stdout.take() {
+                std::thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    if std::io::Read::read_to_end(&mut stdout, &mut bytes).is_ok() {
+                        let _ = tx.send(bytes);
+                    }
+                });
+            }
+            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(bytes) if child.wait().is_ok_and(|s| s.success()) => parse_builtin_displays(&bytes),
+                Ok(_) => BuiltinDisplays::default(),
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    BuiltinDisplays::default()
+                }
+            }
+        }
+        Err(_) => BuiltinDisplays::default(),
+    };
     if builtins.is_empty() {
         return system;
     }

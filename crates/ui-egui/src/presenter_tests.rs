@@ -409,3 +409,284 @@ fn swap_displays_exits_fullscreen_moves_root_preserves_state_and_restores_origin
         "expected editor restored to original size {editor_size:?}: {cmds:?}"
     );
 }
+
+#[test]
+fn restart_while_fullscreen_on_wrong_display_exits_moves_and_preserves_restore() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg.clone(), retina.clone()]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let set_root = |h: &mut egui_kittest::Harness<'static, crate::SlideApp>, pos: egui::Pos2, size: egui::Vec2, fullscreen: bool| {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        let rect = egui::Rect::from_min_size(pos, size);
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.fullscreen = Some(fullscreen);
+    };
+    let root_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
+        h.output().viewport_output.get(&egui::ViewportId::ROOT).into_iter().flat_map(|v| v.commands.clone()).collect()
+    };
+
+    // Start editor on external LG so the initial show saves editor_restore.
+    let editor_pos = egui::pos2(100.0, 80.0);
+    let editor_size = egui::vec2(1440.0, 900.0);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    let saved = h.state().editor_restore.expect("editor_restore captured");
+
+    // Simulate restarting a dual-display show while root is still fullscreen on Retina (the wrong display).
+    let retina_pos = crate::show::audience_target_pos(&retina);
+    h.state_mut().show = None;
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, retina_pos, editor_size, true);
+    h.run_steps(1);
+    let cmds = root_cmds(&h);
+    assert!(cmds.contains(&egui::ViewportCommand::Fullscreen(false)), "must exit fullscreen on wrong display: {cmds:?}");
+    assert!(!cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(_))), "must not move before exiting fullscreen: {cmds:?}");
+    assert!(h.state().show.as_ref().is_some_and(crate::show::Show::is_moving_displays));
+    assert_eq!(h.state().editor_restore, Some(saved), "restart while fullscreen must preserve saved editor geometry");
+
+    // Once OS reports fullscreen exited, move root to LG before re-entering fullscreen.
+    let lg_target = crate::show::audience_target_pos(&lg);
+    set_root(&mut h, retina_pos, editor_size, false);
+    h.run_steps(1);
+    let cmds = root_cmds(&h);
+    assert!(
+        cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(p) if (*p - lg_target).length() < 0.5)),
+        "expected move to audience display {lg_target:?}: {cmds:?}"
+    );
+    assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "must not fullscreen before arriving on LG: {cmds:?}");
+
+    // Once root arrives on LG, enter fullscreen there with Presenter View planned on Retina.
+    set_root(&mut h, lg_target, editor_size, false);
+    h.run_steps(1);
+    let cmds = root_cmds(&h);
+    assert!(cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "expected fullscreen once on LG: {cmds:?}");
+    assert_eq!(h.state().show.as_ref().and_then(|s| s.presenter_plan.as_ref()).map(|p| &p.audience), Some(&lg));
+    assert_eq!(h.state().show.as_ref().and_then(|s| s.presenter_plan.as_ref()).map(|p| &p.presenter), Some(&retina));
+}
+
+#[test]
+fn presenter_view_move_timeout_does_not_fullscreen_over_audience() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg, retina]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let wrong_rect = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(1440.0, 900.0));
+    {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.inner_rect = Some(wrong_rect);
+        info.outer_rect = Some(wrong_rect);
+        info.fullscreen = Some(false);
+    }
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    h.run_steps(1);
+    let vp = h.state().show.as_ref().and_then(|s| s.presenter_viewport).expect("presenter viewport opened");
+    {
+        let show = h.state_mut().show.as_mut().unwrap();
+        show.presenter_placed = false;
+        show.presenter_place_waits = 0;
+        show.presenter_fullscreen = false;
+    }
+
+    for _ in 0..=crate::show::MAX_DISPLAY_WAIT_FRAMES {
+        h.input_mut().viewports.entry(vp).or_default().outer_rect = Some(wrong_rect);
+        h.input_mut().viewports.entry(vp).or_default().inner_rect = Some(wrong_rect);
+        h.run_steps(1);
+        let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
+        assert!(
+            !cmds.contains(&egui::ViewportCommand::Fullscreen(true)),
+            "timed-out move must not fullscreen Presenter View over audience: {cmds:?}"
+        );
+    }
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.presenter_placed && show.presenter_fullscreen, "timeout should stop retrying");
+}
+
+#[test]
+fn root_never_exits_fullscreen_fails_conservatively() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg.clone(), retina.clone()]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let set_root = |h: &mut egui_kittest::Harness<'static, crate::SlideApp>, pos: egui::Pos2, size: egui::Vec2, fullscreen: bool| {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        let rect = egui::Rect::from_min_size(pos, size);
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.fullscreen = Some(fullscreen);
+    };
+    let root_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
+        h.output().viewport_output.get(&egui::ViewportId::ROOT).into_iter().flat_map(|v| v.commands.clone()).collect()
+    };
+
+    let editor_pos = egui::pos2(100.0, 80.0);
+    let editor_size = egui::vec2(1440.0, 900.0);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+
+    // Swap displays while root is stuck in fullscreen on LG.
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let scheme = craft::behavior::ZoomScheme::PHOTOSHOP;
+    let zoom = crate::show::ShowZoomInputs {
+        size: craft::behavior::kurbo::Size::new(doc.slide_size.width, doc.slide_size.height),
+        pixels_per_point: 1.0,
+        scheme: &scheme,
+    };
+    let keep = crate::show::commands::run_command(
+        h.state_mut().show.as_mut().unwrap(),
+        &doc,
+        1.0,
+        crate::show::commands::ShowCommands::SwapDisplays,
+        crate::show::commands::ShowWindow::Presenter,
+        &zoom,
+    );
+    assert!(keep);
+
+    for _ in 0..=crate::show::MAX_FULLSCREEN_EXIT_FRAMES {
+        set_root(&mut h, editor_pos, editor_size, true);
+        h.run_steps(1);
+        let cmds = root_cmds(&h);
+        assert!(
+            !cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(_))),
+            "must not emit OuterPosition while root is still fullscreen: {cmds:?}"
+        );
+    }
+
+    // Run one extra pass so presenter_pass runs after display_move finishes.
+    set_root(&mut h, editor_pos, editor_size, true);
+    h.run_steps(1);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(matches!(show.display_move, crate::show::DisplayMove::Done), "expected Done after exit timeout");
+    assert!(show.presenter_plan.is_none(), "expected presenter_plan cleared after exit timeout");
+    assert!(!show.presenter_fullscreen, "Presenter View must not fullscreen after exit timeout");
+    if let Some(vp) = show.presenter_viewport {
+        let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
+        assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "Presenter View must not fullscreen over stuck root: {cmds:?}");
+    }
+}
+
+#[test]
+fn root_never_moves_to_audience_display_fails_conservatively() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg, retina]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let set_root = |h: &mut egui_kittest::Harness<'static, crate::SlideApp>, pos: egui::Pos2, size: egui::Vec2, fullscreen: bool| {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        let rect = egui::Rect::from_min_size(pos, size);
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.fullscreen = Some(fullscreen);
+    };
+
+    // Start editor on Retina; dual-display show tries to move root to LG, which ignores the move.
+    let editor_pos = egui::pos2(240.0, 1100.0);
+    let editor_size = egui::vec2(1200.0, 800.0);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+
+    // Initial Pending step + wait past MAX_DISPLAY_WAIT_FRAMES while root stays on Retina.
+    for _ in 0..=crate::show::MAX_DISPLAY_WAIT_FRAMES + 1 {
+        set_root(&mut h, editor_pos, editor_size, false);
+        h.run_steps(1);
+    }
+
+    // Run one extra pass so presenter_pass executes with display_move == Done.
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(matches!(show.display_move, crate::show::DisplayMove::Done), "expected Done after move timeout");
+    assert!(show.presenter_plan.is_none(), "expected presenter_plan cleared after move timeout");
+    assert!(!show.presenter_fullscreen, "Presenter View must not fullscreen after move timeout");
+    if let Some(vp) = show.presenter_viewport {
+        let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
+        assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "Presenter View must not fullscreen on root display: {cmds:?}");
+    }
+}
+
+#[test]
+fn restore_editor_move_timeout_does_not_maximize_on_wrong_display() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg.clone(), retina]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let set_root = |h: &mut egui_kittest::Harness<'static, crate::SlideApp>, pos: egui::Pos2, size: egui::Vec2, fullscreen: bool, maximized: bool| {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        let rect = egui::Rect::from_min_size(pos, size);
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.fullscreen = Some(fullscreen);
+        info.maximized = Some(maximized);
+    };
+    let root_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
+        h.output().viewport_output.get(&egui::ViewportId::ROOT).into_iter().flat_map(|v| v.commands.clone()).collect()
+    };
+
+    // Start editor maximized on Retina so editor_restore captures maximized: true.
+    let editor_pos = egui::pos2(240.0, 1100.0);
+    let editor_size = egui::vec2(1200.0, 800.0);
+    set_root(&mut h, editor_pos, editor_size, false, true);
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, editor_pos, editor_size, false, true);
+    h.run_steps(1);
+    assert!(h.state().editor_restore.is_some_and(|s| s.maximized), "expected maximized editor_restore saved");
+
+    // Exit show while root stays stuck on LG (the audience display) past MAX_DISPLAY_WAIT_FRAMES.
+    let lg_pos = crate::show::audience_target_pos(&lg);
+    h.state_mut().show = None;
+    for _ in 0..=crate::show::MAX_DISPLAY_WAIT_FRAMES + 1 {
+        set_root(&mut h, lg_pos, editor_size, false, false);
+        h.run_steps(1);
+        let cmds = root_cmds(&h);
+        assert!(
+            !cmds.contains(&egui::ViewportCommand::Maximized(true)),
+            "must not maximize editor on the wrong display after restore timeout: {cmds:?}"
+        );
+    }
+    assert!(h.state().editor_restore.is_none(), "expected editor_restore cleared after timeout");
+}
