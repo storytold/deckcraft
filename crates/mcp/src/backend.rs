@@ -49,10 +49,33 @@ impl TokenSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The app's control address could not be resolved: a malformed `host:port`, an unknown host, …
+/// Carried as the payload of an `InvalidInput` error so the CLI can tell it apart from a token
+/// configuration failure, which has the same `ErrorKind`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InvalidAddress {
+    addr: String,
+    error: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Display for InvalidAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid DeckCraft app address `{}`: {}", self.addr, self.error)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::error::Error for InvalidAddress {}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// A running DeckCraft app, reached through its authenticated loopback control port.
 pub struct Remote {
     addr: String,
     source: TokenSource,
+    /// The token that last completed the auth handshake, kept for reconnects when the token
+    /// source can no longer resolve (the app keeps accepting it until it restarts).
+    last_good_token: Option<String>,
     client: Option<ControlClient>,
 }
 
@@ -60,7 +83,7 @@ pub struct Remote {
 impl Remote {
     /// Authenticate with `token` at `addr` (`127.0.0.1:7979`), failing fast when nothing is listening.
     pub fn connect(addr: &str, token: &str) -> std::io::Result<Self> {
-        let mut remote = Self { addr: addr.to_string(), source: TokenSource::Explicit(token.to_string()), client: None };
+        let mut remote = Self { addr: addr.to_string(), source: TokenSource::Explicit(token.to_string()), last_good_token: None, client: None };
         remote.client = Some(remote.connect_client()?);
         Ok(remote)
     }
@@ -69,7 +92,7 @@ impl Remote {
     /// token file is looked up again for every new connection, so an app that restarted with a
     /// fresh per-launch token does not leave this client using the old one.
     pub fn connect_with_options(addr: &str, options: ControlOptions) -> std::io::Result<Self> {
-        let mut remote = Self { addr: addr.to_string(), source: TokenSource::Control(options), client: None };
+        let mut remote = Self { addr: addr.to_string(), source: TokenSource::Control(options), last_good_token: None, client: None };
         remote.client = Some(remote.connect_client()?);
         Ok(remote)
     }
@@ -79,12 +102,33 @@ impl Remote {
         &self.addr
     }
 
-    fn connect_client(&self) -> std::io::Result<ControlClient> {
-        let token = self.source.resolve().map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    /// True when `error` came from resolving the app's address rather than its token.
+    pub fn is_invalid_address(error: &std::io::Error) -> bool {
+        error.get_ref().is_some_and(|error| error.is::<InvalidAddress>())
+    }
+
+    fn connect_client(&mut self) -> std::io::Result<ControlClient> {
+        let addresses = self.addr.to_socket_addrs().map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, InvalidAddress { addr: self.addr.clone(), error: error.to_string() })
+        })?;
+        let token = match self.source.resolve() {
+            Ok(token) => token,
+            // A token file can be removed or replaced after the app authenticated us. The app
+            // keeps accepting the token it already issued until it restarts, so a reconnect uses
+            // the last token that worked instead of failing before it reaches the socket. The
+            // first connection has no such fallback: it still needs its token configuration.
+            Err(error) => match &self.last_good_token {
+                Some(token) => token.clone(),
+                None => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, error)),
+            },
+        };
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
-        for address in self.addr.to_socket_addrs()? {
+        for address in addresses {
             match ControlClient::connect(address, &token) {
-                Ok(client) => return Ok(client),
+                Ok(client) => {
+                    self.last_good_token = Some(token);
+                    return Ok(client);
+                }
                 Err(ConnectError::Refused(error)) => return Err(refusal(error)),
                 Err(error) => last = std::io::Error::other(error.to_string()),
             }
@@ -106,7 +150,8 @@ impl Remote {
 #[cfg(not(target_arch = "wasm32"))]
 /// A refusal at the auth handshake: a full app says `busy: …`, a wrong or missing token gets the
 /// token hint. Any other refusal is an authentication failure too.
-fn refusal(error: String) -> std::io::Error {
+fn refusal(error: impl Into<String>) -> std::io::Error {
+    let error = error.into();
     // The app is up but has no room. Retrying or freeing a slot is the fix, not the token.
     if error == "busy" || error.starts_with("busy:") || error == "connection limit reached" {
         std::io::Error::new(std::io::ErrorKind::ConnectionRefused, error)
@@ -274,6 +319,12 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accept");
             stream.set_write_timeout(Some(Duration::from_secs(5))).expect("write timeout");
             writeln!(stream, "{}", json!({"id": null, "ok": false, "error": error})).expect("refusal");
+            // Close our side gracefully and drain the client's auth attempt: dropping a socket with
+            // unread bytes can reset the connection before the client reads the refusal.
+            stream.shutdown(std::net::Shutdown::Write).expect("finish refusal");
+            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
+            let mut discarded = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stream, &mut discarded);
         });
         let result = Remote::connect(&addr, TOKEN);
         peer.join().expect("peer");
@@ -308,7 +359,7 @@ mod tests {
 
     #[test]
     fn reconnect_errors_keep_a_full_app_apart_from_a_token_failure() {
-        let remote = Remote { addr: "127.0.0.1:7979".into(), source: TokenSource::Explicit(TOKEN.into()), client: None };
+        let remote = Remote { addr: "127.0.0.1:7979".into(), source: TokenSource::Explicit(TOKEN.into()), last_good_token: None, client: None };
         let full = remote.connect_error(refusal("connection limit reached"));
         assert!(full.contains("refused the connection: connection limit reached"), "{full}");
         assert!(!full.contains("token file"), "{full}");
@@ -339,13 +390,14 @@ mod tests {
         let path = dir.join("control.token");
         let token_a = craft::automation::security::server_token(None, Some(&path)).expect("create token file");
         let token_b = craft::automation::security::generate_token().expect("new token");
+        let peer_token_b = token_b.clone();
         let (first_tx, first_rx) = std::sync::mpsc::channel();
         let peer = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept first");
             drop(authenticate_with(stream, &token_a));
             first_tx.send(()).expect("first connection authenticated");
             let (stream, _) = listener.accept().expect("accept after restart");
-            let mut reader = authenticate_with(stream, &token_b);
+            let mut reader = authenticate_with(stream, &peer_token_b);
             let call = request(&mut reader);
             answer(&mut reader, &call);
         });
@@ -358,5 +410,97 @@ mod tests {
         peer.join().expect("peer");
         std::fs::remove_dir_all(&dir).ok();
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// The token file is how a client follows a restarted app's fresh token. If it disappears
+    /// after a successful connection, the app still accepts the token that already worked, so a
+    /// reconnect must use that last-known-good token instead of failing before the socket.
+    #[test]
+    fn a_file_backed_reconnect_falls_back_to_the_last_good_token() {
+        if std::env::var("DECKCRAFT_CONTROL_TOKEN").is_ok_and(|t| !t.trim().is_empty()) {
+            eprintln!("skipped: DECKCRAFT_CONTROL_TOKEN is set (it wins over the token file)");
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "deckcraft-mcp-last-good-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        let path = dir.join("control.token");
+        let token = craft::automation::security::server_token(None, Some(&path)).expect("create token file");
+        let (first_tx, first_rx) = std::sync::mpsc::channel();
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept first");
+            drop(authenticate_with(stream, &token));
+            first_tx.send(()).expect("first connection authenticated");
+            let (stream, _) = listener.accept().expect("accept after token file loss");
+            let mut reader = authenticate_with(stream, &token);
+            let call = request(&mut reader);
+            answer(&mut reader, &call);
+        });
+        let options = ControlOptions { token_file: Some(path.clone()), ..ControlOptions::default() };
+        let mut remote = Remote::connect_with_options(&addr, options).expect("connect");
+        first_rx.recv().expect("first app authenticated");
+        std::fs::remove_file(&path).expect("remove token file");
+        remote.client = None;
+        let result = remote.call("engine.execute", json!({"command": "slide.new"}));
+        peer.join().expect("peer");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// A reconnect that cannot read the token file still reports the app's reachability: the
+    /// token lookup failure must not hide a closed app.
+    #[test]
+    fn a_reconnect_after_token_file_loss_reports_an_unreachable_app() {
+        if std::env::var("DECKCRAFT_CONTROL_TOKEN").is_ok_and(|t| !t.trim().is_empty()) {
+            eprintln!("skipped: DECKCRAFT_CONTROL_TOKEN is set (it wins over the token file)");
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "deckcraft-mcp-unreachable-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        let path = dir.join("control.token");
+        let token = craft::automation::security::server_token(None, Some(&path)).expect("create token file");
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept first");
+            drop(authenticate_with(stream, &token));
+        });
+        let options = ControlOptions { token_file: Some(path.clone()), ..ControlOptions::default() };
+        let mut remote = Remote::connect_with_options(&addr, options).expect("connect");
+        peer.join().expect("peer");
+        std::fs::remove_file(&path).expect("remove token file");
+        remote.client = None;
+        let error = remote.call("engine.execute", json!({"command": "slide.new"})).expect_err("the app is gone");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(error.contains("is not reachable"), "{error}");
+        assert!(!error.contains("control token file"), "{error}");
+    }
+
+    /// The fallback is for reconnects only: a first connection still needs its token.
+    #[test]
+    fn a_first_connection_still_needs_its_token_configuration() {
+        if std::env::var("DECKCRAFT_CONTROL_TOKEN").is_ok_and(|t| !t.trim().is_empty()) {
+            eprintln!("skipped: DECKCRAFT_CONTROL_TOKEN is set");
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        drop(listener);
+        let path = std::env::temp_dir().join(format!("deckcraft-mcp-no-token-{}", std::process::id())).join("missing.token");
+        let options = ControlOptions { token_file: Some(path), ..ControlOptions::default() };
+        let error = Remote::connect_with_options(&addr, options).err().expect("a missing token file is a token error");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(error.to_string().contains("missing.token"), "the error names the unreadable token file: {error}");
     }
 }
