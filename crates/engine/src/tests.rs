@@ -9300,7 +9300,14 @@ fn table_inserts_answer_the_resulting_rect_and_flag_overflow() {
     }
     // A rotated table is checked as it is drawn: a frame inside the slide can still stick out.
     let tall = s.execute("insert.table", &json!({"rows": 2, "cols": 1, "rect": [900, 100, 40, 160]})).unwrap()["id"].clone();
-    s.execute("shape.rotate", &json!({"ids": [tall], "deg": 90})).unwrap();
+    // shape.rotate refuses a table, so the rotation is set in the model, where a table can still carry one.
+    {
+        let st = s.doc_mut().unwrap();
+        let slide = st.selection.slide;
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sh = std::sync::Arc::make_mut(&mut doc.slides[slide]).shapes.iter_mut().find(|x| json!(x.id) == tall).unwrap();
+        sh.xfrm.as_mut().unwrap().rot = 90.0;
+    }
     let r = s.execute("table.insertRowBelow", &json!({"id": tall, "row": 1})).unwrap();
     let rect: Vec<f64> = r["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     assert!(rect[0] + rect[2] <= 960.0 && rect[3] > rect[2], "the frame itself is inside the slide: {r}");
