@@ -9492,9 +9492,16 @@ fn chart_options_with_crossed_bounds_from_a_file_still_take_other_options() {
         (c.y_min, c.y_max) = (Some(50.0), Some(10.0));
     }
     s.execute("chart.options", &json!({"id": id, "textColor": "#FF0000"})).unwrap();
+    let c = chart_of(&s, id);
+    assert_eq!(c.text_color, Some(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0))), "the option is applied");
+    assert_eq!((c.y_min, c.y_max), (Some(50.0), Some(10.0)), "and the bounds are left as the file had them");
     let e = s.execute("chart.options", &json!({"id": id, "axisMax": 20})).unwrap_err().to_string();
     assert!(e.contains("axisMin must be below axisMax"), "{e}");
+    let c = chart_of(&s, id);
+    assert_eq!((c.y_min, c.y_max), (Some(50.0), Some(10.0)), "a refused bound changes nothing");
     s.execute("chart.options", &json!({"id": id, "axisMin": 0, "axisMax": 20})).unwrap();
+    let c = chart_of(&s, id);
+    assert_eq!((c.y_min, c.y_max), (Some(0.0), Some(20.0)), "bounds given together replace the crossed ones");
 }
 
 #[test]
