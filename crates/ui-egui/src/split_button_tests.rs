@@ -179,9 +179,10 @@ fn layout_gallery_follows_the_selected_slides_master() {
         }
         let picked = second.layouts.iter().find(|l| l.name == "Second Master Blank").expect("blank layout");
         second_layout = picked.id;
+        let current = second.layouts.iter().find(|l| l.id != second_layout).expect("another layout").id;
         doc.masters.push(Arc::new(second));
         for slide in doc.slides.iter_mut() {
-            Arc::make_mut(slide).layout = second_layout;
+            Arc::make_mut(slide).layout = current;
         }
         Ok(())
     })
@@ -206,7 +207,8 @@ fn layout_gallery_follows_the_selected_slides_master() {
         if menu == "Layout" {
             h.get_by_role_and_label(Role::ListItem, "Second Master Blank").click();
             h.run_steps(3);
-            assert_eq!(h.state().session.active().unwrap().doc.slides[0].layout, second_layout);
+            let after = h.state().session.active().unwrap();
+            assert_eq!(after.doc.slides[after.selection.slide].layout, second_layout);
         }
     }
 }

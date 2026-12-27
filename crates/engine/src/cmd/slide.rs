@@ -126,7 +126,13 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
                 let is_title = cur.and_then(|l| doc.layout(l)).is_some_and(|(_, l)| l.kind == LayoutType::Title);
                 match cur {
                     Some(l) if !is_title => l,
-                    _ => defaults::layout_of_kind(doc, LayoutType::TitleAndContent).or(cur).unwrap_or_default(),
+                    _ => doc
+                        .masters
+                        .get(master)
+                        .and_then(|m| m.layouts.iter().find(|l| l.kind == LayoutType::TitleAndContent))
+                        .map(|l| l.id)
+                        .or(cur)
+                        .unwrap_or_default(),
                 }
             }
         };
@@ -1408,5 +1414,31 @@ mod tests {
         let sel = &s.doc().expect("doc").selection;
         assert!(sel.cells.is_none());
         assert_eq!(sel.target, crate::Target::Slides);
+    }
+
+    #[test]
+    fn new_slide_after_a_title_on_a_later_master_uses_that_masters_layout() {
+        use deckcraft_model::{LayoutId, LayoutType, MasterId};
+        let mut s = Session::with_new();
+        let mut title_layout = LayoutId(0);
+        let mut expected = LayoutId(0);
+        s.edit(|doc, _| {
+            let mut second = (*doc.masters[0]).clone();
+            second.id = MasterId(999);
+            for layout in &mut second.layouts {
+                layout.id = LayoutId(layout.id.0 + 1000);
+            }
+            title_layout = second.layouts.iter().find(|l| l.kind == LayoutType::Title).expect("title").id;
+            expected = second.layouts.iter().find(|l| l.kind == LayoutType::TitleAndContent).expect("content").id;
+            doc.masters.push(std::sync::Arc::new(second));
+            for slide in doc.slides.iter_mut() {
+                std::sync::Arc::make_mut(slide).layout = title_layout;
+            }
+            Ok(())
+        })
+        .expect("edit");
+        s.execute("slide.new", &json!({})).expect("new slide");
+        let st = s.doc().expect("doc");
+        assert_eq!(st.doc.slides[st.selection.slide].layout, expected);
     }
 }
