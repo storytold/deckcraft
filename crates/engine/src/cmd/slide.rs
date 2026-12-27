@@ -106,8 +106,13 @@ pub fn find_layout(doc: &Presentation, key: &Value, master: usize) -> Option<Lay
     m.layouts.iter().find(|l| norm(&l.name) == k).or_else(|| kind.and_then(|kd| m.layouts.iter().find(|l| l.kind == kd))).map(|l| l.id)
 }
 
+/// The master that owns a slide's layout, or the first master when the slide has none.
+pub fn master_of_slide(doc: &Presentation, slide: usize) -> usize {
+    doc.slides.get(slide).and_then(|s| doc.masters.iter().position(|m| m.layout(s.layout).is_some())).unwrap_or(0)
+}
+
 fn current_master(doc: &Presentation, sel: &crate::Selection) -> usize {
-    doc.slides.get(sel.slide).and_then(|s| doc.masters.iter().position(|m| m.layout(s.layout).is_some())).unwrap_or(0)
+    master_of_slide(doc, sel.slide)
 }
 
 fn new(s: &mut Session, p: &Value) -> Result<Value> {

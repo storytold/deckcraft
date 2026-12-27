@@ -218,8 +218,13 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         app.pane_menu = None;
         return;
     };
-    let layouts: Vec<_> =
-        state.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()).unwrap_or_default();
+    let master = deckcraft_engine::cmd::slide::master_of_slide(&state.doc, at);
+    let layouts: Vec<_> = state
+        .doc
+        .masters
+        .get(master)
+        .map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect())
+        .unwrap_or_default();
     let words = Env::of(ui).view().words::<ThumbWords>();
     let requested = app.pane_menu.as_ref().is_some_and(|(kind, held)| kind == "thumbs" && usize::try_from(*held).is_ok_and(|held| held == at));
     let mut menu = Menu::context(words.slide_menu.clone(), opener);

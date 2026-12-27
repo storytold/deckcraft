@@ -160,6 +160,57 @@ fn a_short_layout_list_fits_without_scrolling() {
     assert!((moved.min.y - first.min.y).abs() < 1.0, "a short list does not scroll: {first:?} -> {moved:?}");
 }
 
+/// The Layout and New Slide galleries offer the layouts of the selected slide's Slide Master, not
+/// only the first master's (#2483).
+#[test]
+fn layout_gallery_follows_the_selected_slides_master() {
+    use deckcraft_model::{LayoutId, MasterId};
+    use std::sync::Arc;
+
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut second_layout = LayoutId(0);
+    s.edit(|doc, _| {
+        let mut second = (*doc.masters[0]).clone();
+        second.id = MasterId(999);
+        for layout in &mut second.layouts {
+            layout.id = LayoutId(layout.id.0 + 1000);
+            layout.name = format!("Second Master {}", layout.name);
+        }
+        let picked = second.layouts.iter().find(|l| l.name == "Second Master Blank").expect("blank layout");
+        second_layout = picked.id;
+        doc.masters.push(Arc::new(second));
+        for slide in doc.slides.iter_mut() {
+            Arc::make_mut(slide).layout = second_layout;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let builder = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).with_step_dt(1.0 / 60.0);
+    let mut h = crate::test_harness::harness_with(s, Services::default(), builder, |_| {});
+    h.state_mut().ui.tab = "Home".into();
+    h.run_steps(3);
+    for menu in ["Layout", "New Slide"] {
+        if menu == "Layout" {
+            click(&mut h, "Layout");
+        } else {
+            click(&mut h, "New Slide options");
+        }
+        let own = h.query_all_by_role_and_label(Role::ListItem, "Second Master Blank").map(|n| n.rect()).max_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        assert!(own.is_some(), "the {menu} menu lists the selected slide's master layouts");
+        assert!(
+            h.query_all_by_role_and_label(Role::ListItem, "Title Slide").next().is_none(),
+            "the {menu} menu does not list the first master's layouts"
+        );
+        h.run_steps(3);
+        if menu == "Layout" {
+            h.get_by_role_and_label(Role::ListItem, "Second Master Blank").click();
+            h.run_steps(3);
+            assert_eq!(h.state().session.active().unwrap().doc.slides[0].layout, second_layout);
+        }
+    }
+}
+
 /// Open the Layout or New Slide menu of a 76-layout deck in a window `height` points high, wheel over
 /// the gallery's first tile, and report whether the last layout ends up on screen.
 fn last_layout_reachable_after_wheel(menu: &str, height: f32) -> bool {
