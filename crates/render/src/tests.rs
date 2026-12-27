@@ -3932,3 +3932,52 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn chart_major_gridlines_use_line_style_and_respect_no_fill() {
+    use deckcraft_model::style::Line;
+    let base_chart = || {
+        let mut c = Chart::sample(ChartType::Column);
+        c.title = None;
+        c.legend = None;
+        c.categories = vec!["A".into()];
+        c.series = vec![deckcraft_model::chart::Series { values: vec![Some(0.0)], ..Default::default() }];
+        c.y_min = Some(0.0);
+        c.y_max = Some(100.0);
+        c.y_major = Some(50.0);
+        c
+    };
+    let render = |c: Chart, id: u32| {
+        let sh =
+            Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let mut styled = base_chart();
+    styled.gridlines = true;
+    styled.gridlines_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 4.0));
+    let img = render(styled, 911);
+    let mut red = 0usize;
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let px = img.pixel(x, y);
+            if px[0] > 200 && px[1] < 50 && px[2] < 50 {
+                red += 1;
+            }
+        }
+    }
+    assert!(red > 100, "expected styled red major gridlines, found {red} red pixels");
+
+    let mut hidden = base_chart();
+    hidden.gridlines = false;
+    let img_hidden = render(hidden, 912);
+
+    let mut no_fill = base_chart();
+    no_fill.gridlines = true;
+    no_fill.gridlines_line = Some(Line::none());
+    let img_no_fill = render(no_fill, 913);
+    for y in 0..img_hidden.height {
+        for x in 0..img_hidden.width {
+            assert_eq!(img_no_fill.pixel(x, y), img_hidden.pixel(x, y), "noFill gridlines must match disabled gridlines at ({x}, {y})");
+        }
+    }
+}
