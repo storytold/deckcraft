@@ -12,24 +12,18 @@ use crate::{DocState, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("table.insertRowAbove", "Insert Above", ["Table Layout", "Rows & Columns"], None, "{row?, id?}", has_selection, |s, p| rows_cols(
-            s,
-            p,
-            "rowAbove",
-            "table.insertRowAbove"
-        )),
-        cmd!("table.insertRowBelow", "Insert Below", ["Table Layout", "Rows & Columns"], None, "{row?, id?}", has_selection, |s, p| rows_cols(
-            s,
-            p,
-            "rowBelow",
-            "table.insertRowBelow"
-        )),
+        cmd!("table.insertRowAbove", "Insert Above", ["Table Layout", "Rows & Columns"], None, "{row? (0-based), id?}", has_selection, |s, p| {
+            rows_cols(s, p, "rowAbove", "table.insertRowAbove")
+        }),
+        cmd!("table.insertRowBelow", "Insert Below", ["Table Layout", "Rows & Columns"], None, "{row? (0-based), id?}", has_selection, |s, p| {
+            rows_cols(s, p, "rowBelow", "table.insertRowBelow")
+        }),
         cmd!(
             "table.insertColumnLeft",
             "Insert Left",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
+            "{col? (0-based), keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colLeft", "table.insertColumnLeft")
         ),
@@ -38,23 +32,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Right",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
+            "{col? (0-based), keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colRight", "table.insertColumnRight")
         ),
-        cmd!("table.deleteRow", "Delete Rows", ["Table Layout", "Rows & Columns"], None, "{row?, id?}", has_selection, |s, p| rows_cols(
+        cmd!("table.deleteRow", "Delete Rows", ["Table Layout", "Rows & Columns"], None, "{row? (0-based), id?}", has_selection, |s, p| rows_cols(
             s,
             p,
             "delRow",
             "table.deleteRow"
         )),
-        cmd!("table.deleteColumn", "Delete Columns", ["Table Layout", "Rows & Columns"], None, "{col?, id?}", has_selection, |s, p| rows_cols(
-            s,
-            p,
-            "delCol",
-            "table.deleteColumn"
-        )),
-        cmd!("table.merge", "Merge Cells", ["Table Layout", "Merge"], None, "{from: [r, c], to: [r, c], id?}", has_selection, merge),
+        cmd!("table.deleteColumn", "Delete Columns", ["Table Layout", "Rows & Columns"], None, "{col? (0-based), id?}", has_selection, |s, p| {
+            rows_cols(s, p, "delCol", "table.deleteColumn")
+        }),
+        cmd!("table.merge", "Merge Cells", ["Table Layout", "Merge"], None, "{from: [r, c], to: [r, c], id?} (0-based)", has_selection, merge),
         cmd!(
             "table.split",
             "Split Cells",

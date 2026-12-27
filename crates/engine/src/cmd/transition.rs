@@ -48,7 +48,7 @@ fn slide_indices(s: &Session, p: &Value, cmd: &str) -> Result<Vec<usize>> {
     let st = s.doc()?;
     if let Some(i) = opt_usize_param(p, "index", cmd)? {
         if i >= st.doc.slides.len() {
-            return Err(bad(cmd, "no such slide"));
+            return Err(super::no_slide(cmd, i, st.doc.slides.len()));
         }
         return Ok(vec![i]);
     }
@@ -272,7 +272,7 @@ mod tests {
                 ("animation.clear", json!({"index": index})),
             ] {
                 let r = s.execute(cmd, &p);
-                assert!(r.is_err_and(|e| e.to_string().contains("no such slide")), "{cmd} {p}");
+                assert!(r.is_err_and(|e| e.to_string().contains("no slide at index")), "{cmd} {p}");
             }
         }
         let doc = &s.doc().expect("doc").doc;

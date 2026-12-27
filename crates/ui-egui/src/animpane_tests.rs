@@ -4,7 +4,7 @@
 use deckcraft_engine::Session;
 use egui::Pos2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -196,6 +196,23 @@ fn moving_an_effect_forgets_the_clicked_row() {
     assert_eq!(effects[2..], ["spin", "pulse"]);
     let at = play(&mut h, "▶ Play From");
     assert!(at < 0.1, "back to the shape's first effect, not the spin now in that row: {at}");
+}
+
+/// `animation.move` refuses a `to` past the end, so the pane's Move Down must not ask for one:
+/// on the last animation it is disabled, and nothing lands in the status bar.
+#[test]
+fn move_down_on_the_last_animation_is_disabled() {
+    let mut h = harness();
+    click_row(&mut h, 2, egui::PointerButton::Secondary);
+    let order = |h: &Harness<'_, SlideApp>| -> Vec<String> {
+        h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.effect.clone()).collect()
+    };
+    assert_eq!(order(&h), ["fade", "zoom"]);
+    assert!(h.get_by_label("Move Down").accesskit_node().is_disabled(), "the last animation cannot move down");
+    h.get_by_label("Move Down").click();
+    h.run_steps(3);
+    assert_eq!(order(&h), ["fade", "zoom"]);
+    assert_eq!(h.state().status, None, "no error for a disabled move");
 }
 
 #[test]
