@@ -84,6 +84,26 @@ fn f(p: &Value, k: &str) -> Option<f32> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32)
 }
 
+/// Run a command from the control channel, keeping the request's file-access grant when it
+/// changes subtitle settings or the show instance.
+fn run_command(app: &mut SlideApp, id: &str, params: Value) -> Result<Value, String> {
+    let roots = deckcraft_engine::file_access::current();
+    let before_prefs = app.session.prefs.subtitles.clone();
+    let before_show = app.show.as_ref().map(|show| show.instance);
+    let result = app.run(id, params);
+    if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "show.fromCurrent" | "view.reading") {
+        let after_show = app.show.as_ref().map(|show| show.instance);
+        let changed = match id {
+            "show.subtitles" => !app.session.prefs.subtitles.provider_equivalent(&before_prefs),
+            _ => after_show != before_show,
+        };
+        if changed {
+            app.subtitles.remember_start_grant_for(roots, after_show);
+        }
+    }
+    result
+}
+
 /// Dispatch one decoded control request and return an outcome for its caller to reply with.
 pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let host = WindowHost::of(ctx);
@@ -100,11 +120,21 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            wrap(app.run(id, params))
+            wrap(run_command(app, id, params))
         }
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
-        "ui.inspect" => ok(inspect(app, ctx)),
+        "ui.inspect" => {
+            let mut view = inspect(app, ctx);
+            // App status can carry a host model path from a failed startup; a confined caller
+            // gets the view without that diagnostic.
+            if deckcraft_engine::file_access::current().is_some()
+                && let Some(object) = view.as_object_mut()
+            {
+                object.insert("status".into(), Value::Null);
+            }
+            ok(view)
+        }
         "ui.pointer" => {
             let Some(events) = p.get("events").and_then(Value::as_array) else { return err("missing `events`") };
             let base = p.get("mods").map(mods_from).unwrap_or_default();
@@ -250,7 +280,20 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             }
             ok(Value::Null)
         }
-        "show.start" => wrap(start_show(app, ctx, p)),
+        "show.start" => {
+            // The show start can begin model reconciliation in a later pass; keep its authority
+            // only when the dispatch actually started a show.
+            let before = app.show.as_ref().map(|show| show.instance);
+            let roots = deckcraft_engine::file_access::current();
+            let result = start_show(app, ctx, p);
+            if result.is_ok()
+                && let Some(show) = app.show.as_ref().map(|show| show.instance)
+                && Some(show) != before
+            {
+                app.subtitles.remember_start_grant_for(roots, Some(show));
+            }
+            wrap(result)
+        }
         "show.end" => {
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
@@ -411,6 +454,11 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         {
             return Some(err(error));
         }
+        if deckcraft_engine::file_access::current().is_some() {
+            // The screenshot is painted later, on an ordinary desktop pass; hide path labels a
+            // confined recipient must not receive from that capture.
+            app.redact_model_path.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
         };
@@ -497,6 +545,10 @@ fn write_capture(app: &SlideApp, path: &Path, bytes: &[u8]) -> Result<bool, craf
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
     channel.finish_captures(finished, &mut |path, bytes| write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string()));
+    // Redaction lasts only while a confined capture is still being painted/written.
+    if !channel.captures.any_pending() && !channel.captures.any_unissued() {
+        app.redact_model_path.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn window_target(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Result<(egui::ViewportId, Value), String> {
