@@ -1,6 +1,6 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** minor (DeckCraft `v0.21.0` refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, updated `#101` & `#1103`, reconciled Print PDF flow vs native OS print, updated dialog count to 41 keys / 40 distinct, aligned `Diagram` naming) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; native macOS menu bar remains a Beta blocker; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Every known shortfall, one entry each, ranked by how much it stops someone who presents with
 PowerPoint from switching. This is the work list: pick from the top. Numbers are summarized in
@@ -21,7 +21,7 @@ revision history.
 | 2 | Startup crashes on some Windows GPUs (#40, #59) | Stability | B | 6–12 | this file |
 | 3 | SVG pictures don't render (EMF/WMF/EMF+ do) | File format | B | 4–8 | [file-format-parity.md](file-format-parity.md) |
 | 4 | Localization: English, German, French and Spanish only | Localization | B (2 more languages) | 40–71 | [localization-parity.md](localization-parity.md) |
-| 5 | No native OS print dialog (`File › Print` uses PDF preview/export) | Feature | B | 5–8 | [file-format-parity.md](file-format-parity.md) |
+| 5 | No native OS print dialog (`File › Print` uses PDF preview/export) | Feature | | 5–8 | [file-format-parity.md](file-format-parity.md) |
 | 6 | Fonts: only Regular, Bold and Italic faces (#69) | Feature | B | 3–5 | [ui-parity.md](ui-parity.md) |
 | 7 | Image paste fails on Windows (#763); Linux not re-checked | Feature | B | 2–4 | [ui-parity.md](ui-parity.md) |
 | 8 | Presenter view isn't placed on the second display | Hardware | B | 3–5 | [slideshow-parity.md](slideshow-parity.md) |
@@ -129,7 +129,7 @@ Detail in [file-format-parity.md](file-format-parity.md).
 ### No native OS print dialog
 - **Evidence:** `File › Print` offers a PDF preview/export flow opened in the system viewer (PR #66 for browser print is open); there is no native OS print dialog with printer selection, copies, or duplex options.
 - **Impact:** handouts and speaker notes are printed directly from the app in many workplaces.
-- **Estimate:** 5–8 h (add each OS's print dialog alongside the PDF path). **Beta blocker.**
+- **Estimate:** 5–8 h (add each OS's print dialog alongside the PDF path). **Post-Beta** (`File › Print` PDF flow covers Beta; see #3306).
 
 ### No video export; the animated GIF has no transitions or builds
 - **Evidence:** checklist row "Export video (MP4) / animated GIF" is partial: `file.export` writes
@@ -359,6 +359,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-27 | trivial | Aligned native OS print dialog with #3306: Post-Beta (`File › Print` PDF flow covers Beta); cleared `B` on ranked row 5; native macOS menu bar remains a Beta blocker; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, narrowed `#101` to web font, noted `#1103` still open, clarified Print PDF flow vs native OS print, updated dialog count (41 keys / 40 distinct) and `Diagram` naming |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
 | 2026-11-13 | minor | French interface (#1492); localization gap narrowed to three more beta languages |

@@ -1,6 +1,6 @@
 # DeckCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** minor (DeckCraft `v0.21.0` refresh: removed closed `#60`/`#75`/`#70`/`#74`/`#78`/EMF+ items and closed/merged PRs `#55`/`#68`/`#80`/`#34`, replaced `#1414`→`#763` and `#203`→`#1993`, fixed row ordering `9`/`10`, updated languages to EN/DE/FR/ES, moved legacy `.ppt` out of After beta) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; recalculated Plan to beta sum to 110–197 h; clarified M11; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Forward-looking: where DeckCraft is going and in what order. The one-page summary is
 [ROADMAP.md](../ROADMAP.md); every shortfall is in [gaps.md](gaps.md); numbers are in
@@ -34,7 +34,7 @@ points and lead the beta plan.
    (#1993), and SVG. 31–55 h.
 3. **Review open PRs:** equations (#192) and browser print (#66). (Former items `#55`, `#68`→`#432`, `#80`, and `#34` are closed or merged.) 4–8 h.
 
-## Plan to beta (~120–210 h; ~40–70 h wall clock with 3–4 agents)
+## Plan to beta (110–197 h; ~37–66 h wall clock with 3–4 agents)
 
 Beta means ~75% ready for real work and opening and saving PowerPoint's `.pptx` reliably. Ranked:
 
@@ -44,7 +44,7 @@ Beta means ~75% ready for real work and opening and saving PowerPoint's `.pptx` 
 | 2 | PPTX real-deck corpus and fixes | 20–35 | File formats 58 → 75% |
 | 3 | `.potx`/`.ppsx`/`.pptm` content types, MicroType embedded-font subsets | 8–15 | File formats → 80% |
 | 4 | SVG pictures | 8–14 | File formats, Pictures |
-| 5 | Vector PDF, printing | 10–16 | File formats, Files |
+| 5 | Vector PDF (native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306) | 5–8 | File formats, Files |
 | 6 | Localization: zh-Hant, ru, zh-Hans, ja (with IME); `en`, `de`, `fr`, `es` are shipped via `craft-i18n` | 25–44 | Localization 21 → ~40% |
 | 7 | Font weights (#69), image paste on Windows (#763) | 6–11 | Features |
 | 8 | Charts: data grid, elements | 6–10 | Features |
@@ -52,15 +52,15 @@ Beta means ~75% ready for real work and opening and saving PowerPoint's `.pptx` 
 | 10 | Presenter view on the right display, swap displays | 2–4 | Hardware, Slide show |
 | 11 | Native macOS menu bar, Format Shape pane depth, start screen and window chrome fixes | 13–22 | UI/UX 60 → 75% |
 | 12 | Performance baseline and the obvious fixes | 4–8 | Performance |
-| **Total** | | **~120–210** | Ready ~55% → ~75% |
+| **Total** | | **110–197** | Ready ~55% → ~75% |
 
 Parallelizes well: 1 (engine/app), 2–5 (pptx, render, pdf), 6 (ui-egui catalogs), 8–11 (UI)
 touch different crates. Needs a human: the owner opening PPTX outputs in PowerPoint and making
 reference renders, a Windows tester with the affected GPUs, native speakers to review translations.
 
-## After beta: toward full parity (~245–440 h more)
+## After beta: toward full parity (~255–453 h more)
 
-Diagram depth, the remaining animation effects and motion paths, edit-point segment types and
+Diagram depth, native OS print dialog (`File › Print` PDF flow covers Beta, #3306), the remaining animation effects and motion paths, edit-point segment types and
 3-D depth, bundled proofing dictionaries, Zoom depth, recording, video export, `.odp`
 (owner decision; legacy `.ppt` import landed in `#239`), GPU rasterization, hardware video decode, pen tilt (pressure already
 scales ink width) and pinch zoom, the other 21 languages with RTL mirroring, a larger template
@@ -84,7 +84,7 @@ From the local execution plan (`plan/execution-plan.md`, gitignored). Status as 
 | M8 | Tables and charts | partly | chart data grid, elements, chartex types, draw table |
 | M9 | Diagram, equations, Decorative Text | partly | Diagram layouts and PowerPoint-diagram fidelity, equations (PR #192); the text pane, warp gallery and warp handles are in |
 | M10 | Views | done | Arrange All (grid options and New Window are in) |
-| M11 | Output | partly | vector PDF, SVG, GIF, MP4, print |
+| M11 | Output | partly | vector PDF, SVG, GIF, MP4, native OS print (Post-Beta; `File › Print` PDF flow covers Beta, #3306) |
 | M12 | Review | partly | dictionaries, AutoCorrect, find/replace dialog, compare |
 | M13 | Automation and CLI parity | done | |
 | M14 | 1.0 polish and release | partly | i18n, native menu bar, signed releases done (v0.21.0) |
@@ -112,6 +112,7 @@ plan above.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-27 | trivial | Aligned native OS print dialog with #3306: moved out of Plan to beta into After beta (`File › Print` PDF flow covers Beta); row 5 is vector PDF only (5–8 h), exact sum 110–197 h; clarified M11; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: removed closed `#60`/`#75`/`#70`/`#74`/`#78`/EMF+ items and `#55`/`#68`/`#80`/`#34`; replaced `#1414`→`#763` and `#203`→`#1993`; fixed `9`/`10` row order; updated languages to EN/DE/FR/ES (`craft-i18n`); moved legacy `.ppt` import (`#239`) out of After beta; aligned `Diagram`/`Decorative Text` names and `v0.21.0` |
 | 2026-10-22 | trivial | Beta item 9: Animation Pane ▸ Play From landed, the item keeps effect options (3–6 h) |
 | 2026-10-18 | minor | Native chart payloads use referenced ZIP members and share media byte/item limits; old inline sidecars remain readable. Synthetic tests cover multi-megabyte layout, all shape owners, shared budgets, missing/corrupt members and invalid references. Scores and milestone scope unchanged |

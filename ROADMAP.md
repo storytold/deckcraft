@@ -1,8 +1,8 @@
 # DeckCraft roadmap
 
-**Stage: alpha** · next: beta, ~20 points and ~120–210 h away
+**Stage: alpha** · next: beta, ~20 points and 110–197 h away
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** minor (DeckCraft `v0.21.0` refresh: collapsed stacked headers, updated checklist to 197 features / `84%` weighted breadth, removed closed `#60`/`#70`/`#74`/EMF+ gaps, replaced `#1414` with `#763`, clarified `#1232`, added `v0.21.0` highlights, aligned retired `SmartArt`/`WordArt` names to `Diagram`/`Decorative Text`) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; synced beta hours to 110–197 h; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 DeckCraft aims at full PowerPoint parity, and to be better: faster, open (a documented zip+JSON
 format plus PPTX), scriptable by agents (CLI, JSON control channel, MCP), and available everywhere
@@ -19,7 +19,7 @@ format plus PPTX), scriptable by agents (CLI, JSON control channel, MCP), and av
 | **Ready for real work** | **~55%** | estimated: weighted dimensions below |
 | Mainstream practitioner | ~53% | estimated: weekly-use areas × discounts for interaction (×0.92), stability (×0.92) and `.pptx` exchange (×0.88), [method](docs/target-app-parity.md#mainstream-practitioner-and-essentials-user) |
 | Essentials user | ~62% | estimated: core features × discounts for launch (×0.90), clarity (×0.95) and opening received files (×0.90), [method](docs/target-app-parity.md#mainstream-practitioner-and-essentials-user) |
-| Hours to beta | **~120–210** Opus 5.5 agent hours (~40–70 h with 3–4 agents) | estimated, [docs/roadmap.md](docs/roadmap.md) |
+| Hours to beta | **110–197** Opus 5.5 agent hours (~37–66 h with 3–4 agents) | estimated, [docs/roadmap.md](docs/roadmap.md) |
 | Hours to full parity | **~365–650** Opus 5.5 agent hours | estimated, [docs/target-app-parity.md](docs/target-app-parity.md) |
 
 ### Readiness by audience
@@ -118,7 +118,7 @@ Ranked; detail and the full beta plan in [docs/roadmap.md](docs/roadmap.md).
    animation bounce end, and EMF/WMF/EMF+ pictures. Still open: a corpus of real decks,
    MicroType Express font subsets, and SVG. 36–64 h.
 3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French and Spanish have shipped). 10–17 h.
-4. **Output:** vector PDF, printing. 10–16 h.
+4. **Output:** vector PDF. 5–8 h. (Native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306.)
 5. **Depth that users hit:** font weights (#69), chart data and elements, Animation Pane timeline,
    presenter view on the right display, native macOS menu bar, Format Shape pane. 33–56 h.
 

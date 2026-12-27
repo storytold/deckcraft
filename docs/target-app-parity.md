@@ -1,6 +1,6 @@
 # DeckCraft vs Microsoft PowerPoint: parity assessment
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** minor (DeckCraft `v0.21.0` refresh: bumped target to PowerPoint `16.118` and DeckCraft `v0.21.0`, synced checklist to 197 features / `84%` / `P2 56%`, updated codebase counts, removed closed `#60`/`#70`/`#74`/`#78`/EMF+ bugs, replaced `#1414`→`#763` and `#203`→`#1993`, updated localization to EN/DE/FR/ES, aligned `Diagram`/`Decorative Text` naming) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (synced remaining effort to beta to 110–197 h after aligning native OS print dialog as Post-Beta with #3306; implementation status and percentages unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 The authoritative answer to "how close is DeckCraft to PowerPoint, and how much work is left?".
 [ROADMAP.md](../ROADMAP.md) summarizes it; [gaps.md](gaps.md) itemizes every shortfall;
@@ -16,8 +16,8 @@ number.
 | **Ready for real work** | **~55%** | **estimated**: weighted dimension table below (was ~56% until the features row was recomputed from written area weights) |
 | **Mainstream practitioner** | **~53%** | **estimated**: [method below](#mainstream-practitioner-and-essentials-user) |
 | **Essentials user** | **~62%** | **estimated**: [method below](#mainstream-practitioner-and-essentials-user) |
-| Stage | **alpha** (beta is ~20 points and ~120–210 h away) | judgement: ~55% is in the alpha band and all six core workflows pass the [alpha gate](roadmap.md#alpha-gate-powerpoints-core-workflows) |
-| Remaining effort to beta | **~120–210 Opus 5.5 agent hours** | estimated, itemized in [roadmap.md](roadmap.md) |
+| Stage | **alpha** (beta is ~20 points and 110–197 h away) | judgement: ~55% is in the alpha band and all six core workflows pass the [alpha gate](roadmap.md#alpha-gate-powerpoints-core-workflows) |
+| Remaining effort to beta | **110–197 Opus 5.5 agent hours** | estimated, itemized in [roadmap.md](roadmap.md) |
 | Remaining effort to full parity | **~365–650 Opus 5.5 agent hours** | estimated, by dimension below |
 
 The menu figure is lower than the checklist figure because PowerPoint's menu bar lists every chart
@@ -278,6 +278,7 @@ scored done (16 open issues).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-27 | trivial | Synced remaining effort to beta (110–197 h) after aligning native OS print dialog as Post-Beta with #3306; scores and implementation status unchanged |
 | 2026-12-26 | minor | DeckCraft `v0.21.0` refresh: target bumped to PowerPoint `16.118` (clean-room observable metrics), synced checklist (197 features, `84%`, `P2 56%`) and codebase counts (331 commands, 2,546 tests, 41 dialog keys), updated localization to EN/DE/FR/ES (`craft-i18n`, `~21%`), removed closed `#60`/`#70`/`#74`/`#78`/EMF+ bugs, replaced `#1414`→`#763` and `#203`→`#1993`, added `.ppt` import and animated GIF export, aligned `Diagram`/`Decorative Text` naming |
 | 2026-11-15 | trivial | DeckCraft v0.19.0 version preparation; the SmartArt and WordArt display names become Diagram and Decorative Text in DeckCraft's own labels (#1981; the PowerPoint-matching empty-placeholder prompt still reads "Click icon to add SmartArt graphic"); wasm32 build fix (#1954); control-protocol method reference corrected (#2132). Parity estimates unchanged, not re-measured |
 | 2026-11-02 | trivial | Reused slide content scales to the destination; picker thumbnails remain; parity estimates unchanged |
