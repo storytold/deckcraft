@@ -3927,6 +3927,14 @@ fn a_stacked_value_axis_ends_near_the_tallest_stack() {
         c.series.truncate(2);
         c.series[0].values = vec![Some(10.0), Some(20.0), Some(30.0)];
         c.series[1].values = vec![Some(10.0), Some(25.5), Some(29.7)];
+        // The scale itself covers the tallest stack: a stack past the axis is drawn clamped to the
+        // plot edge, where the drawn ratio below reads as full and could not tell.
+        let (tallest, total) = (59.7, 125.2);
+        for n in 2..=12 {
+            let (lo, hi, _) = c.axis_scale(false, n).expect("a scale");
+            assert!(lo <= 0.0 && hi >= tallest, "{kind:?}, {n} intervals: {lo}..{hi} leaves out the tallest stack");
+            assert!(hi < total, "{kind:?}, {n} intervals: {lo}..{hi} reaches the sum of every value");
+        }
         let sh =
             Shape { id: ShapeId(632), xfrm: Some(Xfrm::new(40.0, 40.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
         let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 2.0, ..Default::default() });
