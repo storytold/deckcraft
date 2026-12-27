@@ -254,7 +254,16 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
         }
     };
     Stack::new().sizing(Sizing::FillWidth).gap(Gap::Row).show(ui, |ui, _| {
-        Picture::painter("Print preview", ThumbAspect::from_ratio(pw / ph.max(1.0)), paint_page).extent(PictureSize::Fit).show(ui);
+        let aspect = pw / ph.max(1.0);
+        // Reserve room for the pager row, gap, and bottom margin so the whole sheet fits vertically.
+        const PAGER_RESERVE: f32 = 80.0;
+        let max_h = (ui.ctx().content_rect().bottom() - ui.cursor().top() - PAGER_RESERVE).min(ui.available_height()).max(160.0);
+        let pic_w = (max_h * aspect).min(ui.available_width()).max(1.0);
+        let pic_h = (pic_w / aspect).max(1.0);
+        ui.allocate_ui(vec2(pic_w, pic_h), |ui| {
+            ui.set_max_size(vec2(pic_w, pic_h));
+            Picture::painter("Print preview", ThumbAspect::from_ratio(aspect), paint_page).extent(PictureSize::Fit).show(ui);
+        });
         // PanePager reports only the input delivered to this pass; a second pass cannot repeat its step.
         match (PanePager {
             shown: if count == 0 { 0 } else { index + 1 },
