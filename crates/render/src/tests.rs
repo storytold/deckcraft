@@ -3932,3 +3932,297 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn shared_table_border_keeps_double_border_gap_clean_and_respects_width_precedence() {
+    use deckcraft_model::style::{Compound, Dash, Line};
+    let mut t = Table::new(3, 3, 300.0, 60.0);
+    t.style = "none".into();
+    let white = Fill::solid(ColorRef::rgb(Rgba::WHITE));
+    for r in 0..3 {
+        for c in 0..3 {
+            t.cell_mut(r, c).unwrap().fill = Some(white.clone());
+        }
+    }
+    let navy = Rgba::rgb(0x1B, 0x2A, 0x41);
+    let orange = Rgba::rgb(0xD9, 0x77, 0x06);
+    let red = Rgba::rgb(0xDC, 0x4A, 0x3D);
+    let heavy = Rgba::rgb(0x0F, 0x17, 0x2A);
+
+    let mut dbl = Line::solid(ColorRef::rgb(navy), 3.0);
+    dbl.compound = Some(Compound::Double);
+    let mut dashed = Line::solid(ColorRef::rgb(orange), 2.0);
+    dashed.dash = Some(Dash::Preset { name: "dash".into() });
+    let mut dash_dot = Line::solid(ColorRef::rgb(red), 2.0);
+    dash_dot.dash = Some(Dash::Preset { name: "dashDot".into() });
+    let heavy_line = Line::solid(ColorRef::rgb(heavy), 4.5);
+    let thin_red = Line::solid(ColorRef::rgb(red), 1.0);
+    let wide_dark = Line::solid(ColorRef::rgb(heavy), 4.0);
+
+    // Cell (1, 2): double 3.0 pt on all four sides, matching CC-02 Slide 3.
+    t.cell_mut(1, 2).unwrap().borders = [Some(dbl.clone()), Some(dbl.clone()), Some(dbl.clone()), Some(dbl)];
+    // Earlier neighbours with narrower dashed / dash-dot borders sharing (1, 2)'s top and left.
+    t.cell_mut(0, 2).unwrap().borders[3] = Some(dashed);
+    t.cell_mut(1, 1).unwrap().borders[1] = Some(dash_dot);
+    // Later neighbour below with a wider 4.5 pt solid border sharing (1, 2)'s bottom.
+    t.cell_mut(2, 2).unwrap().borders[2] = Some(heavy_line);
+    // Earlier wider border vs later narrower border on (0, 0)|(0, 1).
+    t.cell_mut(0, 0).unwrap().borders[1] = Some(wide_dark);
+    t.cell_mut(0, 1).unwrap().borders[0] = Some(thin_red);
+
+    let tbl = Shape { id: ShapeId(3323), xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 180.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 3.0, ..Default::default() });
+    let is_white = |px: [u8; 4]| px[0] > 240 && px[1] > 240 && px[2] > 240;
+    let is_dark_navy = |px: [u8; 4]| px[0] < 60 && px[1] < 80 && px[2] < 100;
+    let is_warm = |px: [u8; 4]| px[0] > 150 && px[0] > px[2].saturating_add(60);
+
+    // At scale 3, table x=[300..1200] (cols 300, 600, 900, 1200), y=[300..840] (rows 300, 480, 660, 840).
+    // 1. Unshared right edge of (1, 2) at x=1200, y=570: crisp white gap flanked by dark bands.
+    assert!(is_white(img.pixel(1200, 570)), "unshared right double gap must stay white: {:?}", img.pixel(1200, 570));
+    assert!(is_dark_navy(img.pixel(1197, 570)) && is_dark_navy(img.pixel(1203, 570)), "unshared right double bands");
+
+    // 2. Shared top edge of (1, 2) at y=480, x in [920..1180]: no orange in gap, double bands intact.
+    for x in (920..=1180).step_by(5) {
+        let mid = img.pixel(x, 480);
+        assert!(is_white(mid), "top shared double gap contaminated at x={x}: {mid:?}");
+        for dy in -5i32..=5 {
+            let p = img.pixel(x, (480 + dy) as u32);
+            assert!(!is_warm(p), "orange dashed border leaked into shared top edge at ({x}, {}): {p:?}", 480 + dy);
+        }
+    }
+    assert!(is_dark_navy(img.pixel(1050, 477)) && is_dark_navy(img.pixel(1050, 483)), "shared top double bands");
+
+    // 3. Shared left edge of (1, 2) at x=900, y in [500..640]: no red in gap, double bands intact.
+    for y in (500..=640).step_by(5) {
+        let mid = img.pixel(900, y);
+        assert!(is_white(mid), "left shared double gap contaminated at y={y}: {mid:?}");
+        for dx in -5i32..=5 {
+            let p = img.pixel((900 + dx) as u32, y);
+            assert!(!is_warm(p), "red dash-dot border leaked into shared left edge at ({}, {y}): {p:?}", 900 + dx);
+        }
+    }
+    assert!(is_dark_navy(img.pixel(897, 570)) && is_dark_navy(img.pixel(903, 570)), "shared left double bands");
+
+    // 4. Shared bottom edge of (1, 2) at y=660: wider 4.5 pt solid wins over 3.0 pt double (no center gap).
+    let bot = img.pixel(1050, 660);
+    assert!(is_dark_navy(bot), "wider 4.5 pt solid border must fill bottom center: {bot:?}");
+
+    // 5. Shared edge (0, 0)|(0, 1) at x=600, y=390: earlier wider 4.0 pt beats later narrower 1.0 pt red.
+    for dx in -6i32..=6 {
+        let p = img.pixel((600 + dx) as u32, 390);
+        assert!(!is_warm(p), "later narrower red painted over earlier wider border at x={}: {p:?}", 600 + dx);
+    }
+    assert!(is_dark_navy(img.pixel(600, 390)), "earlier wider dark border must win: {:?}", img.pixel(600, 390));
+}
+
+#[test]
+fn equal_width_shared_table_border_prefers_compound_and_solid_over_dashed() {
+    use deckcraft_model::style::{Compound, Dash, Line};
+    let mut t = Table::new(1, 3, 300.0, 60.0);
+    t.style = "none".into();
+    let white = Fill::solid(ColorRef::rgb(Rgba::WHITE));
+    for c in 0..3 {
+        t.cell_mut(0, c).unwrap().fill = Some(white.clone());
+    }
+    let navy = Rgba::rgb(0x1B, 0x2A, 0x41);
+    let orange = Rgba::rgb(0xD9, 0x77, 0x06);
+    let red = Rgba::rgb(0xDC, 0x4A, 0x3D);
+
+    let mut dbl = Line::solid(ColorRef::rgb(navy), 3.0);
+    dbl.compound = Some(Compound::Double);
+    let mut dashed_orange = Line::solid(ColorRef::rgb(orange), 3.0);
+    dashed_orange.dash = Some(Dash::Preset { name: "dash".into() });
+    let mut solid_explicit = Line::solid(ColorRef::rgb(navy), 3.0);
+    solid_explicit.dash = Some(Dash::Preset { name: "solid".into() });
+    let mut dashed_red = Line::solid(ColorRef::rgb(red), 3.0);
+    dashed_red.dash = Some(Dash::Preset { name: "dash".into() });
+
+    // Equal width 3.0 pt: earlier double beats later dashed.
+    t.cell_mut(0, 0).unwrap().borders[1] = Some(dbl);
+    t.cell_mut(0, 1).unwrap().borders[0] = Some(dashed_orange);
+    // Equal width 3.0 pt: earlier explicit "solid" preset beats later dashed.
+    t.cell_mut(0, 1).unwrap().borders[1] = Some(solid_explicit);
+    t.cell_mut(0, 2).unwrap().borders[0] = Some(dashed_red);
+
+    let tbl = Shape { id: ShapeId(3324), xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 60.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 3.0, ..Default::default() });
+    let is_white = |px: [u8; 4]| px[0] > 240 && px[1] > 240 && px[2] > 240;
+    let is_dark_navy = |px: [u8; 4]| px[0] < 60 && px[1] < 80 && px[2] < 100;
+    let is_warm = |px: [u8; 4]| px[0] > 150 && px[0] > px[2].saturating_add(60);
+
+    // Edge (0, 0)|(0, 1) at x=600, y in [320..460]: double wins, clean center gap, no orange.
+    for y in (320..=460).step_by(5) {
+        assert!(is_white(img.pixel(600, y)), "equal-width double gap contaminated at y={y}: {:?}", img.pixel(600, y));
+        for dx in -5i32..=5 {
+            let p = img.pixel((600 + dx) as u32, y);
+            assert!(!is_warm(p), "later equal-width orange dashed beat double at ({}, {y}): {p:?}", 600 + dx);
+        }
+    }
+    assert!(is_dark_navy(img.pixel(597, 390)) && is_dark_navy(img.pixel(603, 390)), "double bands intact");
+
+    // Edge (0, 1)|(0, 2) at x=900, y in [320..460]: solid wins continuously, no red.
+    for y in (320..=460).step_by(5) {
+        let mid = img.pixel(900, y);
+        assert!(is_dark_navy(mid), "earlier solid preset lost to dashed at y={y}: {mid:?}");
+        for dx in -5i32..=5 {
+            let p = img.pixel((900 + dx) as u32, y);
+            assert!(!is_warm(p), "later equal-width red dashed leaked at ({}, {y}): {p:?}", 900 + dx);
+        }
+    }
+}
+
+#[test]
+fn explicit_table_border_wins_over_style_default_and_more_specific_style_part_wins() {
+    use deckcraft_model::style::Line;
+    use deckcraft_model::table::{TableBorder, TablePart, TablePartStyle, TableStyleDef};
+    // Part A: narrower explicit border (0.5 pt dark) on (0, 0) beats wider preset style border (1.0 pt white) on (0, 1).
+    let mut t = Table::new(1, 2, 200.0, 60.0);
+    t.style = "medium2-accent1".into();
+    t.first_row = false;
+    t.cell_mut(0, 0).unwrap().borders[1] = Some(Line::solid(ColorRef::rgb(Rgba::rgb(20, 20, 20)), 0.5));
+    let tbl = Shape { id: ShapeId(3325), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 60.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 2.0, ..Default::default() });
+    // Shared edge at x = (100 + 100) * 2 = 400, y = 260.
+    // A 1.0 pt white style grid would brighten the edge above the tinted cell fill; the 0.5 pt
+    // dark explicit border must darken it well below the interior instead.
+    let interior = img.pixel(350, 260);
+    let mid = img.pixel(400, 260);
+    assert!(
+        mid[0].saturating_add(40) < interior[0] && mid[1].saturating_add(40) < interior[1] && mid[2].saturating_add(40) < interior[2],
+        "narrow explicit border must beat wider white style grid: edge={mid:?}, interior={interior:?}"
+    );
+
+    // Part B: file-defined TableStyleDef where FirstRow bottom (2.0 pt red) beats WholeTbl insideH (2.0 pt blue).
+    let mut t2 = Table::new(2, 1, 200.0, 60.0);
+    t2.style = "{11111111-2222-3333-4444-555555555555}".into();
+    t2.first_row = true;
+    let mut whole = TablePartStyle { fill: Some(Fill::solid(ColorRef::rgb(Rgba::WHITE))), ..Default::default() };
+    whole.borders[4] = Some(TableBorder::Line { line: Line::solid(ColorRef::rgb(Rgba::rgb(0, 0, 220)), 2.0) });
+    let mut first_row = TablePartStyle::default();
+    first_row.borders[3] = Some(TableBorder::Line { line: Line::solid(ColorRef::rgb(Rgba::rgb(220, 0, 0)), 2.0) });
+    let def = TableStyleDef {
+        id: t2.style.clone(),
+        name: "HeaderEdge".into(),
+        parts: vec![(TablePart::WholeTbl, whole), (TablePart::FirstRow, first_row)],
+        background: None,
+        raw: String::new(),
+    };
+    let tbl2 = Shape { id: ShapeId(3326), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 120.0)), kind: ShapeKind::Table(t2), ..Default::default() };
+    let mut p = deck_with(vec![tbl2]);
+    p.table_styles.push(def);
+    let img2 = render_slide(&p, 0, &RenderOpts { scale: 2.0, ..Default::default() });
+    // Shared horizontal edge between row 0 and row 1 at y = (100 + 60) * 2 = 320, x = 400.
+    let edge = img2.pixel(400, 320);
+    assert!(edge[0] > 180 && edge[2] < 60, "FirstRow bottom border must beat WholeTbl insideH: {edge:?}");
+}
+
+#[test]
+fn merged_table_cell_shared_borders_resolve_per_neighbor_segment() {
+    use deckcraft_model::style::{Compound, Dash, Line};
+    let mut t = Table::new(2, 2, 200.0, 60.0);
+    t.style = "none".into();
+    let white = Fill::solid(ColorRef::rgb(Rgba::WHITE));
+    for r in 0..2 {
+        for c in 0..2 {
+            t.cell_mut(r, c).unwrap().fill = Some(white.clone());
+        }
+    }
+    // Vertically merge (0, 0) and (1, 0).
+    t.cell_mut(0, 0).unwrap().row_span = 2;
+    t.cell_mut(1, 0).unwrap().v_merge = true;
+
+    let navy = Rgba::rgb(0x1B, 0x2A, 0x41);
+    let orange = Rgba::rgb(0xD9, 0x77, 0x06);
+    let red = Rgba::rgb(0xDC, 0x4A, 0x3D);
+    let mut dbl = Line::solid(ColorRef::rgb(navy), 3.0);
+    dbl.compound = Some(Compound::Double);
+    let mut dashed = Line::solid(ColorRef::rgb(orange), 2.0);
+    dashed.dash = Some(Dash::Preset { name: "dash".into() });
+    let heavy_red = Line::solid(ColorRef::rgb(red), 4.5);
+
+    t.cell_mut(0, 0).unwrap().borders[1] = Some(dbl);
+    t.cell_mut(0, 1).unwrap().borders[0] = Some(dashed);
+    t.cell_mut(1, 1).unwrap().borders[0] = Some(heavy_red);
+
+    let tbl = Shape { id: ShapeId(3327), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 120.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 3.0, ..Default::default() });
+    let is_white = |px: [u8; 4]| px[0] > 240 && px[1] > 240 && px[2] > 240;
+    let is_dark_navy = |px: [u8; 4]| px[0] < 60 && px[1] < 80 && px[2] < 100;
+    let is_orange = |px: [u8; 4]| px[0] > 160 && px[1] > 80 && px[2] < 60;
+    let is_red = |px: [u8; 4]| px[0] > 180 && px[1] < 100 && px[2] < 100;
+
+    // Shared column boundary x = (100 + 100) * 3 = 600.
+    // Top half y in [320..460]: merged cell's double 3.0 pt beats (0, 1)'s dashed 2.0 pt.
+    for y in (320..=460).step_by(5) {
+        assert!(is_white(img.pixel(600, y)), "top half double gap contaminated at y={y}: {:?}", img.pixel(600, y));
+        for dx in -5i32..=5 {
+            let p = img.pixel((600 + dx) as u32, y);
+            assert!(!is_orange(p), "orange dashed leaked into top half at ({}, {y}): {p:?}", 600 + dx);
+        }
+    }
+    assert!(is_dark_navy(img.pixel(597, 390)) && is_dark_navy(img.pixel(603, 390)), "top half double bands");
+
+    // Bottom half y in [500..640]: (1, 1)'s heavy 4.5 pt red beats merged cell's double 3.0 pt.
+    assert!(is_red(img.pixel(600, 570)), "bottom half must use (1, 1)'s wider red border: {:?}", img.pixel(600, 570));
+}
+
+#[test]
+fn shared_semitransparent_table_border_is_drawn_once() {
+    use deckcraft_model::style::Line;
+    let mut t = Table::new(1, 2, 200.0, 60.0);
+    t.style = "none".into();
+    let white = Fill::solid(ColorRef::rgb(Rgba::WHITE));
+    let semi = Line::solid(ColorRef::rgb(Rgba { r: 0, g: 0, b: 0, a: 128 }), 2.0);
+    for c in 0..2 {
+        let cell = t.cell_mut(0, c).unwrap();
+        cell.fill = Some(white.clone());
+        cell.borders = [Some(semi.clone()), Some(semi.clone()), Some(semi.clone()), Some(semi.clone())];
+    }
+    let tbl = Shape { id: ShapeId(3328), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 60.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 2.0, ..Default::default() });
+    // Outer left edge at x=200, shared center edge at x=400, outer right edge at x=600 (y=260).
+    let outer = img.pixel(200, 260);
+    let shared = img.pixel(400, 260);
+    assert!(
+        (outer[0] as i32 - shared[0] as i32).abs() <= 2,
+        "shared semi-transparent edge must not double-blend darker than outer edge: outer={outer:?}, shared={shared:?}"
+    );
+}
+
+#[test]
+fn zero_width_column_shared_borders_deduplicate_by_coordinate() {
+    use deckcraft_model::style::{Compound, Dash, Line};
+    let mut t = Table::new(1, 3, 200.0, 60.0);
+    t.cols = vec![100.0, 0.0, 100.0];
+    t.style = "none".into();
+    let white = Fill::solid(ColorRef::rgb(Rgba::WHITE));
+    for c in 0..3 {
+        t.cell_mut(0, c).unwrap().fill = Some(white.clone());
+    }
+    let navy = Rgba::rgb(0x1B, 0x2A, 0x41);
+    let orange = Rgba::rgb(0xD9, 0x77, 0x06);
+    let mut dashed = Line::solid(ColorRef::rgb(orange), 2.0);
+    dashed.dash = Some(Dash::Preset { name: "dash".into() });
+    let mut dbl = Line::solid(ColorRef::rgb(navy), 3.0);
+    dbl.compound = Some(Compound::Double);
+
+    // Cell (0, 0) right and cell (0, 2) left coincide at x = 100 across the zero-width middle column.
+    t.cell_mut(0, 0).unwrap().borders[1] = Some(dashed);
+    t.cell_mut(0, 2).unwrap().borders[0] = Some(dbl);
+
+    let tbl = Shape { id: ShapeId(3329), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 60.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 3.0, ..Default::default() });
+    let is_white = |px: [u8; 4]| px[0] > 240 && px[1] > 240 && px[2] > 240;
+    let is_dark_navy = |px: [u8; 4]| px[0] < 60 && px[1] < 80 && px[2] < 100;
+    let is_warm = |px: [u8; 4]| px[0] > 150 && px[0] > px[2].saturating_add(60);
+
+    // Shared coordinate x = (100 + 100) * 3 = 600, y in [320..460].
+    for y in (320..=460).step_by(5) {
+        assert!(is_white(img.pixel(600, y)), "zero-width col double gap contaminated at y={y}: {:?}", img.pixel(600, y));
+        for dx in -5i32..=5 {
+            let p = img.pixel((600 + dx) as u32, y);
+            assert!(!is_warm(p), "orange dashed leaked across zero-width col at ({}, {y}): {p:?}", 600 + dx);
+        }
+    }
+    assert!(is_dark_navy(img.pixel(597, 390)) && is_dark_navy(img.pixel(603, 390)), "double bands intact");
+}
