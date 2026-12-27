@@ -63,7 +63,11 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         match &fill {
             Some(Fill::Solid { color }) => {
                 let mut picked = None;
-                let rgba = color.resolve(&app.slide_color_scheme(), None);
+                let rgba = app
+                    .session
+                    .active()
+                    .and_then(|d| d.current_slide().and_then(|slide| deckcraft_model::resolve::Ctx::for_slide(&d.doc, slide)))
+                    .map_or_else(|| color.resolve(&app.color_scheme(), None), |ctx| ctx.color(color, None));
                 let chip = Srgba::from(Rgba([rgba.r, rgba.g, rgba.b, rgba.a]));
                 color_row_showing(app, ui, "background", "Color", chip, |_, color| {
                     picked = color;
