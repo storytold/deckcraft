@@ -13,6 +13,9 @@ use crate::xml::El;
 /// Most rows and columns read from a chart's table (hostile files).
 const MAX_CELLS: usize = 200_000;
 
+/// Most bytes of text its repeated cells may add.
+const MAX_REPEATED_TEXT: usize = 16 << 20;
+
 /// ODF chart class (without `chart:`) of a chart type, if ODF has one.
 fn class(k: ChartType) -> Option<&'static str> {
     use ChartType::*;
@@ -207,8 +210,19 @@ impl Writer<'_> {
         }
     }
 
-    fn axis_style(&mut self, extra: &str) -> String {
-        self.st.get(format!("<style:chart-properties chart:display-label=\"true\"{extra}/>{}", Self::text(self.c.text_size)))
+    fn axis_style(&mut self, hidden: bool, extra: &str) -> String {
+        self.st.get(format!("<style:chart-properties chart:display-label=\"{}\"{extra}/>{}", !hidden, Self::text(self.c.text_size)))
+    }
+
+    /// A value axis's style: its bounds, its major unit and what `extra` adds.
+    fn value_axis_style(&mut self, hidden: bool, (min, max, major): (Option<f64>, Option<f64>, Option<f64>), extra: &str) -> String {
+        let mut y = String::new();
+        for (k, v) in [("minimum", min), ("maximum", max), ("interval-major", major.filter(|v| *v > 0.0))] {
+            if let Some(v) = v.filter(|v| v.is_finite()) {
+                let _ = write!(y, " chart:{k}=\"{v}\"");
+            }
+        }
+        self.axis_style(hidden, &(y + extra))
     }
 
     fn axes(&mut self) {
@@ -224,7 +238,7 @@ impl Writer<'_> {
             }
             return;
         }
-        let xs = self.axis_style(if c.cat_reversed { " chart:reverse-direction=\"true\"" } else { "" });
+        let xs = self.axis_style(false, if c.cat_reversed { " chart:reverse-direction=\"true\"" } else { "" });
         let _ = write!(self.out, "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\" chart:style-name=\"{xs}\">");
         if let Some(t) = c.axis_titles.0.as_deref().filter(|t| !t.is_empty()) {
             let _ = write!(self.out, "<chart:title><text:p>{}</text:p></chart:title>", esc(t));
@@ -233,19 +247,8 @@ impl Writer<'_> {
             let _ = write!(self.out, "<chart:categories table:cell-range-address=\"{}\"/>", range(0, 1, n));
         }
         self.out.push_str("</chart:axis>");
-        let mut y = String::new();
-        for (k, v) in [("minimum", c.y_min), ("maximum", c.y_max), ("interval-major", c.y_major.filter(|v| *v > 0.0))] {
-            if let Some(v) = v.filter(|v| v.is_finite()) {
-                let _ = write!(y, " chart:{k}=\"{v}\"");
-            }
-        }
-        if c.y_log_base.is_some() {
-            y.push_str(" chart:logarithmic=\"true\"");
-        }
-        if c.y_hidden {
-            y.push_str(" chart:display-label=\"false\"");
-        }
-        let ys = self.axis_style(&y);
+        let log = if c.y_log_base.is_some() { " chart:logarithmic=\"true\"" } else { "" };
+        let ys = self.value_axis_style(c.y_hidden, (c.y_min, c.y_max, c.y_major), log);
         let _ = write!(self.out, "<chart:axis chart:dimension=\"y\" chart:name=\"primary-y\" chart:style-name=\"{ys}\">");
         if let Some(t) = c.axis_titles.1.as_deref().filter(|t| !t.is_empty()) {
             let _ = write!(self.out, "<chart:title><text:p>{}</text:p></chart:title>", esc(t));
@@ -257,6 +260,10 @@ impl Writer<'_> {
             self.out.push_str("<chart:grid chart:class=\"minor\"/>");
         }
         self.out.push_str("</chart:axis>");
+        if c.series.iter().any(|s| c.on_secondary(s)) {
+            let ys = self.value_axis_style(c.y2_hidden, (c.y2_min, c.y2_max, c.y2_major), "");
+            let _ = write!(self.out, "<chart:axis chart:dimension=\"y\" chart:name=\"secondary-y\" chart:style-name=\"{ys}\"/>");
+        }
     }
 
     fn series_style(&mut self, i: usize, s: &Series, kind: ChartType, k: &str) -> String {
@@ -292,7 +299,11 @@ impl Writer<'_> {
             return;
         }
         let mut p = 0;
-        for (at, f) in s.point_fills.iter().filter(|(at, _)| *at < n) {
+        // Points are written in sequence; the first fill of a point is the one that counts.
+        let mut fills: Vec<_> = s.point_fills.iter().filter(|(at, _)| *at < n).collect();
+        fills.sort_by_key(|(at, _)| *at);
+        fills.dedup_by_key(|(at, _)| *at);
+        for (at, f) in fills {
             let Some(f) = solid(f, self.color_of) else { continue };
             if *at > p {
                 let _ = write!(self.out, "<chart:data-point chart:repeated=\"{}\"/>", at - p);
@@ -467,39 +478,46 @@ type Grid = Vec<Vec<(Option<f64>, String)>>;
 /// The local table as rows of cells, repeats expanded (up to [`MAX_CELLS`]).
 fn table_grid(t: &El) -> Grid {
     let mut rows = Vec::new();
-    let mut cells = 0usize;
-    grid_rows(t, &mut rows, &mut cells, 0);
+    let mut left = (MAX_CELLS, MAX_REPEATED_TEXT);
+    grid_rows(t, &mut rows, &mut left, 0);
     rows
 }
 
-fn grid_rows(el: &El, rows: &mut Grid, cells: &mut usize, depth: usize) {
+/// Takes `cells` cells and `text` bytes from the budgets `left`, if both still hold them.
+fn take(left: &mut (usize, usize), cells: usize, text: usize) -> bool {
+    match (left.0.checked_sub(cells), left.1.checked_sub(text)) {
+        (Some(c), Some(t)) => {
+            *left = (c, t);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `left`: the cells, and the bytes of repeated text, that may still be added.
+fn grid_rows(el: &El, rows: &mut Grid, left: &mut (usize, usize), depth: usize) {
     if depth > 4 {
         return;
     }
     for c in el.elements() {
         match c.local() {
-            "table-header-rows" | "table-rows" | "table-row-group" => grid_rows(c, rows, cells, depth + 1),
+            "table-header-rows" | "table-rows" | "table-row-group" => grid_rows(c, rows, left, depth + 1),
             "table-row" => {
                 let reps = c.attr("number-rows-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
                 let mut row = Vec::new();
                 for cell in c.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")) {
                     let n = cell.attr("number-columns-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
                     let v = cell_value(cell);
-                    for _ in 0..n {
-                        *cells += 1;
-                        if *cells > MAX_CELLS {
-                            return;
-                        }
-                        row.push(v.clone());
-                    }
-                }
-                for _ in 0..reps {
-                    *cells += row.len();
-                    if *cells > MAX_CELLS {
+                    if !take(left, n, v.1.len().saturating_mul(n - 1)) {
                         return;
                     }
-                    rows.push(row.clone());
+                    row.resize(row.len() + n, v);
                 }
+                let text = row.iter().map(|v: &(Option<f64>, String)| v.1.len()).sum::<usize>();
+                if !take(left, row.len().saturating_mul(reps - 1), text.saturating_mul(reps - 1)) {
+                    return;
+                }
+                rows.resize(rows.len() + reps, row);
             }
             _ => {}
         }
@@ -581,17 +599,23 @@ pub fn read(doc: &El) -> Option<Chart> {
     let mut cat_range = None;
     for axis in plot.iter().flat_map(|p| p.children_named("axis")) {
         let title = axis.child("title").map(|t| t.text()).filter(|t| !t.trim().is_empty());
+        let num = |k: &str| prop(axis, k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
         match axis.attr("dimension") {
             Some("x") => {
                 c.axis_titles.0 = title;
                 cat_range = axis.child("categories").and_then(|k| k.attr("cell-range-address")).map(str::to_string);
                 c.cat_reversed = prop(axis, "reverse-direction").as_deref() == Some("true");
             }
-            Some("y") if axis.attr("name") != Some("secondary-y") => {
+            Some("y") if axis.attr("name") == Some("secondary-y") => {
+                c.y2_min = num("minimum");
+                c.y2_max = num("maximum");
+                c.y2_major = num("interval-major").filter(|v| *v > 0.0);
+                c.y2_hidden = prop(axis, "display-label").as_deref() == Some("false");
+            }
+            Some("y") => {
                 c.axis_titles.1 = title;
                 c.gridlines = axis.children_named("grid").any(|g| g.attr("class") != Some("minor"));
                 c.minor_gridlines = axis.children_named("grid").any(|g| g.attr("class") == Some("minor"));
-                let num = |k: &str| prop(axis, k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
                 c.y_min = num("minimum");
                 c.y_max = num("maximum");
                 c.y_major = num("interval-major").filter(|v| *v > 0.0);
@@ -603,6 +627,7 @@ pub fn read(doc: &El) -> Option<Chart> {
     }
     let mut series = Vec::new();
     let mut kinds = Vec::new();
+    let mut fills_left = MAX_CELLS;
     for s in plot.iter().flat_map(|p| p.children_named("series")).take(255) {
         let own = s.attr("class").map(|k| k.rsplit(':').next().unwrap_or(k).to_string()).unwrap_or_else(|| class.to_string());
         let own = if class == "ring" && own == "circle" { "ring".to_string() } else { own };
@@ -645,7 +670,10 @@ pub fn read(doc: &El) -> Option<Chart> {
         for dp in s.children_named("data-point") {
             let reps = dp.attr("repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 10_000);
             if let Some(col) = prop(dp, "fill-color").and_then(|v| Rgba::from_hex(v.trim_start_matches('#'))) {
-                for k in 0..reps {
+                // Only points the series has, and no more of them than a table may hold.
+                let n = reps.min(se.values.len().saturating_sub(at)).min(fills_left);
+                fills_left -= n;
+                for k in 0..n {
                     se.point_fills.push((at + k, Fill::solid(ColorRef::rgb(col))));
                 }
             }
@@ -709,5 +737,62 @@ mod tests {
         assert_eq!(c.categories, ["Oct", "Nov", "Dec"]);
         assert_eq!(c.series[0].values.len(), 3);
         assert_eq!(c.series[0].name, "Size");
+    }
+
+    fn reread(c: &super::Chart) -> super::Chart {
+        let color = |_: &super::ColorRef| deckcraft_color::Rgba::rgb(9, 9, 9);
+        let xml = super::write(c, &|_| deckcraft_color::Rgba::rgb(1, 2, 3), &color, 300.0, 200.0);
+        let doc = crate::xml::parse(xml.unwrap().as_bytes()).expect("well-formed");
+        super::read(&doc.root).unwrap()
+    }
+
+    #[test]
+    fn axes_and_point_fills_survive() {
+        use super::*;
+        let fill = |r: u8| Fill::solid(ColorRef::rgb(Rgba::rgb(r, 0, 0)));
+        let series = |secondary_axis: bool, kind: ChartType| Series {
+            name: "S".into(),
+            values: vec![Some(1.0), Some(2.0), Some(3.0)],
+            kind: Some(kind),
+            secondary_axis,
+            ..Default::default()
+        };
+        let mut c = Chart {
+            kind: ChartType::Combo,
+            categories: vec!["a".into(), "b".into(), "c".into()],
+            series: vec![series(false, ChartType::Column), series(true, ChartType::Line)],
+            y_hidden: true,
+            y_max: Some(5.0),
+            y2_min: Some(-1.0),
+            y2_max: Some(9.0),
+            y2_major: Some(2.0),
+            ..Default::default()
+        };
+        // Out of order, and point 2 twice: its first fill counts.
+        c.series[0].point_fills = vec![(2, fill(200)), (0, fill(100)), (2, fill(50))];
+        let back = reread(&c);
+        assert!(back.y_hidden && !back.y2_hidden);
+        assert_eq!((back.y_max, back.y2_min, back.y2_max, back.y2_major), (c.y_max, c.y2_min, c.y2_max, c.y2_major));
+        assert_eq!(back.series.iter().map(|s| s.secondary_axis).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(back.series[0].point_fills.iter().map(|p| p.0).collect::<Vec<_>>(), [0, 2]);
+        c.series.pop();
+        c.y2_hidden = true;
+        assert!(!reread(&c).y2_hidden, "no secondary axis without a series on it");
+    }
+
+    /// A small file whose repeats ask for far more points and text than it holds.
+    #[test]
+    fn repeats_stay_within_the_table_budget() {
+        let points = r#"<chart:data-point chart:style-name="p" chart:repeated="10000"/>"#.repeat(500);
+        let series = format!(r#"<chart:series chart:values-cell-range-address="local-table.$A$1:.$A$4">{points}</chart:series>"#).repeat(20);
+        let long = "x".repeat(200_000);
+        let xml = format!(
+            r##"<o:document-content xmlns:o="o" xmlns:chart="c" xmlns:table="t" xmlns:text="x" xmlns:style="s" xmlns:draw="d"><o:automatic-styles><style:style style:name="p"><style:graphic-properties draw:fill-color="#ff0000"/></style:style></o:automatic-styles><o:body><o:chart><chart:chart chart:class="chart:bar"><chart:plot-area>{series}</chart:plot-area><table:table><table:table-row table:number-rows-repeated="100"><table:table-cell table:number-columns-repeated="1000"><text:p>{long}</text:p></table:table-cell></table:table-row></table:table></chart:chart></o:chart></o:body></o:document-content>"##
+        );
+        let doc = crate::xml::parse(xml.as_bytes()).unwrap();
+        let c = super::read(&doc.root).unwrap();
+        assert!(c.series.iter().all(|s| !s.point_fills.is_empty() && s.point_fills.len() <= s.values.len()));
+        let grid = super::table_grid(doc.root.find("table").unwrap());
+        assert!(grid.iter().flatten().map(|v| v.1.len()).sum::<usize>() <= 2 * super::MAX_REPEATED_TEXT);
     }
 }

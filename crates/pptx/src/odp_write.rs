@@ -274,16 +274,37 @@ fn place(x: &Xfrm) -> Vec<(&'static str, String)> {
     v
 }
 
-/// A group child's box on the slide (group rotation and flips are not applied).
+/// [`place`] for a custom shape: LibreOffice mirrors it after turning it, so one mirror turns the
+/// other way.
+fn place_mirrored(x: &Xfrm) -> Vec<(&'static str, String)> {
+    let rot = if x.flip_h == x.flip_v { x.rot } else { (-x.rot).rem_euclid(360.0) };
+    place(&Xfrm { rot, ..*x })
+}
+
+/// The flips as `draw:enhanced-geometry` attributes.
+fn mirror(x: &Xfrm) -> String {
+    let on = |f: bool, k: &str| if f { format!(" draw:mirror-{k}=\"true\"") } else { String::new() };
+    on(x.flip_h, "horizontal") + &on(x.flip_v, "vertical")
+}
+
+/// A group child's box on the slide, the group's own rotation and flips worked into it.
 fn child_box(group: &Xfrm, ch: &Xfrm, c: &Xfrm) -> Xfrm {
-    let a = deckcraft_geom::group_child_affine(
-        &Xfrm { rot: 0.0, flip_h: false, flip_v: false, ..*group },
-        Rect::new(ch.x, ch.y, ch.x + ch.w, ch.y + ch.h),
-    );
+    let a = deckcraft_geom::group_child_affine(group, Rect::new(ch.x, ch.y, ch.x + ch.w, ch.y + ch.h));
     let sx = if ch.w.abs() > 1e-9 { group.w / ch.w } else { 1.0 };
     let sy = if ch.h.abs() > 1e-9 { group.h / ch.h } else { 1.0 };
-    let p = a * deckcraft_geom::Point::new(c.x, c.y);
-    Xfrm { x: p.x, y: p.y, w: c.w * sx, h: c.h * sy, ..*c }
+    let (w, h) = (c.w * sx, c.h * sy);
+    let mid = a * deckcraft_geom::Point::new(c.x + c.w / 2.0, c.y + c.h / 2.0);
+    // One flip turns the child's own rotation the other way.
+    let turn = if group.flip_h != group.flip_v { -c.rot } else { c.rot };
+    Xfrm {
+        x: mid.x - w / 2.0,
+        y: mid.y - h / 2.0,
+        w,
+        h,
+        rot: (group.rot + turn).rem_euclid(360.0),
+        flip_h: group.flip_h != c.flip_h,
+        flip_v: group.flip_v != c.flip_v,
+    }
 }
 
 /// PowerPoint preset → ODF `draw:type` (LibreOffice also reads `ooxml-<preset>` for the rest).
@@ -329,12 +350,63 @@ fn draw_type(name: &str) -> String {
     .to_string()
 }
 
-fn geometry(g: &Geom) -> String {
+/// Enhanced-path units in a point (its numbers are whole).
+const PATH_SCALE: f64 = 100.0;
+
+/// A preset's outline as a `draw:enhanced-path`.
+fn preset_path(g: &deckcraft_geom::preset::Geometry) -> String {
+    use deckcraft_geom::PathEl;
+    let mut d = String::new();
+    for p in &g.paths {
+        for el in p.path.elements() {
+            let (cmd, pts) = match *el {
+                PathEl::MoveTo(a) => ("M", vec![a]),
+                PathEl::LineTo(a) => ("L", vec![a]),
+                PathEl::QuadTo(a, b) => ("Q", vec![a, b]),
+                PathEl::CurveTo(a, b, c) => ("C", vec![a, b, c]),
+                PathEl::ClosePath => ("Z", vec![]),
+            };
+            d.push_str(cmd);
+            for q in pts {
+                let _ = write!(d, " {:.0} {:.0}", q.x * PATH_SCALE, q.y * PATH_SCALE);
+            }
+            d.push(' ');
+        }
+        if matches!(p.fill, deckcraft_geom::preset::FillMode::None) {
+            d.push_str("F ");
+        }
+        if !p.stroke {
+            d.push_str("S ");
+        }
+        d.push_str("N ");
+    }
+    d.trim_end().to_string()
+}
+
+fn geometry(g: &Geom, x: &Xfrm) -> String {
+    let mirror = mirror(x);
     match g {
         Geom::Preset { name, .. } if name == "rect" => {
-            "<draw:enhanced-geometry svg:viewBox=\"0 0 21600 21600\" draw:type=\"rectangle\" draw:enhanced-path=\"M 0 0 L 21600 0 21600 21600 0 21600 Z N\"/>".into()
+            format!(
+                "<draw:enhanced-geometry svg:viewBox=\"0 0 21600 21600\"{mirror} draw:type=\"rectangle\" draw:enhanced-path=\"M 0 0 L 21600 0 21600 21600 0 21600 Z N\"/>"
+            )
         }
-        Geom::Preset { name, .. } => format!("<draw:enhanced-geometry svg:viewBox=\"0 0 21600 21600\" draw:type=\"{}\"/>", esc_attr(&draw_type(name))),
+        Geom::Preset { name, adj } => {
+            let kind = draw_type(name);
+            if adj.is_empty() && !kind.starts_with("ooxml-") {
+                return format!("<draw:enhanced-geometry svg:viewBox=\"0 0 21600 21600\"{mirror} draw:type=\"{kind}\"/>");
+            }
+            // ODF readers know no `ooxml-*` outline, nor DrawingML's adjustments: both are given.
+            let (w, h) = (x.w.max(0.01), x.h.max(0.01));
+            let d = deckcraft_geom::preset::build(name, w, h, adj).map(|g| preset_path(&g)).unwrap_or_default();
+            let modifiers = adj.iter().map(f64::to_string).collect::<Vec<_>>().join(" ");
+            format!(
+                "<draw:enhanced-geometry svg:viewBox=\"0 0 {:.0} {:.0}\"{mirror} draw:type=\"ooxml-{}\" draw:modifiers=\"{modifiers}\" draw:enhanced-path=\"{d}\"/>",
+                (w * PATH_SCALE).ceil(),
+                (h * PATH_SCALE).ceil(),
+                esc_attr(name)
+            )
+        }
         Geom::Custom { paths } => {
             let (w, h) = paths.iter().fold((1.0f64, 1.0f64), |(w, h), p| (w.max(p.w), h.max(p.h)));
             let mut d = String::new();
@@ -364,7 +436,7 @@ fn geometry(g: &Geom) -> String {
                 d.push_str("N ");
             }
             format!(
-                "<draw:enhanced-geometry svg:viewBox=\"0 0 {} {}\" draw:type=\"non-primitive\" draw:enhanced-path=\"{}\"/>",
+                "<draw:enhanced-geometry svg:viewBox=\"0 0 {} {}\"{mirror} draw:type=\"non-primitive\" draw:enhanced-path=\"{}\"/>",
                 w.round(),
                 h.round(),
                 esc_attr(d.trim())
@@ -821,14 +893,17 @@ fn placeholder_class(sh: &Shape) -> Option<&'static str> {
 }
 
 fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
-    if sh.hidden {
-        return;
+    if resolve::effects(ctx, sh).0.is_some_and(|e| !e.is_empty()) {
+        o.lose("shadows, glows and other shape effects");
     }
     let ev = events(o, sh);
     o.written.push(sh.id);
     let mut name = if sh.name.is_empty() { String::new() } else { format!(" draw:name=\"{}\"", esc_attr(&sh.name)) };
     if o.animated.contains(&sh.id) {
         let _ = write!(name, " draw:id=\"shape{0}\" xml:id=\"shape{0}\"", sh.id.0);
+    }
+    if sh.hidden {
+        name.push_str(" draw:display=\"none\"");
     }
     // Title and description, with the event listeners before (frames) or after (shapes) them.
     let title_only = |w: &mut String| {
@@ -864,12 +939,12 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
         }
         ShapeKind::Shape => {
             let st = graphic_style(o, ctx, sh, true);
-            let _ = write!(w, "<draw:custom-shape draw:style-name=\"{st}\"{name}{}>", attrs(&place(&xf)));
+            let _ = write!(w, "<draw:custom-shape draw:style-name=\"{st}\"{name}{}>", attrs(&place_mirrored(&xf)));
             head(w);
             if let Some(t) = &sh.text {
                 text_body(o, ctx, sh, t, w);
             }
-            w.push_str(&geometry(&sh.geom));
+            w.push_str(&geometry(&sh.geom, &xf));
             w.push_str("</draw:custom-shape>");
         }
         ShapeKind::Picture { fill } => {
@@ -883,6 +958,14 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             if let Some(clip) = clip(o.pres, fill) {
                 a.push(("fo:clip", clip));
             }
+            // LibreOffice mirrors pictures sideways only: upside down is that and half a turn.
+            let mut xf = xf;
+            if xf.flip_v {
+                xf = Xfrm { flip_h: !xf.flip_h, flip_v: false, rot: (xf.rot + 180.0).rem_euclid(360.0), ..xf };
+            }
+            if xf.flip_h {
+                a.push(("style:mirror", "horizontal".into()));
+            }
             let st = o.styles.get("gr", "graphic", format!("<style:graphic-properties{}/>", attrs(&a)));
             let _ = write!(w, "<draw:frame draw:style-name=\"{st}\"{name}{}>", attrs(&place(&xf)));
             let _ = write!(
@@ -895,20 +978,16 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
         }
         ShapeKind::Connector { .. } => {
             let st = graphic_style(o, ctx, sh, false);
-            let (mut x1, mut y1, mut x2, mut y2) = (xf.x, xf.y, xf.x + xf.w, xf.y + xf.h);
-            if xf.flip_h {
-                std::mem::swap(&mut x1, &mut x2);
-            }
-            if xf.flip_v {
-                std::mem::swap(&mut y1, &mut y2);
-            }
+            // The ends of the box's diagonal, flipped and turned with it.
+            let m = xf.affine();
+            let (p1, p2) = (m * deckcraft_geom::Point::ZERO, m * deckcraft_geom::Point::new(xf.w, xf.h));
             let _ = write!(
                 w,
                 "<draw:line draw:style-name=\"{st}\"{name} svg:x1=\"{}\" svg:y1=\"{}\" svg:x2=\"{}\" svg:y2=\"{}\">",
-                cm(x1),
-                cm(y1),
-                cm(x2),
-                cm(y2)
+                cm(p1.x),
+                cm(p1.y),
+                cm(p2.x),
+                cm(p2.y)
             );
             head(w);
             w.push_str("<text:p/></draw:line>");
@@ -1500,7 +1579,7 @@ fn sequence(ctx: &Ctx, list: &[&deckcraft_model::anim::Animation], trigger: Opti
             open_group = true;
         }
         let dur = a.duration_ms.max(1);
-        let reps = if a.repeat == u32::MAX { 1 } else { a.repeat.clamp(1, 1000) };
+        let reps = if a.repeat == u32::MAX { 1 } else { a.repeat.clamp(1, 1000) } * if a.auto_reverse { 2 } else { 1 };
         group_end = group_end.max(group_start.saturating_add(a.delay_ms).saturating_add(dur.saturating_mul(reps)));
         effect(ctx, a, w);
     }
@@ -1798,6 +1877,9 @@ pub fn export_odp_report(p: &Presentation, hooks: Hooks, kind: OdpKind) -> Resul
         objects: vec![],
         page_names: page_names(p),
     };
+    if p.slides.len() > crate::odp::MAX_PAGES {
+        o.lose("slides past the first 5,000 (in the file, but DeckCraft opens no more than that)");
+    }
     let (masters, master_of) = master_pages(&mut o);
     let mut body = String::new();
     for (i, sl) in p.slides.iter().enumerate() {

@@ -687,6 +687,11 @@ pub fn sniff_odp(bytes: &[u8]) -> bool {
 
 /// Read an OpenDocument presentation (`.odp`): slides, text, shapes, pictures and notes.
 pub fn import_odp(bytes: &[u8]) -> Result<Presentation, PptxError> {
+    odp::import(bytes).map(|(p, _)| p)
+}
+
+/// [`import_odp`], and what the file had that was cut to fit a limit.
+pub fn import_odp_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError> {
     odp::import(bytes)
 }
 

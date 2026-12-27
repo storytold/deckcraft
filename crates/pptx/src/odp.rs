@@ -20,12 +20,17 @@ use crate::xml::{El, Node};
 
 const MAX_XML: u64 = 64 << 20;
 const MAX_MEDIA: u64 = 200 << 20;
-const MAX_PAGES: usize = 5_000;
+pub(crate) const MAX_PAGES: usize = 5_000;
 const MAX_SHAPES: usize = 20_000;
 const MAX_GROUP_DEPTH: usize = 16;
 const MAX_MASTERS: usize = 200;
 const MAX_TABLE: usize = 1_000;
 const MAX_ANIMATIONS: usize = 2_000;
+const MAX_EFFECT_NODES: usize = 64;
+const MAX_PARAGRAPHS: usize = 100_000;
+const MAX_RUNS: usize = 100_000;
+/// Most bytes of text that repeats (`text:s`, repeated table cells) may add to a file's own.
+const MAX_REPEATED_TEXT: usize = 32 << 20;
 /// Archive bounds: entry count, one file, and everything inflated together.
 const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
@@ -49,11 +54,18 @@ fn flat_mime(bytes: &[u8]) -> Option<&str> {
     let head = bytes.get(..bytes.len().min(16 << 10))?;
     let head = std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()])).ok()?;
     let doc = head.match_indices("<office:document").find(|(i, t)| head[i + t.len()..].starts_with(char::is_whitespace))?.0;
-    let rest = &head[doc..];
-    let at = rest.find("office:mimetype=")? + "office:mimetype=".len();
-    let q = rest[at..].chars().next()?;
-    let v = &rest[at + 1..];
-    Some(&v[..v.find(q)?])
+    let mut rest = head[doc..].split_once(char::is_whitespace)?.1;
+    // The start tag's attributes, one `name = "value"` at a time.
+    loop {
+        let (name, after) = rest.split_once('=')?;
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+        let (value, next) = after[1..].split_once(quote)?;
+        if name.trim() == "office:mimetype" {
+            return Some(value);
+        }
+        rest = next;
+    }
 }
 
 fn entry(z: &mut Package, name: &str, max: u64) -> Option<Vec<u8>> {
@@ -218,10 +230,21 @@ struct Ctx<'a> {
     paras: HashMap<String, (ShapeId, u32)>,
     /// The current page's click sounds: (shape, mouse-over, package path).
     sounds: Vec<(ShapeId, bool, String)>,
+    /// Bytes of repeated text that may still be added ([`MAX_REPEATED_TEXT`]).
+    text_left: std::cell::Cell<usize>,
 }
 
-/// Read an `.odp` package.
-pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
+impl Ctx<'_> {
+    /// Takes `bytes` of repeated text from what the file may still add; false when it is spent.
+    fn take_text(&self, bytes: usize) -> bool {
+        let left = self.text_left.get().checked_sub(bytes);
+        self.text_left.set(left.unwrap_or(0));
+        left.is_some()
+    }
+}
+
+/// Read an `.odp` package: the presentation, and what was cut to fit a limit.
+pub fn import(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError> {
     if !bytes.starts_with(b"PK") {
         let pkg = craft_odf::flat::to_package(bytes, craft_odf::mime::PRESENTATION, &LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
         return import_package(&pkg);
@@ -229,7 +252,7 @@ pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     import_package(bytes)
 }
 
-fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
+fn import_package(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError> {
     let mut zip = Package::open(bytes, &LIMITS).map_err(|e| PptxError::NotPptx(e.to_string()))?;
     if zip.is_encrypted() {
         return Err(PptxError::Unsupported("the presentation is password-protected".into()));
@@ -263,7 +286,16 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     let mut p = defaults::blank_presentation(size, Default::default(), false);
     let layout = defaults::layout_of_kind(&p, LayoutType::Blank).or_else(|| p.masters.first().and_then(|m| m.layouts.first().map(|l| l.id)));
     let Some(layout) = layout else { return Err(PptxError::Unsupported("no layout".into())) };
-    let mut cx = Ctx { styles, zip, shapes: 0, images: HashMap::new(), ids: HashMap::new(), paras: HashMap::new(), sounds: Vec::new() };
+    let mut cx = Ctx {
+        styles,
+        zip,
+        shapes: 0,
+        images: HashMap::new(),
+        ids: HashMap::new(),
+        paras: HashMap::new(),
+        sounds: Vec::new(),
+        text_left: std::cell::Cell::new(MAX_REPEATED_TEXT),
+    };
     let named: Vec<(String, String)> = cx.styles.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (name, path) in named.into_iter().take(MAX_MASTERS) {
         if !path.contains("://")
@@ -398,7 +430,20 @@ fn import_package(bytes: &[u8]) -> Result<Presentation, PptxError> {
     {
         p.slides.push(Arc::new(s));
     }
-    Ok(p)
+    let cut = cut_to_fit(pres.children_named("page").count(), cx.shapes);
+    Ok((p, cut))
+}
+
+/// What a file of `pages` slides, `shapes` of its shapes read, lost to the limits.
+fn cut_to_fit(pages: usize, shapes: usize) -> Vec<String> {
+    let mut cut = Vec::new();
+    if pages > MAX_PAGES {
+        cut.push(format!("{pages} slides, of which only the first {MAX_PAGES} were read"));
+    }
+    if shapes >= MAX_SHAPES {
+        cut.push(format!("more than {MAX_SHAPES} shapes, the rest of which were left out"));
+    }
+    cut
 }
 
 /// A page's or master page's background from its `drawing-page` style.
@@ -503,6 +548,9 @@ fn effects_in(cx: &Ctx, el: &El, out: &mut Vec<deckcraft_model::anim::Animation>
         return;
     }
     for c in el.elements() {
+        if out.len() >= MAX_ANIMATIONS {
+            return;
+        }
         if c.attr("preset-class").is_some() {
             if let Some(a) = effect(cx, c) {
                 out.push(a);
@@ -572,7 +620,9 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
                 }
                 Some("scale") => {
                     let (sx, sy) = (by.first().copied().unwrap_or(0.0), by.get(1).copied().unwrap_or(0.0));
-                    a.amount = Some((1.0 + sx.abs().max(sy.abs())).clamp(0.01, 100.0));
+                    // The larger change, its sign kept: a negative one shrinks.
+                    let by = if sx.abs() >= sy.abs() { sx } else { sy };
+                    a.amount = Some((1.0 + by).clamp(0.01, 100.0));
                     if a.effect == "growShrink" {
                         a.option = if sy == 0.0 && sx != 0.0 {
                             "horz"
@@ -600,10 +650,13 @@ fn effect(cx: &Ctx, par: &El) -> Option<deckcraft_model::anim::Animation> {
 
 /// The animation nodes under an effect, depth first.
 fn collect_nodes<'a>(el: &'a El, out: &mut Vec<&'a El>, depth: usize) {
-    if depth > 8 || out.len() > 64 {
+    if depth > 8 {
         return;
     }
     for c in el.elements() {
+        if out.len() >= MAX_EFFECT_NODES {
+            return;
+        }
         if c.is("par") || c.is("seq") || c.is("iterate") {
             collect_nodes(c, out, depth + 1);
         } else {
@@ -742,7 +795,18 @@ fn gradient(cx: &Ctx, name: &str) -> Option<Fill> {
 /// The box of a drawing element: `svg:x/y/width/height`, moved by `draw:transform`.
 fn xfrm_of(el: &El) -> Option<Xfrm> {
     let g = |k: &str| el.attr(k).and_then(length).unwrap_or(0.0);
-    transformed(el, Xfrm::new(g("x"), g("y"), g("width").max(0.0), g("height").max(0.0)))
+    let mut x = Xfrm::new(g("x"), g("y"), g("width").max(0.0), g("height").max(0.0));
+    if let Some(geom) = el.child("enhanced-geometry") {
+        x.flip_h = geom.attr("mirror-horizontal") == Some("true");
+        x.flip_v = geom.attr("mirror-vertical") == Some("true");
+    }
+    // LibreOffice mirrors a custom shape after turning it, so one mirror turns the other way.
+    let turned_back = x.flip_h != x.flip_v;
+    let mut x = transformed(el, x)?;
+    if turned_back {
+        x.rot = (-x.rot).rem_euclid(360.0);
+    }
+    Some(x)
 }
 
 /// `x` after the element's `draw:transform`: its operations apply in order, about the page's
@@ -898,6 +962,7 @@ fn push_shape(cx: &mut Ctx, out: &mut Vec<Shape>, mut sh: Shape, el: &El) {
     if sh.title.is_empty() {
         sh.title = el.child("title").map(|d| d.text()).unwrap_or_default();
     }
+    sh.hidden = el.attr("display") == Some("none");
     cx.shapes += 1;
     if let Some(id) = el.attr("id")
         && cx.ids.len() < MAX_SHAPES
@@ -1180,6 +1245,11 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
             {
                 let file = href.rsplit('/').next().unwrap_or(href);
                 let Some(media) = p.add_media(file, mime_for(file), data) else { return };
+                let mut x = x;
+                for side in cx.styles.get("graphic", style, "mirror").unwrap_or_default().split_whitespace() {
+                    x.flip_h ^= side == "horizontal";
+                    x.flip_v ^= side == "vertical";
+                }
                 let Some(mut sh) = new_shape(p, name, x) else { return };
                 sh.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
                 sh.ph = ph.filter(|p| {
@@ -1272,8 +1342,9 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
 /// own), else its `draw:enhanced-path` when that uses plain numbers.
 fn enhanced_geometry(g: &El) -> Geom {
     let kind = g.attr("type").unwrap_or("rectangle");
-    if let Some(name) = kind.strip_prefix("ooxml-") {
-        return Geom::preset(name);
+    if let Some(name) = kind.strip_prefix("ooxml-").filter(|n| deckcraft_geom::preset::info(n).is_some()) {
+        let adj = g.attr("modifiers").unwrap_or("").split_whitespace().take(16).map_while(|v| v.parse().ok()).filter(|v: &f64| v.is_finite());
+        return Geom::Preset { name: name.into(), adj: adj.collect() };
     }
     let preset = preset_for(kind);
     if preset != "rect" || kind == "rectangle" {
@@ -1407,6 +1478,8 @@ fn svg_path_geometry(el: &El) -> Geom {
     }
     let mut out = String::new();
     let (mut cx_, mut cy_, mut sx, mut sy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    // The last curve's second control point, for the smooth curves (`S`, `T`) that mirror it.
+    let mut ctrl: Option<(char, f64, f64)> = None;
     let mut i = 0;
     let mut cmd = 'M';
     let n = |i: &mut usize| -> Option<f64> {
@@ -1422,6 +1495,7 @@ fn svg_path_geometry(el: &El) -> Geom {
                 out.push_str("Z ");
                 cx_ = sx;
                 cy_ = sy;
+                ctrl = None;
                 continue;
             }
         }
@@ -1429,6 +1503,9 @@ fn svg_path_geometry(el: &El) -> Geom {
         let (ox, oy) = if rel { (cx_, cy_) } else { (0.0, 0.0) };
         let pt = |out: &mut String, x: f64, y: f64| out.push_str(&format!("{} {} ", x - vx, y - vy));
         let start = i;
+        let (from_x, from_y) = (cx_, cy_);
+        let mirrored = |kind: char| ctrl.filter(|c| c.0 == kind).map_or((from_x, from_y), |(_, x, y)| (2.0 * from_x - x, 2.0 * from_y - y));
+        let mut next_ctrl = None;
         match cmd.to_ascii_uppercase() {
             'M' => {
                 let (Some(x), Some(y)) = (n(&mut i), n(&mut i)) else { break };
@@ -1439,7 +1516,7 @@ fn svg_path_geometry(el: &El) -> Geom {
                 // Further pairs after a move are lines.
                 cmd = if rel { 'l' } else { 'L' };
             }
-            'L' | 'T' => {
+            'L' => {
                 let (Some(x), Some(y)) = (n(&mut i), n(&mut i)) else { break };
                 (cx_, cy_) = (ox + x, oy + y);
                 out.push_str("L ");
@@ -1464,15 +1541,18 @@ fn svg_path_geometry(el: &El) -> Geom {
                 pt(&mut out, ox + x1, oy + y1);
                 pt(&mut out, ox + x2, oy + y2);
                 pt(&mut out, ox + x, oy + y);
+                next_ctrl = Some(('C', ox + x2, oy + y2));
                 (cx_, cy_) = (ox + x, oy + y);
             }
             'S' => {
                 let v: Vec<f64> = (0..4).filter_map(|_| n(&mut i)).collect();
                 let [x2, y2, x, y] = v.as_slice() else { break };
+                let (x1, y1) = mirrored('C');
                 out.push_str("C ");
-                pt(&mut out, cx_, cy_);
+                pt(&mut out, x1, y1);
                 pt(&mut out, ox + x2, oy + y2);
                 pt(&mut out, ox + x, oy + y);
+                next_ctrl = Some(('C', ox + x2, oy + y2));
                 (cx_, cy_) = (ox + x, oy + y);
             }
             'Q' => {
@@ -1481,7 +1561,17 @@ fn svg_path_geometry(el: &El) -> Geom {
                 out.push_str("Q ");
                 pt(&mut out, ox + x1, oy + y1);
                 pt(&mut out, ox + x, oy + y);
+                next_ctrl = Some(('Q', ox + x1, oy + y1));
                 (cx_, cy_) = (ox + x, oy + y);
+            }
+            'T' => {
+                let (Some(x), Some(y)) = (n(&mut i), n(&mut i)) else { break };
+                let (x1, y1) = mirrored('Q');
+                (cx_, cy_) = (ox + x, oy + y);
+                out.push_str("Q ");
+                pt(&mut out, x1, y1);
+                pt(&mut out, cx_, cy_);
+                next_ctrl = Some(('Q', x1, y1));
             }
             'A' => {
                 let v: Vec<f64> = (0..7).filter_map(|_| n(&mut i)).collect();
@@ -1492,6 +1582,7 @@ fn svg_path_geometry(el: &El) -> Geom {
             }
             _ => break,
         }
+        ctrl = next_ctrl;
         if i == start {
             break;
         }
@@ -1504,52 +1595,76 @@ fn svg_path_geometry(el: &El) -> Geom {
     Geom::Custom { paths: vec![CustomPath { w, h, d: out.trim().to_string(), fill, stroke: true }] }
 }
 
-/// A `table:table`: column widths, row heights, cell text and fill, and merged cells.
-fn table(cx: &Ctx, t: &El) -> Table {
-    let mut cols = Vec::new();
-    for c in t.elements().flat_map(|e| {
-        if e.is("table-columns") {
-            e.children_named("table-column").collect()
-        } else if e.is("table-column") {
-            vec![e]
-        } else {
-            vec![]
+/// The `name` elements of a table and how often each repeats (`repeated`), up to [`MAX_TABLE`] in
+/// all, taken out of their header and group wrappers.
+fn table_parts<'a>(el: &'a El, name: &str, repeated: &str, out: &mut Vec<(&'a El, usize)>, left: &mut usize, depth: usize) {
+    if depth > 8 {
+        return;
+    }
+    for e in el.elements() {
+        if *left == 0 {
+            return;
         }
-    }) {
-        let n = c.attr("number-columns-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE);
-        let w = cx.styles.get("table-column", c.attr("style-name"), "column-width").and_then(|v| length(&v)).filter(|w| *w > 0.0).unwrap_or(72.0);
-        for _ in 0..n {
-            if cols.len() < MAX_TABLE {
-                cols.push(w.min(4000.0));
-            }
+        if e.is(name) {
+            let n = repeats(e, repeated).min(*left);
+            *left -= n;
+            out.push((e, n));
+        } else if matches!(
+            e.local(),
+            "table-rows" | "table-header-rows" | "table-row-group" | "table-columns" | "table-header-columns" | "table-column-group"
+        ) {
+            table_parts(e, name, repeated, out, left, depth + 1);
         }
     }
-    let mut rows: Vec<Row> = Vec::new();
-    let row_els = t.elements().flat_map(|e| {
-        if e.is("table-rows") {
-            e.children_named("table-row").collect()
-        } else if e.is("table-row") {
-            vec![e]
-        } else {
-            vec![]
-        }
-    });
-    let row_els: Vec<&El> = row_els.take(MAX_TABLE).collect();
+}
+
+fn repeats(el: &El, attr: &str) -> usize {
+    el.attr(attr).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE)
+}
+
+/// A row's cells, each as often as it repeats.
+fn row_cells(row: &El) -> impl Iterator<Item = (&El, usize)> {
+    let cells = row.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell"));
+    cells.flat_map(|c| (0..repeats(c, "number-columns-repeated")).map(move |k| (c, k))).take(MAX_TABLE)
+}
+
+/// A `table:table`: column widths, row heights, cell text and fill, and merged cells.
+fn table(cx: &Ctx, t: &El) -> Table {
+    let (mut col_els, mut left) = (Vec::new(), MAX_TABLE);
+    table_parts(t, "table-column", "number-columns-repeated", &mut col_els, &mut left, 0);
+    let mut cols = Vec::new();
+    for (c, n) in col_els {
+        let w = cx.styles.get("table-column", c.attr("style-name"), "column-width").and_then(|v| length(&v)).filter(|w| *w > 0.0).unwrap_or(72.0);
+        cols.resize(cols.len() + n, w.min(4000.0));
+    }
+    let (mut row_els, mut left) = (Vec::new(), MAX_TABLE);
+    table_parts(t, "table-row", "number-rows-repeated", &mut row_els, &mut left, 0);
+    let n_rows = MAX_TABLE - left;
+    let widest = row_els.iter().map(|(r, _)| row_cells(r).count()).max().unwrap_or(0);
+    if cols.len() < widest {
+        cols.resize(widest, 72.0);
+    }
+    // Only the rows `Table::normalize` keeps are built.
+    let kept = n_rows.min((deckcraft_model::table::MAX_CELLS / cols.len().max(1)).max(1));
     let template = t.attr("template-name").and_then(|n| cx.styles.templates.get(n));
-    let n_rows = row_els.len();
-    for (ri, r) in row_els.into_iter().enumerate() {
+    let mut rows: Vec<Row> = Vec::new();
+    // How far down each column's merges reach: a covered cell above that row is `v_merge`.
+    let mut merged_to = vec![0usize; cols.len()];
+    for (ri, (r, copy)) in row_els.into_iter().flat_map(|(r, n)| (0..n).map(move |k| (r, k))).take(kept).enumerate() {
         let height = cx
             .styles
             .get("table-row", r.attr("style-name"), "row-height")
             .or_else(|| cx.styles.get("table-row", r.attr("style-name"), "min-row-height"));
         let mut row = Row { height: height.and_then(|v| length(&v)).unwrap_or(0.0).clamp(0.0, 4000.0), cells: vec![] };
-        let n_cols = r.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")).count();
-        for (ci, c) in r.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")).take(MAX_TABLE).enumerate() {
+        let n_cols = row_cells(r).count();
+        for (ci, (c, repeat)) in row_cells(r).enumerate() {
             let mut cell = Cell::new("");
             if c.is("covered-table-cell") {
                 cell.h_merge = true;
             } else {
-                cell.text = text_body(cx, c, false);
+                if copy + repeat == 0 || cx.take_text(c.text().len()) {
+                    cell.text = text_body(cx, c, false);
+                }
                 let st = c.attr("style-name");
                 let tmpl = template.and_then(|tp| template_style(t, tp, (ri, n_rows), (ci, n_cols)));
                 // The cell's own style, then the template's style for its place, then defaults.
@@ -1570,33 +1685,27 @@ fn table(cx: &Ctx, t: &El) -> Table {
                 if let (Some(l), Some(r), Some(t), Some(b)) = (pad("padding-left"), pad("padding-right"), pad("padding-top"), pad("padding-bottom")) {
                     cell.margins = Some([l, r, t, b]);
                 }
-                cell.grid_span = c.attr("number-columns-spanned").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, MAX_TABLE as u32);
-                cell.row_span = c.attr("number-rows-spanned").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, MAX_TABLE as u32);
+                // Merges end where the table does.
+                let span = |k: &str, room: usize| c.attr(k).and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, room.max(1) as u32);
+                cell.grid_span = span("number-columns-spanned", cols.len() - ci);
+                cell.row_span = span("number-rows-spanned", kept - ri);
                 match g("textarea-vertical-align").or_else(|| g("vertical-align")).as_deref() {
                     Some("middle") => cell.anchor = Some(Anchor::Middle),
                     Some("bottom") => cell.anchor = Some(Anchor::Bottom),
                     _ => {}
                 }
             }
+            // A covered cell under a vertical merge is v_merge, not h_merge.
+            if let Some(to) = merged_to.get_mut(ci) {
+                if ri < *to {
+                    cell.h_merge = false;
+                    cell.v_merge = true;
+                }
+                *to = (*to).max(ri + cell.row_span as usize);
+            }
             row.cells.push(cell);
         }
         rows.push(row);
-    }
-    // A covered cell under a vertical merge is v_merge, not h_merge.
-    for ri in 0..rows.len() {
-        for ci in 0..rows[ri].cells.len() {
-            let span = rows[ri].cells[ci].row_span as usize;
-            for below in rows.iter_mut().skip(ri + 1).take(span.saturating_sub(1)) {
-                if let Some(c) = below.cells.get_mut(ci) {
-                    c.h_merge = false;
-                    c.v_merge = true;
-                }
-            }
-        }
-    }
-    let n = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
-    while cols.len() < n {
-        cols.push(72.0);
     }
     let mut table = Table { cols, rows, style: "grid".into(), first_row: false, band_row: false, ..Default::default() };
     table.normalize();
@@ -1687,7 +1796,8 @@ fn default_sizes(body: &mut TextBody, class: &str) {
 }
 
 fn run_props(cx: &Ctx, family: &str, style: Option<&str>, base: &RunProps) -> RunProps {
-    let g = |k: &str| style.and_then(|_| cx.styles.get(family, style, k));
+    // A span without a style keeps its paragraph's look; a paragraph without one has the defaults.
+    let g = |k: &str| if style.is_none() && family == "text" { None } else { cx.styles.get(family, style, k) };
     let mut r = base.clone();
     if let Some(v) = g("font-size") {
         // A percentage scales the size the text inherits.
@@ -1786,10 +1896,13 @@ fn text_body_in(cx: &Ctx, el: &El, bullets: bool, list_style: Option<&str>) -> T
 
 /// `level`: `None` outside any list, else the list depth (0 for the outermost).
 fn collect_paras(cx: &Ctx, el: &El, level: Option<u8>, list: ListCtx, out: &mut Vec<Paragraph>, depth: usize) {
-    if depth > 24 || out.len() > 100_000 {
+    if depth > 24 {
         return;
     }
     for c in el.elements() {
+        if out.len() >= MAX_PARAGRAPHS {
+            return;
+        }
         match c.local() {
             "p" | "h" => out.push(paragraph(cx, c, level, false, list)),
             "list" => {
@@ -1798,6 +1911,9 @@ fn collect_paras(cx: &Ctx, el: &El, level: Option<u8>, list: ListCtx, out: &mut 
                 for item in c.elements().filter(|e| e.is("list-item") || e.is("list-header")) {
                     let header = item.is("list-header");
                     for ic in item.elements() {
+                        if out.len() >= MAX_PARAGRAPHS {
+                            return;
+                        }
                         match ic.local() {
                             "p" | "h" => out.push(paragraph(cx, ic, Some(next), header, inner)),
                             "list" => collect_paras(
@@ -1910,7 +2026,7 @@ fn paragraph(cx: &Ctx, el: &El, level: Option<u8>, header: bool, list: ListCtx) 
 }
 
 fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize) {
-    if depth > 24 || runs.len() > 100_000 {
+    if depth > 24 {
         return;
     }
     let push = |runs: &mut Vec<Run>, t: &str, props: &RunProps| {
@@ -1924,6 +2040,9 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
         }
     };
     for n in &el.children {
+        if runs.len() >= MAX_RUNS {
+            return;
+        }
         match n {
             Node::Text(t) => {
                 // ODF collapses white space in text (spaces are `text:s`).
@@ -1959,7 +2078,7 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
                 }
                 "s" => {
                     let n = c.u32("c").unwrap_or(1).clamp(1, 1000) as usize;
-                    push(runs, &" ".repeat(n), props);
+                    push(runs, &" ".repeat(if cx.take_text(n - 1) { n } else { 1 }), props);
                 }
                 "tab" => push(runs, "\t", props),
                 "line-break" => runs.push(Run { text: String::new(), props: props.clone(), kind: RunKind::Break }),

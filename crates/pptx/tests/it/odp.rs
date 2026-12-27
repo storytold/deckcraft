@@ -625,3 +625,256 @@ fn transforms_apply_in_order_and_move_whole_groups() {
     assert!((g.rot - 270.0).abs() < 0.01 && near(g.w, 4.0) && near(g.h, 2.0), "{g:?}");
     assert!(near(g.x + g.w / 2.0, 4.0) && near(g.y + g.h / 2.0, 8.0), "{g:?}");
 }
+
+/// A one-page document holding `body`, its styles in `styles`.
+fn page(styles: &str, body: &str) -> String {
+    format!(
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:presentation><draw:page draw:name="P">{body}</draw:page></office:presentation></office:body></office:document-content>"##
+    )
+}
+
+fn import_page(styles: &str, body: &str) -> deckcraft_model::Presentation {
+    deckcraft_pptx::import_odp(&package("<x/>", &page(styles, body))).expect("import")
+}
+
+fn reopened(p: &deckcraft_model::Presentation) -> deckcraft_model::Presentation {
+    deckcraft_pptx::import_odp(&deckcraft_pptx::odp_write::export_odp(p).expect("export")).expect("reimport")
+}
+
+fn first_table(p: &deckcraft_model::Presentation) -> &deckcraft_model::table::Table {
+    p.slides[0].shapes.iter().find_map(|s| if let ShapeKind::Table(t) = &s.kind { Some(t) } else { None }).expect("table")
+}
+
+const FRAME: &str = r#"svg:x="1cm" svg:y="1cm" svg:width="12cm" svg:height="6cm""#;
+
+#[test]
+fn tables_keep_header_rows_groups_and_repeats() {
+    let p = import_page(
+        r#"<style:style style:name="wide" style:family="table-column"><style:table-column-properties style:column-width="4cm"/></style:style>"#,
+        &format!(
+            r#"<draw:frame {FRAME}><table:table><table:table-header-columns><table:table-column table:style-name="wide"/></table:table-header-columns><table:table-column table:number-columns-repeated="2"/>
+<table:table-header-rows><table:table-row><table:table-cell><text:p>H</text:p></table:table-cell><table:table-cell table:number-columns-spanned="2"><text:p>I</text:p></table:table-cell><table:covered-table-cell/></table:table-row></table:table-header-rows>
+<table:table-row-group><table:table-row table:number-rows-repeated="2"><table:table-cell table:number-columns-repeated="2"><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table-row-group></table:table></draw:frame>"#
+        ),
+    );
+    let t = first_table(&p);
+    let text: Vec<Vec<String>> = t.rows.iter().map(|r| r.cells.iter().map(|c| c.text.text()).collect()).collect();
+    assert_eq!(text, [["H", "I", ""], ["A", "A", "B"], ["A", "A", "B"]]);
+    assert!(t.cols[0] > t.cols[1], "the header column's own width: {:?}", t.cols);
+}
+
+#[test]
+fn smooth_curves_mirror_the_last_control_point() {
+    let d = |d: &str| {
+        let p = import_page("", &format!(r#"<draw:path {FRAME} svg:viewBox="0 0 40 40" svg:d="{d}"/>"#));
+        match &p.slides[0].shapes[0].geom {
+            deckcraft_model::Geom::Custom { paths } => paths[0].d.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(d("M 0 0 C 0 10 10 10 10 0 S 20 -10 20 0"), d("M 0 0 C 0 10 10 10 10 0 C 10 -10 20 -10 20 0"));
+    assert_eq!(d("M 0 0 Q 5 10 10 0 T 20 0"), d("M 0 0 Q 5 10 10 0 Q 15 -10 20 0"));
+    // Nothing to mirror after a line: the current point is the control point.
+    assert_eq!(d("M 0 0 L 10 0 S 20 -10 20 0"), d("M 0 0 L 10 0 C 10 0 20 -10 20 0"));
+}
+
+#[test]
+fn unstyled_paragraphs_take_the_default_paragraph_style() {
+    let p = import_page(
+        r##"<style:default-style style:family="paragraph"><style:text-properties fo:font-size="12pt" fo:color="#ff0000"/></style:default-style><style:style style:name="P1" style:family="paragraph"/>"##,
+        &format!(
+            r#"<draw:frame {FRAME}><draw:text-box><text:p>a <text:span>b</text:span></text:p><text:p text:style-name="P1">a <text:span>b</text:span></text:p></draw:text-box></draw:frame>"#
+        ),
+    );
+    let paras = &p.slides[0].shapes[0].text.as_ref().expect("text").paragraphs;
+    assert!(paras[0].runs[0].props.fill.is_some() && paras[0].runs[0].props.size.is_some());
+    assert_eq!(paras[0].runs, paras[1].runs);
+}
+
+/// Where `(u, v)` (0 to 1 across the box) of a shape lands on the slide.
+fn spot(x: &deckcraft_geom::Xfrm, u: f64, v: f64) -> deckcraft_geom::Point {
+    x.affine() * deckcraft_geom::Point::new(x.w * u, x.h * v)
+}
+
+#[test]
+fn flips_turned_groups_and_hidden_shapes_survive_a_save() {
+    use deckcraft_geom::Xfrm;
+    let mut p = imported();
+    let media = p.media.first().expect("media").id;
+    let xf = |x: f64, y: f64, rot: f64, flip_h: bool, flip_v: bool| Xfrm { rot, flip_h, flip_v, ..Xfrm::new(x, y, 120.0, 40.0) };
+    let line = || ShapeKind::Connector { start: None, end: None };
+    let picture = || ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
+    let mut id = 9000;
+    let mut shape = |name: &str, x: Xfrm, kind: ShapeKind| {
+        id += 1;
+        let geom = deckcraft_model::Geom::preset(if matches!(kind, ShapeKind::Connector { .. }) { "line" } else { "rightArrow" });
+        deckcraft_model::Shape { id: deckcraft_model::ShapeId(id), name: name.into(), xfrm: Some(x), geom, kind, ..Default::default() }
+    };
+    let kids = vec![
+        shape("in arrow", xf(0.0, 0.0, 30.0, false, false), ShapeKind::Shape),
+        shape("in picture", xf(200.0, 50.0, 0.0, false, true), picture()),
+        shape("in line", xf(50.0, 150.0, 0.0, false, true), line()),
+    ];
+    let child = Xfrm::new(0.0, 0.0, 400.0, 200.0);
+    let group = |x: f64, rot: f64, flip_h: bool| Xfrm { rot, flip_h, ..Xfrm::new(x, 200.0, 200.0, 100.0) };
+    let mut hidden = shape("hidden", xf(5.0, 5.0, 0.0, false, false), ShapeKind::Shape);
+    hidden.hidden = true;
+    let shapes = vec![
+        shape("arrow", xf(10.0, 20.0, 30.0, true, false), ShapeKind::Shape),
+        shape("picture", xf(10.0, 90.0, 0.0, true, true), picture()),
+        shape("line", xf(300.0, 20.0, 90.0, true, false), line()),
+        shape("group", group(100.0, 40.0, true), ShapeKind::Group { children: kids, child }),
+        hidden,
+    ];
+    // Every shape's place on the slide, by name, through the groups it is in.
+    fn places(shapes: &[deckcraft_model::Shape], m: deckcraft_geom::Affine, out: &mut Vec<(String, [deckcraft_geom::Point; 3])>) {
+        for s in shapes {
+            let x = s.xfrm.expect("xfrm");
+            if let ShapeKind::Group { children, child } = &s.kind {
+                let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                places(children, m * deckcraft_geom::group_child_affine(&x, ch), out);
+            } else {
+                out.push((s.name.clone(), [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| m * spot(&x, u, v))));
+            }
+        }
+    }
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = shapes;
+    let back = reopened(&p);
+    let (mut a, mut b) = (vec![], vec![]);
+    places(&p.slides[0].shapes, deckcraft_geom::Affine::IDENTITY, &mut a);
+    places(&back.slides[0].shapes, deckcraft_geom::Affine::IDENTITY, &mut b);
+    for (name, want) in &a {
+        let got = &b.iter().find(|s| s.0 == *name).unwrap_or_else(|| panic!("{name} is gone")).1;
+        // A line has two ends and no other corner.
+        let n = if name.ends_with("line") { 2 } else { 3 };
+        for (w, g) in want.iter().zip(got).take(n) {
+            assert!((*w - *g).hypot() < 0.1, "{name}: {want:?} became {got:?}");
+        }
+    }
+    let hidden: Vec<&str> = back.slides[0].shapes.iter().filter(|s| s.hidden).map(|s| s.name.as_str()).collect();
+    assert_eq!(hidden, ["hidden"]);
+}
+
+#[test]
+fn a_shrink_stays_a_shrink_and_a_reversed_effect_takes_twice_as_long() {
+    use deckcraft_model::anim::{AnimClass, AnimStart, Animation};
+    let mut p = imported();
+    let shape = p.slides[0].shapes[1].id;
+    let effect = |start: AnimStart, amount: f64, auto_reverse: bool| Animation {
+        shape,
+        class: AnimClass::Emphasis,
+        effect: "growShrink".into(),
+        start,
+        duration_ms: 1000,
+        amount: Some(amount),
+        auto_reverse,
+        ..Default::default()
+    };
+    let set = |p: &mut deckcraft_model::Presentation, reverse: bool| {
+        std::sync::Arc::make_mut(&mut p.slides[0]).animations =
+            vec![effect(AnimStart::OnClick, 0.5, reverse), effect(AnimStart::AfterPrevious, 1.5, false)];
+    };
+    set(&mut p, true);
+    let amounts: Vec<f64> = reopened(&p).slides[0].animations.iter().filter_map(|a| a.amount).collect();
+    assert!(amounts.len() == 2 && amounts[0] < 1.0 && amounts[1] > 1.0, "{amounts:?}");
+    // The second effect waits for the first to run there and back.
+    let xml = |p: &deckcraft_model::Presentation| content_of(&deckcraft_pptx::odp_write::export_odp(p).expect("export"));
+    let there_and_back = xml(&p);
+    set(&mut p, false);
+    assert!(
+        there_and_back.contains(r#"<anim:par smil:begin="2.000s""#) || there_and_back.contains(r#"<anim:par smil:begin="2s""#),
+        "{there_and_back}"
+    );
+    assert!(!xml(&p).contains(r#"<anim:par smil:begin="2"#));
+}
+
+#[test]
+fn an_export_says_when_shape_effects_are_left_out() {
+    use deckcraft_pptx::odp_write::{Hooks, OdpKind, export_odp_report};
+    let mut p = imported();
+    let lost = |p: &deckcraft_model::Presentation| export_odp_report(p, Hooks::default(), OdpKind::Presentation).expect("export").1;
+    let before = lost(&p);
+    let shape = &mut std::sync::Arc::make_mut(&mut p.slides[0]).shapes[1];
+    shape.effects = Some(deckcraft_model::style::Effects { soft_edge: Some(4.0), ..Default::default() });
+    assert_eq!(lost(&p).len(), before.len() + 1);
+}
+
+/// Flat documents are told by their root's media type, however the tag is spaced, and nothing
+/// else is taken for one.
+#[test]
+fn flat_documents_are_recognised_by_their_media_type() {
+    let flat = |attr: &str| {
+        let body = page("", "").replace("office:document-content", "office:document");
+        body.replacen("<office:document ", &format!("<office:document {attr} "), 1)
+    };
+    let spaced = flat("office:version='1.3'\n office:mimetype = \"application/vnd.oasis.opendocument.presentation\"");
+    assert!(deckcraft_pptx::sniff_odp(spaced.as_bytes()));
+    assert_eq!(deckcraft_pptx::import_odp(spaced.as_bytes()).expect("import").slides.len(), 1);
+    assert!(!deckcraft_pptx::sniff_odp(flat("office:mimetype=\"application/vnd.oasis.opendocument.text\"").as_bytes()));
+    for broken in ["office:mimetype=é", "office:mimetype=", "office:mimetype", "é=\"", "office:mimetype=\"application"] {
+        assert!(!deckcraft_pptx::sniff_odp(format!("<office:document {broken}").as_bytes()), "{broken}");
+    }
+}
+
+/// Small files that ask for a great deal: repeats, spans and spaces are held to a budget.
+#[test]
+fn repeats_cannot_outgrow_their_budget() {
+    let long = "x".repeat(100_000);
+    let table = format!(
+        r#"<draw:frame {FRAME}><table:table><table:table-column table:number-columns-repeated="1000"/><table:table-row table:number-rows-repeated="1000"><table:table-cell table:number-columns-repeated="1000" table:number-rows-spanned="1000"><text:p>{long}</text:p></table:table-cell></table:table-row></table:table></draw:frame>"#
+    );
+    let p = import_page("", &table);
+    let t = first_table(&p);
+    assert!(t.rows.len() * t.cols.len() <= deckcraft_model::table::MAX_CELLS);
+    assert!(t.rows.iter().enumerate().all(|(i, r)| r.cells.iter().all(|c| i + c.row_span as usize <= t.rows.len())), "merges end with the table");
+    let bytes: usize = t.rows.iter().flat_map(|r| &r.cells).map(|c| c.text.text().len()).sum();
+    assert!(bytes < 64 << 20, "{bytes} bytes of text");
+
+    let spaces = r#"<text:s text:c="1000"/>"#.repeat(100_000);
+    let p = import_page("", &format!(r#"<draw:frame {FRAME}><draw:text-box><text:p>{spaces}</text:p></draw:text-box></draw:frame>"#));
+    assert!(p.slides[0].shapes[0].text.as_ref().expect("text").text().len() < 64 << 20);
+
+    let effects = r#"<anim:par presentation:preset-class="emphasis" presentation:node-type="on-click"><anim:set smil:targetElement="s"/></anim:par>"#;
+    let body = format!(
+        r#"<draw:rect xml:id="s" {FRAME}/><anim:par presentation:node-type="timing-root"><anim:seq presentation:node-type="main-sequence">{}</anim:seq></anim:par>"#,
+        effects.repeat(3_000)
+    );
+    let count = import_page("", &body).slides[0].animations.len();
+    assert!((1..=2_000).contains(&count), "{count}");
+}
+
+#[test]
+fn slides_past_the_limit_are_reported() {
+    let pages = |n: usize| {
+        let content = page("", "").replace(r#"<draw:page draw:name="P"></draw:page>"#, &"<draw:page/>".repeat(n));
+        deckcraft_pptx::import_odp_report(&package("<x/>", &content)).expect("import")
+    };
+    assert!(pages(3).1.is_empty());
+    let (p, cut) = pages(5_001);
+    assert!(p.slides.len() < 5_001 && !cut.is_empty());
+    let mut more = (*std::sync::Arc::new(p)).clone();
+    more.slides.push(more.slides[0].clone());
+    let lost = deckcraft_pptx::odp_write::export_odp_report(&more, Default::default(), deckcraft_pptx::odp_write::OdpKind::Presentation);
+    assert!(!lost.expect("export").1.is_empty(), "an export DeckCraft can't open whole says so");
+}
+
+/// ODF readers know no DrawingML preset by name: its outline goes with it, and the shape comes
+/// back as the preset it was.
+#[test]
+fn preset_shapes_carry_their_outline_and_adjustments() {
+    let mut p = imported();
+    let preset = |name: &str, adj: Vec<f64>| deckcraft_model::Geom::Preset { name: name.into(), adj };
+    let geoms = [preset("chevron", vec![]), preset("line", vec![]), preset("rightArrow", vec![30_000.0, 70_000.0]), preset("pie", vec![])];
+    let shapes = geoms.iter().zip(9_000..).map(|(g, id)| deckcraft_model::Shape {
+        id: deckcraft_model::ShapeId(id),
+        xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 120.0, 40.0)),
+        geom: g.clone(),
+        ..Default::default()
+    });
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = shapes.collect();
+    let xml = content_of(&deckcraft_pptx::odp_write::export_odp(&p).expect("export"));
+    let outlined = xml.split("<draw:enhanced-geometry ").filter(|g| g.contains("\"ooxml-") && g.contains("draw:enhanced-path=\"M "));
+    assert_eq!(outlined.count(), geoms.len(), "{xml}");
+    let back: Vec<_> = reopened(&p).slides[0].shapes.iter().map(|s| s.geom.clone()).collect();
+    assert_eq!(back, geoms);
+}
