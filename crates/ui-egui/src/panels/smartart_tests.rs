@@ -322,6 +322,40 @@ fn shift_tab_into_row_and_outline_chord_in_one_batch_demotes_the_row() {
     assert_eq!(levels(&h).len(), before.len(), "no line is added or removed");
 }
 
+/// The promote direction of the same batch: Build is demoted first, Tab lands on `+ Add`, then Shift+Tab
+/// returns focus to Build and an Alt+Shift+Left chord in that batch promotes the row it just reached.
+#[test]
+fn shift_tab_into_row_and_promote_chord_in_one_batch_promotes_the_row() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 1, "Build starts one level down, so the promote has something to undo");
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab moves focus to + Add");
+    let before = levels(&h);
+
+    h.input_mut().events.extend(press_and_release(egui::Key::Tab, egui::Modifiers::SHIFT));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowLeft, mods));
+    h.run_steps(4);
+
+    assert!(line(&h, "Build").is_focused(), "Shift+Tab moves focus back into the Build row");
+    assert_eq!(levels(&h)[1].1, before[1].1 - 1, "the chord in the same batch promotes the row that just gained focus");
+    assert_eq!(levels(&h).len(), before.len(), "no line is added or removed");
+}
+
 /// Documents the non-macOS disposition: Alt+Shift+Arrow is the outline chord here, and Ctrl+Shift+Arrow
 /// is left to the text field for word selection.
 #[test]

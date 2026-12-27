@@ -89,12 +89,11 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
         return;
     };
     let ctx = ui.ctx().clone();
-    let focus_key = egui::Id::unique(("smartart-text-pane-focused", gid.0));
-    let had_focus = ctx.data(|data| data.get_temp::<bool>(focus_key)).unwrap_or(false);
-    // Focus can enter a row in this frame from a Tab in the same batch (the row was not focused last
-    // frame), so chords are taken then too. They reach a row only if it is focused once the rows are shown.
-    let tab_pressed = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })));
-    let (shortcuts, taken) = if had_focus || tab_pressed { take_outline_shortcuts(ui) } else { (Vec::new(), Vec::new()) };
+    // The chords are taken whichever widget has focus and routed below by the row that has focus once the rows
+    // are shown. That row is the runtime's ordered focus target for this pass: its begin hook has already moved
+    // focus for a Tab in the batch, and its key stage consumes that Tab before `input.events` is read. So neither
+    // last frame's focus nor a raw Tab check says whether a row gained focus in this batch.
+    let (shortcuts, taken) = take_outline_shortcuts(ui);
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
     let requested_focus = app.smartart_focus;
     let active_row = app.ui.smartart_row;
@@ -175,7 +174,6 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     });
     let actions = pane
         .settle(|_, (actions, focused_row, requested_shown)| {
-            ctx.data_mut(|data| data.insert_temp(focus_key, focused_row.is_some()));
             if let Some(row) = *focused_row {
                 app.ui.smartart_row = row;
             } else if !taken.is_empty() {
