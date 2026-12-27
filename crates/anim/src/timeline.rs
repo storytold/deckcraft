@@ -1,5 +1,6 @@
 //! A slide's animation sequence: click steps, effect start times and per-shape state over time.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -72,7 +73,7 @@ pub struct StepStamp {
 #[derive(Clone, Debug, Default)]
 struct StepInfo {
     auto: bool,
-    duration: f64,
+    duration_ms: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +87,8 @@ enum After {
 #[derive(Clone, Debug)]
 struct Effect {
     timing: EffectTiming,
+    /// End within the step in seconds, converted once from the scheduled millisecond.
+    end: f64,
     /// Shared by every paragraph effect of one animation, so a large motion path is not copied
     /// per paragraph.
     spec: Arc<EffectSpec>,
@@ -105,13 +108,15 @@ pub struct Timeline {
     groups: Vec<(ShapeId, usize, usize)>,
     /// Lookups built with the timeline, so evaluating a shape or paragraph costs its own effects
     /// rather than a scan of every effect, group and colour on the slide.
-    index: TimelineIndex,
+    index: Arc<TimelineIndex>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct TimelineIndex {
-    /// Effects (indices into `effects`, in order) by target shape and paragraph.
+    /// Effects in Animation Pane order by target shape and paragraph.
     by_target: HashMap<(ShapeId, Option<usize>), Vec<usize>>,
+    /// Main-sequence media cues in start-time order, with pane order breaking ties.
+    media_by_step: HashMap<usize, Vec<EffectTiming>>,
     /// Effects (indices into `effects`, in order) by target shape.
     by_shape: HashMap<ShapeId, Vec<usize>>,
     /// Owner paragraph of each member paragraph (the first group recorded wins).
@@ -128,6 +133,15 @@ impl TimelineIndex {
         for (i, e) in effects.iter().enumerate() {
             ix.by_target.entry((e.timing.shape, e.timing.paragraph)).or_default().push(i);
             ix.by_shape.entry(e.timing.shape).or_default().push(i);
+            if e.timing.class == AnimClass::Media && e.timing.sequence == Sequence::Main {
+                ix.media_by_step.entry(e.timing.step).or_default().push(e.timing.clone());
+            }
+        }
+        for indices in ix.by_target.values_mut() {
+            indices.sort_by_key(|&i| effects.get(i).map(|effect| effect.timing.anim));
+        }
+        for cues in ix.media_by_step.values_mut() {
+            cues.sort_by(|a, b| a.start.total_cmp(&b.start));
         }
         for &(shape, member, owner) in groups {
             ix.owner.entry((shape, member)).or_insert(owner);
@@ -229,8 +243,8 @@ impl Timeline {
                 break;
             }
             let mut steps: Vec<StepInfo> = Vec::new();
-            let mut group_begin = 0.0f64;
-            let mut max_end = 0.0f64;
+            let mut group_begin_ms = 0.0f64;
+            let mut max_end_ms = 0.0f64;
             for ai in members {
                 let Some(a) = slide.animations.get(ai) else { continue };
                 if tl.effects.len() >= MAX_EFFECTS {
@@ -267,19 +281,21 @@ impl Timeline {
                 };
                 let xf = xfrm_of(a.shape).or_else(|| shape.and_then(|s| s.xfrm)).unwrap_or(Xfrm::new(sw / 4.0, sh / 4.0, sw / 2.0, sh / 2.0));
                 let xf = sanitize_xfrm(xf, sw, sh);
-                let spec = Arc::new(build_spec(a, xf, sw, sh, &resolve));
+                let grays_own_fill = shape.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. })));
+                let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), grays_own_fill, &resolve));
                 let dur = secs(a.duration_ms);
-                let delay = secs(a.delay_ms);
+                let delay_ms = f64::from(a.delay_ms);
                 let until_next_click = a.repeat == u32::MAX;
                 let iterations = if until_next_click || a.repeat <= 1 { 1.0 } else { (a.repeat as f64).min(MAX_ITERATIONS) };
-                let span = dur * if a.auto_reverse { 2.0 } else { 1.0 } * iterations;
+                // Keep delays, repeats and chained starts on the same millisecond clock.
+                let span_ms = f64::from(a.duration_ms) * if a.auto_reverse { 2.0 } else { 1.0 } * iterations;
                 let after = match a.after.as_deref() {
                     Some("hide") => After::Hide,
                     Some("hideOnNextClick") => After::HideOnNextClick,
                     Some(c) => Rgba::from_hex(c).map(After::Dim).unwrap_or(After::None),
                     None => After::None,
                 };
-                let mut first_start = 0.0;
+                let mut first_start_ms = 0.0;
                 for (k, para) in paras.iter().enumerate() {
                     let mode = if k == 0 {
                         a.start
@@ -292,33 +308,39 @@ impl Timeline {
                     let mode = if first_of_seq && matches!(seq, Sequence::Trigger(_)) { AnimStart::OnClick } else { mode };
                     match mode {
                         AnimStart::OnClick => {
-                            steps.push(StepInfo { auto: false, duration: 0.0 });
-                            group_begin = 0.0;
-                            max_end = 0.0;
+                            steps.push(StepInfo { auto: false, duration_ms: 0.0 });
+                            group_begin_ms = 0.0;
+                            max_end_ms = 0.0;
                         }
                         AnimStart::WithPrevious => {
                             if first_of_seq {
-                                steps.push(StepInfo { auto: true, duration: 0.0 });
+                                steps.push(StepInfo { auto: true, duration_ms: 0.0 });
                             }
                         }
                         AnimStart::AfterPrevious => {
                             if first_of_seq {
-                                steps.push(StepInfo { auto: true, duration: 0.0 });
+                                steps.push(StepInfo { auto: true, duration_ms: 0.0 });
                             }
-                            group_begin = max_end;
+                            group_begin_ms = max_end_ms;
                         }
                     }
-                    let start = if k > 0 && a.start != AnimStart::OnClick { first_start + k as f64 * PARAGRAPH_STAGGER } else { group_begin + delay };
+                    let start_ms = if k > 0 && a.start != AnimStart::OnClick {
+                        first_start_ms + k as f64 * PARAGRAPH_STAGGER * 1000.0
+                    } else {
+                        group_begin_ms + delay_ms
+                    };
                     if k == 0 {
-                        first_start = start;
+                        first_start_ms = start_ms;
                     }
-                    let end = start + span;
-                    max_end = max_end.max(end);
+                    let end_ms = start_ms + span_ms;
+                    max_end_ms = max_end_ms.max(end_ms);
+                    let start = start_ms / 1000.0;
+                    let end = end_ms / 1000.0;
                     let step = steps.len().saturating_sub(1);
                     if let Some(s) = steps.last_mut() {
                         // Media plays on by itself once started: it holds back an After Previous
-                        // effect (`max_end`), but not the next click (#116).
-                        s.duration = s.duration.max(if a.class == AnimClass::Media { start } else { end });
+                        // effect (`max_end_ms`), but not the next click (#116).
+                        s.duration_ms = s.duration_ms.max(if a.class == AnimClass::Media { start_ms } else { end_ms });
                     }
                     tl.effects.push(Effect {
                         timing: EffectTiming {
@@ -333,9 +355,10 @@ impl Timeline {
                             until_next_click,
                             auto_reverse: a.auto_reverse,
                             rewind: a.rewind,
-                            span,
+                            span: span_ms / 1000.0,
                             class: a.class,
                         },
+                        end,
                         spec: Arc::clone(&spec),
                         after: after.clone(),
                     });
@@ -359,7 +382,7 @@ impl Timeline {
             };
             tl.colors.push((id, c));
         }
-        tl.index = TimelineIndex::build(&tl.effects, &tl.groups, &tl.colors);
+        tl.index = Arc::new(TimelineIndex::build(&tl.effects, &tl.groups, &tl.colors));
         tl
     }
 
@@ -376,36 +399,46 @@ impl Timeline {
 
     /// Duration of main step `i` in seconds (0 when out of range).
     pub fn step_duration(&self, i: usize) -> f64 {
-        self.main.get(i).map(|s| s.duration).unwrap_or(0.0)
+        self.main.get(i).map(|s| s.duration_ms / 1000.0).unwrap_or(0.0)
     }
 
     /// Media effects (Play, Pause, Stop) of main step `step` that start after `from` and by `to`
     /// seconds into it, in order: what a show running the step from `from` to `to` sets off.
     pub fn media_cues(&self, step: usize, from: f64, to: f64) -> Vec<EffectTiming> {
-        let mut v: Vec<EffectTiming> = self
-            .effects
-            .iter()
-            .map(|e| &e.timing)
-            .filter(|e| e.class == AnimClass::Media && e.sequence == Sequence::Main && e.step == step && e.start > from && e.start <= to)
-            .cloned()
-            .collect();
-        v.sort_by(|a, b| a.start.total_cmp(&b.start));
-        v
+        let Some(cues) = self.index.media_by_step.get(&step) else { return Vec::new() };
+        if from.partial_cmp(&to) != Some(std::cmp::Ordering::Less) {
+            return Vec::new();
+        }
+        let first = cues.partition_point(|cue| cue.start <= from);
+        let past_last = cues.partition_point(|cue| cue.start <= to);
+        cues.get(first..past_last).unwrap_or_default().to_vec()
     }
 
     /// Total duration of the main sequence played without pauses.
     pub fn total_duration(&self) -> f64 {
-        self.main.iter().map(|s| s.duration).sum()
+        self.main.iter().map(|s| s.duration_ms).sum::<f64>() / 1000.0
     }
 
     /// Map a time on the "play everything" clock to `(step, t)` for [`Timeline::state`].
     pub fn locate(&self, time: f64) -> (usize, f64) {
-        let mut t = finite_or(time, 0.0).max(0.0);
+        let time = finite_or(time, 0.0).max(0.0);
+        let mut before_ms = 0.0;
         for (i, s) in self.main.iter().enumerate() {
-            if t < s.duration || (t == 0.0 && s.duration == 0.0 && i == 0) {
+            let end_ms = before_ms + s.duration_ms;
+            if time < end_ms / 1000.0 || (time == 0.0 && i == 0) {
+                // Subtraction can round a time just before an effect ends onto the end.
+                // Keep it on the same side of the nearest scheduled millisecond on both clocks.
+                let ms = (time * 1000.0).round();
+                let boundary = (ms - before_ms) / 1000.0;
+                let local = time - before_ms / 1000.0;
+                let t = match time.total_cmp(&(ms / 1000.0)) {
+                    std::cmp::Ordering::Less => local.min(boundary.next_down()),
+                    std::cmp::Ordering::Equal => boundary,
+                    std::cmp::Ordering::Greater => local.max(boundary.next_up()),
+                };
                 return (i, t);
             }
-            t -= s.duration;
+            before_ms = end_ms;
         }
         (self.main.len(), 0.0)
     }
@@ -419,8 +452,8 @@ impl Timeline {
             .map(|e| &e.timing)
             .filter(|e| e.anim == anim && e.sequence == Sequence::Main)
             .min_by(|a, b| a.step.cmp(&b.step).then(a.start.total_cmp(&b.start)))?;
-        let before: f64 = self.main.iter().take(e.step).map(|s| s.duration).sum();
-        Some(before + e.start)
+        let before_ms: f64 = self.main.iter().take(e.step).map(|s| s.duration_ms).sum();
+        Some((before_ms + (e.start * 1000.0).round()) / 1000.0)
     }
 
     /// Shapes that start an interactive sequence when clicked.
@@ -434,7 +467,7 @@ impl Timeline {
     }
 
     pub fn trigger_step_duration(&self, trigger: ShapeId, i: usize) -> f64 {
-        self.triggers.iter().find(|(s, _)| *s == trigger).and_then(|(_, v)| v.get(i)).map(|s| s.duration).unwrap_or(0.0)
+        self.triggers.iter().find(|(s, _)| *s == trigger).and_then(|(_, v)| v.get(i)).map(|s| s.duration_ms / 1000.0).unwrap_or(0.0)
     }
 
     /// All effect timings in sequence order.
@@ -492,35 +525,34 @@ impl Timeline {
         stamps: &[StepStamp],
     ) -> AnimState {
         let para = para.map(|p| self.index.owner.get(&(shape, p)).copied().unwrap_or(p));
-        let mine = self.index.by_target.get(&(shape, para)).map_or(&[][..], Vec::as_slice).iter().filter_map(|&i| self.effects.get(i));
+        let mine = self.index.by_target.get(&(shape, para)).map_or(&[][..], Vec::as_slice);
         let base_color = self.index.color.get(&shape).copied().unwrap_or(Rgba::rgb(0x15, 0x60, 0x82));
         let mut st = AnimState::default();
         // Initial visibility comes from the first effect in the Animation Pane order.
-        let mut ordered: Vec<&Effect> = mine.collect();
-        ordered.sort_by_key(|e| e.timing.anim);
-        if let Some(e0) = ordered.first()
+        if let Some(e0) = mine.first().and_then(|&i| self.effects.get(i))
             && e0.timing.class == AnimClass::Entrance
         {
             st.visible = false;
         }
         // Then play in time order: main sequence first, then triggered sequences as they were clicked.
-        if !stamps.is_empty() {
+        let mut ordered = Cow::Borrowed(mine);
+        if !stamps.is_empty() && mine.iter().filter_map(|&i| self.effects.get(i)).any(|effect| effect.timing.sequence != Sequence::Main) {
             let when = |e: &Effect| match e.timing.sequence {
                 Sequence::Main => 0,
                 Sequence::Trigger(tr) => {
                     stamps.iter().find(|s| s.trigger == tr && s.step == e.timing.step).map_or(u64::MAX, |s| s.at.saturating_add(1))
                 }
             };
-            ordered.sort_by_key(|e| (when(e), e.timing.anim));
+            ordered.to_mut().sort_by_key(|&i| self.effects.get(i).map(|effect| (when(effect), effect.timing.anim)));
         }
-        for e in &ordered {
+        for e in ordered.iter().filter_map(|&i| self.effects.get(i)) {
             let (pstep, pt) = match e.timing.sequence {
                 Sequence::Main => (step, t),
                 Sequence::Trigger(tr) => triggers.iter().find(|p| p.trigger == tr).map(|p| (p.step, p.t)).unwrap_or((0, 0.0)),
             };
             let cur = st.tint.unwrap_or(base_color);
             let revert = e.timing.rewind || e.timing.auto_reverse;
-            match status(&e.timing, pstep, pt) {
+            match status(e, pstep, pt) {
                 Status::NotStarted => {}
                 Status::Active(p) => {
                     if e.timing.class == AnimClass::Entrance || e.timing.class == AnimClass::Exit {
@@ -557,7 +589,8 @@ impl Timeline {
     }
 }
 
-fn status(e: &EffectTiming, step: usize, t: f64) -> Status {
+fn status(effect: &Effect, step: usize, t: f64) -> Status {
+    let e = &effect.timing;
     if e.step < step {
         return Status::Done;
     }
@@ -576,7 +609,7 @@ fn status(e: &EffectTiming, step: usize, t: f64) -> Status {
     if dur.is_nan() || dur <= 0.0 || !dur.is_finite() {
         return Status::Done;
     }
-    if !e.until_next_click && local >= e.span {
+    if !e.until_next_click && t >= effect.end {
         return Status::Done;
     }
     let period = if e.auto_reverse { 2.0 * dur } else { dur };
@@ -603,7 +636,23 @@ fn shape_index(shapes: &[Shape]) -> HashMap<ShapeId, &Shape> {
     out
 }
 
-fn build_spec(a: &Animation, xf: Xfrm, sw: f64, sh: f64, resolve: &dyn Fn(&deckcraft_model::ColorRef) -> Rgba) -> EffectSpec {
+/// Does the shape show text? A text box, or any shape whose text body has content (a title or body
+/// placeholder, a field's saved value in a run, an autoshape holding text): Desaturate grays that
+/// text, and tints the fill only if a shape other than a text box has a solid fill of its own
+/// (#2740). A placeholder with no text has its fill tinted (there is no text to gray).
+fn carries_text(shape: Option<&Shape>) -> bool {
+    shape.is_some_and(|s| s.text_box || s.text.as_ref().is_some_and(|t| !t.is_empty()))
+}
+
+fn build_spec(
+    a: &Animation,
+    xf: Xfrm,
+    sw: f64,
+    sh: f64,
+    has_text: bool,
+    grays_own_fill: bool,
+    resolve: &dyn Fn(&deckcraft_model::ColorRef) -> Rgba,
+) -> EffectSpec {
     let effect = if a.class == AnimClass::Exit { exit_base(&a.effect).to_string() } else { a.effect.clone() };
     let path = if a.class == AnimClass::Path { Some(motion_path(&a.effect, &a.option, a.path.as_deref())) } else { None };
     EffectSpec {
@@ -617,8 +666,173 @@ fn build_spec(a: &Animation, xf: Xfrm, sw: f64, sh: f64, resolve: &dyn Fn(&deckc
         amount: a.amount,
         color: a.color.as_ref().map(resolve),
         path,
+        has_text,
+        grays_own_fill,
         xf,
         slide_w: sw,
         slide_h: sh,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_effect_finishes_at_its_exact_millisecond() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 100,
+            repeat: 3,
+            auto_reverse: true,
+            ..Default::default()
+        };
+        let slide = Slide { animations: vec![fade], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(timeline.locate(0.599).0, 0);
+        assert_eq!(timeline.locate(0.600).0, 1);
+    }
+
+    #[test]
+    fn delayed_repeats_end_before_the_next_effect() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 150,
+            delay_ms: 20,
+            repeat: 3,
+            ..Default::default()
+        };
+        let mut slide = Slide { animations: vec![fade.clone()], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(timeline.locate(0.469).0, 0);
+        assert_eq!(timeline.locate(0.470).0, 1);
+
+        slide.animations.push(Animation { shape: ShapeId(2), start: AnimStart::AfterPrevious, ..fade });
+        let chained = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(chained.start_of(1), Some(0.490));
+        assert_eq!(chained.step_duration(0), 0.940);
+    }
+
+    #[test]
+    fn delayed_repeats_stay_finished_while_another_effect_plays() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 690,
+            delay_ms: 60,
+            repeat: 5,
+            ..Default::default()
+        };
+        let longer = Animation { shape: ShapeId(2), start: AnimStart::WithPrevious, duration_ms: 4000, delay_ms: 0, repeat: 1, ..fade.clone() };
+        let slide = Slide { animations: vec![fade, longer], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(timeline.state_at(ShapeId(1), None, 3.509).opacity < 1.0);
+        let done = timeline.state_at(ShapeId(1), None, 3.510);
+        assert!(done.visible);
+        assert_eq!(done.opacity, 1.0);
+    }
+
+    #[test]
+    fn play_all_keeps_boundaries_after_earlier_clicks() {
+        let fade = Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 50, ..Default::default() };
+        let hide = Animation { shape: ShapeId(2), duration_ms: 60, delay_ms: 10, after: Some("hide".into()), ..fade.clone() };
+        let mut slide = Slide { animations: vec![fade.clone(), hide], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(timeline.state_at(ShapeId(2), None, 0.120_f64.next_down()).visible);
+        assert!(!timeline.state_at(ShapeId(2), None, 0.120).visible);
+        assert_eq!(timeline.locate(0.120), (2, 0.0));
+        assert_eq!(timeline.total_duration(), 0.120);
+        assert_eq!(timeline.start_of(1), Some(0.060));
+
+        // The same instant must finish the effect even if a concurrent effect holds the step open.
+        slide.animations.push(Animation { shape: ShapeId(3), start: AnimStart::WithPrevious, duration_ms: 200, ..fade });
+        let longer = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(longer.locate(0.120), (1, 0.070));
+        assert!(!longer.state_at(ShapeId(2), None, 0.120).visible);
+    }
+
+    #[test]
+    fn play_all_hides_at_the_boundary_and_never_early() {
+        let fade = Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 10, ..Default::default() };
+        let second = Animation { shape: ShapeId(2), ..fade.clone() };
+        let hide = Animation { shape: ShapeId(3), duration_ms: 150, after: Some("hide".into()), ..fade.clone() };
+        let longer = Animation { shape: ShapeId(4), duration_ms: 200, start: AnimStart::WithPrevious, ..fade.clone() };
+        let slide = Slide { animations: vec![fade, second, hide, longer], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        let end = 0.170_f64;
+        assert!(timeline.state_at(ShapeId(3), None, end.next_down()).visible);
+        assert!(!timeline.state_at(ShapeId(3), None, end).visible);
+        assert!(!timeline.state_at(ShapeId(3), None, end.next_up()).visible);
+        assert!(timeline.locate(end.next_down()).1 < 0.150);
+        assert_eq!(timeline.locate(end), (2, 0.150));
+        assert!(timeline.locate(end.next_up()).1 > 0.150);
+    }
+
+    #[test]
+    fn indexes_keep_pane_order_and_media_cue_boundaries() {
+        let shape = ShapeId(1);
+        let trigger = ShapeId(2);
+        let fade = Animation { shape, class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 1000, ..Default::default() };
+        let play = Animation { shape, class: AnimClass::Media, effect: "play".into(), duration_ms: 1000, ..Default::default() };
+        let slide = Slide {
+            animations: vec![
+                Animation { trigger: Some(trigger), ..fade.clone() },
+                fade,
+                Animation { start: AnimStart::WithPrevious, ..play.clone() },
+                Animation { start: AnimStart::WithPrevious, delay_ms: 250, ..play.clone() },
+                Animation { start: AnimStart::WithPrevious, ..play.clone() },
+                Animation { trigger: Some(trigger), ..play.clone() },
+                play,
+            ],
+            ..Default::default()
+        };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(Arc::ptr_eq(&timeline.index, &timeline.clone().index));
+        let pane_order: Vec<_> = timeline.index.by_target[&(shape, None)].iter().map(|&i| timeline.effects[i].timing.anim).collect();
+        assert_eq!(pane_order, (0..7).collect::<Vec<_>>());
+        assert_eq!(timeline.index.media_by_step[&0].iter().map(|cue| cue.anim).collect::<Vec<_>>(), [2, 4, 3]);
+        let cues = |step, from, to| timeline.media_cues(step, from, to).into_iter().map(|cue| cue.anim).collect::<Vec<_>>();
+        assert_eq!(cues(0, f64::NEG_INFINITY, 0.0), [2, 4]);
+        assert_eq!(cues(0, 0.0, 0.25), [3]);
+        assert!(cues(0, 0.25, f64::INFINITY).is_empty());
+        assert!(cues(0, f64::NAN, 1.0).is_empty());
+        assert_eq!(cues(1, f64::NEG_INFINITY, f64::INFINITY), [6]);
+    }
+
+    #[test]
+    fn playback_follows_pane_order_and_the_order_triggers_were_clicked() {
+        let shape = ShapeId(1);
+        let (first_trigger, second_trigger) = (ShapeId(2), ShapeId(3));
+        let fade = Animation { shape, effect: "fade".into(), duration_ms: 1000, ..Default::default() };
+        let slide = Slide {
+            animations: vec![
+                Animation { class: AnimClass::Exit, trigger: Some(first_trigger), ..fade.clone() },
+                Animation { class: AnimClass::Entrance, trigger: Some(second_trigger), ..fade.clone() },
+                Animation { class: AnimClass::Entrance, ..fade },
+            ],
+            ..Default::default()
+        };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+
+        // The first effect in the Animation Pane is an exit, so the shape starts out visible even though
+        // the main sequence, which the index lists first, enters it.
+        assert!(timeline.state_at(shape, None, 0.0).visible);
+        let entering = timeline.state_at(shape, None, 0.5);
+        assert!(entering.visible && entering.opacity > 0.0 && entering.opacity < 1.0);
+
+        // Both triggered steps are played: the click that came later decides if the shape stays.
+        let played = [TriggerPlay { trigger: first_trigger, step: 1, t: 0.0 }, TriggerPlay { trigger: second_trigger, step: 1, t: 0.0 }];
+        let visible_after = |first_click, second_click| {
+            let stamps =
+                [StepStamp { trigger: first_trigger, step: 0, at: first_click }, StepStamp { trigger: second_trigger, step: 0, at: second_click }];
+            timeline.state_ordered(shape, None, 1, 0.0, &played, &stamps).visible
+        };
+        assert!(visible_after(0, 1));
+        assert!(!visible_after(1, 0));
     }
 }

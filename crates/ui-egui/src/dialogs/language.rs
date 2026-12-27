@@ -54,9 +54,9 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
     HostedParamDialog::new(ctx, "language", fields, move |fields| {
         let mut scope = Param::new(
             "scope",
-            "Apply to",
+            tl!("Apply to"),
             ParamKind::radio(
-                vec![("sel".into(), "Selected text".into()), ("all".into(), "Whole presentation".into())],
+                vec![("sel".into(), tl!("Selected text").into()), ("all".into(), tl!("Whole presentation").into())],
                 Some(if has_selection { "sel" } else { "all" }.into()),
             ),
         )
@@ -68,9 +68,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         let params = vec![
             scope,
             Param::custom("lang", "Language", move |ui, fields, _| {
-                let heading =
-                    Text::new(if fields.text("scope") == Some("all") { "Mark all text in the presentation as:" } else { "Mark selected text as:" })
-                        .show(ui);
+                let heading = Text::new(if fields.text("scope") == Some("all") {
+                    tl!("Mark all text in the presentation as:")
+                } else {
+                    tl!("Mark selected text as:")
+                })
+                .show(ui);
                 let current = fields.text("lang").and_then(|tag| rows.iter().find(|row| row.1.eq_ignore_ascii_case(tag))).map(|row| row.1.clone());
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
@@ -97,10 +100,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
             })
             .full_width(),
             // PLAN: plan error: no secondary-text note row in ParamKind
-            Param::read_only_text("dictionary_note", "", "Spelling is checked for languages marked (dictionary).").full_width(),
-            Param::new("noProof", "Do not check spelling or grammar", ParamKind::bool(no_proof)),
+            Param::read_only_text("dictionary_note", "", tl!("Spelling is checked for languages marked (dictionary).")).full_width(),
+            Param::new("noProof", tl!("Do not check spelling or grammar"), ParamKind::bool(no_proof)),
         ];
-        ParamDialog::new("language", "Language", params).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
+        ParamDialog::new("language", tl!("Language"), params).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
     })
 }
 

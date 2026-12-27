@@ -11,13 +11,13 @@ use craft::ui::runtime::commands::CommandRef;
 
 /// Opens the chart's editing and arrangement groups.
 pub(crate) fn chart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("chart.design", "Chart", Icon::ChangeChartType.id().into()), |ui| {
-        let opener = Button::new("Change Chart Type")
+    row.group(RibbonGroup::new("chart.design", tl!("Chart"), Icon::ChangeChartType.id().into()), |ui| {
+        let opener = Button::new(tl!("Change Chart Type"))
             .icon(Icon::ChangeChartType.id())
             .arrangement(Arrangement::Stacked)
             .trailing_icon(DisclosureGlyph::menu_button())
             .show(ui);
-        Menu::new("Change Chart Type").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+        Menu::new(tl!("Change Chart Type")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             let id = app.session.active().and_then(|d| d.selection.shapes.first().copied());
             for kind in chart_menu_types() {
                 let Some(kind) = kind else {
@@ -35,7 +35,7 @@ pub(crate) fn chart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         });
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "chartData"})))
             .icon(Icon::EditData.id())
-            .label("Edit Data")
+            .label(tl!("Edit Data"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });

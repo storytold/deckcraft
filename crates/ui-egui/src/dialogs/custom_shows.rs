@@ -15,7 +15,7 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, _p
         ListManagerAction::new("delete", Word::plain("Delete"), ActionEnabled::on_entry()).keeps_open(),
         ListManagerAction::new("create", Word::plain("Create"), ActionEnabled::OnNewName),
     ];
-    let dialog = HostedListManager::new("customShow", Word::plain("Custom Shows"), Word::plain("New show name:"), actions)
+    let dialog = HostedListManager::new("customShow", Word::plain(tl!("Custom Shows")), Word::plain(tl!("New show name:")), actions)
         .entries(entries(app))
         .name(app.host.words().get(Word::plain("Custom Show 1")).into_owned())
         .field(Word::plain("Slides (e.g. 1,3,5):"), "1");

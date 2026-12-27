@@ -5,15 +5,27 @@ use craft::keymap::CommandRef;
 use craft::ui::menu::HelpEntry;
 use deckcraft_engine::cmd::needs_arguments;
 
+/// UI commands the palette leaves out: run with `{}` they only report a setting. Interface
+/// Language is picked in Preferences…, which the palette lists.
+const PALETTE_HIDDEN: &[&str] = &["app.language"];
+
+/// A palette entry shown in the interface language and found by that label or the English one.
+fn entry(id: &'static str, label: &'static str) -> HelpEntry {
+    let shown = crate::i18n::t(label);
+    let entry = HelpEntry::new(CommandRef::new(id), shown);
+    if shown == label { entry } else { entry.with_english(label) }
+}
+
 /// Lists enabled engine commands and UI commands that can run without arguments.
 /// A UI command hides an engine row with the same label so file actions open their pickers.
+/// Built each frame the palette is open, so labels follow the interface language.
 pub(crate) fn palette_entries(session: &crate::Session) -> Vec<HelpEntry> {
     session
         .commands()
         .into_iter()
         .filter(|row| row.enabled && !needs_arguments(row.params) && !UI_COMMANDS.iter().any(|ui| ui.label == row.label))
-        .map(|row| HelpEntry::new(CommandRef::new(row.id), row.label).with_path(row.menu))
-        .chain(UI_COMMANDS.iter().filter(|row| !needs_arguments(row.params)).map(|row| HelpEntry::new(CommandRef::new(row.id), row.label)))
+        .map(|row| entry(row.id, row.label).with_path(row.menu.iter().map(|segment| crate::i18n::t(segment))))
+        .chain(UI_COMMANDS.iter().filter(|row| !needs_arguments(row.params) && !PALETTE_HIDDEN.contains(&row.id)).map(|row| entry(row.id, row.label)))
         .collect()
 }
 
@@ -30,7 +42,7 @@ mod tests {
         assert_eq!(exports.len(), 1);
         assert_eq!(exports[0].command().id, export.id);
         for row in UI_COMMANDS {
-            if needs_arguments(row.params) {
+            if needs_arguments(row.params) || PALETTE_HIDDEN.contains(&row.id) {
                 assert!(!entries.iter().any(|entry| entry.command().id == row.id));
                 continue;
             }
@@ -44,5 +56,15 @@ mod tests {
                 assert!(!listed, "{}", row.id);
             }
         }
+    }
+
+    /// Interface Language only reported the setting when the palette ran it, so choosing it did
+    /// nothing; the language is picked in Preferences….
+    #[test]
+    fn palette_offers_preferences_rather_than_the_language_query() {
+        let session = deckcraft_engine::Session::with_new();
+        let entries = palette_entries(&session);
+        assert!(entries.iter().all(|entry| entry.command().id != "app.language"));
+        assert!(entries.iter().any(|entry| entry.command().id == "app.preferences"));
     }
 }

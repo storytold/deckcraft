@@ -96,7 +96,7 @@ impl PopupApp {
                 self.slides_revision = self.slides_revision.wrapping_add(1);
                 self.textures.retain(ctx, |key| !matches!(key, Picture::Slide(_)));
             }
-            self.snapshot = Some(merge(self.snapshot.as_ref(), delta));
+            self.snapshot = Some(merge(self.snapshot.take(), delta));
         }
     }
 
@@ -108,11 +108,14 @@ impl PopupApp {
 
     fn page(&mut self, ui: &mut egui::Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
         let notice = if self.peer.state() == LinkState::Closed {
-            Some(("The audience window has closed.", ""))
+            Some((deckcraft_ui_egui::tl!("The audience window has closed."), ""))
         } else if js_sys::Date::now() - self.peer.last_heard() > 10_000.0 {
-            Some(("The audience window is not responding.", "Return to the audience window to resume the connection."))
+            Some((
+                deckcraft_ui_egui::tl!("The audience window is not responding."),
+                deckcraft_ui_egui::tl!("Return to the audience window to resume the connection."),
+            ))
         } else if self.snapshot.is_none() {
-            Some(("Waiting for the audience window…", ""))
+            Some((deckcraft_ui_egui::tl!("Waiting for the audience window…"), ""))
         } else {
             None
         };
@@ -128,7 +131,7 @@ impl PopupApp {
         let Some(snapshot) = &self.snapshot else { return };
         let current = self.picture(ui.ctx(), Picture::Current, self.current_revision, snapshot.current.as_ref());
         let next = self.picture(ui.ctx(), Picture::Next, self.next_revision, snapshot.next.as_ref());
-        // Slide(0), Slide(1), Slide(2) remain tiles 1, 2, 3; a malformed image must not shift later picks.
+        // Slide(0), Slide(1), Slide(2) remain tiles 1, 2, 3; a malformed image renders a placeholder and must not clear or shift later tiles.
         let slides: Vec<_> = snapshot
             .slides
             .as_deref()
@@ -136,8 +139,7 @@ impl PopupApp {
             .iter()
             .enumerate()
             .map(|(index, preview)| self.picture(ui.ctx(), Picture::Slide(index), self.slides_revision, Some(preview)))
-            .collect::<Option<_>>()
-            .unwrap_or_default();
+            .collect();
         let model = PresenterModel {
             aspect: snapshot.aspect,
             slide: snapshot.slide,
@@ -185,6 +187,8 @@ impl eframe::App for PopupApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive(ui.ctx());
+        // The popup is its own program: it draws in the audience window's language (the system's before the first snapshot).
+        deckcraft_ui_egui::presenter::apply_language(self.snapshot.as_ref());
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         AppShell::new(WindowKey::main()).page(true, SHOW_SCOPE, |_| None, |ui, cx, app: &mut Self| app.page(ui, cx)).show(ui, self);
     }
