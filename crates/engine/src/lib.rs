@@ -235,6 +235,8 @@ pub struct DocState {
     pub missing_fonts: Vec<String>,
     /// Media loss retained across recovery checkpoints until the repaired copy is saved.
     pub(crate) recovery_damage: Vec<String>,
+    /// Omitted slides or truncated import content not yet acknowledged by a presentation Save.
+    pub(crate) import_loss: bool,
     /// An input method's composition in progress ([`Composition`]).
     pub composition: Option<Composition>,
     /// Review › Compare in progress: the revised copy.
@@ -280,6 +282,7 @@ impl DocState {
             opened_format: None,
             missing_fonts: Vec::new(),
             recovery_damage: Vec::new(),
+            import_loss: false,
             composition: None,
             compare: None,
             last_duplicate: None,
@@ -290,7 +293,7 @@ impl DocState {
         }
     }
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.doc, &self.saved_doc) || !self.recovery_damage.is_empty()
+        !Arc::ptr_eq(&self.doc, &self.saved_doc) || !self.recovery_damage.is_empty() || self.import_loss
     }
     pub fn title(&self) -> String {
         self.path

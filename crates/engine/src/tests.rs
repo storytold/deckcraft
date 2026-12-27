@@ -7456,6 +7456,53 @@ fn opening_a_pptx_with_an_unreadable_slide_says_so() {
     assert_eq!(t.doc().unwrap().doc.slides.len(), 1);
     assert!(t.doc().unwrap().title.ends_with("(Repaired)"), "{}", t.doc().unwrap().title);
     assert!(t.ui_requests.iter().any(|u| matches!(u, crate::UiRequest::Message { text } if text.contains("1 slide in this file couldn't be read"))));
+    assert!(r["damagedMedia"].as_array().unwrap().is_empty(), "slide losses must not become media diagnostics");
+    let dir = std::env::temp_dir().join(format!("deckcraft-slide-only-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("Broken.pptx");
+    std::fs::write(&original, &broken).unwrap();
+    for route in ["bytes", "open", "adopt"] {
+        let mut imported = Session::new();
+        let params = json!({"path": original.to_string_lossy()});
+        match route {
+            "bytes" => {
+                imported.execute("file.openBytes", &json!({"name": "Broken.pptx", "data": cmd::base64_encode(&broken)})).unwrap();
+            }
+            "open" => {
+                imported.execute("file.open", &params).unwrap();
+            }
+            _ => {
+                let loaded = cmd::file::read_presentation_file(original.to_str().unwrap()).unwrap();
+                let token = imported.stage_loaded(loaded);
+                imported.execute("file.adopt", &json!({"path": original.to_string_lossy(), "token": token})).unwrap();
+            }
+        }
+        assert!(imported.doc().unwrap().is_dirty(), "{route}: the repaired copy needs acknowledgment");
+        assert!(imported.doc().unwrap().path.is_none());
+        assert!(imported.doc().unwrap().recovery_damage.is_empty());
+        imported.execute("slide.notes", &json!({"text": "temporary edit"})).unwrap();
+        imported.execute("edit.undo", &json!({})).unwrap();
+        assert!(imported.doc().unwrap().is_dirty(), "{route}: Undo must not acknowledge lost slides");
+        imported.execute("file.revert", &json!({})).unwrap();
+        assert!(imported.doc().unwrap().is_dirty(), "{route}: Revert cannot restore the lost slides");
+        assert_eq!(imported.execute("file.info", &json!({})).unwrap()["dirty"], true);
+        assert_eq!(imported.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+        assert!(imported.doc().unwrap().is_dirty(), "asking for a destination is not a save");
+        let blocked = dir.join(format!("{route}-blocked.deckcraft"));
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(imported.execute("file.saveAs", &json!({"path": blocked.to_string_lossy()})).is_err());
+        assert!(imported.doc().unwrap().is_dirty(), "a failed write must not acknowledge lost slides");
+        let repaired = dir.join(format!("{route}-repaired.deckcraft"));
+        imported.execute("file.saveAs", &json!({"path": repaired.to_string_lossy()})).unwrap();
+        assert!(!imported.doc().unwrap().is_dirty(), "a successful presentation Save acknowledges the repaired copy");
+        imported.execute("file.revert", &json!({})).unwrap();
+        assert!(!imported.doc().unwrap().is_dirty());
+        let saved = deckcraft_format::load(&std::fs::read(repaired).unwrap()).unwrap();
+        assert_eq!(saved.slides.len(), imported.doc().unwrap().doc.slides.len());
+    }
+    assert_eq!(std::fs::read(&original).unwrap(), broken, "the original import is untouched");
+    let _ = std::fs::remove_dir_all(dir);
     // A good file reports nothing.
     let mut u = session();
     let r = u.execute("file.openBytes", &json!({"name": "Fine.pptx", "data": cmd::base64_encode(&good)})).unwrap();

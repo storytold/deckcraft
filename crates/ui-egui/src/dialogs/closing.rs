@@ -431,6 +431,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A slide-only repaired import must get a Close decision even before any user edit.
+    #[test]
+    fn slide_only_import_requires_close_decision_until_save_acknowledgment() {
+        use std::io::{Cursor, Write};
+
+        use craft::host::{Picked, ScriptedFiles};
+
+        let mut source = Session::with_new();
+        source.execute("slide.new", &json!({})).unwrap();
+        let bytes = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "pptx").unwrap();
+        let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..input.len() {
+            let entry = input.by_index(i).unwrap();
+            if entry.name() == "ppt/slides/slide2.xml" {
+                output.start_file(entry.name(), zip::write::SimpleFileOptions::default()).unwrap();
+                output.write_all(b"<p:sld").unwrap();
+            } else {
+                output.raw_copy_file(entry).unwrap();
+            }
+        }
+        let broken = output.finish().unwrap().into_inner();
+        let loaded = deckcraft_engine::cmd::file::loaded_file("Broken.pptx", &broken).unwrap();
+        assert!(!loaded.damaged.slides.is_empty());
+        assert!(loaded.damaged.media.is_empty());
+        let mut session = Session::new();
+        let token = session.stage_loaded(loaded);
+        session.execute("file.adopt", &json!({"path": "Broken.pptx", "token": token})).unwrap();
+        session.ui_requests.clear();
+        let uid = session.doc().unwrap().uid;
+        let files = Arc::new(ScriptedFiles::held());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(session, Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed)
+        });
+        h.run_steps(2);
+        h.state_mut().close_presentation();
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "Close must ask before discarding the repaired copy");
+        answer(&h, None);
+        h.run_steps(4);
+        assert_eq!(h.state().session.active().unwrap().uid, uid, "Cancel keeps the repaired copy open");
+
+        h.state_mut().save();
+        let ticket = h.state().pending_files.last().unwrap().ticket;
+        assert!(h.state().session.active().unwrap().is_dirty(), "a pending save is not acknowledgment");
+        files.answer_to(ticket, Picked::Failed("destination refused".into()));
+        h.run_steps(4);
+        assert!(h.state().session.active().unwrap().is_dirty(), "failed Save must preserve the Close decision");
+        h.state_mut().save();
+        let ticket = h.state().pending_files.last().unwrap().ticket;
+        let snapshot = h.state().session.active().unwrap().doc.clone();
+        h.state_mut().session.execute("slide.notes", &json!({"text": "later unsaved edit"})).unwrap();
+        let destination = std::path::PathBuf::from("Approved repaired.deckcraft");
+        files.answer_to(ticket, Picked::Saved { path: destination.clone(), file_type: None });
+        h.run_steps(4);
+        assert!(h.state().session.active().unwrap().is_dirty(), "late acknowledgment preserves later edits");
+        let written = files.file(&destination).unwrap();
+        let saved = deckcraft_engine::cmd::file::loaded_file(destination.to_str().unwrap(), &written).unwrap();
+        assert_eq!(saved.doc.slides.len(), snapshot.slides.len());
+        assert!(saved.doc.slides[0].notes.text().is_empty(), "Save contains its captured snapshot");
+        h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+        assert!(!h.state().session.active().unwrap().is_dirty(), "Undo to the acknowledged snapshot must now be clean");
+        h.state_mut().close_presentation();
+        h.run_steps(4);
+        assert!(h.state().session.documents().is_empty(), "the acknowledged copy closes without another question");
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
+    }
+
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.
     #[test]
     fn the_close_key_asks_about_the_active_unsaved_presentation() {

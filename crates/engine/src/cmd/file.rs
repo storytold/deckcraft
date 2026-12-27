@@ -428,6 +428,7 @@ pub(crate) fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
     let st = s.doc_mut()?;
     st.title = format!("{} (Repaired)", st.title);
     st.recovery_damage.clone_from(&damaged.media);
+    st.import_loss = !damaged.slides.is_empty() || !damaged.warnings.is_empty();
     s.ui_requests.push(crate::UiRequest::Message { text: damage_message(damaged) });
     Ok(())
 }
@@ -1100,6 +1101,7 @@ pub fn mark_saved_snapshot(
     }
     st.revision += 1;
     st.recovery_damage.clear();
+    st.import_loss = false;
     if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc)
         && let Some(dir) = &s.recovery_dir
     {
