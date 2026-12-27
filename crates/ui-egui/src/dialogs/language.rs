@@ -84,7 +84,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
                 let mut list = List::new("Language").listbox().select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection));
-                let reveal = {
+                // A measuring pass rebuilds this body but its scroll is discarded, so it must not consume the one-shot reveal.
+                let reveal = if craft::ui::runtime::measure::active(ui.ctx()) {
+                    None
+                } else {
                     let mut last = revealed.lock().unwrap_or_else(PoisonError::into_inner);
                     let changed = *last != current;
                     *last = current.clone();

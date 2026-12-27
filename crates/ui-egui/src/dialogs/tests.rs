@@ -335,6 +335,42 @@ fn language_list_reveals_current_language_once_per_opening() {
 }
 
 #[test]
+fn language_list_reveals_off_screen_current_language_on_open_and_keeps_wheel_scroll() {
+    use egui::accesskit::Role;
+    // Both sit past the ten visible rows, so opening with them selected must scroll them into view.
+    for tag in ["pt-PT", "ar-SA"] {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+        session.execute("format.language", &json!({"lang": tag})).unwrap();
+        let mut h = crate::test_harness::harness(session, Services::default());
+        h.state_mut().open_dialog("language", Value::Null);
+        h.run_steps(3);
+        let name = crate::squiggles::display_lang_name(&h.ctx, tag);
+        let shows = |h: &Harness<'_, SlideApp>| {
+            let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
+            h.query_all_by_role(Role::ListBoxOption)
+                .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(&name)))
+                .is_some_and(|node| node.rect().intersects(listbox))
+        };
+        assert!(shows(&h), "{tag} is past the visible rows, so opening the dialog reveals it");
+        let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
+        h.hover_at(listbox);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40_000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(10);
+        assert!(!shows(&h), "{tag}: the wheel scrolls it away after the open-time reveal");
+        h.run_steps(10);
+        assert!(!shows(&h), "{tag}: later frames do not scroll it back");
+    }
+}
+
+#[test]
 fn language_list_keyboard_moves_the_lead_and_commits_the_new_language() {
     use egui::accesskit::Role;
     let mut session = deckcraft_engine::Session::with_new();
