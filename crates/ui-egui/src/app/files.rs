@@ -54,9 +54,18 @@ pub(crate) enum FileOperation {
 pub(crate) struct SaveTransfer {
     source: SaveSource,
     files: Vec<(String, Vec<u8>)>,
+    /// The format couldn't keep everything the presentation has.
+    reduced: bool,
     write_on_answer: bool,
     save_as: bool,
     batch: Rc<RefCell<SaveBatch>>,
+}
+
+/// What a save writes: each file's name and bytes.
+struct Encoded {
+    files: Vec<(String, Vec<u8>)>,
+    /// The format couldn't keep everything the presentation has.
+    reduced: bool,
 }
 
 #[derive(Clone)]
@@ -64,15 +73,13 @@ enum SaveSource {
     Document(Arc<Presentation>),
     Outline(Arc<Presentation>),
     Copy,
-    /// A copy in a format that couldn't keep everything.
-    ReducedCopy,
 }
 
 impl SaveSource {
     fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
         match self {
             Self::Document(snapshot) => Some(snapshot),
-            Self::Outline(_) | Self::Copy | Self::ReducedCopy => None,
+            Self::Outline(_) | Self::Copy => None,
         }
     }
 }
@@ -120,10 +127,11 @@ fn open_request(purpose: &str) -> PickRequest {
         "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
         _ => request
-            .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
+            .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps", "odp", "otp", "fodp"])
             .filter("DeckCraft", &["deckcraft"])
             .filter("PowerPoint", &["pptx", "potx", "ppsx"])
             .filter("PowerPoint 97-2003", &["ppt", "pot", "pps"])
+            .filter("OpenDocument", &["odp", "otp", "fodp"])
             .filter("Outline", &["txt", "md", "rtf"]),
     }
 }
@@ -146,6 +154,9 @@ fn is_presentation_name(lower: &str) -> bool {
         || lower.ends_with(".ppt")
         || lower.ends_with(".pot")
         || lower.ends_with(".pps")
+        || lower.ends_with(".odp")
+        || lower.ends_with(".otp")
+        || lower.ends_with(".fodp")
 }
 
 /// File → Open keeps the requested operation: a presentation opens, an outline becomes slides.
@@ -303,10 +314,9 @@ impl SlideApp {
         };
         let source = match format {
             "txt" => SaveSource::Outline(doc),
-            _ if reduced => SaveSource::ReducedCopy,
             _ => SaveSource::Copy,
         };
-        self.submit_save(uid, source, files, &suggested, false, instance)
+        self.submit_save(uid, source, Encoded { files, reduced }, &suggested, false, instance)
     }
 
     /// File › Print: DeckCraft prints through a PDF. On the desktop the PDF (with the Print page's
@@ -519,11 +529,18 @@ impl SlideApp {
         }
         let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
         let name = suggested.to_owned();
-        let bytes = match save_bytes(&snapshot, ext) {
-            Ok(bytes) => bytes,
+        let (bytes, lost) = match save_report(&snapshot, ext) {
+            Ok(saved) => saved,
             Err(e) => return self.file_failure(e.to_string()),
         };
-        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
+        self.submit_save(
+            uid,
+            SaveSource::Document(snapshot),
+            Encoded { files: vec![(name.clone(), bytes)], reduced: !lost.is_empty() },
+            &name,
+            true,
+            instance,
+        )
     }
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
@@ -928,8 +945,8 @@ impl SlideApp {
             ));
             own = None;
         }
-        let bytes = match save_bytes(&snapshot, format) {
-            Ok(bytes) => bytes,
+        let (bytes, lost) = match save_report(&snapshot, format) {
+            Ok(saved) => saved,
             Err(e) => {
                 let outcome = self.file_failure(e.to_string());
                 self.save_settled(uid, outcome.clone());
@@ -944,6 +961,7 @@ impl SlideApp {
             let transfer = SaveTransfer {
                 source: SaveSource::Document(snapshot),
                 files: vec![(name, bytes)],
+                reduced: !lost.is_empty(),
                 write_on_answer: true,
                 save_as: false,
                 batch: batch.clone(),
@@ -951,7 +969,14 @@ impl SlideApp {
             self.finish_save(transfer, Picked::Saved { path: PathBuf::from(path), file_type: None });
             return batch.borrow().outcome.clone();
         }
-        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
+        self.submit_save(
+            uid,
+            SaveSource::Document(snapshot),
+            Encoded { files: vec![(name.clone(), bytes)], reduced: !lost.is_empty() },
+            &name,
+            own.is_none(),
+            None,
+        )
     }
 
     /// Delivers terminal outcomes to the closing pump, which owns all guard transitions.
@@ -997,11 +1022,12 @@ impl SlideApp {
         &mut self,
         uid: u64,
         source: SaveSource,
-        files: Vec<(String, Vec<u8>)>,
+        encoded: Encoded,
         suggested: &str,
         save_as: bool,
         instance: Option<Arc<()>>,
     ) -> SaveOutcome {
+        let Encoded { files, reduced } = encoded;
         if files.is_empty() {
             return self.file_failure("There are no slides to export".into());
         }
@@ -1029,6 +1055,7 @@ impl SlideApp {
                     operation: FileOperation::Save(SaveTransfer {
                         source: source.clone(),
                         files: vec![(name, Vec::new())],
+                        reduced,
                         write_on_answer: false,
                         save_as,
                         batch: batch.clone(),
@@ -1055,7 +1082,7 @@ impl SlideApp {
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { source, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer { source, files, reduced, write_on_answer: true, save_as, batch: batch.clone() }),
             });
             tickets.push(ticket);
         }
@@ -1076,10 +1103,9 @@ impl SlideApp {
         let uid = transfer.batch.borrow().uid;
         let name = transfer.files.first().map(|(name, _)| name.as_str()).unwrap_or("Presentation");
         let records = picked.records_file();
-        let reduced = matches!(transfer.source, SaveSource::ReducedCopy);
         let outcome = match picked {
             Picked::Saved { path, .. } => {
-                let result = self.write_saved_files(&transfer, &path).and_then(|()| {
+                let result = self.write_saved_files(&transfer, &path).and_then(|reduced| {
                     if records && let Some(snapshot) = transfer.source.document_snapshot() {
                         mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
                             .map_err(|e| e.to_string())?;
@@ -1088,10 +1114,10 @@ impl SlideApp {
                         self.ui.recent.insert(0, path);
                         self.ui.recent.truncate(RECENT_MAX);
                     }
-                    Ok(())
+                    Ok(reduced)
                 });
                 match result {
-                    Ok(()) => {
+                    Ok(reduced) => {
                         let message = if reduced { "Saved {name}. This format couldn't keep everything." } else { "Saved {name}" };
                         self.set_status_message(crate::i18n::Message::Fmt(message, vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
@@ -1100,7 +1126,7 @@ impl SlideApp {
                 }
             }
             Picked::Downloaded(name) => {
-                let message = if reduced { "Downloaded {name}. This format couldn't keep everything." } else { "Downloaded {name}" };
+                let message = if transfer.reduced { "Downloaded {name}. This format couldn't keep everything." } else { "Downloaded {name}" };
                 self.set_status_message(crate::i18n::Message::Fmt(message, vec![("name", name.to_string())]));
                 SaveOutcome::Downloaded
             }
@@ -1142,9 +1168,11 @@ impl SlideApp {
         }
     }
 
-    fn write_saved_files(&self, transfer: &SaveTransfer, path: &Path) -> Result<(), String> {
+    /// Writes the files; true when the format written couldn't keep everything.
+    fn write_saved_files(&self, transfer: &SaveTransfer, path: &Path) -> Result<bool, String> {
+        let mut reduced = transfer.reduced;
         if !transfer.write_on_answer {
-            return Ok(());
+            return Ok(reduced);
         }
         let intent = if transfer.save_as { WriteIntent::SaveAs } else { WriteIntent::Save };
         let multiple = transfer.files.len() > 1;
@@ -1171,7 +1199,9 @@ impl SlideApp {
                         bytes
                     } else {
                         // The picker may choose a different writable extension; the captured snapshot stays fixed.
-                        encoded = save_bytes(snapshot, format).map_err(|e| e.to_string())?;
+                        let lost;
+                        (encoded, lost) = save_report(snapshot, format).map_err(|e| e.to_string())?;
+                        reduced = !lost.is_empty();
                         &encoded
                     }
                 }
@@ -1180,11 +1210,11 @@ impl SlideApp {
                     encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
                     &encoded
                 }
-                SaveSource::Copy | SaveSource::ReducedCopy | SaveSource::Outline(_) => bytes,
+                SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
         }
-        Ok(())
+        Ok(reduced)
     }
 }
 
