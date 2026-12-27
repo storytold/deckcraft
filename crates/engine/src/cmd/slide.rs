@@ -1164,6 +1164,22 @@ mod tests {
         s
     }
 
+    /// Appends a copy of the second slide to a `two_sections` deck and takes it out of every
+    /// section: deck [A, B, U], sections [A] and [B], U in none.
+    fn add_slide_in_no_section(s: &mut Session) {
+        s.execute("slide.go", &json!({"index": 1})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        s.edit(|doc, _| {
+            let u = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != u);
+            }
+            Ok(())
+        })
+        .expect("edit");
+    }
+
     /// The slides of every section, joined in section order.
     fn section_order(s: &Session) -> Vec<deckcraft_model::SlideId> {
         s.doc().expect("doc").doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect()
@@ -1210,14 +1226,12 @@ mod tests {
         assert_eq!(doc.sections[1], second, "the other section is untouched");
     }
 
-    /// Deck [A, B, U], sections [A] and [B], U pasted into none: A's copy must not land behind U,
+    /// Deck [A, B, U], sections [A] and [B], U in none: A's copy must not land behind U,
     /// where no section could hold it and still follow the deck order.
     #[test]
     fn duplicating_across_sections_and_a_slide_in_none_keeps_the_sorter_in_deck_order() {
         let mut s = two_sections();
-        s.execute("slide.go", &json!({"index": 1})).expect("go");
-        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
-        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        add_slide_in_no_section(&mut s);
         let [a, b, u] = slide_order(&s)[..] else { panic!("three slides") };
         s.execute("slide.selectSlides", &json!({"indices": [0, 2]})).expect("select");
         let r = s.execute("slide.duplicate", &json!({})).expect("dup");
@@ -1264,13 +1278,11 @@ mod tests {
 
     #[test]
     fn duplicating_a_slide_in_no_section_leaves_the_copy_in_none() {
-        // A pasted slide joins no section: deck [A, B, U] with sections [A] and [B].
+        // A slide in no section: deck [A, B, U] with sections [A] and [B].
         let mut s = two_sections();
-        s.execute("slide.go", &json!({"index": 1})).expect("go");
-        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
-        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        add_slide_in_no_section(&mut s);
         let sections = s.doc().expect("doc").doc.sections.clone();
-        assert_eq!(s.doc().expect("doc").doc.section_of(slide_order(&s)[2]), None, "the pasted slide is in no section");
+        assert_eq!(s.doc().expect("doc").doc.section_of(slide_order(&s)[2]), None, "the slide is in no section");
         s.execute("slide.duplicate", &json!({"index": 2})).expect("dup");
         assert_eq!(s.doc().expect("doc").doc.sections, sections, "the copy joins no section, as its source");
     }
