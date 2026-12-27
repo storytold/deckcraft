@@ -6,7 +6,7 @@ use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::{CellAlign, RowAlign};
 use craft::ui::layout_components::{Grid, Row, Stack};
-use craft::ui::runtime::env::Word;
+use craft::ui::runtime::env::{Env, Word};
 use craft::ui::style::{SurfaceKind, TypeRole};
 use egui::{Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -68,12 +68,12 @@ const RIGHT_GROUPS: &[ShortcutGroup] = &[
 
 const MAX_CARD_WIDTH: f32 = 680.0;
 const MAX_CARD_HEIGHT: f32 = 480.0;
-const CARD_MARGIN: f32 = 24.0;
 
 /// Draws the in-show keyboard shortcut overlay over `room` and closes it on outside click or Close.
-pub(super) fn show(ui: &mut Ui, show: &mut Show, room: Rect) {
-    let max_w = (room.width() - 2.0 * CARD_MARGIN).max(0.0);
-    let max_h = (room.height() - 2.0 * CARD_MARGIN).max(0.0);
+pub(super) fn show(ui: &mut Ui, show: &mut Show, room: Rect, now: f64) {
+    let margin = Env::of(ui).tokens.space.pad.roomy;
+    let max_w = (room.width() - 2.0 * margin).max(0.0);
+    let max_h = (room.height() - 2.0 * margin).max(0.0);
     let card_rect = Rect::from_center_size(room.center(), vec2(max_w.min(MAX_CARD_WIDTH), max_h.min(MAX_CARD_HEIGHT)));
     let mut close = false;
 
@@ -129,7 +129,7 @@ pub(super) fn show(ui: &mut Ui, show: &mut Show, room: Rect) {
         });
 
     if close {
-        show.help_open = false;
+        show.set_help_open(false, now);
     }
 }
 

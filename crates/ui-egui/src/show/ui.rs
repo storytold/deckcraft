@@ -104,7 +104,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Help, ShowWindow::Audience, &pass.zoom);
     }
     if out.keep && show.help_open {
-        help::show(ui, &mut show, pass.room);
+        help::show(ui, &mut show, pass.room, pass.now);
     }
     let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -159,9 +159,25 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
         bars::show(ui, show, p.doc, p.room, p.now);
     }
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
-    // gestures keep the canvas's own page turn.
-    show.wheel_taken = false;
-    if !show.pen && !show.zoomed && !show.help_open {
+    // gestures keep the canvas's own page turn. While help is open, hold `wheel_taken` and
+    // temporarily remove `MouseWheel` events for the canvas pass so neither `ShowTool::each_pass`
+    // nor the canvas's Ctrl/Cmd+wheel zoom acts behind the overlay, then restore them so the help
+    // card's own scroll area still receives wheel input.
+    show.wheel_taken = show.help_open;
+    let mut held_wheel = Vec::new();
+    if show.help_open {
+        ctx.input_mut(|input| {
+            let mut keep = Vec::with_capacity(input.events.len());
+            for event in input.events.drain(..) {
+                if matches!(event, egui::Event::MouseWheel { .. }) {
+                    held_wheel.push(event);
+                } else {
+                    keep.push(event);
+                }
+            }
+            input.events = keep;
+        });
+    } else if !show.pen && !show.zoomed {
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
@@ -238,6 +254,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                 });
         },
     );
+    if !held_wheel.is_empty() {
+        ctx.input_mut(|input| input.events.extend(held_wheel));
+    }
     media_wake
 }
 

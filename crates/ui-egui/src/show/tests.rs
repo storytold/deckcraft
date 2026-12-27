@@ -2526,14 +2526,95 @@ fn help_overlay_command_precedence() {
     show.goto = "2".into();
     assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Audience, &zoom));
     assert!(show.help_open);
-    for blocked in [ShowCommands::Next, ShowCommands::Previous, ShowCommands::Black, ShowCommands::White, ShowCommands::Digit3] {
-        assert!(run_command(&mut show, &doc, 0.0, blocked, ShowWindow::Audience, &zoom));
-        assert_eq!(show.state.slide, 0);
-        assert!(show.blank.is_none());
-        assert_eq!(show.goto, "2");
-        assert!(show.help_open);
+    for window in [ShowWindow::Audience, ShowWindow::Presenter] {
+        for blocked in [ShowCommands::Next, ShowCommands::Previous, ShowCommands::Black, ShowCommands::White, ShowCommands::Digit3] {
+            assert!(run_command(&mut show, &doc, 0.0, blocked, window, &zoom));
+            assert_eq!(show.state.slide, 0);
+            assert!(show.blank.is_none());
+            assert_eq!(show.goto, "2");
+            assert!(show.help_open);
+        }
     }
     assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Cancel, ShowWindow::Audience, &zoom));
     assert!(!show.help_open);
     assert_eq!(show.goto, "2", "Cancel closes help before clearing typed digits");
+
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Presenter, &zoom));
+    assert!(show.help_open, "Help from Presenter toggles the overlay");
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Cancel, ShowWindow::Presenter, &zoom));
+    assert!(!show.help_open, "Cancel from Presenter closes help before ending the show");
+    assert_eq!(show.goto, "2");
+}
+
+/// #3283: wheel notches, trackpad scrolls, and Ctrl/Cmd+wheel zoom do not turn or zoom the
+/// slide behind the open help overlay.
+#[test]
+fn help_overlay_blocks_wheel_and_ctrl_wheel() {
+    let mut h = show_of_three();
+    let fit = h.state().show.as_ref().unwrap().view.zoom;
+    let centre = pos2(500.0, 350.0);
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open);
+    assert_eq!(show.state.slide, 0, "line wheel must not advance behind help");
+
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open);
+    assert_eq!(show.state.slide, 0, "trackpad scroll must not advance behind help");
+
+    show_wheel(&mut h, centre, 2.0, egui::Modifiers::CTRL);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open);
+    assert!(!show.zoomed, "Ctrl+wheel must not zoom behind help");
+    assert!((show.view.zoom - fit).abs() < 1e-6);
+}
+
+/// #3283: opening help holds transition preview exit and preserves remaining After timing.
+#[test]
+fn help_overlay_pauses_after_timing_and_preview_exit() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.timing", &json!({"index": 0, "after": 5000, "onClick": false})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let media = crate::media::MediaHost::new(None);
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.slide_start = 10.0;
+    show.step_end = 10.0;
+    show.set_help_open(true, 13.0);
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, &media, 20.0, &mut actions));
+    assert!(actions.is_empty());
+    assert_eq!(show.next_wake(&doc, &media, 20.0), None);
+    show.set_help_open(false, 23.0);
+    assert!(show.queue_clock_actions(&doc, &media, 24.5, &mut actions));
+    assert!(actions.is_empty(), "remaining 2 s are preserved after closing help");
+    assert_eq!(show.next_wake(&doc, &media, 24.5), Some(25.0));
+    assert!(show.queue_clock_actions(&doc, &media, 25.5, &mut actions));
+    assert!(!actions.is_empty(), "After timing fires once the remaining time elapses");
+
+    let mut preview = Show::new(&doc, 0, false, false);
+    preview.preview_only = true;
+    preview.slide_start = 10.0;
+    preview.step_end = 10.0;
+    preview.set_help_open(true, 10.4);
+    let mut actions = Vec::new();
+    assert!(preview.queue_clock_actions(&doc, &media, 20.0, &mut actions), "preview stays open while help is shown");
+    assert_eq!(preview.next_wake(&doc, &media, 20.0), None, "no preview exit wake while help is shown");
+    preview.set_help_open(false, 20.0);
+    assert!(preview.queue_clock_actions(&doc, &media, 20.2, &mut actions), "remaining preview delay is preserved");
+    assert!(!preview.queue_clock_actions(&doc, &media, 20.5, &mut actions), "preview closes once the remaining delay elapses");
 }

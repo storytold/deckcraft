@@ -128,7 +128,7 @@ pub(crate) fn run_command(
     use ShowCommands::*;
     let presenter = window == ShowWindow::Presenter;
     let grid = if presenter { show.presenter_grid } else { show.grid };
-    if help_blocks(show, presenter, command) || (grid && !matches!(command, Grid | Cancel | Back | Help)) {
+    if help_blocks(show, command) || (grid && !matches!(command, Grid | Cancel | Back | Help)) {
         return true;
     }
     let digit = match command {
@@ -177,7 +177,7 @@ pub(crate) fn run_command(
             Some(show.state.prev(doc))
         }
         Cancel | Back => {
-            if !cancel_mode(show, presenter, command == Cancel, zoom) {
+            if !cancel_mode(show, presenter, command == Cancel, now, zoom) {
                 keep = false;
             }
             None
@@ -217,7 +217,7 @@ pub(crate) fn run_command(
             None
         }
         Help => {
-            show.help_open = if presenter { show.help_open } else { !show.help_open };
+            show.set_help_open(!show.help_open, now);
             None
         }
         Zoom => {
@@ -248,13 +248,13 @@ pub(crate) fn run_command(
     keep
 }
 
-fn help_blocks(show: &Show, presenter: bool, command: ShowCommands) -> bool {
-    !presenter && show.help_open && !matches!(command, ShowCommands::Help | ShowCommands::Cancel | ShowCommands::Back)
+fn help_blocks(show: &Show, command: ShowCommands) -> bool {
+    show.help_open && !matches!(command, ShowCommands::Help | ShowCommands::Cancel | ShowCommands::Back)
 }
 
-fn cancel_mode(show: &mut Show, presenter: bool, clear_typed: bool, zoom: &ShowZoomInputs<'_>) -> bool {
-    if !presenter && show.help_open {
-        show.help_open = false;
+fn cancel_mode(show: &mut Show, presenter: bool, clear_typed: bool, now: f64, zoom: &ShowZoomInputs<'_>) -> bool {
+    if show.help_open {
+        show.set_help_open(false, now);
         return true;
     }
     (clear_typed && show.clear_goto()) || show.back_out(presenter, zoom)
