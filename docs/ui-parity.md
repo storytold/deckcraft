@@ -2,7 +2,7 @@
 
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-12-22 · **Change:** trivial (a retired Replace Font form refuses acceptance instead of editing another presentation, #3185; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-12-22 · **Change:** trivial (correctness fix; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
-> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (save review fixes and explicit shared-service limitations, #2233; File parity score unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-27 · **Last updated:** 2026-12-27 · **Change:** minor (all engine export formats and numbered outputs follow the source-file overwrite guard, #2233; File parity score unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (document the residual external-write race while preserving normal Save, #2233; no behavior change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-30 · **Change:** trivial (nonblocking picker capabilities, cancellation and cross-document Reuse Slides restoration, #2120 / #2040; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-10 · **Change:** trivial (File › Export › Change File Type and Save As export every slide as PNG or JPEG, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -81,10 +81,22 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | Account | User information, sign-in, Office Background and Office Theme, product information, About | About: product information, project links, contributor/model credits and appearance (light/dark, `view.dark`). No Account entry |
 | Options | Opens the PowerPoint Options dialog | Opens Preferences |
 
-Native Save and native exports of any suggested format compare the actual destination with the
-opened or last-saved baseline only when it matches the source presentation's path or recorded
-resolved identity. An export to a different existing file retains normal explicit-overwrite behavior
-without a baseline check. A moved or deleted matching destination is refused rather than recreated;
+The external-change guard is **source-presentation-only**, not a version registry for every
+existing destination or every other open document. It compares each actual output with the
+originating presentation's opened or last-saved baseline:
+
+| Write route | Checked destinations |
+|---|---|
+| Engine `file.save`, `file.saveAs`, `file.saveTemplate` | The actual selected presentation path |
+| Engine `file.export` | Every format, including PDF/GIF and each numbered PNG/JPEG output |
+| Native UI Save, Save As and export | The actual picker destination and each numbered output; deferred copies retain their captured source as well as its current saved identity |
+| Browser downloads or page-hosted saves | Outside this native-path guard; destination/conflict policy belongs to that host |
+
+A match means the same path spelling or the saved OS-canonical identity, including dot-path and
+symlink aliases and the target of an opening symlink removed later. Hard-link identities and
+transport-private virtual aliases are not resolved by this guard. A different destination,
+including another open document's file, retains normal explicit-overwrite behavior without a
+source-baseline check. A moved or deleted matching destination is refused rather than recreated;
 the message directs the user to Save As with a different name or location. An external-change
 refusal also says to choose a different name, including when already using Save As.
 For matching destinations, engine and native UI comparisons use write authority without returning
@@ -94,8 +106,11 @@ Native UI Save and export perform **one comparison before the write**, then call
 `Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends from that
 check through replacement; the engine's window extends from its final recheck through rename.
 **An external write within either window can still be overwritten.** Neither comparison is atomic
-conditional replacement. Maintainers must accept this data-loss risk or require a shared/platform
-conditional-commit capability before merge. Normal in-place Save remains enabled.
+conditional replacement. This is an interim compare-before-write mitigation, not a complete
+no-overwrite guarantee. Shared transport-owned comparison/identity and conditional commit are
+tracked in [craft-libs#12143](https://github.com/storytold/craft-libs/issues/12143); crash-safe atomic
+replacement alone does not close this race. Final review still gates merging. Normal in-place
+Save remains enabled.
 Document saves refresh their baseline after successful writes. Exports refresh a live source
 document's baseline only when the destination matches its live identity; separate-path copies
 leave it unchanged. Successful writes also refresh matching captured baselines in queued exports,

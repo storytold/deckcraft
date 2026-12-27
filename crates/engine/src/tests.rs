@@ -3669,6 +3669,59 @@ fn removed_symlink_does_not_hide_a_conflicting_destination() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Every export writer must check source aliases, not just presentation serializers.
+#[cfg(unix)]
+#[test]
+fn export_formats_refuse_external_changes_through_source_aliases() {
+    use std::os::unix::fs::symlink;
+
+    for format in ["png", "jpeg", "pdf", "gif", "pptx", "deckcraft", "txt", "rtf"] {
+        let dir = std::env::temp_dir().join(format!("deckcraft-export-alias-{}-{format}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.deckcraft");
+        let alias = dir.join(format!("chosen.{format}"));
+        let mut s = Session::with_new();
+        s.execute("design.slideSize", &json!({"w": 64, "h": 64})).unwrap();
+        s.execute("file.saveAs", &json!({"path": source.to_string_lossy()})).unwrap();
+        symlink(&source, &alias).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        let baseline = s.doc().unwrap().file_fingerprint;
+        std::fs::write(&source, b"external version").unwrap();
+        let error = s.execute("file.export", &json!({"path": alias.to_string_lossy(), "format": format, "scale": 0.1})).unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{format}: {error}");
+        assert_eq!(std::fs::read(&source).unwrap(), b"external version", "{format}");
+        assert_eq!(s.doc().unwrap().file_fingerprint, baseline, "{format}");
+        assert!(s.doc().unwrap().is_dirty(), "{format}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Checking only the suggested name or the first output misses a later aliased destination.
+#[cfg(unix)]
+#[test]
+fn numbered_exports_guard_each_source_alias_and_report_completed_outputs() {
+    use std::os::unix::fs::symlink;
+
+    let dir = std::env::temp_dir().join(format!("deckcraft-numbered-alias-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.deckcraft");
+    let mut s = Session::with_new();
+    s.execute("design.slideSize", &json!({"w": 64, "h": 64})).unwrap();
+    s.execute("file.saveAs", &json!({"path": source.to_string_lossy()})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    symlink(&source, dir.join("bundle2.png")).unwrap();
+    std::fs::write(&source, b"external batch version").unwrap();
+    let baseline = s.doc().unwrap().file_fingerprint;
+    let error =
+        s.execute("file.export", &json!({"path": dir.join("bundle.png").to_string_lossy(), "all": true, "scale": 0.1})).unwrap_err().to_string();
+    assert!(error.contains("changed on disk") && error.contains("slides 1–1 were written"), "{error}");
+    assert!(std::fs::read(dir.join("bundle1.png")).unwrap().starts_with(b"\x89PNG"));
+    assert_eq!(std::fs::read(&source).unwrap(), b"external batch version");
+    assert_eq!(s.doc().unwrap().file_fingerprint, baseline);
+    assert!(s.doc().unwrap().is_dirty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The Print page's Slides box (#76): PowerPoint-style ranges, 1-based.
 #[test]
 fn slide_ranges_parse_like_powerpoints_print_box() {

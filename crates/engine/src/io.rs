@@ -18,7 +18,9 @@ pub fn resolved_path(path: &str) -> Option<String> {
     }
 }
 
-/// Whether the save destination is the opened file, including an alias that was removed later.
+/// Match the original path spelling or an OS-canonical destination against the saved source.
+/// A recorded canonical identity also protects the target after its opening symlink disappears.
+/// This is not hard-link identity or transport-specific virtual alias resolution.
 pub fn same_file_path(open_path: &str, opened_resolved: Option<&str>, save_path: &str) -> bool {
     if open_path == save_path {
         return true;

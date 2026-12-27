@@ -1190,8 +1190,9 @@ impl SlideApp {
                 SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
             let document_save = transfer.source.document_snapshot().is_some();
-            // Every native write can target the open file, regardless of its suggested format.
-            // Separate destinations are a no-op in check_save_destination_with.
+            // Check each actual output against its source presentation, including numbered
+            // batch destinations and deferred captures. This is not a guard for arbitrary
+            // existing files or other open documents; separate destinations retain overwrite policy.
             let uid = transfer.batch.borrow().uid;
             let same_open_file = {
                 let check = |open_path: Option<&str>, resolved_path: Option<&str>, fingerprint| {

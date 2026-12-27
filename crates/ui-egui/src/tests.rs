@@ -331,6 +331,54 @@ fn a_closed_source_cannot_finish_a_snapshot_save() {
     assert!(app.status.as_ref().unwrap().0.contains("the presentation is closed"));
 }
 
+/// Synthetic native aliases must not bypass Save As, single-copy or later batch output checks.
+#[cfg(unix)]
+#[test]
+fn native_source_aliases_protect_save_as_exports_and_numbered_batches() {
+    use craft::host::{Files, WriteIntent};
+    use std::os::unix::fs::symlink;
+
+    for route in ["saveAs", "pdf", "pngAll"] {
+        let dir = std::env::temp_dir().join(format!("deckcraft-ui-source-alias-{}-{route}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.deckcraft");
+        let chosen = dir.join(match route {
+            "saveAs" => "chosen.deckcraft",
+            "pdf" => "chosen.pdf",
+            _ => "bundle.png",
+        });
+        let alias = if route == "pngAll" { dir.join("bundle2.png") } else { chosen.clone() };
+        let mut initial = Session::with_new();
+        initial.execute("design.slideSize", &json!({"w": 64, "h": 64})).unwrap();
+        let original = deckcraft_engine::cmd::file::save_bytes(&initial.doc().unwrap().doc, "deckcraft").unwrap();
+        std::fs::write(&source, &original).unwrap();
+        symlink(&source, &alias).unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(&source, original.clone()).with_file(&alias, original));
+        let mut h = files_harness(Session::new(), files.clone());
+        let app = h.state_mut();
+        app.open_path(source.to_str().unwrap()).unwrap();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let baseline = app.session.active().unwrap().file_fingerprint;
+        if route == "saveAs" {
+            app.save_as_dialog("deckcraft");
+        } else {
+            app.export_as(route, json!({}));
+        }
+        let ticket = app.pending_files.last().unwrap().ticket;
+        files.write(&alias, b"external alias version", WriteIntent::Save).unwrap();
+        files.answer_to(ticket, Picked::Saved { path: chosen, file_type: None });
+        app.take_file_answers();
+        assert_eq!(files.file(&alias).unwrap(), b"external alias version", "{route}");
+        assert!(app.status.as_ref().unwrap().0.contains("changed on disk"), "{route}");
+        assert_eq!(app.session.active().unwrap().file_fingerprint, baseline, "{route}");
+        assert!(app.session.active().unwrap().is_dirty(), "{route}");
+        if route == "pngAll" {
+            assert!(files.file(&dir.join("bundle1.png")).unwrap().starts_with(b"\x89PNG"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 fn control_harness(
     session: Session,
 ) -> (egui_kittest::Harness<'static, SlideApp>, std::sync::mpsc::Sender<craft::automation::control::ControlRequest>) {

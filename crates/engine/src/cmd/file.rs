@@ -705,11 +705,9 @@ pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<()> {
     mark_saved_snapshot(s, uid, snapshot, path)
 }
 
-fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    crate::io::write_file(path, bytes).map_err(EngineError::Other)
-}
-
-/// Check a presentation destination against its saved identity through the installed transport.
+/// Compare a destination only with its originating presentation's saved identity.
+/// Every Save/Save As and every file.export output, including numbered images, uses this guard.
+/// Different destinations, other open documents, and transport-private aliases are not covered.
 /// This detects existing changes, not writes racing the later replacement.
 pub fn check_save_destination_with<R>(
     open_path: Option<&str>,
@@ -891,20 +889,21 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     match format.as_str() {
         "png" | "jpeg" | "jpg" => {
+            let doc = st.doc.clone();
             let slides: Vec<usize> = match opt_usize_param(p, "slide", "file.export")? {
                 Some(i) => vec![i],
-                None if bool_or(p, "all", false) => (0..st.doc.slides.len()).collect(),
+                None if bool_or(p, "all", false) => (0..doc.slides.len()).collect(),
                 None => vec![st.selection.slide],
             };
             // Every slide checked before any file is written, so a bad index leaves nothing behind.
-            if let Some(i) = slides.iter().find(|i| **i >= st.doc.slides.len()) {
+            if let Some(i) = slides.iter().find(|i| **i >= doc.slides.len()) {
                 return Err(bad("file.export", format!("no slide {i}")));
             }
-            let scale = image_scale(&st.doc, scale);
+            let scale = image_scale(&doc, scale);
             let mut written = vec![];
             for (k, i) in slides.iter().enumerate() {
                 let img = deckcraft_render::render_slide(
-                    &st.doc,
+                    &doc,
                     *i,
                     &deckcraft_render::RenderOpts { scale, transparent_background: transparent, ..Default::default() },
                 );
@@ -918,7 +917,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
                     pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()
                 };
                 // Say which slides made it when one can't be written (disk full part-way).
-                write_file(&out, &bytes)
+                write_checked(s, &out, &bytes)
                     .map_err(|e| if written.is_empty() { e } else { EngineError::Other(format!("{e} (slides 1–{k} were written)")) })?;
                 written.push(out);
             }
@@ -926,7 +925,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "pdf" => {
             let bytes = pdf_bytes(&st.doc, p)?;
-            write_file(&path, &bytes)?;
+            write_checked(s, &path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }
         "gif" => {
@@ -936,7 +935,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
                 gp["slides"] = json!(parse_slide_range(text, st.doc.slides.len())?);
             }
             let out = crate::gif_export::encode(&st.doc, &crate::gif_export::GifOptions::from_params(&gp)?)?;
-            write_file(&path, &out.bytes)?;
+            write_checked(s, &path, &out.bytes)?;
             Ok(json!({
                 "path": path,
                 "bytes": out.bytes.len(),
@@ -1109,7 +1108,7 @@ mod tests {
         let dest_str = dest.to_str().unwrap();
         std::fs::write(&dest, b"old").unwrap();
         std::fs::write(dir.join("deck.deckcraft.saving"), b"precious").unwrap();
-        write_file(dest_str, b"new").unwrap();
+        crate::io::write_file(dest_str, b"new").unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("deck.deckcraft.saving")).unwrap(), b"precious");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -1122,7 +1121,7 @@ mod tests {
         let dir = scratch("failed");
         let dest = dir.join("target");
         std::fs::create_dir(&dest).unwrap();
-        assert!(write_file(dest.to_str().unwrap(), b"new").is_err());
+        assert!(crate::io::write_file(dest.to_str().unwrap(), b"new").is_err());
         assert!(dest.is_dir());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
