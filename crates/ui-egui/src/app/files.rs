@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
 use deckcraft_engine::cmd::file::{
-    WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format, save_bytes,
+    WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format, save_bytes, save_report,
 };
 use deckcraft_model::Presentation;
 
@@ -64,13 +64,15 @@ enum SaveSource {
     Document(Arc<Presentation>),
     Outline(Arc<Presentation>),
     Copy,
+    /// A copy in a format that couldn't keep everything.
+    ReducedCopy,
 }
 
 impl SaveSource {
     fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
         match self {
             Self::Document(snapshot) => Some(snapshot),
-            Self::Outline(_) | Self::Copy => None,
+            Self::Outline(_) | Self::Copy | Self::ReducedCopy => None,
         }
     }
 }
@@ -278,6 +280,7 @@ impl SlideApp {
             }
         };
         let suggested = self.suggested_name(ext);
+        let mut reduced = false;
         let files = match format {
             "png" | "jpeg" => {
                 let transparent = extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false);
@@ -287,7 +290,10 @@ impl SlideApp {
                 let bytes = match format {
                     "pdf" => deckcraft_engine::cmd::file::pdf_bytes(&doc, &extra),
                     "gif" => deckcraft_engine::cmd::file::gif_bytes(&doc, &extra),
-                    other => save_bytes(&doc, other),
+                    other => save_report(&doc, other).map(|(bytes, lost)| {
+                        reduced = !lost.is_empty();
+                        bytes
+                    }),
                 };
                 match bytes {
                     Ok(bytes) => vec![(suggested.clone(), bytes)],
@@ -295,7 +301,11 @@ impl SlideApp {
                 }
             }
         };
-        let source = if format == "txt" { SaveSource::Outline(doc) } else { SaveSource::Copy };
+        let source = match format {
+            "txt" => SaveSource::Outline(doc),
+            _ if reduced => SaveSource::ReducedCopy,
+            _ => SaveSource::Copy,
+        };
         self.submit_save(uid, source, files, &suggested, false, instance)
     }
 
@@ -1066,6 +1076,7 @@ impl SlideApp {
         let uid = transfer.batch.borrow().uid;
         let name = transfer.files.first().map(|(name, _)| name.as_str()).unwrap_or("Presentation");
         let records = picked.records_file();
+        let reduced = matches!(transfer.source, SaveSource::ReducedCopy);
         let outcome = match picked {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
@@ -1081,14 +1092,16 @@ impl SlideApp {
                 });
                 match result {
                     Ok(()) => {
-                        self.set_status_message(crate::i18n::Message::Fmt("Saved {name}", vec![("name", path.display().to_string())]));
+                        let message = if reduced { "Saved {name}. This format couldn't keep everything." } else { "Saved {name}" };
+                        self.set_status_message(crate::i18n::Message::Fmt(message, vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
                     }
                     Err(e) => self.save_failure(name, e.to_string()),
                 }
             }
             Picked::Downloaded(name) => {
-                self.set_status_message(crate::i18n::Message::Fmt("Downloaded {name}", vec![("name", name.to_string())]));
+                let message = if reduced { "Downloaded {name}. This format couldn't keep everything." } else { "Downloaded {name}" };
+                self.set_status_message(crate::i18n::Message::Fmt(message, vec![("name", name.to_string())]));
                 SaveOutcome::Downloaded
             }
             Picked::Failed(e) | Picked::Unavailable(e) => self.save_failure(name, e.to_string()),
@@ -1167,7 +1180,7 @@ impl SlideApp {
                     encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
                     &encoded
                 }
-                SaveSource::Copy | SaveSource::Outline(_) => bytes,
+                SaveSource::Copy | SaveSource::ReducedCopy | SaveSource::Outline(_) => bytes,
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
         }

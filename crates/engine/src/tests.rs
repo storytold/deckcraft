@@ -10069,6 +10069,10 @@ fn odf_transitions_are_reported_for_pptx_and_cleared_by_a_new_pick() {
     let lost = |s: &mut Session, f: &str| s.execute("file.saveBytes", &json!({"format": f})).unwrap()["lost"].as_array().cloned().unwrap_or_default();
     assert!(lost(&mut s, "odp").is_empty());
     assert_eq!(lost(&mut s, "pptx").len(), 1);
+    let path = std::env::temp_dir().join(format!("deckcraft-odf-lost-{}.pptx", std::process::id()));
+    let written = s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(written["lost"].as_array().map(Vec::len), Some(1), "an export to a file says so too");
+    let _ = std::fs::remove_file(&path);
     s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
     assert!(lost(&mut s, "pptx").is_empty());
 }

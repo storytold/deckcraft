@@ -19,12 +19,12 @@ The summary between `<!-- SUMMARY -->
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
 | P1 | 65 | 45 | 16 | 4 | 82% |
-| P2 | 54 | 18 | 25 | 11 | 56% |
+| P2 | 54 | 18 | 26 | 10 | 57% |
 
 | Area | Parity |
 |---|---|
 | Application shell | 81% |
-| Files | 78% |
+| Files | 79% |
 | Slides | 92% |
 | Views | 98% |
 | Masters & themes | 92% |

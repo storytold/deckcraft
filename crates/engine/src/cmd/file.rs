@@ -37,8 +37,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, format?: deckcraft|pptx|potx|ppsx}", has_doc, save),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?: deckcraft|pptx|potx|ppsx}", has_doc, save_as),
         cmd!(noundo "file.saveTemplate", "Save as Template…", ["File"], None, "{path}", has_doc, save_as),
-        cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx|potx|ppsx|odp|otp|fodp|outline|txt|rtf|pdf|gif} → {data: base64, lost?: what an OpenDocument file couldn't keep}", has_doc, save_bytes_cmd),
-        cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|odp|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg; files carry the format's extension when path has none); gif adds frames, width, height, secondsPerSlide", has_doc, export),
+        cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx|potx|ppsx|odp|otp|fodp|outline|txt|rtf|pdf|gif} → {data: base64, lost?: [what the file couldn't keep]}", has_doc, save_bytes_cmd),
+        cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|odp|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg; files carry the format's extension when path has none); gif adds frames, width, height, secondsPerSlide; lost?: [what the file couldn't keep]", has_doc, export),
         cmd!(
             query "file.info",
             "Info",
@@ -486,7 +486,19 @@ pub fn odp_report(doc: &Presentation, f: &str) -> Result<(Vec<u8>, Vec<String>)>
     deckcraft_pptx::odp_write::export_odp_report(doc, hooks, kind).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `outline`, `txt`, `pdf`, `gif`).
+/// [`save_bytes`], and what the format couldn't keep of an OpenDocument save or source.
+pub fn save_report(doc: &Presentation, format: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    if matches!(format, "odp" | "otp" | "fodp") {
+        return odp_report(doc, format);
+    }
+    let bytes = save_bytes(doc, format)?;
+    // OpenDocument transitions with no preset of their own save as the nearest one.
+    let nearest = matches!(format, "pptx" | "potx" | "ppsx") && doc.slides.iter().any(|sl| sl.transition.as_ref().is_some_and(|t| t.odf.is_some()));
+    let lost = if nearest { vec!["LibreOffice transitions this format has no form for (saved as the nearest one)".to_string()] } else { vec![] };
+    Ok((bytes, lost))
+}
+
+/// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `odp`, `otp`, `fodp`, `outline`, `txt`, `pdf`, `gif`).
 pub fn save_bytes(doc: &Presentation, format: &str) -> Result<Vec<u8>> {
     match format {
         f @ ("pptx" | "potx" | "ppsx") => deckcraft_pptx::export_as(doc, f).map_err(|e| EngineError::Other(e.to_string())),
@@ -666,7 +678,7 @@ fn same_output_format(path: &str, path_format: &str, format: &str) -> bool {
 /// Whether an explicit export format may be written under `path`. A path with no extension
 /// claims no file type, so `out --format png` keeps working. A path with one must name the same
 /// writer [`same_output_format`] allows, with its `txt`/`outline` and `jpg`/`jpeg`
-/// aliases; an extension DeckCraft does not write (`.pptm`, `.odp`) never matches.
+/// aliases; an extension DeckCraft does not write (`.pptm`, `.svg`) never matches.
 fn export_format_matches_path(path: &str, format: &str) -> bool {
     let has_extension = std::path::Path::new(path).extension().is_some_and(|ext| !ext.is_empty());
     if !has_extension {
@@ -757,18 +769,12 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn save_bytes_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let format = str_param(p, "format").unwrap_or("deckcraft");
-    if matches!(format, "odp" | "otp" | "fodp") {
-        let (bytes, lost) = odp_report(&s.doc()?.doc, format)?;
-        return Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len(), "lost": lost}));
+    let (bytes, lost) = save_report(&s.doc()?.doc, format)?;
+    let mut out = json!({"data": base64_encode(&bytes), "bytes": bytes.len()});
+    if !lost.is_empty() || matches!(format, "odp" | "otp" | "fodp") {
+        out["lost"] = json!(lost);
     }
-    let doc = &s.doc()?.doc;
-    let bytes = save_bytes(doc, format)?;
-    // OpenDocument transitions with no preset of their own save as the nearest one.
-    if format == "pptx" && doc.slides.iter().any(|sl| sl.transition.as_ref().is_some_and(|t| t.odf.is_some())) {
-        let lost = ["LibreOffice transitions this format has no form for (saved as the nearest one)"];
-        return Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len(), "lost": lost}));
-    }
-    Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len()}))
+    Ok(out)
 }
 
 /// `scale` for rendering `doc`'s slides to an image: within 0.01–16, and small enough that the
@@ -925,9 +931,13 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
             }))
         }
         "pptx" | "potx" | "ppsx" | "odp" | "otp" | "fodp" | "deckcraft" | "outline" | "txt" | "rtf" => {
-            let bytes = save_bytes(&st.doc, &format)?;
+            let (bytes, lost) = save_report(&st.doc, &format)?;
             write_file(&path, &bytes)?;
-            Ok(json!({"path": path, "bytes": bytes.len()}))
+            let mut out = json!({"path": path, "bytes": bytes.len()});
+            if !lost.is_empty() {
+                out["lost"] = json!(lost);
+            }
+            Ok(out)
         }
         other => Err(bad("file.export", format!("unknown format `{other}`"))),
     }
