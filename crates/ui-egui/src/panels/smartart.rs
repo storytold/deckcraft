@@ -19,32 +19,32 @@ struct LineAction {
 /// non-macOS systems so diagram lines can change outline level without trapping `Tab` / `Shift+Tab`
 /// inside the text field. On macOS, `Option+Shift+Left/Right` is left to the text field for
 /// word-wise selection; the Promote/Demote buttons remain available.
-fn take_outline_shortcuts(ui: &mut Ui) -> Vec<&'static str> {
+/// Returns the commands and the removed key events, so a caller that ends up with no focused row can
+/// put the events back for the widgets that come after.
+fn take_outline_shortcuts(ui: &mut Ui) -> (Vec<&'static str>, Vec<egui::Event>) {
     if ui.ctx().os() == egui::os::OperatingSystem::Mac {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let mut commands = Vec::new();
+    let mut taken = Vec::new();
     ui.input_mut(|input| {
         input.events.retain(|event| match event {
             egui::Event::Key { key, pressed: true, modifiers, .. }
                 if modifiers.alt && modifiers.shift && !modifiers.command && !modifiers.ctrl && !modifiers.mac_cmd =>
             {
-                match key {
-                    egui::Key::ArrowLeft => {
-                        commands.push("smartArt.promote");
-                        false
-                    }
-                    egui::Key::ArrowRight => {
-                        commands.push("smartArt.demote");
-                        false
-                    }
-                    _ => true,
-                }
+                let command = match key {
+                    egui::Key::ArrowLeft => "smartArt.promote",
+                    egui::Key::ArrowRight => "smartArt.demote",
+                    _ => return true,
+                };
+                commands.push(command);
+                taken.push(event.clone());
+                false
             }
             _ => true,
         });
     });
-    commands
+    (commands, taken)
 }
 
 fn pane_buttons(ui: &mut Ui, nodes: &[deckcraft_model::DiagramNode], index: usize) -> Option<(&'static str, usize, bool)> {
@@ -91,7 +91,10 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let focus_key = egui::Id::unique(("smartart-text-pane-focused", gid.0));
     let had_focus = ctx.data(|data| data.get_temp::<bool>(focus_key)).unwrap_or(false);
-    let shortcuts = if had_focus { take_outline_shortcuts(ui) } else { Vec::new() };
+    // Focus can enter a row in this frame from a Tab in the same batch (the row was not focused last
+    // frame), so chords are taken then too. They reach a row only if it is focused once the rows are shown.
+    let tab_pressed = ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })));
+    let (shortcuts, taken) = if had_focus || tab_pressed { take_outline_shortcuts(ui) } else { (Vec::new(), Vec::new()) };
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
     let requested_focus = app.smartart_focus;
     let active_row = app.ui.smartart_row;
@@ -175,6 +178,9 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             ctx.data_mut(|data| data.insert_temp(focus_key, focused_row.is_some()));
             if let Some(row) = *focused_row {
                 app.ui.smartart_row = row;
+            } else if !taken.is_empty() {
+                // Focus ended outside the text pane, so the chords belong to whatever has focus.
+                ctx.input_mut(|input| input.events.extend(taken.iter().cloned()));
             }
             if *requested_shown {
                 app.smartart_focus = None;

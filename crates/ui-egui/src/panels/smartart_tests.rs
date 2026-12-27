@@ -299,7 +299,8 @@ fn chord_then_enter_in_one_batch_commits_once_and_focuses_new_row() {
 fn shift_tab_into_row_and_outline_chord_in_one_batch_demotes_the_row() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build", "Test"]})).unwrap();
+    // Build is the last row, so one Tab from it lands on + Add.
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
     let mut h = harness(s, Services::default());
     h.state_mut().ui.pane = Some("smartart".into());
     h.run_steps(3);
@@ -465,4 +466,27 @@ fn diagram_chooser_selects_a_layout_by_key_and_inserts_only_on_confirmation() {
     let (_, diagram) = deckcraft_engine::cmd::smartart::selected(st).expect("Insert creates the chosen diagram");
     assert_eq!(diagram.kind, "chevron");
     assert_eq!(diagram.nodes.iter().map(|node| node.text.as_str()).collect::<Vec<_>>(), ["Survey", "Build"]);
+}
+
+/// Tab from the last row moves focus to `+ Add` and an Alt+Shift+Right chord arrives in the same batch.
+/// Focus ends outside the text pane, so the chord must not demote the row it left.
+#[test]
+fn tab_to_add_and_outline_chord_in_one_batch_leaves_the_row_alone() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.input_mut().events.extend(press_and_release(egui::Key::Tab, egui::Modifiers::NONE));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, mods));
+    h.run_steps(4);
+
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab moves focus to + Add");
+    assert_eq!(levels(&h), before, "the chord does not demote the row focus left");
 }
