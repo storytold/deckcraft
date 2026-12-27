@@ -230,6 +230,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             // Animations follow the new shape ids, triggers included.
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);
+            super::edit::remap_comments(&mut copy.comments, &map);
             let at = (last + 1 + k).min(doc.slides.len());
             new_ids.push(copy.id);
             if sectioned {
@@ -1265,6 +1266,58 @@ mod tests {
         s.execute("slide.duplicate", &json!({})).expect("dup");
         s.execute("edit.undo", &json!({})).expect("undo");
         assert_eq!(s.doc().expect("doc").doc.sections, sections);
+    }
+
+    #[test]
+    fn duplicated_slide_keeps_comment_attached_to_the_copied_shape() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 300.0, 160.0], "text": "Budget"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("comment.add", &json!({"text": "Check these figures", "id": id})).unwrap();
+        s.execute("slide.duplicate", &json!({"index": 0})).unwrap();
+        let doc = s.doc().unwrap().doc.clone();
+        let copy = &doc.slides[1];
+        let anchor = copy.comments[0].shape.expect("the copied comment keeps an anchor");
+        let on_copy: Vec<_> = copy.shapes.iter().map(|x| x.id).collect();
+        assert!(on_copy.contains(&anchor), "copied comment points at shape {anchor:?}, which is not on the copy (shapes {on_copy:?})");
+    }
+
+    /// Replies and shapes inside a group follow the copy too; a comment on the slide stays on
+    /// the slide, and an anchor naming no shape of the slide is cleared.
+    #[test]
+    fn duplicated_slide_moves_group_and_reply_anchors_and_clears_stale_ones() {
+        use deckcraft_model::{Comment, Shape, ShapeId, ShapeKind};
+        let mut s = Session::with_new();
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let child = ShapeId(doc.alloc_id().unwrap());
+        let group = ShapeId(doc.alloc_id().unwrap());
+        let stale = ShapeId(doc.alloc_id().unwrap());
+        let sl = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        sl.shapes.push(Shape {
+            id: group,
+            kind: ShapeKind::Group { children: vec![Shape { id: child, ..Default::default() }], child: Default::default() },
+            ..Default::default()
+        });
+        let reply = Comment { shape: Some(child), ..Default::default() };
+        sl.comments = vec![
+            Comment { shape: Some(child), replies: vec![reply], ..Default::default() },
+            Comment::default(),
+            Comment { shape: Some(stale), ..Default::default() },
+        ];
+        s.execute("slide.duplicate", &json!({"index": 0})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let copy = &doc.slides[1];
+        let new_child = match &copy.shapes.last().unwrap().kind {
+            ShapeKind::Group { children, .. } => children[0].id,
+            _ => panic!("the group is copied"),
+        };
+        assert_ne!(new_child, child, "the copy's shapes have fresh ids");
+        assert_eq!(copy.comments[0].shape, Some(new_child), "a comment on a grouped shape follows its copy");
+        assert_eq!(copy.comments[0].replies[0].shape, Some(new_child), "a reply's anchor follows the copy");
+        assert_eq!(copy.comments[1].shape, None, "a comment on the slide stays on the slide");
+        assert_eq!(copy.comments[2].shape, None, "an anchor naming no copied shape is cleared");
+        assert_eq!(doc.slides[0].comments[0].shape, Some(child), "the original keeps its anchor");
     }
 
     #[test]
