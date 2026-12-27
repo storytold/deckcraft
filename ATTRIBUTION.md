@@ -73,7 +73,7 @@ families excluded by `crates/fonts/build.rs`:
 | Noto Sans Symbols, Noto Sans Symbols 2 | OFL-1.1 | Interface symbol fallback |
 
 Web (wasm32) builds embed only Inter Regular/Bold (and a Variable face where the Latin manifest
-provides one) and BIZ UDPGothic Regular.
+provides one), BIZ UDPGothic Regular and Noto Sans Arabic Regular.
 
 ## Embedded at build time from craft-i18n (`CRAFT_I18N_DIR`)
 

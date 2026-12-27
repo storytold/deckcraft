@@ -95,6 +95,12 @@ impl SlideApp {
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
+        #[cfg(not(target_arch = "wasm32"))]
+        let fonts = if deckcraft_fonts::CRAFT_FONTS.iter().any(|face| face.scripts.contains(&"Arab")) {
+            fonts
+        } else {
+            fonts.on_demand(std::sync::Arc::new(craft::ui::fonts::SystemCandidates))
+        };
         embed::install(ctx, install, &fonts)?;
         host.clone().install(ctx);
 
