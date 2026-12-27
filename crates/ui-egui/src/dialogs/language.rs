@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use super::SlideApp;
 
 /// The selection's proofing language and whether it's marked Do Not Check Spelling: the run at
@@ -51,7 +53,11 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         })
         .collect();
     let fields = DialogFields::from_pairs([("lang", language), ("scope", if has_selection { "sel" } else { "all" }.to_owned())]);
+    // The list scrolls to the current language when the dialog opens and when the selected language changes, so the
+    // wheel can move the list away from it and later frames do not scroll it back. A new opening makes a new record.
+    let revealed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     HostedParamDialog::new(ctx, "language", fields, move |fields| {
+        let revealed = revealed.clone();
         let mut scope = Param::new(
             "scope",
             tl!("Apply to"),
@@ -78,7 +84,13 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
                 let mut list = List::new("Language").listbox().select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection));
-                if let Some(tag) = &current {
+                let reveal = {
+                    let mut last = revealed.lock().unwrap_or_else(PoisonError::into_inner);
+                    let changed = *last != current;
+                    *last = current.clone();
+                    current.as_ref().filter(|_| changed)
+                };
+                if let Some(tag) = reveal {
                     list = list.reveal(tag.clone());
                 }
                 let out = list.show_items(ui, &source, &mut |tag, cx| {

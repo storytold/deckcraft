@@ -300,3 +300,83 @@ fn language_dialog_exposes_selected_listbox_option() {
     assert_eq!(selected_of(&h, &en_gb), Some(true));
     assert_eq!(selected_of(&h, &en_us), Some(false));
 }
+
+#[test]
+fn language_list_reveals_current_language_once_per_opening() {
+    use egui::accesskit::Role;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+    session.execute("format.language", &json!({"lang": "en-GB"})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().open_dialog("language", Value::Null);
+    h.run_steps(3);
+    let en_gb = crate::squiggles::display_lang_name(&h.ctx, "en-GB");
+    // The current language's option is inside the listbox's visible rows.
+    let shows_en_gb = |h: &Harness<'_, SlideApp>| {
+        let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(&en_gb)))
+            .is_some_and(|node| node.rect().intersects(listbox))
+    };
+    assert!(shows_en_gb(&h), "the current language is revealed when the dialog opens");
+    // The wheel moves the list away from it, and later frames do not scroll it back.
+    let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
+    h.hover_at(listbox);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -40_000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(10);
+    assert!(!shows_en_gb(&h), "the wheel scrolls the current language out of view and it stays there");
+}
+
+#[test]
+fn language_list_keyboard_moves_the_lead_and_commits_the_new_language() {
+    use egui::accesskit::Role;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+    session.execute("format.language", &json!({"lang": "en-GB"})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().open_dialog("language", Value::Null);
+    h.run_steps(3);
+    // Twelve arrows go past the ten visible rows, so the list has to follow the lead.
+    let tags: Vec<&str> = crate::squiggles::LANGS.iter().map(|(_, tag)| *tag).collect();
+    let start = tags.iter().position(|tag| *tag == "en-GB").unwrap();
+    let target = tags[start + 12];
+    let en_gb = crate::squiggles::display_lang_name(&h.ctx, "en-GB");
+    let target_name = crate::squiggles::display_lang_name(&h.ctx, target);
+    // (selected, focused) of the option whose name the row starts with.
+    let state_of = |h: &Harness<'_, SlideApp>, name: &str| {
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .map(|node| (node.accesskit_node().is_selected(), node.is_focused()))
+    };
+    let visible = |h: &Harness<'_, SlideApp>, name: &str| {
+        let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .is_some_and(|node| node.rect().intersects(listbox))
+    };
+    h.get_by_role_and_label(Role::ListBox, "Language").focus();
+    h.run_steps(2);
+    for _ in 0..12 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert_eq!(state_of(&h, &target_name), Some((Some(true), true)), "the arrows move the selection and the focus together");
+    assert_eq!(state_of(&h, &en_gb), Some((Some(false), false)), "the old language is no longer selected");
+    assert!(visible(&h, &target_name), "the list follows the lead to the newly selected language");
+    // Later frames keep the lead where the keys left it.
+    h.run_steps(10);
+    assert_eq!(state_of(&h, &target_name), Some((Some(true), true)), "the reveal does not reset the selection or the focus");
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "scope", "value": "all"})).unwrap();
+    dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).is_empty(), "the dialog closes after applying");
+    assert_eq!(super::language::selected_language(h.state()).0, target, "the chosen language is applied");
+}
