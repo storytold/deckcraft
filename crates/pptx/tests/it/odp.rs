@@ -869,6 +869,83 @@ fn report(body: &str) -> (deckcraft_model::Presentation, Vec<String>) {
     deckcraft_pptx::import_odp_report(&package("<x/>", &page("", body))).expect("import")
 }
 
+/// Every run holds its own font name and link, so long ones repeated are held to a budget.
+#[test]
+fn long_links_and_fonts_cannot_outgrow_their_budget() {
+    let long = "x".repeat(60_000);
+    let held = |p: &deckcraft_model::Presentation| -> usize {
+        let cells = first_table(p).rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.text.paragraphs);
+        let looks = cells.flat_map(|p| p.runs.iter().map(|r| &r.props).chain([&p.end_props]));
+        looks.map(|r| r.font.as_ref().map_or(0, String::len) + r.link.as_ref().map_or(0, |l| format!("{:?}", l.action).len())).sum()
+    };
+    let table = |cell: &str| {
+        format!(
+            r#"<draw:frame {FRAME}><table:table><table:table-row table:number-rows-repeated="10"><table:table-cell table:number-columns-repeated="300"><text:p text:style-name="F">{cell}</text:p></table:table-cell></table:table-row></table:table></draw:frame>"#
+        )
+    };
+    let font = format!(r#"<style:style style:name="F" style:family="paragraph"><style:text-properties style:font-name="{long}"/></style:style>"#);
+    let import = |styles: &str, cell: &str| deckcraft_pptx::import_odp_report(&package("<x/>", &page(styles, &table(cell)))).expect("import");
+    for (styles, cell) in [("", format!(r#"<text:a xlink:href="{long}">a</text:a>"#)), (font.as_str(), "a".to_string())] {
+        let (p, cut) = import(styles, &cell);
+        let bytes = held(&p);
+        assert!((1..64 << 20).contains(&bytes) && !cut.is_empty(), "{bytes} bytes: {cut:?}");
+        let texts = first_table(&p).rows.iter().flat_map(|r| &r.cells).filter(|c| c.text.text() == "a").count();
+        assert_eq!(texts, 3_000, "the text itself stays");
+    }
+    assert!(import("", r#"<text:a xlink:href="https://example.org">a</text:a>"#).1.is_empty());
+}
+
+#[test]
+fn spaces_past_the_limit_are_reported() {
+    let spaces =
+        |n: usize| report(&format!(r#"<draw:frame {FRAME}><draw:text-box><text:p>a<text:s text:c="{n}"/>b</text:p></draw:text-box></draw:frame>"#)).1;
+    assert!(spaces(1_000).is_empty());
+    assert!(!spaces(1_001).is_empty());
+}
+
+/// Groups nested as deep as DeckCraft lets them be come back whole, and deeper ones are reported.
+#[test]
+fn deeply_nested_groups_survive_a_save() {
+    use deckcraft_pptx::odp_write::{Hooks, OdpKind, export_odp_report};
+    let mut p = imported();
+    let xfrm = deckcraft_geom::Xfrm::new(10.0, 10.0, 100.0, 50.0);
+    let named =
+        |id: u32, name: &str| deckcraft_model::Shape { id: deckcraft_model::ShapeId(id), name: name.into(), xfrm: Some(xfrm), ..Default::default() };
+    let mut nested = |depth: u32| {
+        let inner = deckcraft_model::Shape { geom: deckcraft_model::Geom::preset("rect"), ..named(9_000, "inner") };
+        let group = |kid, d| deckcraft_model::Shape { kind: ShapeKind::Group { children: vec![kid], child: xfrm }, ..named(9_001 + d, "g") };
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![(0..depth).fold(inner, group)];
+        let (odp, lost) = export_odp_report(&p, Hooks::default(), OdpKind::Presentation).expect("export");
+        let (back, cut) = deckcraft_pptx::import_odp_report(&odp).expect("import");
+        let mut at = back.slides[0].shapes.first();
+        while let Some(deckcraft_model::Shape { kind: ShapeKind::Group { children, .. }, .. }) = at {
+            at = children.first();
+        }
+        (at.is_some_and(|s| s.name == "inner"), lost, cut)
+    };
+    let (_, before, _) = nested(1);
+    let (whole, lost, cut) = nested(32);
+    assert!(whole && lost == before && cut.is_empty(), "{lost:?} {cut:?}");
+    let (whole, lost, _) = nested(100);
+    assert!(!whole && lost.len() > before.len(), "{lost:?}");
+}
+
+#[test]
+fn an_export_says_when_a_stretched_group_slants_a_turned_shape() {
+    use deckcraft_pptx::odp_write::{Hooks, OdpKind, export_odp_report};
+    let mut p = imported();
+    let mut lost = |rot: f64, h: f64| {
+        let shape = |id: u32, xfrm, kind| deckcraft_model::Shape { id: deckcraft_model::ShapeId(id), xfrm: Some(xfrm), kind, ..Default::default() };
+        let kid = shape(9_000, deckcraft_geom::Xfrm { rot, ..deckcraft_geom::Xfrm::new(10.0, 10.0, 50.0, 20.0) }, ShapeKind::Shape);
+        let kind = ShapeKind::Group { children: vec![kid], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) };
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![shape(9_001, deckcraft_geom::Xfrm::new(0.0, 0.0, 200.0, h), kind)];
+        export_odp_report(&p, Hooks::default(), OdpKind::Presentation).expect("export").1.len()
+    };
+    let plain = lost(0.0, 100.0);
+    assert_eq!((lost(90.0, 100.0), lost(30.0, 200.0)), (plain, plain), "a quarter turn and an even stretch keep it square");
+    assert_eq!(lost(30.0, 100.0), plain + 1);
+}
+
 /// As many shapes as a file may have are all read, and nothing is said to be missing.
 #[test]
 fn a_file_that_just_fits_loses_nothing() {

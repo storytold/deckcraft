@@ -22,7 +22,8 @@ const MAX_XML: u64 = 64 << 20;
 const MAX_MEDIA: u64 = 200 << 20;
 pub(crate) const MAX_PAGES: usize = 5_000;
 const MAX_SHAPES: usize = 20_000;
-const MAX_GROUP_DEPTH: usize = 16;
+/// Deepest nesting of groups, read and written.
+pub(crate) const MAX_GROUP_DEPTH: usize = 64;
 const MAX_MASTERS: usize = 200;
 const MAX_TABLE: usize = 1_000;
 /// Most table cells in a file, its tables together.
@@ -35,6 +36,8 @@ const MAX_RUNS: usize = 100_000;
 const MAX_REPEATED_TEXT: usize = 32 << 20;
 /// What an element in a repeated cell counts for: about a run or paragraph with its properties.
 const ELEMENT_COST: usize = 512;
+/// Most bytes of font names and link addresses in a file's runs, which each hold their own.
+const MAX_RUN_STRINGS: usize = 32 << 20;
 /// Archive bounds: entry count, one file, and everything inflated together.
 const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
@@ -237,6 +240,8 @@ struct Ctx<'a> {
     /// Bytes of repeated content that may still be added ([`MAX_REPEATED_TEXT`]); `None` once
     /// some was refused.
     text_left: std::cell::Cell<Option<usize>>,
+    /// Bytes of font names and links that runs may still hold ([`MAX_RUN_STRINGS`]).
+    strings_left: std::cell::Cell<usize>,
     /// Table cells that may still be added ([`MAX_FILE_CELLS`]).
     cells_left: std::cell::Cell<usize>,
     /// What chart data may still be added.
@@ -255,6 +260,18 @@ impl Ctx<'_> {
             self.cut("repeated text past the limit was left out");
         }
         left.is_some()
+    }
+    /// A copy of `props` for a run to keep, without its font and link when the file's runs hold
+    /// too many of those already.
+    fn run_look(&self, props: &RunProps) -> RunProps {
+        let link = props.link.as_ref().map_or(0, |l| if let deckcraft_model::text::Action::Url { url } = &l.action { url.len() } else { 0 });
+        let bytes = props.font.as_ref().map_or(0, String::len).saturating_add(link);
+        if let Some(left) = self.strings_left.get().checked_sub(bytes) {
+            self.strings_left.set(left);
+            return props.clone();
+        }
+        self.cut("some fonts and links past the limit were left out");
+        RunProps { font: None, link: None, ..props.clone() }
     }
     /// Notes what a limit cut.
     fn cut(&self, what: &'static str) {
@@ -314,6 +331,7 @@ fn import_package(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxError
         paras: HashMap::new(),
         sounds: Vec::new(),
         text_left: std::cell::Cell::new(Some(MAX_REPEATED_TEXT)),
+        strings_left: std::cell::Cell::new(MAX_RUN_STRINGS),
         cells_left: std::cell::Cell::new(MAX_FILE_CELLS),
         charts: crate::odp_chart::Budget::default(),
         cuts: Default::default(),
@@ -2103,7 +2121,7 @@ fn paragraph(cx: &Ctx, el: &El, level: Option<u8>, header: bool, list: ListCtx) 
         para.props.indent = g("text-indent").and_then(|v| length(&v));
     }
     spans(cx, el, &base, &mut para.runs, 0);
-    para.end_props = base;
+    para.end_props = cx.run_look(&base);
     para.runs.retain(|r| !r.text.is_empty() || !matches!(r.kind, RunKind::Text));
     para
 }
@@ -2120,7 +2138,7 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
         {
             last.text.push_str(t);
         } else {
-            runs.push(Run { text: t.to_string(), props: props.clone(), ..Run::new("") });
+            runs.push(Run { text: t.to_string(), props: cx.run_look(props), ..Run::new("") });
         }
     };
     for n in &el.children {
@@ -2162,12 +2180,16 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, depth: usize)
                     spans(cx, c, &p2, runs, depth + 1);
                 }
                 "s" => {
-                    let n = c.u32("c").unwrap_or(1).clamp(1, 1000) as usize;
+                    let wanted = c.attr("c").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1);
+                    let n = wanted.clamp(1, 1000);
+                    if n < wanted {
+                        cx.cut(CUT_TEXT);
+                    }
                     push(runs, &" ".repeat(if cx.take_text(|| n - 1) { n } else { 1 }), props);
                 }
                 "tab" => push(runs, "\t", props),
-                "line-break" => runs.push(Run { text: String::new(), props: props.clone(), kind: RunKind::Break }),
-                "page-number" => runs.push(Run { text: c.text(), props: props.clone(), kind: RunKind::Field { field: "slidenum".into() } }),
+                "line-break" => runs.push(Run { text: String::new(), props: cx.run_look(props), kind: RunKind::Break }),
+                "page-number" => runs.push(Run { text: c.text(), props: cx.run_look(props), kind: RunKind::Field { field: "slidenum".into() } }),
                 // Notes, annotations and change marks hold text that isn't the paragraph's.
                 "note" | "annotation" | "tracked-changes" | "bookmark-start" | "bookmark-end" | "soft-page-break" => {}
                 _ => spans(cx, c, props, runs, depth + 1),

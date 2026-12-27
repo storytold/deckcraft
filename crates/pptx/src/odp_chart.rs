@@ -444,7 +444,7 @@ fn solid(f: &Fill, color_of: &dyn Fn(&ColorRef) -> Rgba) -> Option<Rgba> {
 }
 
 /// The cells (column, row), 0-based, of a `local-table` range such as `.$B$2:.$B$4` or `.$B$2:.$D$2`.
-fn parse_range(r: &str) -> Option<Vec<(usize, usize)>> {
+fn parse_range(r: &str) -> Option<CellRange> {
     let r = r.split_whitespace().next()?;
     let mut parts = r.split(':').map(|p| p.rsplit('.').next().unwrap_or(p).replace('$', ""));
     let a = parts.next()?;
@@ -462,8 +462,44 @@ fn parse_range(r: &str) -> Option<Vec<(usize, usize)>> {
     let (c1, r1) = cell(&b)?;
     // A range along one row (series in rows) runs across columns, else down a column.
     let along_row = r1 == r0 && c1 > c0;
-    let n = if along_row { c1 - c0 } else { r1.saturating_sub(r0) }.min(10_000);
-    Some((0..=n).map(|i| if along_row { (c0 + i, r0) } else { (c0, r0 + i) }).collect())
+    let all = if along_row { c1 - c0 } else { r1.saturating_sub(r0) };
+    let n = all.min(MAX_RANGE);
+    let cells = (0..=n).map(|i| if along_row { (c0 + i, r0) } else { (c0, r0 + i) }).collect();
+    Some(CellRange { cells, along_row, rest: all - n })
+}
+
+/// The last cell read from a range, counted from its first.
+const MAX_RANGE: usize = 10_000;
+
+/// The cells (column, row) a range names, up to [`MAX_RANGE`].
+struct CellRange {
+    cells: Vec<(usize, usize)>,
+    along_row: bool,
+    /// How many more it names.
+    rest: usize,
+}
+
+impl CellRange {
+    /// Does `grid` hold anything in the cells past the limit?
+    fn loses(&self, grid: &Grid) -> bool {
+        let Some(&(c, r)) = self.cells.last().filter(|_| self.rest > 0) else { return false };
+        if self.along_row {
+            grid.get(r).is_some_and(|row| row.iter().skip(c + 1).take(self.rest).any(holds))
+        } else {
+            grid.iter().skip(r + 1).take(self.rest).filter_map(|row| row.get(c)).any(holds)
+        }
+    }
+}
+
+/// Is there anything in a cell?
+fn holds(v: &(Option<f64>, String)) -> bool {
+    v.0.is_some() || !v.1.is_empty()
+}
+
+/// An element's repeat count held to 1,000, and whether that is fewer than it asks for.
+fn repeats(el: &El, attr: &str) -> (usize, bool) {
+    let n = el.attr(attr).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+    (n.clamp(1, 1000), n > 1000)
 }
 
 /// A cell's number and text.
@@ -510,7 +546,7 @@ impl Budget {
 fn table_grid(t: &El, budget: &Budget) -> Grid {
     let mut rows = Vec::new();
     let mut left = (MAX_CELLS, MAX_REPEATED_TEXT);
-    if !grid_rows(t, &mut rows, &mut left, 0) {
+    if !grid_rows(t, &mut rows, &mut left, 0, &budget.cut) {
         budget.cut.set(true);
     }
     rows
@@ -528,24 +564,30 @@ fn take(left: &mut (usize, usize), cells: usize, text: usize) -> bool {
 }
 
 /// `left`: the cells, and the bytes of repeated text, that may still be added. False when they
-/// didn't hold the whole table.
-fn grid_rows(el: &El, rows: &mut Grid, left: &mut (usize, usize), depth: usize) -> bool {
+/// didn't hold the whole table; `cut` is set when a repeat past the limit loses content.
+fn grid_rows(el: &El, rows: &mut Grid, left: &mut (usize, usize), depth: usize, cut: &std::cell::Cell<bool>) -> bool {
     if depth > 4 {
         return false;
     }
     for c in el.elements() {
         match c.local() {
-            "table-header-rows" | "table-rows" | "table-row-group" if !grid_rows(c, rows, left, depth + 1) => return false,
+            "table-header-rows" | "table-rows" | "table-row-group" if !grid_rows(c, rows, left, depth + 1, cut) => return false,
             "table-row" => {
-                let reps = c.attr("number-rows-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                let (reps, fewer) = repeats(c, "number-rows-repeated");
                 let mut row = Vec::new();
                 for cell in c.elements().filter(|e| e.is("table-cell") || e.is("covered-table-cell")) {
-                    let n = cell.attr("number-columns-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                    let (n, fewer) = repeats(cell, "number-columns-repeated");
                     let v = cell_value(cell);
+                    if fewer && holds(&v) {
+                        cut.set(true);
+                    }
                     if !take(left, n, v.1.len().saturating_mul(n - 1)) {
                         return false;
                     }
                     row.resize(row.len() + n, v);
+                }
+                if fewer && row.iter().any(holds) {
+                    cut.set(true);
                 }
                 let text = row.iter().map(|v: &(Option<f64>, String)| v.1.len()).sum::<usize>();
                 if !take(left, row.len().saturating_mul(reps - 1), text.saturating_mul(reps - 1)) {
@@ -580,8 +622,15 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
     let cell = |c: usize, r: usize| grid.get(r).and_then(|row| row.get(c));
     // A cell's text, paid for by its size.
     let text = |c: usize, r: usize| cell(c, r).filter(|v| budget.take(2 + v.1.len() / 16)).map(|v| v.1.clone());
+    let range = |r: &str| {
+        let range = parse_range(r)?;
+        if range.loses(&grid) {
+            budget.cut.set(true);
+        }
+        Some(range.cells)
+    };
     let values = |r: &str| -> Vec<Option<f64>> {
-        parse_range(r)
+        range(r)
             .filter(|cells| budget.take(cells.len()))
             .map(|cells| cells.into_iter().map(|(c, r)| cell(c, r).and_then(|v| v.0)).collect())
             .unwrap_or_default()
@@ -683,7 +732,8 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
             // An empty column: the points are numbered.
             .map(|v| if v.iter().all(Option::is_none) { vec![] } else { v })
             .collect();
-        let name = s.attr("label-cell-address").and_then(parse_range).and_then(|v| v.first().and_then(|&(c, r)| text(c, r))).unwrap_or_default();
+        let name =
+            s.attr("label-cell-address").and_then(parse_range).and_then(|v| v.cells.first().and_then(|&(c, r)| text(c, r))).unwrap_or_default();
         let mut se = Series { name, ..Default::default() };
         match own.as_str() {
             "bubble" => {
@@ -707,7 +757,7 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
         se.secondary_axis = s.attr("attached-axis") == Some("secondary-y");
         let mut at = 0usize;
         for dp in s.children_named("data-point") {
-            let reps = dp.attr("repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 10_000);
+            let reps = dp.attr("repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
             if let Some(col) = prop(dp, "fill-color").and_then(|v| Rgba::from_hex(v.trim_start_matches('#'))) {
                 // Only points the series has.
                 for k in (0..reps.min(se.values.len().saturating_sub(at))).take_while(|_| budget.take(FILL_POINTS)) {
@@ -745,7 +795,9 @@ pub fn read(doc: &El, budget: &Budget) -> Option<Chart> {
         series.iter_mut().for_each(|s| s.data_labels = None);
     }
     let rows = series.iter().map(|s| s.values.len().max(s.sizes.len())).max().unwrap_or(0);
-    c.categories = match cat_range.as_deref().and_then(parse_range) {
+    c.categories = match cat_range.as_deref().and_then(range) {
+        // Cells the table lacks take room too.
+        Some(cells) if !budget.take(cells.len()) => vec![],
         Some(cells) => cells.into_iter().map(|(c, r)| text(c, r).unwrap_or_default()).collect(),
         // The table's first column, else numbers.
         None if !matches!(kind, ChartType::Scatter | ChartType::Bubble) => {
@@ -851,5 +903,52 @@ mod tests {
         assert!(budget.is_cut());
         let points = charts.iter().flat_map(|c| &c.series).map(|s| s.values.len() + s.x_values.len() + s.sizes.len()).sum::<usize>();
         assert!(points <= super::MAX_POINTS);
+    }
+
+    fn chart(categories: &str, series: &str, rows: &str) -> crate::xml::Doc {
+        let xml = format!(
+            r#"<o:document-content xmlns:o="o" xmlns:chart="c" xmlns:table="t" xmlns:text="x"><o:body><o:chart><chart:chart chart:class="chart:bar"><chart:plot-area><chart:axis chart:dimension="x"><chart:categories table:cell-range-address="{categories}"/></chart:axis><chart:series chart:values-cell-range-address="{series}"/></chart:plot-area><table:table>{rows}</table:table></chart:chart></o:chart></o:body></o:document-content>"#
+        );
+        crate::xml::parse(xml.as_bytes()).unwrap()
+    }
+
+    /// Categories cost the same whether or not the table has their cells.
+    #[test]
+    fn categories_without_cells_are_paid_for() {
+        let doc = chart("t.$A$1:.$A$10001", "", "");
+        let budget = super::Budget::default();
+        let names: usize = (0..300).map(|_| super::read(&doc.root, &budget).unwrap().categories.len()).sum();
+        assert!(names <= super::MAX_POINTS && budget.is_cut(), "{names}");
+    }
+
+    /// Points past a limit are reported, and empty cells past it are not.
+    #[test]
+    fn points_past_a_limit_are_reported() {
+        let cut = |series: &str, rows: &str| {
+            let budget = super::Budget::default();
+            super::read(&chart("", series, rows).root, &budget).unwrap();
+            budget.is_cut()
+        };
+        let row = |rows: usize, cols: usize, cell: &str| {
+            format!(
+                r#"<table:table-row table:number-rows-repeated="{rows}"><table:table-cell table:number-columns-repeated="{cols}">{cell}</table:table-cell></table:table-row>"#
+            )
+        };
+        let one = "<text:p>1</text:p>";
+        for (rows, cols) in [(5_000, 1), (1, 5_000)] {
+            assert!(cut("t.$A$1:.$A$2", &row(rows, cols, one)), "{rows} by {cols}");
+            assert!(!cut("t.$A$1:.$A$2", &row(rows, cols, "")), "{rows} by {cols}, empty");
+        }
+        let long = "t.$A$1:.$A$20000";
+        assert!(cut(long, &row(1_000, 1, one).repeat(12)));
+        assert!(!cut(long, &row(1_000, 1, one).repeat(3)));
+        let wide = |n: usize| {
+            format!(
+                "<table:table-row>{}</table:table-row>",
+                r#"<table:table-cell table:number-columns-repeated="1000"><text:p>1</text:p></table:table-cell>"#.repeat(n)
+            )
+        };
+        assert!(cut("t.$A$1:.$ZZZ$1", &wide(12)));
+        assert!(!cut("t.$A$1:.$ZZZ$1", &wide(3)));
     }
 }

@@ -204,7 +204,7 @@ struct Out<'a> {
     page_names: Vec<(deckcraft_model::SlideId, String)>,
 }
 
-const MAX_GROUP_DEPTH: usize = 64;
+use crate::odp::MAX_GROUP_DEPTH;
 
 impl Out<'_> {
     fn lose(&mut self, what: &str) {
@@ -310,6 +310,18 @@ fn child_box(group: &Xfrm, ch: &Xfrm, c: &Xfrm) -> Xfrm {
         flip_h: group.flip_h != c.flip_h,
         flip_v: group.flip_v != c.flip_v,
     }
+}
+
+/// Does its group's stretch slant a turned child, which [`child_box`] can't keep?
+fn slants(group: &Xfrm, ch: &Xfrm, c: &Xfrm) -> bool {
+    if [ch.w, ch.h, c.w, c.h].iter().any(|v| v.abs() < 1e-9) {
+        return false;
+    }
+    let (sx, sy) = (group.w / ch.w, group.h / ch.h);
+    let (sin, cos) = c.rot.to_radians().sin_cos();
+    // The cosine between the edges, 0 while they stay square; under half a degree isn't seen.
+    let square = (sx * cos).hypot(sy * sin) * (sx * sin).hypot(sy * cos);
+    (sin * cos * (sy * sy - sx * sx)).abs() > 0.01 * square
 }
 
 /// PowerPoint preset → ODF `draw:type` (LibreOffice also reads `ooxml-<preset>` for the rest).
@@ -999,7 +1011,7 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
         }
         ShapeKind::Group { children, child } => {
             if o.depth >= MAX_GROUP_DEPTH {
-                o.skipped += 1;
+                o.lose("groups nested too deep");
                 o.written.retain(|x| *x != sh.id);
                 return;
             }
@@ -1008,6 +1020,9 @@ fn shape(o: &mut Out, ctx: &Ctx, sh: &Shape, xf: Xfrm, w: &mut String) {
             o.depth += 1;
             for c in children {
                 let cx = c.xfrm.unwrap_or_else(|| resolve::xfrm(ctx, c));
+                if slants(&xf, child, &cx) {
+                    o.lose("the slant of turned shapes in stretched groups");
+                }
                 shape(o, ctx, c, child_box(&xf, child, &cx), w);
             }
             o.depth -= 1;
