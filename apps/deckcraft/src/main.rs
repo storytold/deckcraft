@@ -166,6 +166,15 @@ fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
     Some(ClipboardImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
+/// Whether this start asks the operating system for the account's name at all: only a run with
+/// preferences whose saved author is still the unfilled placeholder. A name chosen or cleared in
+/// Preferences ([`Prefs::author_chosen`]) and a `DECKCRAFT_NO_PREFS` run are never asked, so a
+/// settled machine makes no account query; the recheck in [`use_system_user_name`] covers an
+/// answer that was already in flight when a name was chosen.
+fn system_user_name_wanted(prefs_on: bool, author_chosen: bool) -> bool {
+    prefs_on && !author_chosen
+}
+
 /// Applies the system account's name ([`user_name`], #2209, the same change as in WordCraft) while
 /// the name in the preferences is still unfilled: on the first start, or in a `prefs.json` saved
 /// before there was a name to keep. A name set in Preferences ▸ "Your name (comments)" always wins -
@@ -550,12 +559,13 @@ fn main() -> eframe::Result {
             }
 
             // A first start names the next comment after the system account (#2209), unless a name
-            // is already chosen in Preferences or this run keeps no preferences at all. The lookup
-            // can take up to its two-second deadline on a machine whose directory service does not
-            // answer, so it runs on a worker thread and `App::logic` applies the answer once the
-            // window is up, rather than holding up its creation.
+            // is already chosen in Preferences or this run keeps no preferences at all — a settled
+            // machine is not asked at all ([`system_user_name_wanted`]). The lookup can take up to
+            // its two-second deadline on a machine whose directory service does not answer, so it
+            // runs on a worker thread and `App::logic` applies the answer once the window is up,
+            // rather than holding up its creation.
             let prefs_on = std::env::var_os("DECKCRAFT_NO_PREFS").is_none();
-            let system_user_name = prefs_on.then(spawn_system_user_name);
+            let system_user_name = system_user_name_wanted(prefs_on, app.session.prefs.author_chosen).then(spawn_system_user_name);
             // AutoRecover: reopen what a previous run left unsaved, then keep it current.
             if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
                 app.session.recovery_dir = app_dirs::recovery_dir();
@@ -826,6 +836,20 @@ mod user_name_tests {
         use_system_user_name(&mut a, true, Some("Ada Lovelace".into()));
         assert_eq!(a.session.prefs.author, "");
         assert!(a.session.prefs.author_chosen);
+    }
+
+    #[test]
+    fn a_chosen_or_cleared_name_is_not_asked_for_at_all() {
+        // The lookup itself is gated on the first-use state, not only the answer: a machine whose
+        // name is chosen, cleared or kept without preferences makes no account query, so nothing
+        // about it can leak into what the run signs or saves.
+        assert!(system_user_name_wanted(true, false), "the unfilled placeholder is what asks");
+        for name in ["Ada Lovelace", "", DEFAULT_AUTHOR] {
+            let mut a = app();
+            a.session.prefs.set_author(name);
+            assert!(!system_user_name_wanted(true, a.session.prefs.author_chosen), "{name:?}: chosen or cleared, no lookup call");
+        }
+        assert!(!system_user_name_wanted(false, false), "a run without preferences never asks");
     }
 
     #[test]

@@ -67,6 +67,13 @@ fn options_cancel_undoes_every_editing_setting() {
         deckcraft_geom::Unit::Centimeters => deckcraft_geom::Unit::Inches,
         _ => deckcraft_geom::Unit::Centimeters,
     });
+    // The author edit applies through `Prefs::set_author`, so the applied state is a choice; the
+    // raw values alone are not the whole transaction.
+    let applied = {
+        let mut applied = edited.clone();
+        applied["authorChosen"] = json!(true);
+        applied
+    };
     let changes: Vec<_> = edited.as_object().expect("preferences are an object").iter().filter(|(key, value)| before[*key] != **value).collect();
 
     for closing in ["ui.dialog.cancel", "ui.dialog.confirm"] {
@@ -76,10 +83,10 @@ fn options_cancel_undoes_every_editing_setting() {
             let applied = serde_json::to_value(&h.state().session.prefs).expect("preferences serialize");
             assert_eq!(&applied[*key], *value, "{key} applies before the dialog closes");
         }
-        assert_eq!(serde_json::to_value(&h.state().session.prefs).unwrap(), edited, "all editing values applied");
+        assert_eq!(serde_json::to_value(&h.state().session.prefs).unwrap(), applied, "all editing values applied");
         request(&mut h, closing, json!({ "dialog": "top" }));
         h.run_steps(1);
-        let expected = if closing == "ui.dialog.cancel" { &before } else { &edited };
+        let expected = if closing == "ui.dialog.cancel" { &before } else { &applied };
         assert_eq!(&serde_json::to_value(&h.state().session.prefs).unwrap(), expected, "{closing} settles the transaction");
         assert!(!super::open_keys(&h.ctx).iter().any(|key| key == "preferences"), "the dialog closes");
     }
@@ -172,4 +179,75 @@ fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
     h.run_steps(2);
     assert_eq!(h.state().ui.language, "it", "Esc restores the saved code");
     assert!(!crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "preferences"), "and the dialog closes");
+}
+
+/// The account name the first-start lookup applied while Preferences was already open survives an
+/// untouched author field: the row adopts it, and neither Cancel nor OK puts the placeholder back
+/// over it, even though other settings changed in the same transaction.
+#[test]
+fn the_late_account_name_survives_an_untouched_author_field() {
+    let mut h = harness(Session::with_new(), Services::default());
+    for closing in ["ui.dialog.cancel", "ui.dialog.confirm"] {
+        open_options(&mut h);
+        // The lookup's worker answers after the dialog opened; what `use_system_user_name` does
+        // with its answer is this `set_author`.
+        h.state_mut().session.prefs.set_author("Ada Lovelace");
+        set(&mut h, "smartGuides", json!(false)); // an unrelated edit, the author row untouched
+        h.run_steps(1);
+        assert_eq!(h.state().session.prefs.author, "Ada Lovelace", "{closing}: the applied name is saved");
+        request(&mut h, closing, json!({ "dialog": "top" }));
+        h.run_steps(2);
+        assert_eq!(h.state().session.prefs.author, "Ada Lovelace", "{closing}: the placeholder does not come back");
+        assert!(h.state().session.prefs.author_chosen, "{closing}: the lookup's name stays a choice");
+        assert!(!super::open_keys(&h.ctx).iter().any(|key| key == "preferences"), "the dialog closes");
+    }
+}
+
+/// An edit typed over the adopted name keeps its place: Cancel returns to the name the lookup
+/// applied, unfilled again so a later start asks once more, and does not resurrect the edit.
+#[test]
+fn an_edit_over_the_adopted_name_cancel_returns_to_it() {
+    let mut h = harness(Session::with_new(), Services::default());
+    open_options(&mut h);
+    // The lookup's worker answers while the field is untouched; the row adopts the name.
+    h.state_mut().session.prefs.set_author("Ada Lovelace");
+    h.run_steps(1);
+
+    set(&mut h, "author", json!("Grace Hopper")); // the person types over the adopted name
+    assert_eq!(h.state().session.prefs.author, "Grace Hopper", "the edit applies as typed");
+    request(&mut h, "ui.dialog.cancel", json!({ "dialog": "top" }));
+    h.run_steps(2);
+    assert_eq!(h.state().session.prefs.author, "Ada Lovelace", "Cancel returns to the adopted name");
+    assert!(!h.state().session.prefs.author_chosen, "unfilled again, so a later start asks once more");
+}
+
+/// Retyping the exact placeholder in the dialog is a choice: it applies live and OK keeps it, so
+/// the first-start lookup never replaces it.
+#[test]
+fn an_author_edited_to_the_exact_placeholder_is_a_choice() {
+    let mut h = harness(Session::with_new(), Services::default());
+    open_options(&mut h);
+    assert_eq!(h.state().session.prefs.author, deckcraft_engine::DEFAULT_AUTHOR, "the run starts unfilled");
+    set(&mut h, "author", json!(deckcraft_engine::DEFAULT_AUTHOR));
+    assert!(h.state().session.prefs.author_chosen, "the deliberate placeholder applies as a choice");
+
+    request(&mut h, "ui.dialog.confirm", json!({ "dialog": "top" }));
+    h.run_steps(2);
+    assert_eq!(h.state().session.prefs.author, deckcraft_engine::DEFAULT_AUTHOR);
+    assert!(h.state().session.prefs.author_chosen, "OK keeps the choice");
+}
+
+/// An applied author edit that Cancel rolls back also un-marks the choice it made: the name and
+/// the provenance the dialog opened with come back, without marking the restored name a choice.
+#[test]
+fn a_cancelled_author_edit_puts_back_the_name_and_provenance() {
+    let mut h = harness(Session::with_new(), Services::default());
+    open_options(&mut h);
+    set(&mut h, "author", json!("Grace Hopper"));
+    assert!(h.state().session.prefs.author_chosen, "the edit applies as a choice");
+
+    request(&mut h, "ui.dialog.cancel", json!({ "dialog": "top" }));
+    h.run_steps(2);
+    assert_eq!(h.state().session.prefs.author, deckcraft_engine::DEFAULT_AUTHOR, "Cancel restores the opened name");
+    assert!(!h.state().session.prefs.author_chosen, "and the unfilled state, not a chosen placeholder");
 }
