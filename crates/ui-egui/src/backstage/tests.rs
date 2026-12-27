@@ -1102,8 +1102,8 @@ fn print_preview_fits_vertically_at_desktop_sizes() {
 #[test]
 fn document_qat_items_are_disabled_and_hidden_in_backstage() {
     let mut h = new_app();
-    let in_title_bar = |node: &Node<'_>| node.accesskit_node().bounding_box().is_some_and(|bounds| bounds.y1 <= 44.0);
-    let title_bar_has = |h: &Harness<'_, SlideApp>, label: &str| h.query_all_by(|node| node.label() == Some(label)).any(in_title_bar);
+    let in_title_bar = |node: Node<'_>| node.accesskit_node().bounding_box().is_some_and(|bounds| bounds.y1 <= 44.0);
+    let title_bar_has = |h: &Harness<'_, SlideApp>, label: &str| h.query_all_by(|node| node.label().as_deref() == Some(label)).any(in_title_bar);
 
     assert!(crate::qat::is_enabled(h.state(), "file.save"));
     assert!(crate::qat::is_enabled(h.state(), "app.exportDialog"));
