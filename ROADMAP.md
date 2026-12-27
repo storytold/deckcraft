@@ -180,6 +180,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-11-30 | Presenter view: a slide strip along the bottom shows the previous slide, the current one marked and at least five coming up; a click goes to that slide and a scroll control under it moves through the deck. On by default; the Slide strip button and `show.presenterStrip` turn it off, and the choice is remembered (#975) |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
 | 2026-12-06 | Nonblocking dialogs (#2120 / #2040) migrate cleanly to current main's shared host Files tickets, removing the obsolete local rfd launcher. Browser Change Picture retains its command and original shape ids; transition sounds retain selected slides. Cross-document Reuse Slides restores complete selection and viewed slide identity before reactivating the other document. |

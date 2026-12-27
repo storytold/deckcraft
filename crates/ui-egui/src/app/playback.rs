@@ -221,6 +221,7 @@ impl crate::SlideApp {
             };
             show.instance = self.show_instance;
             show.keep_cursor = self.ui.show_keep_cursor;
+            show.strip = self.ui.presenter_strip;
             self.show = Some(show);
         }
     }

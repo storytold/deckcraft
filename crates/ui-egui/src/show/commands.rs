@@ -72,6 +72,9 @@ pub(crate) enum ShowCommands {
     /// Reset the presenter timer without changing its paused state.
     #[command(label = "Reset timer", default = "R")]
     TimerReset,
+    /// Show or hide the slide strip along the bottom of presenter view (#975).
+    #[command(label = "Slide strip")]
+    Strip,
     /// Decrease speaker-note text size.
     #[command(label = "Smaller notes", default = "[")]
     NotesSmaller,
@@ -224,6 +227,10 @@ pub(crate) fn run_command(
         }
         TimerReset => {
             show.timer.reset(now);
+            None
+        }
+        Strip => {
+            show.strip = !show.strip;
             None
         }
         NotesSmaller | NotesLarger => {

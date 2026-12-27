@@ -230,6 +230,12 @@ impl SlideApp {
                 }
                 return Ok(json!({"on": self.ui.presenter_view, "window": !cfg!(target_arch = "wasm32") || self.services.presenter.is_some()}));
             }
+            "show.presenterStrip" => {
+                self.ui.presenter_strip = self.flag(p, self.ui.presenter_strip);
+                if let Some(show) = self.show.as_mut() {
+                    show.strip = self.ui.presenter_strip;
+                }
+            }
             "show.keepCursor" => {
                 self.ui.show_keep_cursor = self.flag(p, self.ui.show_keep_cursor);
                 if let Some(s) = self.show.as_mut() {
