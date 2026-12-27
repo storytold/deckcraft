@@ -328,3 +328,6 @@ mod labels_tests;
 
 #[cfg(test)]
 mod rtl_tests;
+
+#[cfg(test)]
+mod rtl_audit;
