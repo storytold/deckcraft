@@ -1410,15 +1410,14 @@ fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
                 c = c.with(deckcraft_color::ColorTransform::Alpha(a));
             }
             c
-        } else if let Some(clr) = solid.child(craft_xml::Local("schemeClr")) {
+        } else {
+            let clr = solid.child(craft_xml::Local("schemeClr"))?;
             let slot = clr.attr_local("val").and_then(deckcraft_color::SchemeSlot::from_xml)?;
             let mut c = dm_style::ColorRef::scheme(slot);
             if let Some(a) = clr.child(craft_xml::Local("alpha")).and_then(|e| e.attr_local("val")).and_then(|v| v.trim().parse::<i32>().ok()) {
                 c = c.with(deckcraft_color::ColorTransform::Alpha(a));
             }
             c
-        } else {
-            return None;
         };
         Some(dm_style::Fill::solid(color))
     } else {
