@@ -135,6 +135,20 @@ fn layout_gallery_shows_cached_pictures_and_previews_on_hover() {
     h.run_steps(60);
     let hovered = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
     assert!(hovered.entries > first.entries, "hovering drew a preview of the graphic's own outline");
+    let tile = h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).rect();
+    let preview = h.get_by_role_and_label(egui::accesskit::Role::Image, layout.1).rect();
+    assert!(preview.width() > tile.width() && preview.height() > tile.height(), "the hover picture is larger than its tile");
+    assert!(preview.width() <= 312.0 && preview.height() <= 187.0, "the hover picture stays within the preview room");
+    assert!(
+        h.query_all_by_role_and_label(egui::accesskit::Role::Label, layout.1).any(|title| {
+            let title = title.rect();
+            title.bottom() <= preview.top() + 2.0
+                && preview.top() - title.bottom() < 40.0
+                && title.center().x >= preview.left()
+                && title.center().x <= preview.right()
+        }),
+        "the preview displays the layout title above its picture"
+    );
     h.run_steps(60);
     let settled = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
     assert_eq!(settled.entries, hovered.entries, "pictures are cached, not redrawn every frame");
