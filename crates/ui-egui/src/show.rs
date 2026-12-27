@@ -730,7 +730,7 @@ impl Show {
     }
 
     fn clock_navigation_held(&self) -> bool {
-        self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
+        self.help_open || self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
     }
 
     fn audio_holds_departure(&self, doc: &Presentation, media: &MediaHost, steps: usize) -> bool {
