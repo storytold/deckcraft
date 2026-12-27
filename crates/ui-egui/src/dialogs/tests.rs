@@ -337,7 +337,9 @@ fn language_list_reveals_current_language_once_per_opening() {
 #[test]
 fn language_list_reveals_off_screen_current_language_on_open_and_keeps_wheel_scroll() {
     use egui::accesskit::Role;
-    // Both sit past the ten visible rows, so opening with them selected must scroll them into view.
+    // pt-PT sits in the top half of the list and ar-SA near its end, so the wheel direction that moves
+    // each one out of view depends on where it sits; a fixed direction would leave ar-SA in place.
+    let tags: Vec<&str> = crate::squiggles::LANGS.iter().map(|(_, tag)| *tag).collect();
     for tag in ["pt-PT", "ar-SA"] {
         let mut session = deckcraft_engine::Session::with_new();
         session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
@@ -354,11 +356,15 @@ fn language_list_reveals_off_screen_current_language_on_open_and_keeps_wheel_scr
                 .is_some_and(|node| node.rect().intersects(listbox))
         };
         assert!(shows(&h), "{tag} is past the visible rows, so opening the dialog reveals it");
+        // Scroll toward the end of the list that is farther from the row, so the row can leave the view.
+        // Positive wheel delta moves the list toward its top, negative toward its bottom.
+        let index = tags.iter().position(|t| *t == tag).unwrap();
+        let delta = if index * 2 < tags.len() { -40_000.0 } else { 40_000.0 };
         let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
         h.hover_at(listbox);
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -40_000.0),
+            delta: egui::vec2(0.0, delta),
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Wheel,
