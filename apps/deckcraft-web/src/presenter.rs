@@ -179,7 +179,9 @@ impl PopupApp {
 
 impl eframe::App for PopupApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, _input: &mut egui::RawInput) {
-        embed::before_input(ctx, |_| FrameInput::new(deckcraft_ui_egui::theme::root_env()));
+        let language = self.snapshot.as_ref().map_or(deckcraft_ui_egui::i18n::AUTO, |s| s.language.as_str());
+        let direction = deckcraft_ui_egui::i18n::Lang::from_pref(language).direction();
+        embed::before_input(ctx, |_| FrameInput::new(deckcraft_ui_egui::theme::root_env().direction(direction)));
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

@@ -417,6 +417,7 @@ impl SlideApp {
             };
             root.values.set(craft::ui::primitives::FlagMark::Wave);
             root.values.set(super::state::editor_zoom_scheme(ctx.pixels_per_point()));
+            root.direction = crate::i18n::Lang::from_pref(&self.ui.language).direction();
             let mut input = FrameInput::new(root).commands(commands);
             input.host = craft::host::Host::try_of_ctx(ctx);
             input
