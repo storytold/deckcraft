@@ -331,7 +331,9 @@ fn replace_outline(body: &mut TextBody, mut next: TextBody, mut adjust: impl FnM
         .paragraphs
         .iter_mut()
         .map(|para| {
-            apply_leading_tabs(para);
+            if apply_leading_tabs(para) {
+                para.normalize();
+            }
             para.text()
         })
         .collect();
@@ -383,6 +385,12 @@ fn replace_outline(body: &mut TextBody, mut next: TextBody, mut adjust: impl FnM
             } else {
                 preserve_outline_run_style(para, base, text);
                 adjust(para);
+            }
+            // Match the canvas level command without overriding inherited margins.
+            if level != base.level
+                && let Some(margin) = &mut para.props.margin_left
+            {
+                *margin = (*margin + 36.0 * (f64::from(level) - f64::from(base.level))).max(0.0);
             }
             para.level = level;
         } else {
@@ -638,7 +646,8 @@ fn preserve_outline_run_style(para: &mut deckcraft_model::text::Paragraph, base:
     }
     para.props.clone_from(&base.props);
     para.def_props.clone_from(&base.def_props);
-    para.end_props.clone_from(&base.end_props);
+    let end = if para.runs.is_empty() { base.runs.first().map(|run| &run.props) } else { None };
+    para.end_props.clone_from(end.unwrap_or(&base.end_props));
 }
 
 pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -941,12 +950,42 @@ mod outline_tests {
     }
 
     #[test]
+    fn inserted_outline_children_shift_explicit_margins_and_promotions_stop_at_zero() {
+        let mut body = super::TextBody::from_text("Title");
+        body.paragraphs[0].props.margin_left = Some(8.0);
+        super::replace_outline(&mut body, super::TextBody::from_text("Title\n\tChild"), |_| {});
+        assert_eq!(body.paragraphs[1].props.margin_left, Some(44.0));
+
+        body.paragraphs[1].props.margin_left = Some(8.0);
+        super::replace_outline(&mut body, super::TextBody::from_text("Title\nChild"), |_| {});
+        assert_eq!(body.paragraphs[1].props.margin_left, Some(0.0));
+    }
+
+    #[test]
+    fn empty_outline_lines_keep_the_deleted_style_on_the_end_mark() {
+        for text in ["", "\t"] {
+            let mut body = super::TextBody::from_text("Title");
+            body.paragraphs[0].runs[0].props.bold = Some(true);
+            super::replace_outline(&mut body, super::TextBody::from_text(text), |_| {});
+            assert!(body.paragraphs[0].runs.is_empty());
+            assert_eq!(body.paragraphs[0].end_props.bold, Some(true));
+            super::replace_outline(&mut body, super::TextBody::from_text("Again"), |_| {});
+            assert_eq!(body.paragraphs[0].runs[0].props.bold, Some(true));
+        }
+        let mut body = super::TextBody::default();
+        body.paragraphs.clear();
+        super::replace_outline(&mut body, super::TextBody::from_text("\t"), |_| {});
+        assert!(body.paragraphs[0].runs.is_empty());
+    }
+
+    #[test]
     fn a_reindented_heading_keeps_its_child_when_a_sibling_loses_one() {
         let (mut s, id) = outline_with_styled_children("A\nTask\nB\nTask", [1, 3]);
         let mut child = s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs[3].clone();
         s.execute("text.set", &json!({"id": id, "text": "A\n\tB\n\t\tTask", "outline": true})).unwrap();
         let after = &s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs;
         child.level = 2;
+        child.props.margin_left = child.props.margin_left.map(|margin| margin + 36.0);
         assert_eq!(after[2], child);
     }
 
