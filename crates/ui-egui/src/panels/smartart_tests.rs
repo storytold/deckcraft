@@ -293,6 +293,53 @@ fn chord_then_enter_in_one_batch_commits_once_and_focuses_new_row() {
     assert!(line(&h, "").is_focused(), "focus lands on the new line");
 }
 
+/// Shift+Tab moves focus from `+ Add` back into a row and an Alt+Shift+Right chord arrives in the same
+/// input batch. The row gains focus in that frame, so the chord must still demote the row.
+#[test]
+fn shift_tab_into_row_and_outline_chord_in_one_batch_demotes_the_row() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build", "Test"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab moves focus to + Add");
+
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.input_mut().events.extend(press_and_release(egui::Key::Tab, egui::Modifiers::SHIFT));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, mods));
+    h.run_steps(4);
+
+    assert!(line(&h, "Build").is_focused(), "Shift+Tab moves focus back into the Build row");
+    assert_eq!(levels(&h)[1].1, before[1].1 + 1, "the chord in the same batch demotes the row that just gained focus");
+    assert_eq!(levels(&h).len(), before.len(), "no line is added or removed");
+}
+
+/// Documents the non-macOS disposition: Alt+Shift+Arrow is the outline chord here, and Ctrl+Shift+Arrow
+/// is left to the text field for word selection.
+#[test]
+fn ctrl_shift_arrow_is_left_to_the_text_field_on_non_mac() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, egui::Modifiers::CTRL | egui::Modifiers::SHIFT));
+    h.run_steps(3);
+    assert_eq!(levels(&h), before, "Ctrl+Shift+Right is not an outline chord, so the node keeps its level");
+}
+
 #[test]
 fn home_convert_to_smartart_gallery_converts_the_text() {
     let mut s = Session::with_new();
