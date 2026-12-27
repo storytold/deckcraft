@@ -106,7 +106,7 @@ fn succeeded(outcome: &SaveOutcome) -> bool {
 }
 
 fn captures_shapes(command: &str) -> bool {
-    matches!(command, "shape.fill" | "picture.change")
+    matches!(command, "shape.fill" | "picture.change" | "media.captions.attach")
 }
 
 fn open_request(purpose: &str) -> PickRequest {
@@ -115,6 +115,7 @@ fn open_request(purpose: &str) -> PickRequest {
         "picture" => request.filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
         "audio" => request
             .filter("Audio", &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"]),
+        "captions" => request.filter(tl!("Caption files"), &["srt", "vtt"]),
         "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
         _ => request

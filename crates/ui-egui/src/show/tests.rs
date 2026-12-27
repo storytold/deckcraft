@@ -294,6 +294,41 @@ fn silent_wav(secs: u32) -> Vec<u8> {
     b
 }
 
+#[test]
+fn offline_captions_follow_audio_with_hidden_transport_and_toggle_from_keyboard() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    let audio = deckcraft_engine::cmd::base64_encode(&silent_wav(10));
+    let inserted = session.execute("insert.audio", &json!({"name": "silence.wav", "data": audio})).unwrap();
+    let id: ShapeId = serde_json::from_value(inserted["id"].clone()).unwrap();
+    // Original synthetic cue text. The clip above is generated silence.
+    let vtt = b"WEBVTT\n\n00:00:02.000 --> 00:00:05.000\nCaption for silent audio\n";
+    session.execute("media.captions.attach", &json!({"id": id, "name": "test.vtt", "data": deckcraft_engine::cmd::base64_encode(vtt)})).unwrap();
+    session.execute("media.options", &json!({"id": id, "autoplay": true, "hide": true, "trimStart": 3000})).unwrap();
+    session.execute("show.setup", &json!({"showMediaControls": false})).unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    assert!(harness.state().media.wait_for_audio(id));
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Caption for silent audio").is_some());
+    assert!(harness.query_by_label("Media caption controls").is_none());
+
+    harness.key_press(egui::Key::C);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Caption for silent audio").is_none());
+    harness.key_press(egui::Key::C);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Caption for silent audio").is_some());
+
+    harness.state_mut().run("media.seek", json!({"id": id, "ms": 6000})).unwrap();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Caption for silent audio").is_none());
+}
+
 /// Generate and import the three-slide timing control with original, synthesized silence.
 fn show_with_imported_audio_timing(with_stop: bool) -> (egui_kittest::Harness<'static, SlideApp>, ShapeId) {
     let mut session = deckcraft_engine::Session::with_new();
@@ -455,6 +490,27 @@ fn click_at(harness: &mut egui_kittest::Harness<'static, SlideApp>, p: Pos2) {
         harness.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
         harness.step();
     }
+}
+
+#[test]
+fn offline_caption_companion_reports_the_current_toggle_state() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (mut harness, id, track) = show_with_clip();
+    // Original synthetic cue text for the playback control.
+    let bytes = b"1\n00:00:00,000 --> 00:00:08,000\nA caption\n";
+    harness
+        .state_mut()
+        .run("media.captions.attach", json!({"id": id, "name": "caption.srt", "data": deckcraft_engine::cmd::base64_encode(bytes)}))
+        .unwrap();
+    harness.hover_at(track);
+    harness.run_steps(2);
+    let state = |h: &egui_kittest::Harness<'_, SlideApp>| h.get_by_role_and_label(Role::Button, "Media Captions").accesskit_node().toggled();
+    assert_eq!(state(&harness), Some(Toggled::True));
+    harness.key_press(egui::Key::C);
+    harness.run_steps(2);
+    assert_eq!(state(&harness), Some(Toggled::False));
 }
 
 /// #967: hovering a clip shows its bar and a click on the bar seeks. After 3 s without moving

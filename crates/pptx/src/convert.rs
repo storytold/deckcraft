@@ -1785,6 +1785,7 @@ fn media_clip_from(m: craft_pptx::MediaClip) -> deckcraft_model::MediaClip {
         media: media_id_from(m.media),
         video: m.video,
         poster: m.poster.map(media_id_from),
+        captions: Vec::new(),
         crop: m.crop,
         trim_start_ms: m.trim_start_ms,
         trim_end_ms: m.trim_end_ms,

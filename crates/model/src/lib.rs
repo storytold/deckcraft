@@ -231,6 +231,9 @@ pub struct MediaClip {
     pub video: bool,
     /// Poster frame image.
     pub poster: Option<MediaId>,
+    /// Embedded caption files in playback preference order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<MediaId>,
     /// Crop of the picture (left, top, right, bottom as fractions), PowerPoint's `srcRect` on the video.
     pub crop: [f64; 4],
     pub trim_start_ms: u32,

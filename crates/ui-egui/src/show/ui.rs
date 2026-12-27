@@ -3,7 +3,7 @@ use super::frames::{self, ShowFrameOptions};
 use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
-use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
+use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, captions, grid};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
@@ -98,6 +98,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
+    captions::announce(&ctx, &mut show);
     let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -217,6 +218,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         .picture()
                         .show_at(ui, pass.rect);
                     });
+                    captions::overlay(ui, show, &app.media, p.doc, fitted);
                     if show.zoomed {
                         space.paint_picture(&ctx, letterbox(pass.rect, fitted));
                     }
@@ -390,6 +392,7 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
         (ShowCommands::Black, show.blank == Some(Blank::Black)),
         (ShowCommands::White, show.blank == Some(Blank::White)),
         (ShowCommands::Grid, show.grid),
+        (ShowCommands::MediaCaptions, show.captions_on),
     ] {
         bcx.publish(command, CommandState::new().checked(checked));
     }
@@ -421,6 +424,9 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
             media_bar(app, ui, doc, doc_uid, id, &clip, rect);
+            if !clip.captions.is_empty() {
+                captions::button(ui, id, rect);
+            }
         }
     }
     if show.pen || show.laser {

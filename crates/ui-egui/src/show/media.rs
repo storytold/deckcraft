@@ -134,7 +134,9 @@ pub(super) fn media_bar_target(
     let p = view.to_screen(at);
     let hidden = current_hidden(show, doc, show.state.slide);
     let items = slide_media_bars(view, doc, show.state.slide, bar_height, &hidden);
-    if let Some((id, clip, _, bar)) = items.iter().rev().find(|(_, _, _, bar)| bar.contains(p)) {
+    if let Some((id, clip, _, bar)) =
+        items.iter().rev().find(|(_, clip, _, bar)| bar.contains(p) || !clip.captions.is_empty() && super::captions::button_rect(*bar).contains(p))
+    {
         return Some((*id, clip.clone(), *bar));
     }
     let (id, clip, _, bar) = items.iter().rev().find(|(_, _, r, _)| r.contains(p))?;

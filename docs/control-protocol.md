@@ -32,6 +32,13 @@ The client must not automatically retry a timed-out mutation.
 {"id": 1, "ok": true, "result": {"id": 258}}
 ```
 
+Offline captions are attached from the **Playback** tab's **Caption Tracks** menu or with
+`media.captions.attach`. Pass `path`, or pass `name` and base64 `data`. Use
+`media.captions.list`, `media.captions.select` and `media.captions.remove` to manage tracks.
+The first track is selected by default. `media.captions.at` takes `ms` in the original, untrimmed
+media and returns the active cue text. Attached files are saved in `.deckcraft`. PPTX caption
+round-trip is pending. WebVTT and SRT styling and positioning are rendered as plain on-screen text.
+
 Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless noted.
 
 | Method | Params | What it does |
@@ -59,6 +66,7 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 | `ui.render` | `{path?, slide?, scale?}` | Render a slide headlessly |
 | `ui.resize` / `app.focusWindow` | `{width, height}` / `{}` | Resize or focus the main OS window |
 | `show.start` / `show.end` | `{from?: slide index, custom?: name, reading?, rehearse?, transitionPreview?, presenter?}` / `{}` | Play or end a show. `custom` plays that custom show without changing Set Up. Otherwise, the default starts at the first slide of the show order. A `from` that is not a slide is refused; a hidden slide plays. `presenter: true` forces Presenter View, including in reading mode, wherever Presenter View is available. A same-origin Web parent can disable it with `?host=parent&presenter=false`. An explicit `presenter: true` request then returns a host-disabled error before starting or changing the show; ordinary audience playback remains available. `transitionPreview` cannot combine with `rehearse`, `presenter` or a custom show |
+| `show.setMediaCaptions` | `{on?: bool}` | Set attached media caption visibility in the active show, or toggle it when omitted. The audience can also toggle with C or the Media Captions button by the playback controls. |
 | `ui.show.hold` | `{t: number\|null}` | Hold show clocks at elapsed seconds, or release the hold with `null` |
 | `ui.animPreview` | `{time: number\|null}` | Hold the canvas animation preview, or release the hold with `null`; without a preview return `{held: false}` |
 | `ui.eyedropper` | `{mode: menu\|transparent}` | Arm the canvas colour sampler |

@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audio;
+pub mod captions;
 pub mod clip;
 pub mod feed;
 mod mp4guard;

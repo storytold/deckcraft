@@ -95,6 +95,9 @@ pub struct Show {
     pub ended: bool,
     /// The slide whose media was last started (auto-play runs once per visit).
     media_slide: Option<usize>,
+    pub(crate) captions_on: bool,
+    captions_announced: bool,
+    caption_cache: captions::Cache,
     /// The slide shown before the current one (the Last Slide Viewed action).
     last_viewed: Option<usize>,
     /// Click areas on slide `.0`, in slide points: hyperlinks and shape actions, and the slide's
@@ -248,6 +251,9 @@ impl Show {
             wheel_taken: false,
             ended: false,
             media_slide: None,
+            captions_on: true,
+            captions_announced: true,
+            caption_cache: captions::Cache::default(),
             last_viewed: None,
             links: None,
             media_clock: None,
@@ -776,6 +782,7 @@ impl Show {
 pub use grid::GridSource;
 
 pub(crate) mod bars;
+mod captions;
 pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;

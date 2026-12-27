@@ -9,6 +9,7 @@ description = "DeckCraft media: probing, audio decoding (MP3, AAC/M4A, WAV, AIFF
 workspace = true
 
 [dependencies]
+craft-captions.workspace = true
 # Containers (MP4/MOV, Matroska/WebM, Ogg), the Opus decoder and the video decoders, shared with the other Craft apps.
 craft-media = { workspace = true, features = ["isobmff", "matroska", "ogg"] }
 craft-audio = { workspace = true }
