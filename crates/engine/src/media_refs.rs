@@ -133,6 +133,9 @@ macro_rules! walkers {
             for s in &$($m)? c.series {
                 opt_fill(&$($m)? s.fill, f);
                 opt_line(&$($m)? s.line, f);
+                for t in &$($m)? s.trendlines {
+                    opt_line(&$($m)? t.line, f);
+                }
                 for (_, x) in &$($m)? s.point_fills {
                     fill(x, f);
                 }

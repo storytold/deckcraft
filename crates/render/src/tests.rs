@@ -3932,3 +3932,47 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn chart_trendline_uses_line_style_and_respects_no_fill() {
+    use deckcraft_model::style::Line;
+    let base_chart = |trend: Option<Trendline>| {
+        let mut t = trend.unwrap_or_else(|| Trendline { kind: TrendlineType::Linear, ..Default::default() });
+        t.disp_eq = false;
+        t.disp_r_sqr = false;
+        let mut c = trend_chart("T", ChartType::Line, &[10.0, 20.0, 30.0, 40.0], t, 50.0);
+        c.title = None;
+        c
+    };
+    let render = |c: Chart, id: u32| {
+        let sh =
+            Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+
+    let styled =
+        Trendline { kind: TrendlineType::Linear, line: Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)), 3.0)), ..Default::default() };
+    let img = render(base_chart(Some(styled)), 921);
+    let mut red = 0usize;
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let px = img.pixel(x, y);
+            if px[0] > 180 && px[1] < 100 && px[2] < 100 {
+                red += 1;
+            }
+        }
+    }
+    assert!(red > 50, "expected styled #DC4A3D trendline pixels, found {red}");
+
+    let mut plain = base_chart(None);
+    plain.series[0].trendlines.clear();
+    let img_none = render(plain, 922);
+
+    let hidden = Trendline { kind: TrendlineType::Linear, line: Some(Line::none()), ..Default::default() };
+    let img_hidden = render(base_chart(Some(hidden)), 923);
+    for y in 0..img_none.height {
+        for x in 0..img_none.width {
+            assert_eq!(img_hidden.pixel(x, y), img_none.pixel(x, y), "noFill trendline must match no trendline at ({x}, {y})");
+        }
+    }
+}

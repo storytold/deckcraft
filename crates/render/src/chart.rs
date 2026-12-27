@@ -1425,6 +1425,32 @@ struct TrendlineLayout<'a> {
     to_axis: &'a dyn Fn(bool, f64) -> f64,
 }
 
+fn draw_trendline_path(ctx: &mut RenderContext, rctx: &Ctx, t: &deckcraft_model::chart::Trendline, ti: usize, path: &BezPath, m: Affine) {
+    let default_ink = TREND_INK.get(ti % TREND_INK.len()).copied().unwrap_or(Rgba::rgb(0x22, 0x22, 0x22));
+    match t.line.as_ref() {
+        Some(line) if matches!(line.fill, Some(Fill::None)) => {}
+        Some(line) => {
+            let lw = line.width.unwrap_or(1.6);
+            if !lw.is_finite() || lw <= 0.0 {
+                return;
+            }
+            if line.fill.is_some() {
+                crate::stroke(ctx, rctx, line, None, path, None, m, lw, 1.0);
+            } else {
+                let mut resolved = line.clone();
+                resolved.fill = Some(Fill::solid(ColorRef::rgb(default_ink)));
+                crate::stroke(ctx, rctx, &resolved, None, path, None, m, lw, 1.0);
+            }
+        }
+        None => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(default_ink, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(1.6).with_dashes(0.0, [6.0, 3.5]).with_caps(kurbo::Cap::Round));
+            ctx.stroke_path(path);
+        }
+    }
+}
+
 fn draw_trendlines(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, layout: TrendlineLayout<'_>) {
     let TrendlineLayout { plot, band, slot, xscale, ncat, horiz, base, text_col, to_axis } = layout;
     let mut label_n = 0usize;
@@ -1498,11 +1524,7 @@ fn draw_trendlines(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, la
             if !any {
                 continue;
             }
-            ctx.set_transform(m);
-            let ink = TREND_INK.get(ti % TREND_INK.len()).copied().unwrap_or(Rgba::rgb(0x22, 0x22, 0x22));
-            ctx.set_paint(color(ink, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(1.6).with_dashes(0.0, [6.0, 3.5]).with_caps(kurbo::Cap::Round));
-            ctx.stroke_path(&path);
+            draw_trendline_path(ctx, rctx, t, ti, &path, m);
             let caption = t.caption(&fit);
             if caption.is_empty() {
                 continue;

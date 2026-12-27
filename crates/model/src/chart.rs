@@ -199,6 +199,9 @@ pub struct Trendline {
     pub disp_eq: bool,
     /// Show R² (`c:dispRSqr`).
     pub disp_r_sqr: bool,
+    /// Optional line styling (`c:spPr/a:ln`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<Line>,
 }
 
 impl Default for Trendline {
@@ -213,6 +216,7 @@ impl Default for Trendline {
             intercept: None,
             disp_eq: false,
             disp_r_sqr: false,
+            line: None,
         }
     }
 }
