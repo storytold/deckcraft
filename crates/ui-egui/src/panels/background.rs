@@ -63,7 +63,7 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         match &fill {
             Some(Fill::Solid { color }) => {
                 let mut picked = None;
-                let rgba = color.resolve(&app.color_scheme(), None);
+                let rgba = color.resolve(&app.slide_color_scheme(), None);
                 let chip = Srgba::from(Rgba([rgba.r, rgba.g, rgba.b, rgba.a]));
                 color_row_showing(app, ui, "background", "Color", chip, |_, color| {
                     picked = color;
