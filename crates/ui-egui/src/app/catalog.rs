@@ -124,7 +124,7 @@ pub(crate) static DEFAULT_CHORDS: &[DefaultChord] = &[
     DefaultChord { keys: &["Alt+F9"], id: "view.guides", params: "", label: "Guides" },
     DefaultChord { keys: &["Cmd+K"], id: "app.dialog", params: r#"{"id":"hyperlink"}"#, label: "Hyperlink…" },
     DefaultChord { keys: &["Cmd+F"], id: "app.find", params: "", label: "Find…" },
-    DefaultChord { keys: &["Cmd+H"], id: "app.replace", params: "", label: "Replace…" },
+    DefaultChord { keys: if cfg!(target_os = "macos") { &["Cmd+Alt+F"] } else { &["Cmd+H"] }, id: "app.replace", params: "", label: "Replace…" },
     DefaultChord { keys: &["Shift+F7"], id: "review.thesaurusPane", params: "", label: "Thesaurus" },
 ];
 
@@ -282,4 +282,5 @@ fn translate_labels(app: &SlideApp, states: &mut CommandStates) {
 }
 
 /// Commands admitted while no document is open.
-pub(crate) const START_SCREEN: &[&str] = &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new"];
+pub(crate) const START_SCREEN: &[&str] =
+    &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "app.about", "app.checkUpdates", "file.new"];

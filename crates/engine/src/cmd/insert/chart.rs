@@ -26,6 +26,7 @@ pub fn chart_type(name: &str) -> ChartType {
         "histogram" => ChartType::Histogram,
         "pareto" => ChartType::Pareto,
         "treemap" => ChartType::Treemap,
+        "regionmap" => ChartType::RegionMap,
         "sunburst" => ChartType::Sunburst,
         "boxwhisker" | "box" => ChartType::BoxWhisker,
         "stock" => ChartType::Stock,

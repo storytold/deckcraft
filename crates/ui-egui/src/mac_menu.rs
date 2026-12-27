@@ -7,14 +7,15 @@
 use craft::menu::{CommandRef, Gate, ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, NativeMenu, Node};
 use craft::ui::contract::Tracked;
 use craft::ui::runtime::commands::{self, FireSource};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::SlideApp;
+use crate::{SlideApp, i18n};
 
 /// The native menu bar and the model it shows.
 pub struct MacMenu {
     menu: NativeMenu,
     bar: Tracked<MenuBar>,
+    language: i18n::Lang,
 }
 
 /// An item running `action`: a command id, optionally followed by a space and its JSON params.
@@ -23,11 +24,11 @@ fn it(label: &str, action: &str) -> Node {
         Some((id, params)) => CommandRef::with_params(id, serde_json::from_str(params).unwrap_or_default()),
         None => CommandRef::new(action),
     };
-    craft::menu::Item::new(command, label).into()
+    craft::menu::Item::new(command, i18n::t_flat(label)).english(label).into()
 }
 
 fn sub(label: &str, children: Vec<Node>) -> Node {
-    Node::submenu(label, children)
+    Node::submenu(i18n::t_flat(label), children).english(label)
 }
 
 fn sep() -> Node {
@@ -44,7 +45,8 @@ pub fn menu_bar() -> MenuBar {
         "Help" => MenuRole::Help,
         _ => MenuRole::Other,
     };
-    let mut bar = MenuBar::new(tree().into_iter().map(|(title, children)| Menu::new(title, children).role(role(title))).collect());
+    let mut bar =
+        MenuBar::new(tree().into_iter().map(|(title, children)| Menu::new(i18n::t_flat(title), children).english(title).role(role(title))).collect());
     bar.tag_item(&CommandRef::new("app.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("app.preferences"), ItemRole::Settings);
     bar
@@ -375,9 +377,6 @@ const GATES: &[(&str, &str)] = &[
     ("format", "shape.sizePosition"),
 ];
 
-/// UI commands that work with no presentation open.
-const DOCLESS: &[&str] = &["app.openDialog", "app.about", "app.checkUpdates", "app.palette", "app.preferences", "app.home", "file.new"];
-
 /// Whether a menu item can run now; the menu dims it otherwise.
 pub(crate) fn enabled(app: &SlideApp, command: &CommandRef) -> bool {
     let (id, p) = (command.id.as_str(), &command.params);
@@ -393,7 +392,7 @@ pub(crate) fn enabled(app: &SlideApp, command: &CommandRef) -> bool {
     match deckcraft_engine::find_command(id) {
         // The File view hides the presentation: nothing edits it from there, as with the keys.
         Some(c) => !(c.undoable && app.backstage_open()) && (c.enabled)(&app.session).is_ok(),
-        None => crate::app::catalog::is_ui_command(id) && (DOCLESS.contains(&id) || app.session.active().is_some()),
+        None => crate::app::catalog::is_ui_command(id) && (crate::app::catalog::START_SCREEN.contains(&id) || app.session.active().is_some()),
     }
 }
 
@@ -416,13 +415,17 @@ pub(crate) fn checked(app: &SlideApp, command: &CommandRef) -> Option<bool> {
     })
 }
 
+fn layout(bar: &MenuBar) -> craft::menu::Layout {
+    craft::menu::mac_layout(bar, &LayoutOptions::new("DeckCraft").label(&i18n::t_flat))
+}
+
 impl MacMenu {
     /// Installs the menu bar, once, on the main thread, in eframe's creator closure. `None` off macOS, and where
     /// AppKit refused it (the app goes on without a menu bar, as before).
     pub fn install(ctx: &egui::Context) -> Option<MacMenu> {
         let bar = menu_bar();
-        let menu = craft::menu::mac::install(ctx, &craft::menu::mac_layout(&bar, &LayoutOptions::new("DeckCraft")).bar)?;
-        Some(MacMenu { menu, bar: Tracked::new(bar) })
+        let menu = craft::menu::mac::install(ctx, &layout(&bar).bar)?;
+        Some(MacMenu { menu, bar: Tracked::new(bar), language: i18n::current() })
     }
 
     /// Each frame: bring the menu's clicks and key equivalents in, run the clicks, and show the app's state.
@@ -432,33 +435,120 @@ impl MacMenu {
         for command in self.menu.take_clicks(ctx) {
             run(app, ctx, command);
         }
+        if self.language != i18n::current() {
+            self.language = i18n::current();
+            self.bar = Tracked::new(menu_bar());
+        }
         if let Some(keymap) = commands::keymap(ctx) {
             craft::menu::apply_keymap(&mut self.bar, &keymap);
         }
         craft::menu::apply_state(&mut self.bar, |command| ItemState::default().enabled(enabled(app, command)).checked(checked(app, command)));
         let bar = &self.bar;
-        for clash in self.menu.sync_with(bar, || craft::menu::mac_layout(bar, &LayoutOptions::new("DeckCraft"))) {
+        for clash in self.menu.sync_with(bar, || layout(bar)) {
             log::info!("menu: {} is {} on macOS and {} in DeckCraft; {}", clash.shortcut, clash.system, clash.command, clash.resolution);
         }
     }
 }
 
-/// A chosen item runs as a command fired from the menu, as the palette's are, so it takes the same path as a key;
-/// one the command board doesn't know runs directly.
-fn run(app: &mut SlideApp, ctx: &egui::Context, command: CommandRef) {
-    if commands::fire(ctx, command.clone(), FireSource::Menu) {
+/// A click can arrive after the menu was dimmed. A refused command must not bypass the command board.
+fn run(app: &SlideApp, ctx: &egui::Context, command: CommandRef) {
+    if enabled(app, &command) && commands::fire(ctx, command, FireSource::Menu) {
         ctx.request_repaint();
-        return;
-    }
-    let params = if command.params.is_null() { json!({}) } else { command.params.clone() };
-    if let Err(error) = app.run(&command.id, params) {
-        app.set_status(error);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn filled_map_inserts_a_map() {
+        use deckcraft_model::{ShapeKind, chart::ChartType};
+        let bar = menu_bar();
+        let map = bar.items().into_iter().find(|it| it.command.params["type"] == "RegionMap").expect("Filled Map");
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute(&map.command.id, &map.command.params).expect("insert chart");
+        let slide = session.active().and_then(|d| d.current_slide()).expect("slide");
+        assert!(slide.shapes.iter().any(|s| matches!(&s.kind, ShapeKind::Chart(c) if c.kind == ChartType::RegionMap)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replace_leaves_cmd_h_to_hide() {
+        use craft::keymap::Chord;
+        let mut h = crate::test_harness::harness(crate::Session::with_new(), crate::Services::default());
+        h.run_steps(2);
+        let mut bar = Tracked::new(menu_bar());
+        craft::menu::apply_keymap(&mut bar, &commands::keymap(&h.ctx).expect("app keymap"));
+        let laid = layout(&bar).bar;
+        let items = laid.items();
+        let hide = items.iter().find(|it| it.role == Some(ItemRole::Hide)).expect("Hide");
+        let replace = items.iter().find(|it| it.command.id == "app.replace").expect("Replace");
+        assert_eq!(hide.shortcut, Some(Chord::parse("Cmd+H").expect("Hide shortcut")));
+        assert_eq!(replace.shortcut, Some(Chord::parse("Cmd+Alt+F").expect("Replace shortcut")));
+    }
+
+    #[test]
+    fn about_still_opens_without_a_presentation() {
+        let mut h = crate::test_harness::harness(crate::Session::new(), crate::Services::default());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        run(h.state(), &ctx, CommandRef::new("app.about"));
+        h.run_steps(3);
+        assert!(crate::dialogs::open_keys(&ctx).iter().any(|key| key == "help.about"));
+    }
+
+    #[test]
+    fn a_late_menu_click_cannot_paste_or_switch_behind_preferences() {
+        let mut session = crate::Session::with_new();
+        session.execute("file.new", &json!({})).expect("second presentation");
+        session.clipboard.plain = "internal copy".into();
+        let mut h = crate::test_harness::harness(session, crate::Services::default());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let active = h.state().session.active_index();
+        assert_eq!(h.state().session.documents().len(), 2);
+        let shapes = |app: &SlideApp| app.session.documents()[active.expect("presentation")].current_slide().expect("slide").shapes.len();
+        let before = shapes(h.state());
+        h.state_mut().run("app.preferences", json!({})).expect("open Preferences");
+        h.run_steps(3);
+        assert!(crate::dialogs::modal_open(&ctx));
+        run(h.state(), &ctx, CommandRef::new("edit.pasteText"));
+        run(h.state(), &ctx, CommandRef::new("window.next"));
+        h.run_steps(2);
+        assert_eq!(shapes(h.state()), before);
+        assert_eq!(h.state().session.active_index(), active);
+    }
+
+    #[test]
+    fn opening_the_palette_blocks_a_queued_next_window_click() {
+        let mut session = crate::Session::with_new();
+        session.execute("file.new", &json!({})).expect("second presentation");
+        let mut h = crate::test_harness::harness(session, crate::Services::default());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let active = h.state().session.active_index();
+        h.state_mut().palette_open = true;
+        run(h.state(), &ctx, CommandRef::new("window.next"));
+        h.state_mut().palette_open = false;
+        h.run_steps(2);
+        assert_eq!(h.state().session.active_index(), active);
+        run(h.state(), &ctx, CommandRef::new("window.next"));
+        h.run_steps(2);
+        assert_ne!(h.state().session.active_index(), active);
+    }
+
+    #[test]
+    fn translating_a_menu_keeps_its_role_and_action() {
+        let previous = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::fixture_lang("de", "@id\tlanguage.name\tDeutsch\n\tFile\tDatei\n\tFilled Map\tKarte\n"));
+        let bar = menu_bar();
+        crate::i18n::set_current(previous);
+        assert_eq!(bar.menu(MenuRole::File).expect("File menu").title, "Datei");
+        let map = bar.items().into_iter().find(|it| it.label == "Karte").expect("translated chart");
+        assert_eq!(map.command, CommandRef::with_params("insert.chart", json!({"type": "RegionMap"})));
+    }
 
     /// Every item runs a command DeckCraft knows: an engine command or a UI command.
     #[test]
@@ -471,7 +561,7 @@ mod tests {
 
     #[test]
     fn about_and_settings_go_to_the_app_menu() {
-        let laid = craft::menu::mac_layout(&menu_bar(), &LayoutOptions::new("DeckCraft")).bar;
+        let laid = layout(&menu_bar()).bar;
         let app = laid.menu(MenuRole::App).expect("an app menu");
         let ids: Vec<String> =
             app.children.iter().filter_map(|n| if let Node::Item(i) = n { Some(i.command.id.to_string()) } else { None }).collect();
