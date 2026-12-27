@@ -1,79 +1,89 @@
-use super::{
-    Icon, ShapeId, SlideApp, Ui, big, big_button, big_button_ex, enabled, group, json, menu_item, rows, run, small_button_ex, theme, widgets,
-};
-use crate::i18n;
+use super::{Icon, SlideApp, Ui, json};
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, SplitMenuEnablement};
+use craft::ui::contract::{Bind, BodyCx, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::controls::disclosure::DisclosureGlyph;
+use craft::ui::display::Divider;
+use craft::ui::form::Field;
+use craft::ui::layout_components::Stack;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::{self, CommandRef};
+use craft::ui::runtime::env::{LengthUnits, UnitKind};
+use craft::ui::text::{NumberField, StepArrows};
+use deckcraft_model::ShapeId;
 
-/// Offer ordering and grouping commands with supported localized display labels.
-pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui) {
-    let lang = app.lang();
-    ui.label(egui::RichText::new(i18n::text(lang, "ribbon.arrange.order_heading")).font(theme::bold(12.0)));
-    for (l, id, ic) in [
-        (i18n::text(lang, "pane.selection.bring_front"), "arrange.bringToFront", Icon::BringToFront),
-        (i18n::text(lang, "pane.selection.send_back"), "arrange.sendToBack", Icon::SendToBack),
-        (i18n::text(lang, "pane.selection.bring_forward"), "arrange.bringForward", Icon::BringForward),
-        (i18n::text(lang, "pane.selection.send_backward"), "arrange.sendBackward", Icon::SendBackward),
-    ] {
-        menu_item(app, ui, ic, l, id, json!({}));
-    }
-    ui.separator();
-    ui.label(egui::RichText::new(i18n::text(lang, "ribbon.arrange.group_heading")).font(theme::bold(12.0)));
-    menu_item(app, ui, Icon::Group, i18n::text(lang, "ribbon.arrange.group"), "arrange.group", json!({}));
-    menu_item(app, ui, Icon::Ungroup, i18n::text(lang, "ribbon.arrange.ungroup"), "arrange.ungroup", json!({}));
-    menu_item(app, ui, Icon::Group, i18n::text(lang, "ribbon.arrange.regroup"), "arrange.regroup", json!({}));
-    ui.separator();
-    ui.label(egui::RichText::new(i18n::text(lang, "ribbon.arrange.position_heading")).font(theme::bold(12.0)));
-    ui.menu_button(i18n::text(lang, "ribbon.arrange.align"), |ui| align_menu(app, ui));
-    ui.menu_button(i18n::text(lang, "ribbon.arrange.rotate"), |ui| {
-        menu_item(app, ui, Icon::RotateRight, i18n::text(lang, "ribbon.arrange.rotate_right"), "arrange.rotateRight", json!({}));
-        menu_item(app, ui, Icon::RotateLeft, i18n::text(lang, "ribbon.arrange.rotate_left"), "arrange.rotateLeft", json!({}));
-        menu_item(app, ui, Icon::FlipV, i18n::text(lang, "ribbon.arrange.flip_v"), "arrange.flipVertical", json!({}));
-        menu_item(app, ui, Icon::FlipH, i18n::text(lang, "ribbon.arrange.flip_h"), "arrange.flipHorizontal", json!({}));
-    });
-    if ui.button(i18n::text(lang, "ribbon.arrange.selection")).clicked() {
-        let _ = app.run("view.pane", json!({"pane": "selection"}));
-        ui.close();
+const GROUP: [(&str, &str, Icon); 3] =
+    [("Group", "arrange.group", Icon::Group), ("Ungroup", "arrange.ungroup", Icon::Ungroup), ("Regroup", "arrange.regroup", Icon::Group)];
+const ROTATE: [(&str, &str, Icon); 4] = [
+    ("Rotate Right 90°", "arrange.rotateRight", Icon::RotateRight),
+    ("Rotate Left 90°", "arrange.rotateLeft", Icon::RotateLeft),
+    ("Flip Vertical", "arrange.flipVertical", Icon::FlipV),
+    ("Flip Horizontal", "arrange.flipHorizontal", Icon::FlipH),
+];
+
+fn command_rows(ui: &mut Ui, rows: &[(&'static str, &'static str, Icon)]) {
+    for (label, id, icon) in rows {
+        MenuItem::command(*id).label(tl!(*label)).icon(icon.id()).show(ui);
     }
 }
 
-/// Offer alignment commands while retaining their stored values and target scope.
-pub fn align_menu(app: &mut SlideApp, ui: &mut Ui) {
-    let lang = app.lang();
+fn entries(ui: &Ui, rows: &[(&'static str, &'static str, Icon)]) -> Vec<Entry<CommandRef>> {
+    rows.iter()
+        .map(|(label, id, icon)| {
+            let command = CommandRef::new(*id);
+            Entry::new(command.clone(), tl!(*label)).icon(icon.id()).enabled(commands::resolve(ui.ctx(), command).enabled)
+        })
+        .collect()
+}
+
+/// Shows ordering, grouping and positioning commands for the selected objects.
+pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+    MenuItem::heading(tl!("Order Objects")).show(ui);
+    for (l, id, ic) in [
+        ("Bring to Front", "arrange.bringToFront", Icon::BringToFront),
+        ("Send to Back", "arrange.sendToBack", Icon::SendToBack),
+        ("Bring Forward", "arrange.bringForward", Icon::BringForward),
+        ("Send Backward", "arrange.sendBackward", Icon::SendBackward),
+    ] {
+        MenuItem::command(id).label(tl!(l)).icon(ic.id()).show(ui);
+    }
+    Divider::horizontal().show(ui);
+    MenuItem::heading(tl!("Group Objects")).show(ui);
+    command_rows(ui, &GROUP);
+    Divider::horizontal().show(ui);
+    MenuItem::heading(tl!("Position Objects")).show(ui);
+    Menu::submenu_row(ui, tl!("Align"), |ui, cx| align_menu(app, ui, cx));
+    Menu::submenu_row(ui, tl!("Rotate"), |ui, _| command_rows(ui, &ROTATE));
+    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "selection"}))).label(tl!("Selection Pane…")).show(ui);
+}
+
+/// Shows alignment commands and the target choice retained for this selection.
+pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let selection = app.session.active().map(|d| d.selection.shapes.clone()).unwrap_or_default();
     let to_slide = align_to_slide(app.align_to.as_ref(), &selection);
     let to = if to_slide { "slide" } else { "selection" };
     for (l, e, ic) in [
-        (i18n::text(lang, "ribbon.align.left"), "left", Icon::AlignObjLeft),
-        (i18n::text(lang, "ribbon.align.center"), "center", Icon::AlignObjCenter),
-        (i18n::text(lang, "ribbon.align.right"), "right", Icon::AlignObjRight),
-        (i18n::text(lang, "ribbon.align.top"), "top", Icon::AlignObjTop),
-        (i18n::text(lang, "ribbon.align.middle"), "middle", Icon::AlignObjMiddle),
-        (i18n::text(lang, "ribbon.align.bottom"), "bottom", Icon::AlignObjBottom),
+        ("Align Left", "left", Icon::AlignObjLeft),
+        ("Align Center", "center", Icon::AlignObjCenter),
+        ("Align Right", "right", Icon::AlignObjRight),
+        ("Align Top", "top", Icon::AlignObjTop),
+        ("Align Middle", "middle", Icon::AlignObjMiddle),
+        ("Align Bottom", "bottom", Icon::AlignObjBottom),
     ] {
-        menu_item(app, ui, ic, l, "arrange.align", json!({"edge": e, "to": to}));
+        MenuItem::command(CommandRef::with_params("arrange.align", json!({"edge": e, "to": to}))).label(tl!(l)).icon(ic.id()).show(ui);
     }
-    ui.separator();
-    menu_item(
-        app,
-        ui,
-        Icon::DistributeH,
-        i18n::text(lang, "ribbon.arrange.distribute_h"),
-        "arrange.distribute",
-        json!({"dir": "horizontal", "to": to}),
-    );
-    menu_item(
-        app,
-        ui,
-        Icon::DistributeV,
-        i18n::text(lang, "ribbon.arrange.distribute_v"),
-        "arrange.distribute",
-        json!({"dir": "vertical", "to": to}),
-    );
-    ui.separator();
-    let en = enabled(app, "arrange.align");
+    Divider::horizontal().show(ui);
+    for (label, dir, icon) in [("Distribute Horizontally", "horizontal", Icon::DistributeH), ("Distribute Vertically", "vertical", Icon::DistributeV)]
+    {
+        MenuItem::command(CommandRef::with_params("arrange.distribute", json!({"dir": dir, "to": to}))).label(tl!(label)).icon(icon.id()).show(ui);
+    }
+    Divider::horizontal().show(ui);
+    let en = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
     for (l, slide) in [("Align to Slide", true), ("Align Selected Objects", false)] {
-        if widgets::check_item(ui, l, en, to_slide == slide).clicked() {
+        if MenuItem::new(tl!(l)).check(to_slide == slide).enabled(en).show(ui).ran {
             app.align_to = Some((selection.clone(), slide));
-            ui.close();
+            cx.request_close();
         }
     }
 }
@@ -88,93 +98,102 @@ fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) 
 }
 
 /// Render ordering, align, group/ungroup, and rotate controls for the current selection.
-pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
-    let lang = app.lang();
-    group(ui, |ui| {
-        let sel = enabled(app, "arrange.bringForward");
-        let (m, a) = big_button_ex(ui, Icon::BringForward, "Bring\nForward", sel, true, false);
-        if m.clicked() {
-            run(app, "arrange.bringForward", json!({}));
-        }
-        if let Some(a) = a {
-            egui::Popup::menu(&a).show(|ui| {
-                menu_item(app, ui, Icon::BringForward, i18n::text(lang, "pane.selection.bring_forward"), "arrange.bringForward", json!({}));
-                menu_item(app, ui, Icon::BringToFront, i18n::text(lang, "pane.selection.bring_front"), "arrange.bringToFront", json!({}));
-            });
-        }
-        let (m, a) = big_button_ex(ui, Icon::SendBackward, "Send\nBackward", sel, true, false);
-        if m.clicked() {
-            run(app, "arrange.sendBackward", json!({}));
-        }
-        if let Some(a) = a {
-            egui::Popup::menu(&a).show(|ui| {
-                menu_item(app, ui, Icon::SendBackward, i18n::text(lang, "pane.selection.send_backward"), "arrange.sendBackward", json!({}));
-                menu_item(app, ui, Icon::SendToBack, i18n::text(lang, "pane.selection.send_back"), "arrange.sendToBack", json!({}));
-            });
-        }
-        big(app, ui, Icon::SelectionPane, "Selection\nPane", "view.pane", json!({"pane": "selection"}));
-        let r = big_button(ui, Icon::AlignObjects, i18n::text(lang, "ribbon.arrange.align"), sel);
-        egui::Popup::menu(&r).show(|ui| align_menu(app, ui));
-        rows(ui, |ui| {
-            let (main, arrow) = small_button_ex(ui, Icon::Group, i18n::text(lang, "ribbon.arrange.group"), sel, false, true);
-            if main.clicked() {
-                run(app, "arrange.group", json!({}));
+pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("arrange", tl!("Arrange"), IconSpec::from(Icon::AlignObjects.id())), |ui| {
+        for (id, label, icon, options) in [
+            (
+                "arrange.bringForward",
+                "Bring Forward",
+                Icon::BringForward,
+                [("Bring Forward", "arrange.bringForward", Icon::BringForward), ("Bring to Front", "arrange.bringToFront", Icon::BringToFront)],
+            ),
+            (
+                "arrange.sendBackward",
+                "Send Backward",
+                Icon::SendBackward,
+                [("Send Backward", "arrange.sendBackward", Icon::SendBackward), ("Send to Back", "arrange.sendToBack", Icon::SendToBack)],
+            ),
+        ] {
+            let choices = entries(ui, &options);
+            let out = SplitButton::command(id, SplitMenu::Entries(&choices))
+                .label(tl!(label))
+                .icon(icon.id())
+                .arrangement(Arrangement::Stacked)
+                .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!(label))]))
+                .show(ui);
+            if let Some(command) = out.chosen {
+                let _ = app.run(&command.id, command.params);
             }
-            if let Some(arrow) = arrow {
-                egui::Popup::menu(&arrow).show(|ui| {
-                    menu_item(app, ui, Icon::Group, i18n::text(lang, "ribbon.arrange.group"), "arrange.group", json!({}));
-                    menu_item(app, ui, Icon::Ungroup, i18n::text(lang, "ribbon.arrange.ungroup"), "arrange.ungroup", json!({}));
-                    menu_item(app, ui, Icon::Group, i18n::text(lang, "ribbon.arrange.regroup"), "arrange.regroup", json!({}));
-                });
-            }
-            let (main, arrow) = small_button_ex(ui, Icon::Rotate, i18n::text(lang, "ribbon.arrange.rotate"), sel, false, true);
-            if main.clicked() {
-                run(app, "arrange.rotateRight", json!({}));
-            }
-            if let Some(arrow) = arrow {
-                egui::Popup::menu(&arrow).show(|ui| {
-                    menu_item(app, ui, Icon::RotateRight, i18n::text(lang, "ribbon.arrange.rotate_right"), "arrange.rotateRight", json!({}));
-                    menu_item(app, ui, Icon::RotateLeft, i18n::text(lang, "ribbon.arrange.rotate_left"), "arrange.rotateLeft", json!({}));
-                    menu_item(app, ui, Icon::FlipV, i18n::text(lang, "ribbon.arrange.flip_v"), "arrange.flipVertical", json!({}));
-                    menu_item(app, ui, Icon::FlipH, i18n::text(lang, "ribbon.arrange.flip_h"), "arrange.flipHorizontal", json!({}));
-                });
+        }
+        Button::command(CommandRef::with_params("view.pane", json!({"pane": "selection"})))
+            .label(crate::i18n::t_flat("Selection Pane"))
+            .icon(Icon::SelectionPane.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        let enabled = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;
+        let align = Button::new(tl!("Align"))
+            .icon(Icon::AlignObjects.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(enabled)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Align"))]))
+            .opened_by(&align.response, Trigger::Click)
+            .show(ui, |ui, cx| align_menu(app, ui, cx));
+        Stack::new().show(ui, |ui, _| {
+            // The arrow follows its entries: Ungroup stays reachable while Group is disabled for one selected group.
+            for (id, label, icon, options) in
+                [("arrange.group", "Group", Icon::Group, GROUP.as_slice()), ("arrange.rotateRight", "Rotate", Icon::Rotate, ROTATE.as_slice())]
+            {
+                let choices = entries(ui, options);
+                let out = SplitButton::command(id, SplitMenu::Entries(&choices))
+                    .label(tl!(label))
+                    .icon(icon.id())
+                    .menu_enablement(SplitMenuEnablement::Independent)
+                    .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!(label))]))
+                    .show(ui);
+                if let Some(command) = out.chosen {
+                    let _ = app.run(&command.id, command.params);
+                }
             }
         });
     });
 }
 
-/// Render width and height controls bound to the selected shape, plus the size-position dialog.
-pub(super) fn size_group(app: &mut SlideApp, ui: &mut Ui) {
+/// Shows point-bound dimensions in the user's units and the size-position command.
+pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let bx = app
         .session
         .active()
         .and_then(|d| d.selection.shapes.first().and_then(|id| d.shape(*id).map(|s| deckcraft_engine::cmd::xfrm_of(&d.doc, &d.selection, s))));
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            let Some(x) = bx else {
-                ui.label("Height:");
-                ui.label("Width:");
-                return;
-            };
-            let len = app.session.prefs.units;
-            let (ppu, suffix) = (len.points_per_unit(), len.suffix());
-            // " cm" needs more room than the inch mark.
-            let width = if len == deckcraft_geom::Unit::Inches { 54.0 } else { 66.0 };
-            ui.horizontal(|ui| {
-                ui.label("Height:");
-                if let Some(v) = widgets::spinner(ui, "sh", "Height", x.h / ppu, 0.1, suffix, width) {
-                    run(app, "shape.resize", json!({"h": v.max(0.0) * ppu}));
+    let shown = match app.session.prefs.units {
+        deckcraft_geom::Unit::Inches => UnitKind::Inches,
+        deckcraft_geom::Unit::Centimeters => UnitKind::Centimetres,
+        deckcraft_geom::Unit::Points => UnitKind::Points,
+        deckcraft_geom::Unit::Pixels => UnitKind::Pixels,
+    };
+    let lengths = LengthUnits::new(UnitKind::Points, shown, 72.0);
+    row.group(RibbonGroup::new("size", tl!("Size"), IconSpec::from(Icon::SlideSize.id())), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            for (label, param, initial) in [("Height", "h", bx.map(|x| x.h)), ("Width", "w", bx.map(|x| x.w))] {
+                // `param` keeps the field's identity; only the caption follows the language.
+                let label = tl!(label);
+                let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {
+                    NumberField::length(label, Bind::given(initial), lengths)
+                        .step_arrows(StepArrows::Trailing)
+                        .enabled(bx.is_some())
+                        .show(ui)
+                        .events
+                        .committed()
+                        .copied()
+                        .flatten()
+                });
+                if let Some(value) = field.settle(|_, value| value.take()).flatten() {
+                    let _ = app.run("shape.resize", json!({(param): value.max(0.0)}));
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Width: ");
-                if let Some(v) = widgets::spinner(ui, "sw", "Width", x.w / ppu, 0.1, suffix, width) {
-                    run(app, "shape.resize", json!({"w": v.max(0.0) * ppu}));
-                }
-            });
+            }
         });
-        if ui.add_enabled(bx.is_some(), egui::Button::new("Size and Position…")).clicked() {
-            run(app, "shape.sizePosition", json!({}));
-        }
+        Button::command("shape.sizePosition").show(ui);
     });
 }

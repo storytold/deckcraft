@@ -275,6 +275,21 @@ pub(crate) fn remap_animations(anims: &mut Vec<deckcraft_model::Animation>, map:
     });
 }
 
+/// Point copied comments, and their replies, at the copies of their shapes (`map`: old → new);
+/// an anchor whose shape was not copied is cleared.
+pub(crate) fn remap_comments(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>) {
+    fn rec(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        for c in comments {
+            c.shape = c.shape.and_then(|id| map.get(&id).copied());
+            rec(&mut c.replies, map, depth + 1);
+        }
+    }
+    rec(comments, map, 0);
+}
+
 /// Visit every shape mutably, depth-first (groups included, depth-bounded like `walk`).
 fn walk_mut(shapes: &mut [Shape], f: &mut dyn FnMut(&mut Shape)) {
     fn rec(shapes: &mut [Shape], f: &mut dyn FnMut(&mut Shape), depth: usize) {
@@ -335,8 +350,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return paste_plain(s, t);
     }
-    let editing = s.doc()?.selection.text.is_some();
-    if editing {
+    let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
+    // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
+    if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
         if let Some(body) = s.clipboard.text.clone() {
             return super::text::paste_body(s, &body);
         }
@@ -354,6 +370,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 sl.id = SlideId(doc.alloc_id().ok_or_else(|| bad("edit.paste", NO_ID_SPACE))?);
                 let map = reid("edit.paste", doc, &mut sl.shapes)?;
                 remap_animations(&mut sl.animations, &map);
+                remap_comments(&mut sl.comments, &map);
                 crate::media_refs::visit_mut::slide(&mut sl, &mut remap_media(&media));
                 if doc.layout(sl.layout).is_none() {
                     sl.layout = doc.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
@@ -841,4 +858,43 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         }
     })?;
     Ok(json!({"selected": s.doc()?.selection.shapes}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_slides_keep_comments_attached_to_their_copied_shapes() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+        let original = ShapeId(u32::try_from(id).unwrap());
+        s.execute("comment.add", &json!({"text": "Check these figures", "id": id})).unwrap();
+
+        let check = |s: &Session, index: usize| {
+            let slide = &s.doc().unwrap().doc.slides[index];
+            let anchor = slide.comments[0].shape.expect("the pasted comment keeps its anchor");
+            assert_ne!(anchor, original, "the pasted shape has a fresh id");
+            assert!(slide.shapes.iter().any(|shape| shape.id == anchor), "comment points to a shape on the pasted slide");
+        };
+
+        s.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        s.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
+        check(&s, 1);
+        assert_eq!(s.doc().unwrap().doc.slides[0].comments[0].shape, Some(original));
+
+        let mut other = Session::with_new();
+        // Allocate a colliding shape id in the destination deck; it must not acquire the comment.
+        let other_id = other.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(other_id, id);
+        other.clipboard = s.clipboard.clone();
+        other.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
+        check(&other, 1);
+        assert!(other.doc().unwrap().doc.slides[0].comments.is_empty());
+
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        s.execute("edit.cut", &json!({"scope": "slides"})).unwrap();
+        s.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
+        check(&s, 1);
+    }
 }
