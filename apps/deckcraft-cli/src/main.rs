@@ -612,7 +612,8 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(p) = save {
-        s.execute("file.saveAs", &json!({"path": p})).map_err(|e| e.to_string())?;
+        let written = s.execute("file.saveAs", &json!({"path": p})).map_err(|e| e.to_string())?;
+        warn_if_reduced(&p, &written);
     }
     if let Some(p) = export {
         export_params["path"] = json!(p);

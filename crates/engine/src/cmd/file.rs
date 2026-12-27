@@ -180,9 +180,10 @@ fn open_other(name: &str, bytes: &[u8]) -> Result<(Presentation, Vec<String>, Ve
         return Ok((p, lost, vec![]));
     }
     if deckcraft_pptx::sniff_odp(bytes) {
-        let mut p = deckcraft_pptx::import_odp(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
+        let (mut p, warnings) = deckcraft_pptx::import_odp_report(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
         deckcraft_format::repair(&mut p);
-        return Ok((p, vec![], vec![]));
+        probe_clips(&mut p);
+        return Ok((p, vec![], warnings));
     }
     let lower = name.to_ascii_lowercase();
     let rtf = deckcraft_format::rtf::sniff_rtf(bytes);
@@ -752,10 +753,14 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"needsPath": true}));
     };
     let format = format_for_path(&path);
-    let bytes = save_bytes(&s.doc()?.doc, format)?;
+    let (bytes, lost) = save_report(&s.doc()?.doc, format)?;
     write_file(&path, &bytes)?;
     mark_saved(s, Some(path.clone()))?;
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    let mut out = json!({"path": path, "bytes": bytes.len()});
+    if !lost.is_empty() {
+        out["lost"] = json!(lost);
+    }
+    Ok(out)
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {

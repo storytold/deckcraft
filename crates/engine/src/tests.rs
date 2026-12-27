@@ -10072,7 +10072,31 @@ fn odf_transitions_are_reported_for_pptx_and_cleared_by_a_new_pick() {
     let path = std::env::temp_dir().join(format!("deckcraft-odf-lost-{}.pptx", std::process::id()));
     let written = s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(written["lost"].as_array().map(Vec::len), Some(1), "an export to a file says so too");
+    let saved = s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(saved["lost"].as_array().map(Vec::len), Some(1), "and so does a save");
     let _ = std::fs::remove_file(&path);
     s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
     assert!(lost(&mut s, "pptx").is_empty());
+}
+
+/// A clip in an .odp gets its length from the media itself: the file doesn't hold it.
+#[test]
+fn an_opened_odp_knows_its_clips_length() {
+    let mut wav = b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0".to_vec();
+    wav.resize(wav.len() + 8000, 128);
+    let mut p = (*Session::with_new().doc().unwrap().doc).clone();
+    let media = p.add_media("beep.wav", "audio/wav", wav).unwrap();
+    let clip = deckcraft_model::MediaClip { media, ..Default::default() };
+    let shape = deckcraft_model::Shape {
+        id: deckcraft_model::ShapeId(900),
+        xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 50.0, 50.0)),
+        kind: deckcraft_model::ShapeKind::Media(clip),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(shape);
+    let (back, damage) = crate::cmd::file::open_checked("x.odp", &crate::cmd::file::odp_report(&p, "odp").unwrap().0).unwrap();
+    assert!(damage.is_empty());
+    let length =
+        back.slides[0].shapes.iter().find_map(|s| if let deckcraft_model::ShapeKind::Media(m) = &s.kind { Some(m.duration_ms) } else { None });
+    assert!(length.is_some_and(|ms| ms > 0), "{length:?}");
 }
