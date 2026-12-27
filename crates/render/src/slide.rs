@@ -226,6 +226,8 @@ fn render_shape_margin(pres: &Presentation, slide: &Slide, id: ShapeId, scale: f
     let s = slide.shape(id)?;
     let x = resolve::xfrm(&rctx, s);
     let b = x.bounds().inflate(margin, margin);
+    // Past the largest picture the canvas would cut the shape, so it is drawn smaller instead.
+    let scale = scale.min(MAX_SIDE as f64 / b.width().max(b.height()).max(1.0));
     let w = (b.width() * scale).ceil().clamp(1.0, MAX_SIDE as f64) as u16;
     let h = (b.height() * scale).ceil().clamp(1.0, MAX_SIDE as f64) as u16;
     let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });

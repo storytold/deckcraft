@@ -3932,3 +3932,13 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+/// A shape past the largest picture is drawn smaller, not cut off at its right edge.
+#[test]
+fn a_very_wide_shape_fits_its_picture_whole() {
+    let id = ShapeId(500);
+    let p = deck_with(vec![Shape { id, xfrm: Some(Xfrm::new(0.0, 0.0, 10_000.0, 1_000.0)), ..Default::default() }]);
+    let img = crate::render_shape_tight(&p, &p.slides[0], id, 2.0).expect("image");
+    let aspect = f64::from(img.width) / f64::from(img.height);
+    assert!((aspect - 10.0).abs() < 0.1, "{}×{}", img.width, img.height);
+}
