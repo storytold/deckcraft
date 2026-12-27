@@ -138,19 +138,25 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
                 }
             }
             let row_shortcuts = if focused_row == Some(*i) { shortcuts.as_slice() } else { &[] };
-            let (structure, take_focus) = if out.submitted {
-                (Some(("smartArt.addNode", *i + 1)), true)
-            } else if let Some(&first) = row_shortcuts.first() {
-                (Some((first, *i)), false)
-            } else if out.empty_backspace && d.nodes.get(*i).is_some_and(|node| node.text.is_empty()) && d.nodes.len() > 1 {
-                // TextField::update reports only Backspace on an already empty draft, not the deletion that empties it.
-                (Some(("smartArt.removeNode", i.saturating_sub(1))), true)
+            if out.submitted {
+                // Enter commits the draft, then outline chords in the same batch apply to this row
+                // (it has not moved yet), and only then is the line added after it.
+                actions.push(LineAction { index: *i, text: text.clone(), structure: None, take_focus: false });
+                for &command in row_shortcuts {
+                    actions.push(LineAction { index: *i, text: None, structure: Some((command, *i)), take_focus: false });
+                }
+                actions.push(LineAction { index: *i, text: None, structure: Some(("smartArt.addNode", *i + 1)), take_focus: true });
             } else {
-                (None, false)
-            };
-            if structure.is_some() {
-                actions.push(LineAction { index: *i, text: text.clone(), structure, take_focus });
-                if !out.submitted {
+                let (structure, take_focus) = if let Some(&first) = row_shortcuts.first() {
+                    (Some((first, *i)), false)
+                } else if out.empty_backspace && d.nodes.get(*i).is_some_and(|node| node.text.is_empty()) && d.nodes.len() > 1 {
+                    // TextField::update reports only Backspace on an already empty draft, not the deletion that empties it.
+                    (Some(("smartArt.removeNode", i.saturating_sub(1))), true)
+                } else {
+                    (None, false)
+                };
+                if structure.is_some() {
+                    actions.push(LineAction { index: *i, text: text.clone(), structure, take_focus });
                     for &command in row_shortcuts.iter().skip(1) {
                         actions.push(LineAction { index: *i, text: None, structure: Some((command, *i)), take_focus: false });
                     }
