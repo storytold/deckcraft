@@ -214,7 +214,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text_or_shapes,
             paragraph
         ),
-        cmd!(query "format.ruler", "Ruler", [], None, "{} → {x, y, width, rotated, marginLeft, indent, tabs: [{pos, align}], defaultTab} for the paragraph with the caret (x, y: the text area's top-left in slide pt)", has_text, ruler),
+        cmd!(query "format.ruler", "Ruler", [], None, "{} → {x, y, width, rotated, rtl, marginLeft, indent, tabs: [{pos, align}], defaultTab} for the paragraph with the caret (x, y: the text area's top-left in slide pt)", has_text, ruler),
         cmd!(
             "format.paragraphDialog",
             "Paragraph…",

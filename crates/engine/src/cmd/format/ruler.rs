@@ -26,6 +26,7 @@ pub(super) fn ruler(s: &mut Session, _p: &Value) -> Result<Value> {
     let tabs: Vec<Value> = props.tabs.clone().unwrap_or_default().iter().map(|t| json!({"pos": t.pos, "align": t.align})).collect();
     Ok(json!({
         "x": x, "y": y, "width": w, "rotated": rotated,
+        "rtl": props.rtl.unwrap_or(false),
         "marginLeft": props.margin_left.unwrap_or(0.0),
         "indent": props.indent.unwrap_or(0.0),
         "tabs": tabs,

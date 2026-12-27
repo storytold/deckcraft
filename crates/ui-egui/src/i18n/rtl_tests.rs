@@ -7,9 +7,24 @@ use serde_json::json;
 
 use super::*;
 use crate::Services;
+use crate::icons::Icon;
 use crate::test_harness::harness;
 
 const AR: &str = "@id\tlanguage.name\tالعربية\n";
+
+#[test]
+fn directional_icons_are_drawn_mirrored_in_arabic_only() {
+    crate::icons::register();
+    let ar = use_fixture("ar", AR);
+    for (icon, flips) in [(Icon::Undo, true), (Icon::IncreaseIndent, true), (Icon::Bold, false), (Icon::Numbering, false)] {
+        set_current(Lang::EN);
+        let plain = icon.id();
+        set_current(ar);
+        assert_eq!(icon.id() != plain, flips, "{icon:?}");
+        assert!(craft::ui::primitives::has_icon(&icon.id()), "{icon:?}");
+    }
+    set_current(Lang::EN);
+}
 
 #[test]
 fn choosing_arabic_mirrors_the_window_and_english_restores_it() {
