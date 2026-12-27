@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 
+use crate::Session;
 use crate::tools::{Mods, PointerEvent, PointerKind};
-use crate::*;
 
 /// A blank slide with A, B, C (back to front) and G = group [D, H = group [E, F]] in front.
 fn deck() -> (Session, Vec<u32>) {
@@ -136,6 +136,14 @@ fn eye_show_all_and_hide_all() {
 }
 
 #[test]
+fn lock_group_with_its_child_targeted_leaves_child_locked() {
+    let (mut s, ids) = deck();
+    let (d, g) = (ids[3], ids[7]);
+    s.execute("shape.lock", &json!({"ids": [g, d, d]})).unwrap();
+    assert!(flags(&s, g).1 && flags(&s, d).1);
+}
+
+#[test]
 fn lock_cascades_through_groups_and_undoes() {
     let (mut s, ids) = deck();
     let (a, d, e, h, g) = (ids[0], ids[3], ids[4], ids[6], ids[7]);
@@ -201,7 +209,7 @@ fn locked_objects_are_picked_on_the_canvas_but_not_dragged() {
     s.execute("shape.lock", &json!({"id": a, "locked": true})).unwrap();
     s.execute("edit.select", &json!({"ids": []})).unwrap();
     let n = s.doc().unwrap().history.undo.len();
-    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0 };
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
     // A: x 20..120, y 50..130.
     s.pointer(ev(PointerKind::Down, 60.0, 90.0)).unwrap();
     assert_eq!(selected(&s), vec![a], "a click selects a locked object");
