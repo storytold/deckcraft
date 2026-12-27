@@ -909,6 +909,7 @@ fn set_state_hooks(app: &mut SlideApp, params: &Value) -> Result<(), String> {
     if let Some((query, selected)) = palette {
         app.palette_state.query = query;
         app.palette_state.selected = selected;
+        app.icon_sheet = None;
         app.palette_open = true;
     }
     if let Some(edit) = backstage {
@@ -1087,13 +1088,13 @@ mod tests {
 
         let reply = call(&mut harness, &sender, "ui.iconSheet", json!({"open": false}))?;
         assert_eq!(reply["ok"], true, "{reply}");
+        harness.state_mut().icon_sheet = Some(String::new());
         harness.state_mut().run("app.palette", json!({}))?;
         assert!(harness.state().palette_open);
-        harness.state_mut().icon_sheet = Some(String::new());
-        harness.run_steps(1);
-        assert!(!harness.state().palette_open, "an open icon sheet closes the command palette on the next frame");
+        assert!(harness.state().icon_sheet.is_none(), "opening the command palette closes the icon sheet");
+        harness.run_steps(2);
+        assert!(harness.state().palette_open, "the palette stays open on later frames");
 
-        harness.state_mut().icon_sheet = None;
         harness.state_mut().run("app.palette", json!({}))?;
         assert!(harness.state().palette_open);
         harness.state_mut().open_dialog("about", json!({}));
