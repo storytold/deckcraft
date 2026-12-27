@@ -46,11 +46,14 @@ fn set(h: &mut Harness<'_, SlideApp>, field: &str, value: Value) {
 fn options_cancel_undoes_every_editing_setting() {
     let mut h = harness(Session::with_new(), Services::default());
     let before = serde_json::to_value(&h.state().session.prefs).expect("preferences serialize");
+    let legacy: deckcraft_engine::Prefs = serde_json::from_str("{}").expect("an older profile with no grammar preference");
+    assert!(!legacy.check_english_grammar);
     let mut edited = before.clone();
     for key in [
         "smartGuides",
         "snapToGrid",
         "smartQuotes",
+        "checkEnglishGrammar",
         "autocorrect",
         "acTwoInitials",
         "acSentenceCaps",
