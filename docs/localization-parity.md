@@ -1,15 +1,16 @@
 # Localization parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, status bar messages follow the interface language, #2110; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-27 · **Last updated:** 2026-12-27 · **Change:** minor (Arabic offered and mirrored right to left; previous: minor, Spanish interface, #2607; previous: minor, status bar messages follow the interface language, #2110; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
-DeckCraft's interface is shown in English, German, French or Spanish. Strings stay English literals in the code and
+DeckCraft's interface is shown in English, German, French, Spanish or Arabic; Arabic mirrors the
+window right to left and appears once the pinned craft-i18n commit has its DeckCraft catalog. Strings stay English literals in the code and
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
 UI is drawn (`tl!`, `crates/ui-egui/src/i18n.rs`); `build.rs` embeds them from the checkout in
 `CRAFT_I18N_DIR` as it is (`craft-i18n.rev` names the commit to use; no workflow here sets
 `CRAFT_I18N_DIR`, so a build has to point at a checkout at that commit itself; the optional macOS nightly job
 checks out craft-i18n at its default branch but does not set it either), and a build without it is English only. The interface follows the
 system language (#15), or Preferences › Interface language and `app.language` (`auto`, `en`,
-`de`, `fr`, `es`). A catalog craft-i18n has for a language DeckCraft doesn't offer yet is embedded but
+`de`, `fr`, `es`, `ar`). A catalog craft-i18n has for a language DeckCraft doesn't offer yet is embedded but
 not shown. Command ids, engine labels returned to scripts, the control channel, the CLI and MCP stay
 English. The placeholder prompts on slides (`Click to add title`) are drawn in the interface
 language too where the catalog has them: the renderer takes the UI's lookup
@@ -47,7 +48,7 @@ support partly there), **40–71 h** to parity (the sum of the twelve rows below
 | Simplified Chinese (Mandarin) | zh-Hans | 0 (0%) | no | native candidate optionally embeds LXGW WenKai Lite via craft-fonts, with existing per-character fallback; other builds use system CJK fonts (Noto CJK remains excluded); UAX #14 breaking; IME composition (#101); no true vertical layout | no | none | yes | 6–10 (incl. IME) |
 | Spanish | es | ~660 DeckCraft rows plus shared ones, AI-translated; a native speaker reviewed the DeckCraft rows, not the shared ones | partly / yes / no help | full (Latin) | DeckCraft rows yes | **partial** | yes (es, es-MX) | 1–3 |
 | Hindi | hi | 0 (0%) | no | Devanagari shaping through HarfRust, untested; no bundled Devanagari font | no | none | **no** (Windows only) | 4–7 |
-| Arabic | ar | 0 (0%) | no | bidi, contextual shaping, kashida justification, RTL bullets and caret (#4); **UI not mirrored**; browser export shows boxes (#81) | no | none | yes | 10–16 (incl. UI mirroring) |
+| Arabic | ar | catalog proposed in craft-i18n#1079, not in the pinned commit yet | no help | bidi, contextual shaping, kashida justification, RTL bullets and caret (#4); interface mirrored, with directional icons and the text ruler following; tab stops in RTL paragraphs are not mirrored; browser export of Arabic not re-checked since the web build embeds an Arabic face (#81) | no | **partial** (English until `craft-i18n.rev` moves) | yes | 1–3 |
 | French | fr | ~650 DeckCraft rows plus shared ones, AI-assisted and not yet native-reviewed | partly / yes / no help | full (Latin) | no | **partial** | yes (fr, fr-CA) | 1–3 |
 | Portuguese | pt | 0 (0%) | no | full (Latin) | no | none | yes (pt-BR, pt-PT) | 3–5 |
 | Indonesian | id | 0 (0%) | no | full (Latin) | no | none | yes | 3–5 |
