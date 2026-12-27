@@ -605,3 +605,23 @@ fn tables_read_template_styles_and_borders() {
     assert_eq!(solid(&t2.rows[0].cells[0]), Some(head));
     assert!(t2.rows[0].cells[1].borders[0].is_some(), "border kept");
 }
+
+#[test]
+fn transforms_apply_in_order_and_move_whole_groups() {
+    let content = format!(
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:presentation><draw:page draw:name="P">
+<draw:rect draw:name="scaled" svg:width="2cm" svg:height="1cm" draw:transform="scale (2 3) translate (1cm 1cm) translate (1cm 0cm)"/>
+<draw:g draw:name="turned" draw:transform="rotate (1.5707963267949) translate (3cm 10cm)"><draw:rect svg:x="0cm" svg:y="0cm" svg:width="4cm" svg:height="1cm"/><draw:rect svg:x="0cm" svg:y="1cm" svg:width="4cm" svg:height="1cm"/></draw:g>
+</draw:page></office:presentation></office:body></office:document-content>"##
+    );
+    let p = deckcraft_pptx::import_odp(&package("<x/>", &content)).expect("import");
+    let find = |name: &str| p.slides[0].shapes.iter().find(|s| s.name == name).and_then(|s| s.xfrm).expect("shape");
+    let cm = 72.0 / 2.54;
+    let near = |a: f64, b: f64| (a - b * cm).abs() < 0.01;
+    let s = find("scaled");
+    assert!(near(s.x, 2.0) && near(s.y, 1.0) && near(s.w, 4.0) && near(s.h, 3.0), "{s:?}");
+    // A quarter turn counter-clockwise about the origin stands the 4×2 cm group on its end above it.
+    let g = find("turned");
+    assert!((g.rot - 270.0).abs() < 0.01 && near(g.w, 4.0) && near(g.h, 2.0), "{g:?}");
+    assert!(near(g.x + g.w / 2.0, 4.0) && near(g.y + g.h / 2.0, 8.0), "{g:?}");
+}

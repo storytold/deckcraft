@@ -1,15 +1,15 @@
 //! OpenDocument Presentation (.odp) export: slides (size, background, hidden, transitions),
 //! autoshapes and text boxes with their text, connectors, groups, pictures (with crops), tables,
-//! the layout's and master's graphics, and speaker notes.
+//! charts, master pages, and speaker notes.
 //!
 //! Everything is written with explicit formatting (automatic styles resolved through the
 //! placeholder and theme chain), so the file looks the same without our masters. Gradients keep
 //! their first and last colours; dashes map to ODF stroke dashes; line patterns become hatches
-//! and dotted patterns a blended colour; picture fills become bitmap fills. Charts (and objects
-//! we only keep) are written as pictures drawn by the caller's hook; audio and video are embedded
-//! as plugins; ink strokes become polylines; entrance, exit and motion-path animations become ODF
-//! animation nodes (other effects fall back to a fade or are left out). Not written yet: shadows
-//! and other effects, emphasis animations.
+//! and dotted patterns a blended colour; picture fills become bitmap fills. Charts become ODF chart
+//! objects; chart types with no ODF form (and objects we only keep) are written as pictures drawn
+//! by the caller's hook. Audio and video are embedded as plugins, ink strokes become polylines and
+//! animations become ODF animation nodes. What can't be kept is reported. Not written yet: shadows
+//! and other shape effects.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

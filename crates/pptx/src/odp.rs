@@ -1,10 +1,9 @@
 //! OpenDocument Presentation (`.odp`) import, written from the public OASIS ODF 1.3 standard.
 //!
-//! A first slice: slides, their size, text frames (paragraphs, lists, spans with font, size,
-//! bold, italic, underline, colour, alignment), rectangles, ellipses and the common custom shapes
-//! with their fill and outline, lines, pictures, tables, groups (flattened), rotation and speaker
-//! notes. Each master page becomes a layout carrying its background and decorative shapes.
-//! Everything else is skipped. Sizes, counts and depths are bounded as in the PPTX reader.
+//! Slides and their size, text frames and placeholders, lists, shapes, paths, connectors, groups,
+//! pictures, tables, charts, transitions, animations, click actions and speaker notes. Each master
+//! page becomes a master with one layout. Anything else is skipped. Sizes, counts and depths are
+//! bounded as in the PPTX reader.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -740,33 +739,58 @@ fn gradient(cx: &Ctx, name: &str) -> Option<Fill> {
     Some(Fill::Gradient(Gradient { stops, shape, flip: None, rotate_with_shape: true, tile: [0.0; 4] }))
 }
 
-/// The box of a drawing element: `svg:x/y/width/height`, turned by `draw:transform`.
+/// The box of a drawing element: `svg:x/y/width/height`, moved by `draw:transform`.
 fn xfrm_of(el: &El) -> Option<Xfrm> {
-    let w = el.attr("width").and_then(length).unwrap_or(0.0).max(0.0);
-    let h = el.attr("height").and_then(length).unwrap_or(0.0).max(0.0);
-    let mut x = Xfrm::new(el.attr("x").and_then(length).unwrap_or(0.0), el.attr("y").and_then(length).unwrap_or(0.0), w, h);
-    if let Some(t) = el.attr("transform") {
-        // `rotate (a) translate (x y)`: turned about the top-left corner, counter-clockwise.
-        let mut a = 0.0;
-        let mut tr = (x.x, x.y);
-        let mut rest = t;
-        while let Some(i) = rest.find('(') {
-            let name = rest.get(..i).unwrap_or("").trim();
-            let Some(j) = rest.find(')') else { break };
-            let args: Vec<&str> = rest.get(i + 1..j).unwrap_or("").split([' ', ',']).filter(|s| !s.is_empty()).collect();
-            match name {
-                "rotate" => a = args.first().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0),
-                "translate" => tr = (args.first().and_then(|v| length(v)).unwrap_or(0.0), args.get(1).and_then(|v| length(v)).unwrap_or(0.0)),
-                _ => {}
+    let g = |k: &str| el.attr(k).and_then(length).unwrap_or(0.0);
+    transformed(el, Xfrm::new(g("x"), g("y"), g("width").max(0.0), g("height").max(0.0)))
+}
+
+/// `x` after the element's `draw:transform`: its operations apply in order, about the page's
+/// origin, and `rotate` turns counter-clockwise. Skews have no box form and are left out.
+fn transformed(el: &El, mut x: Xfrm) -> Option<Xfrm> {
+    // (a, b, c, d, e, f): x' = a x + c y + e, y' = b x + d y + f.
+    let mut m = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    let mut rest = el.attr("transform").unwrap_or("");
+    while let Some(i) = rest.find('(') {
+        let name = rest.get(..i).unwrap_or("").trim_matches([' ', ',']);
+        let Some(j) = rest.find(')') else { break };
+        let args: Vec<&str> = rest.get(i + 1..j).unwrap_or("").split([' ', ',']).filter(|s| !s.is_empty()).collect();
+        let num = |k: usize| args.get(k).and_then(|v| v.parse::<f64>().ok());
+        let len = |k: usize| args.get(k).and_then(|v| length(v)).unwrap_or(0.0);
+        let op = match name {
+            "rotate" => {
+                let (s, c) = num(0).unwrap_or(0.0).sin_cos();
+                (c, -s, s, c, 0.0, 0.0)
             }
-            rest = rest.get(j + 1..).unwrap_or("");
-        }
-        let (c, s) = (a.cos(), a.sin());
-        let cx = tr.0 + w / 2.0 * c + h / 2.0 * s;
-        let cy = tr.1 - w / 2.0 * s + h / 2.0 * c;
-        x.x = cx - w / 2.0;
-        x.y = cy - h / 2.0;
-        x.rot = (-a.to_degrees()).rem_euclid(360.0);
+            "translate" => (1.0, 0.0, 0.0, 1.0, len(0), len(1)),
+            "scale" => {
+                let sx = num(0).unwrap_or(1.0);
+                (sx, 0.0, 0.0, num(1).unwrap_or(sx), 0.0, 0.0)
+            }
+            "matrix" => (num(0).unwrap_or(1.0), num(1).unwrap_or(0.0), num(2).unwrap_or(0.0), num(3).unwrap_or(1.0), len(4), len(5)),
+            _ => (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+        };
+        m = (
+            op.0 * m.0 + op.2 * m.1,
+            op.1 * m.0 + op.3 * m.1,
+            op.0 * m.2 + op.2 * m.3,
+            op.1 * m.2 + op.3 * m.3,
+            op.0 * m.4 + op.2 * m.5 + op.4,
+            op.1 * m.4 + op.3 * m.5 + op.5,
+        );
+        rest = rest.get(j + 1..).unwrap_or("");
+    }
+    if m != (1.0, 0.0, 0.0, 1.0, 0.0, 0.0) {
+        let (cx, cy) = (x.x + x.w / 2.0, x.y + x.h / 2.0);
+        let (cx, cy) = (m.0 * cx + m.2 * cy + m.4, m.1 * cx + m.3 * cy + m.5);
+        let det = m.0 * m.3 - m.1 * m.2;
+        let sx = m.0.hypot(m.1);
+        x.w *= sx;
+        x.h *= if sx > 0.0 { det.abs() / sx } else { 0.0 };
+        x.x = cx - x.w / 2.0;
+        x.y = cy - x.h / 2.0;
+        x.rot = m.1.atan2(m.0).to_degrees().rem_euclid(360.0);
+        x.flip_v ^= det < 0.0;
     }
     x.is_finite().then_some(x)
 }
@@ -1091,7 +1115,9 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
             if !bx.is_finite() {
                 return;
             }
-            let Some(mut g) = new_shape(p, name, bx) else { return };
+            // The children keep their places in `bx`; the group's own transform moves that box.
+            let Some(outer) = transformed(el, bx) else { return };
+            let Some(mut g) = new_shape(p, name, outer) else { return };
             g.kind = ShapeKind::Group { children: kids, child: bx };
             push_shape(cx, out, g, el);
         }
@@ -1229,9 +1255,7 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
             let mut x = Xfrm::new(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
             x.flip_h = x2 < x1;
             x.flip_v = y2 < y1;
-            if !x.is_finite() {
-                return;
-            }
+            let Some(x) = transformed(el, x) else { return };
             let Some(mut sh) = new_shape(p, name, x) else { return };
             sh.geom = Geom::preset("line");
             sh.line = graphic_line(cx, style).or(Some(Line::solid(ColorRef::rgb(Rgba::rgb(0x34, 0x65, 0xa4)), 0.75)));
