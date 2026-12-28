@@ -485,6 +485,16 @@ fn a_picture_of_far_apart_shapes_is_scaled_down_not_cropped() {
     // The copied row is over 300 times as wide as it is tall; cut off at the limit it was about 70 times.
     let (drawn, copied) = (f64::from(image.width()) / f64::from(image.height()), (far + 100.0) / 100.0);
     assert!(image.width() <= deckcraft_render::MAX_SIDE && drawn > copied * 0.5, "{}x{}", image.width(), image.height());
+
+    // A large shape's picture stays inside what a paste accepts, also after each side is rounded
+    // up to a whole pixel; it is scaled down, so it is still larger than at one pixel a point.
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 3000, 2000]})).unwrap();
+    let reply = s.execute("edit.copy", &json!({"picture": true})).unwrap();
+    let png = crate::cmd::base64_decode(reply["png"].as_str().expect("a picture")).unwrap();
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+    let pixels = u64::from(image.width()) * u64::from(image.height());
+    assert!(pixels <= 16_000_000 && image.width() > 3000, "{}x{}", image.width(), image.height());
 }
 
 /// A shape copied or cut from inside a group pastes where it was drawn: on another slide in the
