@@ -721,7 +721,7 @@ struct GridlineDrawing<'a, 'ctx> {
     to_axis: &'a dyn Fn(bool, f64) -> f64,
 }
 
-fn draw_major_gridline(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, path: &BezPath, default_col: Rgba, m: Affine) {
+pub(crate) fn draw_major_gridline(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, path: &BezPath, default_col: Rgba, m: Affine) {
     match c.gridlines_line.as_ref() {
         Some(line) if matches!(line.fill, Some(Fill::None)) => {}
         Some(line) => {

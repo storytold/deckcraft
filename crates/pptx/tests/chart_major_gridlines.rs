@@ -4,7 +4,7 @@
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
-use deckcraft_color::Rgba;
+use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_geom::Xfrm;
 use deckcraft_model::chart::{Chart, ChartType};
 use deckcraft_model::style::{ColorRef, Dash, Fill};
@@ -97,4 +97,40 @@ fn major_gridlines_no_fill_is_preserved() {
     let imported = deckcraft_pptx::import(&patched).expect("import");
     let line = chart_of(&imported).gridlines_line.as_ref().expect("gridlines_line parsed");
     assert_eq!(line.fill, Some(Fill::None));
+}
+
+#[test]
+fn major_gridlines_prefers_left_val_ax_over_preceding_bottom_val_ax() {
+    let x_ax = r#"<c:valAx><c:axId val="1"/><c:scaling/><c:delete val="0"/><c:axPos val="b"/><c:majorGridlines><c:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="111111"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="2"/></c:valAx>"#;
+    let y_ax = r#"<c:valAx><c:axId val="2"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dot"/></a:ln></c:spPr></c:majorGridlines><c:crossAx val="1"/></c:valAx>"#;
+    let patched = patch_chart_xml(&chart_pptx(), |xml| {
+        let Some(cat_start) = xml.find("<c:catAx>") else { panic!("no <c:catAx>") };
+        let Some(val_end_rel) = xml[cat_start..].find("</c:valAx>") else { panic!("no </c:valAx>") };
+        let end = cat_start + val_end_rel + "</c:valAx>".len();
+        format!("{}{x_ax}{y_ax}{}", &xml[..cat_start], &xml[end..])
+    });
+    let imported = deckcraft_pptx::import(&patched).expect("import");
+    let line = chart_of(&imported).gridlines_line.as_ref().expect("gridlines_line parsed");
+    assert_eq!(line.width, Some(2.0));
+    assert_eq!(line.fill, Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)))));
+    assert_eq!(line.dash, Some(Dash::Preset { name: "dot".into() }));
+}
+
+#[test]
+fn major_gridlines_preserves_color_transforms_and_line_props_on_unknown_color() {
+    let grid = r#"<c:majorGridlines><c:spPr><a:ln w="12700"><a:solidFill><a:schemeClr val="accent1"><a:lumMod val="20000"/><a:lumOff val="80000"/></a:schemeClr></a:solidFill></a:ln></c:spPr></c:majorGridlines>"#;
+    let imported = deckcraft_pptx::import(&patch_chart_xml(&chart_pptx(), |xml| with_major_gridlines(xml, grid))).expect("import transforms");
+    let line = chart_of(&imported).gridlines_line.as_ref().expect("gridlines_line parsed");
+    assert_eq!(
+        line.fill,
+        Some(Fill::solid(ColorRef::scheme(SchemeSlot::Accent1).with(ColorTransform::LumMod(20_000)).with(ColorTransform::LumOff(80_000))))
+    );
+
+    let unknown_clr = r#"<c:majorGridlines><c:spPr><a:ln w="25400"><a:solidFill><a:unknownClr val="foo"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr></c:majorGridlines>"#;
+    let imported =
+        deckcraft_pptx::import(&patch_chart_xml(&chart_pptx(), |xml| with_major_gridlines(xml, unknown_clr))).expect("import unknown color");
+    let line = chart_of(&imported).gridlines_line.as_ref().expect("gridlines_line parsed");
+    assert_eq!(line.width, Some(2.0));
+    assert_eq!(line.fill, None);
+    assert_eq!(line.dash, Some(Dash::Preset { name: "dash".into() }));
 }
