@@ -506,7 +506,7 @@ fn a_scaled_group_keeps_detail_across_a_narrow_gradient_tile() {
         sh.xfrm = Some(Xfrm::new(0.0, 0.0, w, h));
         if let Some(Fill::Gradient(g)) = &mut sh.fill {
             g.shape = deckcraft_model::style::GradientShape::Path { path: "rect".into(), focus: [0.5, 0.025, 0.5, 0.975] };
-            g.tile = [0.491_666_666_666_666_64, 0.0, 0.491_666_666_666_666_64, 0.0];
+            g.tile = [59.0 / 120.0, 0.0, 59.0 / 120.0, 0.0];
         }
         sh
     });

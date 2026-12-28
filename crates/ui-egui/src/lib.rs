@@ -186,6 +186,9 @@ pub struct SlideApp {
     pub comments_pane: craft::review::ui::CommentsPanelState,
     pane_menu: Option<(String, u64)>,
     smartart_focus: Option<usize>,
+    /// The Promote or Demote command whose button takes focus in the next Text Pane pass, because the button that
+    /// was activated is disabled after its action.
+    smartart_button_focus: Option<&'static str>,
     slide_reveal: Option<SlideId>,
     /// Slide zoom insertion's pending choices.
     pub(crate) insert_zoom: ribbon::ZoomPick,
@@ -235,8 +238,11 @@ pub struct SlideApp {
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.
     pub media: media::MediaHost,
-    /// A transient status message and its monotonic timestamp in milliseconds.
+    /// A transient status message in English (what the control channel reports) and its monotonic
+    /// timestamp in milliseconds.
     pub status: Option<(String, f64)>,
+    /// The status message as a template, when it was set as one ([`SlideApp::set_status_message`]).
+    pub status_message: Option<i18n::Message>,
     /// A notice that stays while nothing fresher is in `status` (opening a file clears `status`,
     /// not this): the app runs where Finder can't make it the default app (#1305).
     standing_status: Option<String>,
