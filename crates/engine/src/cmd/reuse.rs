@@ -468,6 +468,10 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             new_ids.push(sl.id);
             doc.slides.insert((at + k).min(doc.slides.len()), Arc::new(sl));
         }
+        // After a slide in no section the copies stay in none, so the sections keep the slide order.
+        if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
+            super::slide::reassign_sections(doc, &new_ids, at);
+        }
         sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
         sel.shapes.clear();
@@ -1023,5 +1027,76 @@ mod tests {
         let titles: Vec<String> = s.doc().expect("doc").doc.slides.iter().map(|x| x.title()).collect();
         assert!(titles.iter().any(|t| t == "Alpha") && titles.iter().any(|t| t == "Gamma"));
         assert!(!titles.iter().any(|t| t == "Beta"), "a slide that was not picked stays out");
+    }
+
+    /// Reused slides join the section of the slide they follow (the first section at the start),
+    /// sections stay in slide order, and undo puts the sections back.
+    #[test]
+    fn reused_slides_join_the_section_of_the_slide_they_follow() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"title": "Reused"})).expect("new");
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let deck = || {
+            let mut s = Session::with_new();
+            for t in ["B", "C"] {
+                s.execute("slide.new", &json!({"title": t})).expect("new");
+            }
+            s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+            s.execute("section.add", &json!({"name": "Third", "at": 2})).expect("section");
+            s
+        };
+        for (at, joins) in [(0, "Default Section"), (2, "Second"), (3, "Third")] {
+            let mut s = deck();
+            let before = s.doc().expect("doc").doc.sections.clone();
+            let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": at})).expect("reuse");
+            let new: Vec<SlideId> = serde_json::from_value(out["ids"].clone()).expect("ids");
+            let doc = s.doc().expect("doc").doc.clone();
+            for id in &new {
+                let sec = doc.section_of(*id).and_then(|i| doc.sections.get(i)).map(|x| x.name.as_str());
+                assert_eq!(sec, Some(joins), "at {at}: sections {:?}", doc.sections);
+            }
+            let order: Vec<_> = doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect();
+            let slides: Vec<_> = doc.slides.iter().map(|x| x.id).collect();
+            assert_eq!(order, slides, "at {at}: sections follow the slide order");
+            s.execute("edit.undo", &json!({})).expect("undo");
+            assert_eq!(s.doc().expect("doc").doc.sections, before, "at {at}: undo restores the sections");
+        }
+    }
+
+    /// Slides reused after a slide that is in no section join none, so no section gains a slide
+    /// from further down the deck.
+    #[test]
+    fn slides_reused_after_a_slide_in_no_section_join_none() {
+        let src = Session::with_new();
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+        s.edit(|doc, _| {
+            let last = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != last);
+            }
+            Ok(json!({}))
+        })
+        .expect("edit");
+        let before = s.doc().expect("doc").doc.sections.clone();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": 3})).expect("reuse");
+        assert!(out["slides"].as_u64().expect("count") > 0);
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "no section gains the copies");
+    }
+
+    /// A deck without sections gets none from reusing slides.
+    #[test]
+    fn reusing_into_a_deck_without_sections_adds_none() {
+        let src = Session::with_new();
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let mut s = Session::with_new();
+        s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": 1})).expect("reuse");
+        let doc = &s.doc().expect("doc").doc;
+        assert!(doc.slides.len() > 1);
+        assert!(doc.sections.is_empty(), "sections {:?}", doc.sections);
     }
 }

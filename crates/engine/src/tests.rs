@@ -4066,10 +4066,16 @@ mod copy_remap {
         let pasted = &d.doc.slides[1];
         let table = pasted.shapes.iter().find(|x| matches!(x.kind, ShapeKind::Table(_))).cloned().unwrap();
         assert_eq!(table_pictures(&b, &table), deck_pictures("a"));
-        // Damaged or foreign HTML pastes as text, as before.
+        // A recognized but damaged package refuses the whole paste; unmarked external HTML
+        // still follows the existing ordinary text path.
         let mut c = Session::with_new();
-        c.execute("edit.paste", &json!({"text": "Hello", "html": "<!--deckcraft-slides:!!!-->Hello"})).unwrap();
+        let before = c.doc().unwrap().doc.clone();
+        let error = c.execute("edit.paste", &json!({"text": "Hello", "html": "<!--deckcraft-slides:!!!-->Hello"})).unwrap_err();
+        assert!(error.to_string().contains("nothing was pasted"));
+        assert_eq!(c.doc().unwrap().doc, before);
+        c.execute("edit.paste", &json!({"text": "Hello", "html": "<p>Hello</p>"})).unwrap();
         assert_eq!(c.doc().unwrap().doc.slides.len(), 1);
+        assert!(c.doc().unwrap().doc.slides[0].shapes.iter().any(|shape| shape.text.as_ref().is_some_and(|body| body.text() == "Hello")));
     }
 
     /// Contributor-authored document data: unrelated presentation/package content never leaves
@@ -4126,9 +4132,28 @@ mod copy_remap {
                 layout.name = "PRIVATE-LAYOUT".into();
                 layout.raw_ext = Some("PRIVATE-LAYOUT-XML".into());
             }
+            let group_id = ShapeId(doc.alloc_id().unwrap());
+            let child_id = ShapeId(doc.alloc_id().unwrap());
             let selected = Arc::make_mut(&mut doc.slides[0]);
             selected.notes = TextBody::from_text("Selected speaker notes");
             selected.has_notes_slide = true;
+            selected.tags.push(("PRIVATE-SLIDE-TAG".into(), "PRIVATE-VALUE".into()));
+            selected.raw_ext = Some("PRIVATE-SLIDE-EXT".into());
+            selected.shapes[0].tags.push(("PRIVATE-SHAPE-TAG".into(), "PRIVATE-VALUE".into()));
+            selected.shapes[0].raw_ext = Some("PRIVATE-SHAPE-EXT".into());
+            selected.shapes.push(Shape {
+                id: group_id,
+                kind: ShapeKind::Group {
+                    children: vec![Shape {
+                        id: child_id,
+                        tags: vec![("PRIVATE-NESTED-TAG".into(), "PRIVATE-VALUE".into())],
+                        raw_ext: Some("PRIVATE-NESTED-EXT".into()),
+                        ..Default::default()
+                    }],
+                    child: Xfrm::new(0.0, 0.0, 10.0, 10.0),
+                },
+                ..Default::default()
+            });
             state.selection.slide = 0;
             state.selection.slides = vec![selected.id];
             state.selection.shapes.clear();
@@ -4148,7 +4173,15 @@ mod copy_remap {
         let (exported, damaged) = deckcraft_format::load_clipboard_checked(&bytes).unwrap();
         assert!(damaged.is_empty());
         assert_eq!(exported.slides.len(), 1);
-        assert_eq!(exported.slides[0].as_ref(), before.slides[0].as_ref(), "selected notes and content survive");
+        let mut expected = before.slides[0].as_ref().clone();
+        expected.tags.clear();
+        expected.raw_ext = None;
+        expected.shapes[0].tags.clear();
+        expected.shapes[0].raw_ext = None;
+        let ShapeKind::Group { children, .. } = &mut expected.shapes.last_mut().unwrap().kind else { panic!("group") };
+        children[0].tags.clear();
+        children[0].raw_ext = None;
+        assert_eq!(exported.slides[0].as_ref(), &expected, "allowed selected notes and content survive");
         let needed = crate::media_refs::slide_media(&before.slides[0]);
         assert_eq!(exported.media.len(), needed.len());
         for id in needed {
@@ -4211,10 +4244,9 @@ mod copy_remap {
         assert_eq!(a.doc().unwrap().doc.slides.len(), before + 2);
     }
 
-    /// A payload that loads with a part missing (a picture's bytes) is refused, not pasted with
-    /// an empty picture: the paste falls back to the text.
+    /// A missing picture refuses the entire paste, with a visible error and no partial slide.
     #[test]
-    fn a_damaged_slide_payload_pastes_as_text() {
+    fn a_damaged_slide_payload_is_refused() {
         use std::io::{Read, Write};
         let mut a = Session::with_new();
         picture_table(&mut a, "a");
@@ -4243,12 +4275,13 @@ mod copy_remap {
         let damaged = crate::cmd::base64_encode(&out.finish().unwrap().into_inner());
         let html = format!("<!--deckcraft-slides:{id}:{damaged}-->");
         let mut b = Session::with_new();
-        b.execute("edit.paste", &json!({"text": "", "html": html})).unwrap();
+        let error = b.execute("edit.paste", &json!({"text": "", "html": html})).unwrap_err();
+        assert!(error.to_string().contains("nothing was pasted"));
         assert_eq!(b.doc().unwrap().doc.slides.len(), 1, "no slide with missing pictures");
     }
 
     #[test]
-    fn an_oversized_inflated_slide_payload_pastes_as_text() {
+    fn an_oversized_inflated_slide_payload_is_refused() {
         let source = Session::with_new();
         let mut deck = source.doc().unwrap().doc.as_ref().clone();
         Arc::make_mut(&mut deck.slides[0]).shapes[0].text = Some(TextBody::from_text("Safe fallback"));
@@ -4261,7 +4294,8 @@ mod copy_remap {
         assert!(b64.len() < 16 << 20, "the compressed payload fits the transport limit");
         let html = format!("<!--deckcraft-slides:1:{b64}-->");
         let mut b = Session::with_new();
-        b.execute("edit.paste", &json!({"text": "Safe fallback", "html": html})).unwrap();
+        let error = b.execute("edit.paste", &json!({"text": "Safe fallback", "html": html})).unwrap_err();
+        assert!(error.to_string().contains("nothing was pasted"));
         let d = b.doc().unwrap();
         assert_eq!(d.doc.slides.len(), 1, "no oversized foreign slide is pasted");
         assert!(d.doc.media.is_empty());
@@ -4287,7 +4321,9 @@ mod copy_remap {
         }
         let copied = a.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
         assert!(!copied["html"].as_str().unwrap().contains("deckcraft-slides"));
-        assert!(a.clipboard.slides_payload.is_none());
+        assert!(copied["warning"].as_str().unwrap().contains("titles only"));
+        a.execute("edit.paste", &copied).unwrap();
+        assert_eq!(a.doc().unwrap().doc.slides.len(), 2, "the full local copy is retained");
     }
 
     /// Slides sharing a media item copied across processes add the media only once to the
@@ -10300,4 +10336,108 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     let kids = smartart_child_ids(&s, &r["id"]);
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
+}
+
+/// CodeRabbit on #3263: a bitmap-rewrite command must drop the retained SVG, which no longer
+/// depicts the rewritten bitmap; a command that changes nothing keeps it.
+#[test]
+fn bitmap_rewrites_drop_the_retained_svg() {
+    use deckcraft_model::ShapeKind;
+    let mut img = image::RgbaImage::new(80, 60);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (f64::from(x) - 40.0, f64::from(y) - 30.0);
+        *p = if dx * dx + dy * dy < 15.0 * 15.0 {
+            image::Rgba([220, 30, 30, 255])
+        } else {
+            let g = 255 - (x / 2) as u8;
+            image::Rgba([g, g, g, 255])
+        };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.picture", &json!({"name": "a.png", "data": cmd::base64_encode(&png)})).unwrap();
+    // Give the picture a retained SVG, as a PPTX svgBlip import does.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let svg = doc.add_media("a.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+        for slide in doc.slides.iter_mut() {
+            let slide = std::sync::Arc::make_mut(slide);
+            for sh in slide.shapes.iter_mut() {
+                if let ShapeKind::Picture { fill } = &mut sh.kind {
+                    fill.svg = Some(svg);
+                }
+            }
+        }
+    }
+    let svg_of = |s: &Session| match &s.doc().unwrap().selected_shapes()[0].kind {
+        ShapeKind::Picture { fill } => fill.svg,
+        k => panic!("{k:?}"),
+    };
+    assert!(svg_of(&s).is_some());
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    assert_eq!(svg_of(&s), None, "the processed bitmap is not the retained vector");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(svg_of(&s).is_some(), "undo restores the vector with the original bitmap");
+    s.execute("picture.removeBackground", &json!({})).unwrap();
+    assert_eq!(svg_of(&s), None, "the matted bitmap is not the retained vector");
+}
+
+#[test]
+fn restoring_the_artistic_original_drops_the_stale_svg() {
+    use deckcraft_model::ShapeKind;
+    let mut img = image::RgbaImage::new(80, 60);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (f64::from(x) - 40.0, f64::from(y) - 30.0);
+        *p = if dx * dx + dy * dy < 15.0 * 15.0 {
+            image::Rgba([220, 30, 30, 255])
+        } else {
+            let g = 255 - (x / 2) as u8;
+            image::Rgba([g, g, g, 255])
+        };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.picture", &json!({"name": "a.png", "data": cmd::base64_encode(&png)})).unwrap();
+    // Simulate an externally authored file: a picture carrying both an
+    // artistic effect and an SVG that describes the processed bitmap.
+    fn set_svg(s: &mut Session) {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let svg = doc.add_media("a.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+        for slide in doc.slides.iter_mut() {
+            let slide = std::sync::Arc::make_mut(slide);
+            for sh in slide.shapes.iter_mut() {
+                if let ShapeKind::Picture { fill } = &mut sh.kind {
+                    fill.svg = Some(svg);
+                }
+            }
+        }
+    }
+    let state_of = |s: &Session| match &s.doc().unwrap().selected_shapes()[0].kind {
+        ShapeKind::Picture { fill } => (fill.svg, fill.artistic.is_some()),
+        k => panic!("{k:?}"),
+    };
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    set_svg(&mut s);
+    assert!(state_of(&s).0.is_some() && state_of(&s).1, "external state: svg plus an artistic effect");
+    s.execute("picture.artisticEffect", &json!({"effect": "none"})).unwrap();
+    assert_eq!(state_of(&s), (None, false), "the restored original is not the retained vector");
+    // With no effect in place, removing "none" is a no-op: the SVG still
+    // describes the current bitmap and must survive.
+    set_svg(&mut s);
+    s.execute("picture.artisticEffect", &json!({"effect": "none"})).unwrap();
+    assert!(state_of(&s).0.is_some(), "a no-op removal keeps the vector");
+    // picture.reset restores the original the same way.
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    set_svg(&mut s);
+    s.execute("picture.reset", &json!({})).unwrap();
+    assert_eq!(state_of(&s), (None, false), "reset restores the original, so the vector is stale");
+    set_svg(&mut s);
+    s.execute("picture.reset", &json!({})).unwrap();
+    assert!(state_of(&s).0.is_some(), "reset with no effect in place keeps the vector");
 }

@@ -75,6 +75,8 @@ impl SlideApp {
         };
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
+        } else if let Some(warning) = reply.get("warning").and_then(Value::as_str) {
+            self.set_status(warning);
         }
     }
 

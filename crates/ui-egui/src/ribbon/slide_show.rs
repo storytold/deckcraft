@@ -4,7 +4,9 @@ use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, TooltipSpec};
+use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
+use craft::ui::style::TypeRole;
 
 /// Opens the slide show's start, setup, rehearsal and playback controls.
 pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
@@ -74,14 +76,14 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
 }
 
-/// Opens rehearsal recording and its help link.
+/// Opens rehearsal controls, recording status and the help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
-        Button::new(tl!("Cameo"))
+        Button::new(tl!("Camera"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
-            .tooltip(TooltipSpec::new(tl!("Cameo")).disabled_text(tl!("Camera capture is not available yet")))
+            .tooltip(TooltipSpec::new(tl!("Camera")).disabled_text(tl!("Camera capture is not available yet")))
             .show(ui);
         Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
             .icon(Icon::PlayFromStart.id())
@@ -94,6 +96,12 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .label(crate::i18n::t_flat("From Current Slide"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
+    });
+    row.group(RibbonGroup::new("record.status", "Status", Icon::Record.id().into()), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            Text::new(tl!("Slide recording is not supported yet.")).role(TypeRole::BodyStrong).show(ui);
+            Text::new(tl!("Use From Beginning or From Current Slide to rehearse timings.")).shade(Shade::Muted).show(ui);
+        });
     });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
         if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {

@@ -1,12 +1,14 @@
 use std::ops::Range;
 
-use craft::behavior::{MotionMode, kurbo::Point};
+use craft::behavior::{EditCommand, MotionMode, kurbo::Point};
+use craft::platform::clipboard::HTML;
 use craft::text::ui::editor::{
     CaretAffinity, CaretLine, CaretStop, ClickRuns, EditKind, EditorComposition, EditorEnd, HostLine, HostRun, TabKeys, TextEditor, TextEditorHost,
     TextEditorOutput, TextReplacement, TextSelection,
 };
 use craft::ui::canvas::CanvasSpace;
 use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::runtime::commands::ClipboardHandle;
 use craft::ui::runtime::{
     env::with_env,
     focus::{self, FocusRequest},
@@ -83,6 +85,9 @@ impl TextOffsets {
 /// Adapts one edited engine body without retaining text or layout across passes.
 struct EngineTextHost<'a> {
     session: &'a mut Session,
+    ctx: egui::Context,
+    paste_checked: bool,
+    refuse_paste: bool,
     target: TextSel,
     offsets: TextOffsets,
     frame: Option<(TextLayout, Affine)>,
@@ -90,10 +95,31 @@ struct EngineTextHost<'a> {
 }
 
 impl<'a> EngineTextHost<'a> {
-    fn new(session: &'a mut Session, target: TextSel) -> Self {
-        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, error: None };
+    fn new(session: &'a mut Session, target: TextSel, ctx: egui::Context) -> Self {
+        let mut host =
+            Self { session, ctx, paste_checked: false, refuse_paste: false, target, offsets: TextOffsets::new(None), frame: None, error: None };
         host.refresh();
         host
+    }
+
+    fn refuse_slide_paste(&mut self) -> bool {
+        if !self.paste_checked {
+            self.paste_checked = true;
+            let html = ClipboardHandle::of(&self.ctx).read(&[HTML]);
+            let refusal = match &html {
+                Ok(Some(flavor)) => match std::str::from_utf8(&flavor.data) {
+                    Ok(html) => deckcraft_engine::cmd::edit::slide_clipboard_text_refusal(html).map(str::to_owned),
+                    Err(error) => Some(format!("Invalid clipboard HTML: {error}")),
+                },
+                Ok(None) => None,
+                Err(error) => Some(error.to_string()),
+            };
+            self.refuse_paste = refusal.is_some();
+            if let Some(refusal) = refusal {
+                self.error = Some(refusal);
+            }
+        }
+        self.refuse_paste
     }
 
     fn refresh(&mut self) {
@@ -141,6 +167,9 @@ impl TextEditorHost for EngineTextHost<'_> {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        if kind == EditKind::Pasted && self.refuse_slide_paste() {
+            return None;
+        }
         let kind = match kind {
             EditKind::Typed => TextReplaceKind::Typed,
             EditKind::Pasted => TextReplaceKind::Pasted,
@@ -404,7 +433,15 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
         app.set_status(error.to_string());
         return None;
     }
-    let mut host = EngineTextHost::new(&mut app.session, target);
+    // Observe a copy of this editor's routed intents, without settling/consuming any of them.
+    // The shared editor deliberately skips replace() for empty paste at an empty caret; it must
+    // still consume that event normally, while the slide refusal remains visible in that case.
+    let mut intents = craft::ui::runtime::keys::intents_of(ui.ctx(), Some(id), false);
+    let pasting = std::iter::from_fn(|| intents.take_edit()).any(|command| command == EditCommand::Paste);
+    let mut host = EngineTextHost::new(&mut app.session, target, ui.ctx().clone());
+    if pasting {
+        host.refuse_slide_paste();
+    }
     let bounds = host.bounds(space)?;
     let mut selection = host.offsets.selection(&host.target);
     let mut editor = TextEditor::new(tl!("Text"), &mut host, Bind::bound(&mut selection)).id(id).click_runs(ClickRuns::Paragraphs);
@@ -423,6 +460,7 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     let error = host.error.take();
     if let Some(error) = error {
         app.set_status(error);
+        ui.ctx().request_repaint();
     }
     if let Some(ended) = output.ended {
         match app.session.finish_text_edit_session(ended == EditorEnd::Cancel) {

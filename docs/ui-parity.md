@@ -165,19 +165,34 @@ installed clipboard through the command pipeline, without a timed egui paste req
 painted-frame dependency. Automation can supply `edit.paste` with explicit `text` and `html`.
 
 The package contains the selected slides and their directly referenced media, including picture
-bullets, sounds and chart sidecars. Selected slides' own notes, comments and embedded content
-remain part of the copy: this is not a sanitizer for selected content. Unrelated presentation
+bullets, sounds and chart sidecars. The allowlist includes selected slide names, notes,
+comments (including authors, replies and shape anchors), accessibility text, animations,
+diagram definitions and chart resources. Add-in tags and opaque extensions on slides and
+shapes are excluded, as are media source links; embedded bytes remain. This is not a sanitizer
+for explicitly selected embedded content. Unrelated presentation
 properties, retained custom XML/sensitivity/custom-property parts, presentation tags, sections,
 custom shows, raw presentation extensions and notes/handout masters are not exported.
 Only neutral layout-id shells accompany the slides; paste retains its existing destination-layout
 and theme behavior, without importing source masters, embedded-font mappings or table-style
 definitions.
 
-Payloads over 16 MiB of base64 stay in the copying session. Incoming packages use
-`load_clipboard_checked`: at most 8 MiB of manifest, 32 MiB of media/chart payloads combined and
-4,096 payload items, rejecting damaged or missing resources (including linked-only media) and
-falling back to text. Empty slide payloads cannot replace the local copy. Only media actually
-referenced by accepted slides is imported, even if a foreign archive contains additional media.
+Sender and receiver apply the same admission checks: at most 8 MiB of manifest, 32 MiB
+of media/chart payloads combined, 4,096 payload items and 4,096 physical ZIP entries
+(including envelope members and duplicate names), and 16 MiB of base64. Exact boundaries are
+accepted; larger copies are refused whole, never truncated. A sender that cannot admit a
+package keeps the complete in-window copy, publishes titles with an identity-bearing refusal
+marker, and reports that outcome in the window and the Copy/Cut command's `warning` answer.
+The copying window can still paste the full local slides. Other DeckCraft windows refuse
+ordinary Paste without changing the document, even when their older local copy has matching
+titles; Paste and Match Formatting intentionally pastes the titles instead. An actually focused
+document text editor also refuses structured slide offers without replacing the selection or
+creating an undo step; it uses the same engine policy as headless text-editing commands.
+Leaving text editing permits full-slide paste when a complete payload is available.
+A receiver also refuses a damaged,
+empty or over-budget package with an error and no paste; Paste and Match Formatting is the
+explicit titles-only alternative. Missing resources, including linked-only media and references
+absent from the manifest, are refused. Only media actually referenced by accepted slides is
+imported, even if a foreign archive contains additional media.
 Native file limits and linked-media recovery are unchanged. Rich slide transfer requires both
 clipboard HTML publication and reading in the installed host; text/PNG-only hosts cannot
 transfer the slide package.

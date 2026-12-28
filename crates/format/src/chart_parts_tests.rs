@@ -253,15 +253,17 @@ fn clipboard_manifest_inflation_is_bounded_separately() {
     let bytes = save(&Presentation::default()).unwrap();
     let mut z = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
     let mut manifest = read_entry(&mut z, "presentation.json").unwrap();
-    // JSON permits trailing whitespace: a tiny compressed archive can inflate a large manifest.
-    manifest.resize((8 << 20) + 1, b' ');
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    out.start_file("presentation.json", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
-    out.write_all(&manifest).unwrap();
-    let bytes = out.finish().unwrap().into_inner();
-    assert!(bytes.len() < 16 << 20);
-    assert!(super::load_clipboard_checked(&bytes).is_err());
-    assert!(load(&bytes).is_ok(), "native manifest limits are unchanged");
+    // JSON permits trailing whitespace: tiny archives exercise the actual inflated limit.
+    let limit = super::CLIPBOARD_BUDGET.manifest as usize;
+    for size in [limit - 1, limit, limit + 1] {
+        manifest.resize(size, b' ');
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("presentation.json", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        out.write_all(&manifest).unwrap();
+        let bytes = out.finish().unwrap().into_inner();
+        assert_eq!(super::load_clipboard_checked(&bytes).is_ok(), size <= limit, "{size}");
+        assert!(load(&bytes).is_ok(), "native manifest limits are unchanged");
+    }
 }
 
 #[test]
@@ -280,6 +282,133 @@ fn clipboard_stops_on_corrupt_media_and_caps_payload_items() {
     let bytes = save(&p).unwrap();
     assert!(super::load_clipboard_checked(&bytes).is_err());
     assert!(load_checked(&bytes).is_ok());
+}
+
+#[test]
+fn clipboard_payload_bytes_admit_the_exact_combined_boundary() {
+    let limit = super::CLIPBOARD_BUDGET.total as usize;
+    for total in [limit - 1, limit, limit + 1] {
+        let mut p = fixture(vec![7; total - 1]);
+        p.add_media("one.bin", "application/octet-stream", vec![1]).unwrap();
+        let result = super::load_clipboard_checked(&save(&p).unwrap());
+        assert_eq!(result.is_ok(), total <= limit, "{total}");
+        if let Ok((loaded, damaged)) = result {
+            assert!(damaged.is_empty());
+            let mut restored = loaded.media[0].data.len();
+            deckcraft_model::walk(&loaded.slides[0].shapes, &mut |shape, _| {
+                if let ShapeKind::Chart(chart) = &shape.kind {
+                    restored += chart.kept.parts.iter().map(|part| part.bytes.len()).sum::<usize>();
+                }
+            });
+            assert_eq!(restored, total);
+        }
+    }
+}
+
+#[test]
+fn clipboard_item_count_admits_the_exact_combined_boundary() {
+    let limit = super::CLIPBOARD_BUDGET.items;
+    for count in [limit - 1, limit, limit + 1] {
+        let mut p = fixture(vec![1]);
+        let media = p.add_media("item.bin", "application/octet-stream", vec![2]).unwrap();
+        let ShapeKind::Group { children, .. } = &mut Arc::make_mut(&mut p.slides[0]).shapes[0].kind else { panic!("group") };
+        let ShapeKind::Chart(chart) = &mut children[0].kind else { panic!("chart") };
+        chart.kept.parts = vec![chart.kept.parts[0].clone(); count - 1];
+        // Supported legacy inline chart parts keep the physical entry count below its separate
+        // cap, so the logical media-plus-chart item boundary is exercised independently.
+        let manifest = json!({"format": "deckcraft", "version": 1, "generator": "synthetic clipboard boundary", "presentation": p});
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("presentation.json", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+        out.start_file(format!("media/{}", media.0), zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&[2]).unwrap();
+        let result = super::load_clipboard_checked(&out.finish().unwrap().into_inner());
+        assert_eq!(result.is_ok(), count <= limit, "{count} media plus chart items");
+        if let Ok((loaded, damaged)) = result {
+            assert!(damaged.is_empty());
+            let mut restored = loaded.media.len();
+            deckcraft_model::walk(&loaded.slides[0].shapes, &mut |shape, _| {
+                if let ShapeKind::Chart(chart) = &shape.kind {
+                    restored += chart.kept.parts.len();
+                }
+            });
+            assert_eq!(restored, count);
+        }
+    }
+}
+
+#[test]
+fn clipboard_entry_count_includes_unreferenced_package_members() {
+    let bytes = save(&Presentation::default()).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+    let manifest = read_entry(&mut input, "presentation.json").unwrap();
+    let limit = super::CLIPBOARD_BUDGET.items;
+    for entries in [limit - 1, limit, limit + 1] {
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("presentation.json", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&manifest).unwrap();
+        for index in 0..entries - 1 {
+            out.start_file(format!("unused/{index}"), zip::write::SimpleFileOptions::default()).unwrap();
+        }
+        let result = super::load_clipboard_checked(&out.finish().unwrap().into_inner());
+        assert_eq!(result.is_ok(), entries <= limit, "{entries} physical package entries");
+    }
+}
+
+#[test]
+fn clipboard_entry_budget_counts_duplicate_central_directory_names() {
+    let bytes = save(&Presentation::default()).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+    let manifest = read_entry(&mut input, "presentation.json").unwrap();
+    let limit = super::CLIPBOARD_BUDGET.items;
+    for entries in [limit - 1, limit, limit + 1] {
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("presentation.json", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&manifest).unwrap();
+        for index in 0..entries - 1 {
+            out.start_file(format!("unused/{index:04}"), zip::write::SimpleFileOptions::default()).unwrap();
+        }
+        let mut bytes = out.finish().unwrap().into_inner();
+        // Contributor-authored ZIP fixture: make every unused local/central name the same,
+        // preserving all lengths and offsets. ZipArchive's name index collapses these records.
+        let mut at = 0;
+        while let Some(offset) = bytes[at..].windows(7).position(|part| part == b"unused/") {
+            let digits = at + offset + 7;
+            bytes[digits..digits + 4].copy_from_slice(b"same");
+            at = digits + 4;
+        }
+        assert_eq!(zip::ZipArchive::new(Cursor::new(&bytes)).unwrap().len(), 2);
+        assert_eq!(super::load_clipboard_checked(&bytes).is_ok(), entries <= limit, "{entries} repeated-name entries");
+    }
+}
+
+#[test]
+fn clipboard_entry_guard_handles_zip64_prefixes_and_archive_comments() {
+    let original = save(&Presentation::default()).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(original.as_slice())).unwrap();
+    let manifest = read_entry(&mut input, "presentation.json").unwrap();
+    let limit = super::CLIPBOARD_BUDGET.items;
+    for zip64 in [false, true] {
+        for prefix in [false, true] {
+            for entries in [limit, limit + 1] {
+                let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+                out.set_comment("Contributor-authored comment with a non-directory PK\u{1}\u{2} marker");
+                if zip64 {
+                    out.set_zip64_comment(Some("Contributor-authored ZIP64 footer"));
+                }
+                out.start_file("presentation.json", zip::write::SimpleFileOptions::default().large_file(zip64)).unwrap();
+                out.write_all(&manifest).unwrap();
+                for index in 0..entries - 1 {
+                    out.start_file(format!("unused/{index}"), zip::write::SimpleFileOptions::default()).unwrap();
+                }
+                let mut bytes = out.finish().unwrap().into_inner();
+                if prefix {
+                    drop(bytes.splice(0..0, b"Contributor-authored executable prefix".iter().copied()));
+                }
+                assert_eq!(super::load_clipboard_checked(&bytes).is_ok(), entries <= limit, "zip64={zip64}, prefix={prefix}, entries={entries}");
+            }
+        }
+    }
 }
 
 #[test]

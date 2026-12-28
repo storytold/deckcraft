@@ -75,11 +75,34 @@ pub fn load_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>)> {
     load_within(bytes, Budget::default())
 }
 
+const CLIPBOARD_BUDGET: Budget = Budget { total: 32 << 20, items: 4096, manifest: 8 << 20 };
+
 /// Read untrusted clipboard slides with an 8 MiB manifest, 32 MiB of media and chart
-/// payloads together, and at most 4,096 payload items. Native file limits are unchanged.
+/// payloads together, at most 4,096 payload items, and 4,096 physical package entries.
+/// Native file limits are unchanged.
 /// Stop at the first damaged media entry so failed inflation cannot reuse the byte budget.
 pub fn load_clipboard_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>)> {
-    load_with_limits(bytes, Budget { total: 32 << 20, items: 4096, manifest: 8 << 20 }, true)
+    // The ZIP reader validates the directory, but indexes repeated names only once. Count its
+    // physical directory records too: unused members and duplicate names still consume slots.
+    // Envelope members count too: at most 4096 physical records in the whole package.
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| FormatError::Damaged(e.to_string()))?;
+    let directory_start = usize::try_from(zip.central_directory_start()).map_err(|e| FormatError::Damaged(e.to_string()))?;
+    let invalid = || FormatError::Damaged("invalid clipboard package directory".into());
+    let mut directory = bytes.get(directory_start..).ok_or_else(invalid)?;
+    let mut entries = 0;
+    while directory.starts_with(b"PK\x01\x02") {
+        entries += 1;
+        if entries > CLIPBOARD_BUDGET.items {
+            return Err(FormatError::Damaged("clipboard package exceeds 4096 entries".into()));
+        }
+        // ZIP's fixed central header is followed by these three variable-length fields. This
+        // admission guard does not decode names or inflate members; the package reader does so.
+        let header = directory.get(..46).ok_or_else(invalid)?;
+        let size = |at| usize::from(u16::from_le_bytes([header[at], header[at + 1]]));
+        let record_size = 46 + size(28) + size(30) + size(32);
+        directory = directory.get(record_size..).ok_or_else(invalid)?;
+    }
+    load_with_limits(bytes, CLIPBOARD_BUDGET, true)
 }
 
 fn load_within(bytes: &[u8], budget: Budget) -> Result<(Presentation, Vec<String>)> {

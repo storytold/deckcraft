@@ -96,7 +96,10 @@ never reuse that first-line-only stop.
   bytes still load and migrate on save; `.slidecraft` files from before the rename still open.
   Cross-process slide clipboard loads use a separate 8 MiB manifest limit and a shared 32 MiB,
   4,096-item media/chart budget, stopping on damaged media; native-file limits and recovery stay
-  unchanged. Clipboard HTML remains capped at 16 MiB of base64; refused payloads fall back to text.
+  unchanged. Clipboard HTML remains capped at 16 MiB of base64, with at most 4,096 physical
+  ZIP entries including the package envelope and duplicate names. Sender-side admission refusal
+  retains the local slides and reports titles-only publication; receiver-side refusal reports an error without a
+  partial paste. Paste and Match Formatting remains the explicit text-only alternative.
 - Formats and their gaps: [file-format-parity.md](file-format-parity.md).
 
 ## Quality gates
