@@ -66,5 +66,5 @@ Maintained by the `craft-app-team` maintainers in [`storytold`](https://github.c
 - **Command-line and automation interface:** `deckcraft-cli` provides headless terminal and automation access for scripted workflows without the graphical interface
 - **Report an accessibility barrier:** [Open an issue in `storytold/deckcraft`](https://github.com/storytold/deckcraft/issues/new)
 - **Tracked accessibility issues:** [Open issues labelled `accessibility` in `storytold/deckcraft`](https://github.com/storytold/deckcraft/issues?q=is%3Aissue+state%3Aopen+label%3Aaccessibility)
-- **Pull requests awaiting assistive-technology verification:** [Pull requests labelled `needs screen reader test` in `storytold/deckcraft`](https://github.com/storytold/deckcraft/pulls?q=is%3Apr+label%3A%22needs+screen+reader+test%22)
+- **Pull requests awaiting assistive-technology verification:** [Pull requests labelled `needs screen reader test` in `storytold/deckcraft`](https://github.com/storytold/deckcraft/pulls?q=is%3Apr+state%3Aopen+label%3A%22needs+screen+reader+test%22)
 - **Contributor and agent rules for this repository:** [`AGENTS.md`](AGENTS.md)
