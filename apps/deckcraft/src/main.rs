@@ -24,11 +24,14 @@ mod build_channel;
 mod build_flavor;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
+#[cfg(any(target_os = "macos", test))]
+mod install_location;
 mod launch_profile;
 mod nightly_session;
 mod platform_dir;
 mod process_identity;
 mod profile_root;
+mod start_failure;
 
 use std::sync::{Arc, OnceLock};
 
@@ -480,6 +483,13 @@ fn main() -> eframe::Result {
                 // Nightly is managed by ArtCraft Launcher: no self-update prompt or stable feed.
                 app.enable_update_checks();
             }
+            // Finder can't make an app the default for a file type while it runs from a disk image
+            // or a quarantine location (#1305). A standing notice, not a status message: opening
+            // the file Finder launched us with clears the status.
+            #[cfg(target_os = "macos")]
+            if let Some(m) = std::env::current_exe().ok().and_then(|exe| install_location::check(&exe)) {
+                app.set_standing_status(m.message());
+            }
 
             // AutoRecover: reopen what a previous run left unsaved, then keep it current.
             if std::env::var_os("DECKCRAFT_NO_RECOVERY").is_none() {
@@ -514,6 +524,10 @@ fn main() -> eframe::Result {
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
     nightly_session::finish_once(&session, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &result {
+        start_failure::report(e);
+    }
     result
 }
 

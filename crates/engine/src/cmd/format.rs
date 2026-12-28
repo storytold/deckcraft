@@ -264,7 +264,15 @@ pub fn specs() -> Vec<CommandSpec> {
             margins
         ),
         cmd!(noundo "format.painter", "Format Painter", ["Home", "Clipboard"], Some("Cmd+Shift+C"), "{sticky?: bool, on?: bool}", painter_enabled, painter_pick),
-        cmd!("format.painterApply", "Paste Formatting", [], Some("Cmd+Shift+V"), "{ids?}", has_text_or_shapes, painter_apply),
+        cmd!(
+            "format.painterApply",
+            "Paste Formatting",
+            [],
+            Some("Cmd+Shift+V"),
+            "{ids?, slide?: zero-based index (requires ids; defaults to current slide)}",
+            has_text_or_shapes,
+            painter_apply
+        ),
         cmd!(query "format.state", "Formatting State", [], None, "{} → the effective formatting at the selection (font, size, bold, …)", has_doc, state),
     ]
 }

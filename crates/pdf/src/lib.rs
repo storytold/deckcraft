@@ -588,19 +588,8 @@ impl Exporter<'_> {
                 continue;
             }
             let font = self.font(&run.face)?;
-            let n = run.glyphs.len();
-            let ranges = glyph_text_ranges(&text, run.chars, &run.cells, n);
             let (x0, y0) = (run.glyphs[0].1, run.glyphs[0].2);
-            let kg: Vec<KrillaGlyph> = run
-                .glyphs
-                .iter()
-                .enumerate()
-                .map(|(gi, g)| {
-                    let next = run.glyphs.get(gi + 1).map_or(g.1 + run.face.advance(g.0) * run.size / run.face.upem.max(1.0), |nx| nx.1);
-                    let range = ranges.get(gi).cloned().unwrap_or(text.len()..text.len());
-                    KrillaGlyph::new(GlyphId::new(g.0), ((next - g.1) / run.size) as f32, 0.0, ((g.2 - y0) / run.size) as f32, 0.0, range, None)
-                })
-                .collect();
+            let glyphs = text_layer_glyphs(run, &text, y0);
             s.push_transform(&tf(view * pt.transform * Affine::translate((x0, y0))));
             s.set_fill(Some(if visible {
                 let c = run.color;
@@ -612,7 +601,7 @@ impl Exporter<'_> {
             } else {
                 grey(0, 0.0)
             }));
-            s.draw_glyphs(Point::from_xy(0.0, 0.0), &kg, font, &text, run.size as f32, false);
+            s.draw_glyphs(Point::from_xy(0.0, 0.0), &glyphs, font, &text, run.size as f32, false);
             s.set_fill(None);
             s.pop();
         }
@@ -745,6 +734,21 @@ impl Exporter<'_> {
         s.set_fill(None);
         Ok(())
     }
+}
+
+fn text_layer_glyphs(run: &deckcraft_text::GlyphRun, text: &str, baseline: f64) -> Vec<KrillaGlyph> {
+    let ranges = glyph_text_ranges(text, run.chars, &run.cells, run.glyphs.len());
+    run.glyphs
+        .iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            let next = run.glyphs.get(gi + 1).map_or(g.1 + run.face.advance(g.0) * run.size / run.face.upem.max(1.0), |nx| nx.1);
+            let range = ranges.get(gi).cloned().unwrap_or(text.len()..text.len());
+            // Layout y increases downward, while Krilla subtracts the offset from the baseline.
+            let y_offset = ((baseline - g.2) / run.size) as f32;
+            KrillaGlyph::new(GlyphId::new(g.0), ((next - g.1) / run.size) as f32, 0.0, y_offset, 0.0, range, None)
+        })
+        .collect()
 }
 
 /// Byte range in `text` (the run's characters `chars`) of each of `n` glyphs, for the ToUnicode map.

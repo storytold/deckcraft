@@ -258,7 +258,9 @@ Run it with: deckcraft-cli run --cmd 'format.size={…}'
         stdout(&cli(&["describe", "edit.copy"]))
             .contains("Answers with {text, html?, copied: false with no copied content}.\n\nRun it with: deckcraft-cli run --cmd edit.copy\n")
     );
-    assert!(stdout(&cli(&["describe", "text.set"])).contains("Note: replaces the whole text, keeping the first run's formatting\n"));
+    let replacement = stdout(&cli(&["describe", "text.set"]));
+    assert!(replacement.contains("Note: replaces the whole text, keeping the first run's formatting."), "{replacement}");
+    assert!(replacement.contains("In outline mode, each line keeps its formatting and leading tabs set its level"), "{replacement}");
     assert_eq!(
         stdout(&cli(&["describe", "shape.setDefault"])),
         "shape.setDefault: Set as Default Shape.\n\nTakes no parameters.\nActs on the selected shapes.\n\nRun it with: deckcraft-cli run --cmd shape.setDefault\n"
@@ -273,13 +275,17 @@ fn describe_shows_alternative_sets_of_parameters() {
     assert!(remove.ends_with("Run it with: deckcraft-cli run --cmd animation.remove\n") && !remove.contains("Note:"), "{remove}");
     assert!(stdout(&cli(&["describe", "shape.move"])).contains(
         "  either:
-    dx, optional   pt (relative)
-    dy, optional   pt (relative)
-    ids, optional
+    dx, optional      pt (relative)
+    dy, optional      pt (relative)
+    id, optional
+    or ids, optional
+    slide, optional   zero-based index (requires id or ids; defaults to current slide)
   or:
-    x, optional    pt (absolute)
-    y, optional    pt (absolute)
-    ids, optional
+    x, optional       pt (absolute)
+    y, optional       pt (absolute)
+    id, optional
+    or ids, optional
+    slide, optional   zero-based index (requires id or ids; defaults to current slide)
 "
     ));
 }
