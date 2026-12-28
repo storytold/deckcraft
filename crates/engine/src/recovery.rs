@@ -314,6 +314,22 @@ mod tests {
         }
     }
 
+    fn assert_revert_refused_without_mutation(recovered: &mut Session, case: &str) {
+        let before = recovered.doc().unwrap().clone();
+        assert!(recovered.execute("file.revert", &json!({})).is_err(), "{case}");
+        let after = recovered.doc().unwrap();
+        assert_eq!(after.doc, before.doc, "{case}");
+        assert_eq!(after.selection, before.selection, "{case}");
+        assert_eq!(after.revision, before.revision, "{case}");
+        assert_eq!(after.history.undo.len(), before.history.undo.len(), "{case}");
+        assert_eq!(after.history.redo.len(), before.history.redo.len(), "{case}");
+        assert_eq!(after.history.costs, before.history.costs, "{case}");
+        assert_eq!(after.path, before.path, "{case}");
+        assert!(after.is_dirty(), "{case}");
+        let revert = recovered.commands().into_iter().find(|c| c.id == "file.revert").unwrap();
+        assert!(!revert.enabled && revert.disabled_reason.is_some(), "{case}");
+    }
+
     fn assert_recovered_baseline_lifecycle(case: &str) {
         // All presentations and checkpoint bytes are generated here from original blank slides.
         let base = temp(&format!("recovery-baseline-{case}"));
@@ -347,20 +363,8 @@ mod tests {
         recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         recovered.execute("edit.undo", &json!({})).unwrap();
-        let before = recovered.doc().unwrap().clone();
-        assert!(recovered.execute("file.revert", &json!({})).is_err(), "{case}");
-        let after = recovered.doc().unwrap();
-        assert_eq!(after.doc, before.doc, "{case}");
-        assert_eq!(after.selection, before.selection, "{case}");
-        assert_eq!(after.revision, before.revision, "{case}");
-        assert_eq!(after.history.undo.len(), before.history.undo.len(), "{case}");
-        assert_eq!(after.history.redo.len(), before.history.redo.len(), "{case}");
-        assert_eq!(after.history.costs, before.history.costs, "{case}");
-        assert_eq!(after.path, before.path, "{case}");
-        assert!(after.is_dirty(), "{case}");
+        assert_revert_refused_without_mutation(&mut recovered, case);
         assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes, "{case}");
-        let revert = recovered.commands().into_iter().find(|c| c.id == "file.revert").unwrap();
-        assert!(!revert.enabled && revert.disabled_reason.is_some(), "{case}");
 
         // Undoing all edits after recovery must not pretend the recovered opening was saved.
         recovered.execute("edit.undo", &json!({})).unwrap();
@@ -373,7 +377,7 @@ mod tests {
         std::fs::create_dir(&blocked).unwrap();
         assert!(recovered.execute("file.saveAs", &json!({"path": blocked.to_string_lossy()})).is_err(), "{case}");
         assert!(recovered.doc().unwrap().is_dirty(), "{case}");
-        assert!(recovered.execute("file.revert", &json!({})).is_err(), "{case}");
+        assert_revert_refused_without_mutation(&mut recovered, case);
         assert!(checkpoint.exists(), "{case}");
 
         // A successful presentation save is the first real baseline available to Revert.
