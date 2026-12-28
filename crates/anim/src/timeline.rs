@@ -73,7 +73,7 @@ pub struct StepStamp {
 #[derive(Clone, Debug, Default)]
 struct StepInfo {
     auto: bool,
-    duration: f64,
+    duration_ms: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +87,8 @@ enum After {
 #[derive(Clone, Debug)]
 struct Effect {
     timing: EffectTiming,
+    /// End within the step in seconds, converted once from the scheduled millisecond.
+    end: f64,
     /// Shared by every paragraph effect of one animation, so a large motion path is not copied
     /// per paragraph.
     spec: Arc<EffectSpec>,
@@ -241,8 +243,8 @@ impl Timeline {
                 break;
             }
             let mut steps: Vec<StepInfo> = Vec::new();
-            let mut group_begin = 0.0f64;
-            let mut max_end = 0.0f64;
+            let mut group_begin_ms = 0.0f64;
+            let mut max_end_ms = 0.0f64;
             for ai in members {
                 let Some(a) = slide.animations.get(ai) else { continue };
                 if tl.effects.len() >= MAX_EFFECTS {
@@ -282,17 +284,18 @@ impl Timeline {
                 let grays_own_fill = shape.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. })));
                 let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), grays_own_fill, &resolve));
                 let dur = secs(a.duration_ms);
-                let delay = secs(a.delay_ms);
+                let delay_ms = f64::from(a.delay_ms);
                 let until_next_click = a.repeat == u32::MAX;
                 let iterations = if until_next_click || a.repeat <= 1 { 1.0 } else { (a.repeat as f64).min(MAX_ITERATIONS) };
-                let span = dur * if a.auto_reverse { 2.0 } else { 1.0 } * iterations;
+                // Keep delays, repeats and chained starts on the same millisecond clock.
+                let span_ms = f64::from(a.duration_ms) * if a.auto_reverse { 2.0 } else { 1.0 } * iterations;
                 let after = match a.after.as_deref() {
                     Some("hide") => After::Hide,
                     Some("hideOnNextClick") => After::HideOnNextClick,
                     Some(c) => Rgba::from_hex(c).map(After::Dim).unwrap_or(After::None),
                     None => After::None,
                 };
-                let mut first_start = 0.0;
+                let mut first_start_ms = 0.0;
                 for (k, para) in paras.iter().enumerate() {
                     let mode = if k == 0 {
                         a.start
@@ -305,33 +308,39 @@ impl Timeline {
                     let mode = if first_of_seq && matches!(seq, Sequence::Trigger(_)) { AnimStart::OnClick } else { mode };
                     match mode {
                         AnimStart::OnClick => {
-                            steps.push(StepInfo { auto: false, duration: 0.0 });
-                            group_begin = 0.0;
-                            max_end = 0.0;
+                            steps.push(StepInfo { auto: false, duration_ms: 0.0 });
+                            group_begin_ms = 0.0;
+                            max_end_ms = 0.0;
                         }
                         AnimStart::WithPrevious => {
                             if first_of_seq {
-                                steps.push(StepInfo { auto: true, duration: 0.0 });
+                                steps.push(StepInfo { auto: true, duration_ms: 0.0 });
                             }
                         }
                         AnimStart::AfterPrevious => {
                             if first_of_seq {
-                                steps.push(StepInfo { auto: true, duration: 0.0 });
+                                steps.push(StepInfo { auto: true, duration_ms: 0.0 });
                             }
-                            group_begin = max_end;
+                            group_begin_ms = max_end_ms;
                         }
                     }
-                    let start = if k > 0 && a.start != AnimStart::OnClick { first_start + k as f64 * PARAGRAPH_STAGGER } else { group_begin + delay };
+                    let start_ms = if k > 0 && a.start != AnimStart::OnClick {
+                        first_start_ms + k as f64 * PARAGRAPH_STAGGER * 1000.0
+                    } else {
+                        group_begin_ms + delay_ms
+                    };
                     if k == 0 {
-                        first_start = start;
+                        first_start_ms = start_ms;
                     }
-                    let end = start + span;
-                    max_end = max_end.max(end);
+                    let end_ms = start_ms + span_ms;
+                    max_end_ms = max_end_ms.max(end_ms);
+                    let start = start_ms / 1000.0;
+                    let end = end_ms / 1000.0;
                     let step = steps.len().saturating_sub(1);
                     if let Some(s) = steps.last_mut() {
                         // Media plays on by itself once started: it holds back an After Previous
-                        // effect (`max_end`), but not the next click (#116).
-                        s.duration = s.duration.max(if a.class == AnimClass::Media { start } else { end });
+                        // effect (`max_end_ms`), but not the next click (#116).
+                        s.duration_ms = s.duration_ms.max(if a.class == AnimClass::Media { start_ms } else { end_ms });
                     }
                     tl.effects.push(Effect {
                         timing: EffectTiming {
@@ -346,9 +355,10 @@ impl Timeline {
                             until_next_click,
                             auto_reverse: a.auto_reverse,
                             rewind: a.rewind,
-                            span,
+                            span: span_ms / 1000.0,
                             class: a.class,
                         },
+                        end,
                         spec: Arc::clone(&spec),
                         after: after.clone(),
                     });
@@ -389,7 +399,7 @@ impl Timeline {
 
     /// Duration of main step `i` in seconds (0 when out of range).
     pub fn step_duration(&self, i: usize) -> f64 {
-        self.main.get(i).map(|s| s.duration).unwrap_or(0.0)
+        self.main.get(i).map(|s| s.duration_ms / 1000.0).unwrap_or(0.0)
     }
 
     /// Media effects (Play, Pause, Stop) of main step `step` that start after `from` and by `to`
@@ -406,17 +416,29 @@ impl Timeline {
 
     /// Total duration of the main sequence played without pauses.
     pub fn total_duration(&self) -> f64 {
-        self.main.iter().map(|s| s.duration).sum()
+        self.main.iter().map(|s| s.duration_ms).sum::<f64>() / 1000.0
     }
 
     /// Map a time on the "play everything" clock to `(step, t)` for [`Timeline::state`].
     pub fn locate(&self, time: f64) -> (usize, f64) {
-        let mut t = finite_or(time, 0.0).max(0.0);
+        let time = finite_or(time, 0.0).max(0.0);
+        let mut before_ms = 0.0;
         for (i, s) in self.main.iter().enumerate() {
-            if t < s.duration || (t == 0.0 && s.duration == 0.0 && i == 0) {
+            let end_ms = before_ms + s.duration_ms;
+            if time < end_ms / 1000.0 || (time == 0.0 && i == 0) {
+                // Subtraction can round a time just before an effect ends onto the end.
+                // Keep it on the same side of the nearest scheduled millisecond on both clocks.
+                let ms = (time * 1000.0).round();
+                let boundary = (ms - before_ms) / 1000.0;
+                let local = time - before_ms / 1000.0;
+                let t = match time.total_cmp(&(ms / 1000.0)) {
+                    std::cmp::Ordering::Less => local.min(boundary.next_down()),
+                    std::cmp::Ordering::Equal => boundary,
+                    std::cmp::Ordering::Greater => local.max(boundary.next_up()),
+                };
                 return (i, t);
             }
-            t -= s.duration;
+            before_ms = end_ms;
         }
         (self.main.len(), 0.0)
     }
@@ -430,8 +452,8 @@ impl Timeline {
             .map(|e| &e.timing)
             .filter(|e| e.anim == anim && e.sequence == Sequence::Main)
             .min_by(|a, b| a.step.cmp(&b.step).then(a.start.total_cmp(&b.start)))?;
-        let before: f64 = self.main.iter().take(e.step).map(|s| s.duration).sum();
-        Some(before + e.start)
+        let before_ms: f64 = self.main.iter().take(e.step).map(|s| s.duration_ms).sum();
+        Some((before_ms + (e.start * 1000.0).round()) / 1000.0)
     }
 
     /// Shapes that start an interactive sequence when clicked.
@@ -445,7 +467,7 @@ impl Timeline {
     }
 
     pub fn trigger_step_duration(&self, trigger: ShapeId, i: usize) -> f64 {
-        self.triggers.iter().find(|(s, _)| *s == trigger).and_then(|(_, v)| v.get(i)).map(|s| s.duration).unwrap_or(0.0)
+        self.triggers.iter().find(|(s, _)| *s == trigger).and_then(|(_, v)| v.get(i)).map(|s| s.duration_ms / 1000.0).unwrap_or(0.0)
     }
 
     /// All effect timings in sequence order.
@@ -530,7 +552,7 @@ impl Timeline {
             };
             let cur = st.tint.unwrap_or(base_color);
             let revert = e.timing.rewind || e.timing.auto_reverse;
-            match status(&e.timing, pstep, pt) {
+            match status(e, pstep, pt) {
                 Status::NotStarted => {}
                 Status::Active(p) => {
                     if e.timing.class == AnimClass::Entrance || e.timing.class == AnimClass::Exit {
@@ -567,7 +589,8 @@ impl Timeline {
     }
 }
 
-fn status(e: &EffectTiming, step: usize, t: f64) -> Status {
+fn status(effect: &Effect, step: usize, t: f64) -> Status {
+    let e = &effect.timing;
     if e.step < step {
         return Status::Done;
     }
@@ -586,7 +609,7 @@ fn status(e: &EffectTiming, step: usize, t: f64) -> Status {
     if dur.is_nan() || dur <= 0.0 || !dur.is_finite() {
         return Status::Done;
     }
-    if !e.until_next_click && local >= e.span {
+    if !e.until_next_click && t >= effect.end {
         return Status::Done;
     }
     let period = if e.auto_reverse { 2.0 * dur } else { dur };
@@ -654,6 +677,101 @@ fn build_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_effect_finishes_at_its_exact_millisecond() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 100,
+            repeat: 3,
+            auto_reverse: true,
+            ..Default::default()
+        };
+        let slide = Slide { animations: vec![fade], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(timeline.locate(0.599).0, 0);
+        assert_eq!(timeline.locate(0.600).0, 1);
+    }
+
+    #[test]
+    fn delayed_repeats_end_before_the_next_effect() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 150,
+            delay_ms: 20,
+            repeat: 3,
+            ..Default::default()
+        };
+        let mut slide = Slide { animations: vec![fade.clone()], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(timeline.locate(0.469).0, 0);
+        assert_eq!(timeline.locate(0.470).0, 1);
+
+        slide.animations.push(Animation { shape: ShapeId(2), start: AnimStart::AfterPrevious, ..fade });
+        let chained = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(chained.start_of(1), Some(0.490));
+        assert_eq!(chained.step_duration(0), 0.940);
+    }
+
+    #[test]
+    fn delayed_repeats_stay_finished_while_another_effect_plays() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 690,
+            delay_ms: 60,
+            repeat: 5,
+            ..Default::default()
+        };
+        let longer = Animation { shape: ShapeId(2), start: AnimStart::WithPrevious, duration_ms: 4000, delay_ms: 0, repeat: 1, ..fade.clone() };
+        let slide = Slide { animations: vec![fade, longer], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(timeline.state_at(ShapeId(1), None, 3.509).opacity < 1.0);
+        let done = timeline.state_at(ShapeId(1), None, 3.510);
+        assert!(done.visible);
+        assert_eq!(done.opacity, 1.0);
+    }
+
+    #[test]
+    fn play_all_keeps_boundaries_after_earlier_clicks() {
+        let fade = Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 50, ..Default::default() };
+        let hide = Animation { shape: ShapeId(2), duration_ms: 60, delay_ms: 10, after: Some("hide".into()), ..fade.clone() };
+        let mut slide = Slide { animations: vec![fade.clone(), hide], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert!(timeline.state_at(ShapeId(2), None, 0.120_f64.next_down()).visible);
+        assert!(!timeline.state_at(ShapeId(2), None, 0.120).visible);
+        assert_eq!(timeline.locate(0.120), (2, 0.0));
+        assert_eq!(timeline.total_duration(), 0.120);
+        assert_eq!(timeline.start_of(1), Some(0.060));
+
+        // The same instant must finish the effect even if a concurrent effect holds the step open.
+        slide.animations.push(Animation { shape: ShapeId(3), start: AnimStart::WithPrevious, duration_ms: 200, ..fade });
+        let longer = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(longer.locate(0.120), (1, 0.070));
+        assert!(!longer.state_at(ShapeId(2), None, 0.120).visible);
+    }
+
+    #[test]
+    fn play_all_hides_at_the_boundary_and_never_early() {
+        let fade = Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 10, ..Default::default() };
+        let second = Animation { shape: ShapeId(2), ..fade.clone() };
+        let hide = Animation { shape: ShapeId(3), duration_ms: 150, after: Some("hide".into()), ..fade.clone() };
+        let longer = Animation { shape: ShapeId(4), duration_ms: 200, start: AnimStart::WithPrevious, ..fade.clone() };
+        let slide = Slide { animations: vec![fade, second, hide, longer], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        let end = 0.170_f64;
+        assert!(timeline.state_at(ShapeId(3), None, end.next_down()).visible);
+        assert!(!timeline.state_at(ShapeId(3), None, end).visible);
+        assert!(!timeline.state_at(ShapeId(3), None, end.next_up()).visible);
+        assert!(timeline.locate(end.next_down()).1 < 0.150);
+        assert_eq!(timeline.locate(end), (2, 0.150));
+        assert!(timeline.locate(end.next_up()).1 > 0.150);
+    }
 
     #[test]
     fn indexes_keep_pane_order_and_media_cue_boundaries() {
