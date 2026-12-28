@@ -426,6 +426,10 @@ fn read_only_ribbon_disables_mutations_but_keeps_navigation() {
 fn read_only_quick_access_and_rehearsal_refuse_but_viewing_stays_available() {
     let (mut h, got) = host_app(false);
     let app = h.state_mut();
+    // The fixture creates its hosted placeholder before the first frame reconciles the start
+    // screen. Test document-mode Quick Access, not the File view's separate command policy.
+    app.run("app.home", json!({"on": false})).unwrap();
+    assert!(!app.backstage_open());
     edit(app);
     app.session.execute("edit.undo", &json!({})).unwrap();
     assert!(crate::ribbon::qat::is_enabled(app, "edit.redo"));
