@@ -1389,9 +1389,11 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
 }
 
 fn read_major_gridlines_line(raw: &str) -> Option<dm_style::Line> {
+    fn ax_pos(ax: &craft_xml::El) -> Option<&str> {
+        ax.child(craft_xml::Local("axPos")).and_then(|p| p.attr_local("val"))
+    }
     let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
     let pa = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")])?;
-    let ax_pos = |ax: &craft_xml::El| ax.child(craft_xml::Local("axPos")).and_then(|p| p.attr_local("val"));
     // Prefer the left value axis (Y on scatter/column/line charts); fall back to bottom for horizontal bar charts.
     let val_ax = pa
         .children(craft_xml::Local("valAx"))
