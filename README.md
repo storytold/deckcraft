@@ -72,19 +72,19 @@ Today it can:
 - **Make decks**: slide masters and eleven layouts with placeholders that inherit position and
   formatting, eight original themes with colour and font schemes, sections, notes, comments,
   headers and footers, custom slide sizes.
-- **Draw**: 150+ preset shapes with adjust handles, connectors that stay glued to shapes, freeform,
+- **Draw**: ~180 preset shapes with adjust handles, connectors that stay glued to shapes, freeform,
   curve and scribble tools, merge shapes (union, combine, fragment, intersect, subtract), gradient,
   picture and pattern fills, outlines with dashes and arrowheads, shadows, glow, soft edges and
   reflections.
 - **Write**: in-place text editing with full font and paragraph formatting, bullets and numbering,
   columns, autofit, vertical text, fields and hyperlinks.
-- **Add content**: pictures with crop and corrections, tables with styles, charts, SmartArt basics,
+- **Add content**: pictures with crop and corrections, tables with styles, charts, Diagram basics,
   audio and video (MP3, AAC, FLAC, ALAC, Ogg, Opus, WAV, AIFF; H.264, HEVC, VP9, AV1).
 - **Present**: transitions (including Morph), entrance/emphasis/exit and motion-path animations,
   by-paragraph builds, full-screen slide show, presenter view, pen, rehearse timings, media playback.
 - **Exchange files**: open and save .pptx presentations, open PowerPoint 97–2003 .ppt/.pot/.pps files (import only: Save asks for a new name), export PDF (slides, notes pages, handouts
   with selectable text), PNG/JPEG, an animated GIF of the deck and outlines. Unsaved work is kept by AutoRecover.
-- **Automate**: 200+ commands with undo, all scriptable from the CLI, a JSON control channel and an
+- **Automate**: 330+ commands (230+ with undo), all scriptable from the CLI, a JSON control channel and an
   MCP server for AI agents.
 
 <table>
@@ -193,8 +193,13 @@ package, the Flatpak and the Arch handoff all pass `--launch-profile nightly-v1 
 -- <files>` to the GUI, so an unpacked or distro-installed copy is isolated without the Launcher.
 
 The channel's packaging lives in `packaging/nightly-common.sh`, `packaging/{linux,macos,windows}/nightly*`
-and `.github/workflows/nightly*.yml`. The producer and signer workflows are registered and can be
-dispatched by the reviewed release managers only; there is no schedule or automatic dispatch yet.
+and `.github/workflows/nightly*.yml`. The unsigned producer (`nightly.yml`) runs on a daily schedule
+(`01:00 UTC`) and can also be dispatched manually by the reviewed release managers. For successful
+first-attempt scheduled runs on `main`, `nightly-dispatch.yml` (automatic transport only, no manual
+trigger) automatically dispatches the signer (`nightly-sign.yml` on `nightly-signer`). Manually
+running `nightly.yml` does not trigger signing: for manual runs, a reviewed release manager must
+separately dispatch `nightly-sign.yml` on `nightly-signer` with `producer_run_id` and
+`producer_run_attempt`.
 Read [`docs/nightly-release-preparation.md`](docs/nightly-release-preparation.md) before the first
 supervised run. The channel is compiled with `DECKCRAFT_BUILD_CHANNEL=nightly-v1`, which also
 selects the deeper-background icons recorded in

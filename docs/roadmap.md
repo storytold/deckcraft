@@ -1,6 +1,6 @@
 # DeckCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-22 · **Change:** trivial (beta item 9 drops Play From, now in; previous: minor, native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: PPTX corpus, presenter and show controls, review navigation, starter decks, Grid Options and New Window, WordArt gallery and handles, pen pressure; beta items 9 and 10 narrowed; duplicated rows and headers folded; previous: minor, core-workflow alpha gate added) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; recalculated Plan to beta sum to 110–197 h; clarified M11; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Forward-looking: where DeckCraft is going and in what order. The one-page summary is
 [ROADMAP.md](../ROADMAP.md); every shortfall is in [gaps.md](gaps.md); numbers are in
@@ -14,56 +14,55 @@ points and lead the beta plan.
 
 | Core workflow | Works end to end? | Evidence | Hours to full pass |
 |---|---|---|---|
-| Build a deck from scratch (theme, layouts, titles and bullets, shapes, pictures from file), save, close and reopen it | yes | Commands for all of it; `.deckcraft` and `.pptx` round-trip tests (`crates/pptx/tests/it/roundtrip.rs`, `crates/format`); AutoRecover. Close discards edits without asking (#60; PR #75 was closed unmerged); image *paste* fails on Windows (#1414), though insert-from-file works | 1–3 |
-| Open a colleague's `.pptx`, edit it, save it back as `.pptx` that PowerPoint opens | partial (not blocking) | The reader is lenient and keeps unknown objects. Files open in PowerPoint without repair (checked 2026-10-06). But only generated decks have been tested; text inside EMF/WMF pictures is missing; comment threads and media options are lost (#70, #74) | 31–55 |
+| Build a deck from scratch (theme, layouts, titles and bullets, shapes, pictures from file), save, close and reopen it | yes | Commands for all of it; `.deckcraft` and `.pptx` round-trip tests (`crates/pptx/tests/it/roundtrip.rs`, `crates/format`); AutoRecover; UI Close prompts on unsaved changes (programmatic `file.close` does not). Image *paste* fails on Windows (#763), though insert-from-file works | 1–3 |
+| Open a colleague's `.pptx`, edit it, save it back as `.pptx` that PowerPoint opens | partial (not blocking) | The reader is lenient and keeps unknown objects. Files open in PowerPoint without repair (checked 2026-10-06). Comment threads (`p188`), media playback options, and EMF/WMF/EMF+ pictures are implemented and tested. Still untested on a corpus of outside real-world decks | 31–55 |
 | Present: full-screen show with transitions, animations, media, presenter view with notes, next slide and timer | yes | 48/48 transitions, 64 effects, triggers, builds, media playback, presenter window, See All Slides and zoom. The presenter timer pauses and resets, and notes have a size control. A custom show plays only its slides. Typing a slide number during the show shows it, and Enter goes there. Presenter view isn't placed on the second display automatically (drag it there; #433) | 2–4 |
-| Add business content: tables, charts with their data, simple diagrams | partial (not blocking) | Tables with styles, merge/split, all D or P. Charts insert with the common types and edit data in the Chart Data dialog (P0 partial); SmartArt is basic (pre-drawn shapes) | 12–20 |
+| Add business content: tables, charts with their data, simple diagrams | partial (not blocking) | Tables with styles, merge/split, all D or P. Charts insert with the common types and edit data in the Chart Data dialog (P0 partial); Diagram is basic (pre-drawn shapes) | 12–20 |
 | Share the deck: PDF of slides, notes or handouts; images | yes | `file.export` PDF with text layer, links, bookmarks, handouts 1–9; PNG/JPEG. Artwork is raster in the PDF; no direct print (print the PDF) | 10–16 |
 | Review: comments with replies, resolve, spelling | partial (not blocking) | Comments, replies and resolve work and survive `.deckcraft` and `.pptx` (#70); Previous and Next walk every slide and the pane lists them; spelling uses installed Hunspell dictionaries (only a short built-in list where none is installed) | 4–8 |
 
-## Current focus (2026-10-10)
+## Current focus (2026-12-26)
 
-1. **Stop losing work and crashing:** add Close's save prompt (#60; PR #75 was closed unmerged), fix the Windows GPU
-   startup crashes (#40, #59) and image paste on Windows (#1414). 6–12 h.
+1. **Stop crashing and close remaining input gaps:** fix the Windows GPU
+   startup crashes (#40, #59) and image paste on Windows (#763). (UI Close prompts on unsaved changes.) 6–12 h.
 2. **PPTX on real decks:** the owned corpus (`crates/pptx/tests/it/corpus*.rs`) round-trips decks we
-   author: tables, charts, animations, media, sections, masters and layouts, comments, links and
+   author: tables, charts, animations, media (including playback options), sections, masters and layouts, comments, links and
    actions, custom shows, rotated groups, inherited placeholders, text effects and body layout,
-   theme effects, fills, bevels, connectors, 3-D models and animation bounce end, and keeps notes-
+   theme effects, fills, bevels, connectors, 3-D models, animation bounce end, and EMF/WMF/EMF+ pictures, and keeps notes-
    and handout-master text, paragraph defaults and action sounds. Still open: decks from outside
-   this repo, media options on save (#74), relationship-bearing SmartArt and OLE
-   (#203), EMF+ records and SVG. 31–55 h.
-3. **Review the open PRs:** equations (#55), browser print (#66), macOS
-   open-with (#68), font lookup (#80), Ukrainian (#34, after the catalog exists). 4–8 h.
+   this repo, relationship-bearing Diagram and OLE parts
+   (#1993), and SVG. 31–55 h.
+3. **Review open PRs:** equations (#192) and browser print (#66). (Former items `#55`, `#68`→`#432`, `#80`, and `#34` are closed or merged.) 4–8 h.
 
-## Plan to beta (~120–210 h; ~40–70 h wall clock with 3–4 agents)
+## Plan to beta (110–197 h; ~37–66 h wall clock with 3–4 agents)
 
 Beta means ~75% ready for real work and opening and saving PowerPoint's `.pptx` reliably. Ranked:
 
 | # | Work | Hours | Moves |
 |---|---|---|---|
-| 1 | Stability: #60, #40/#59, soak and fuzz the editor | 10–20 | Stability 60 → 85% |
+| 1 | Stability: #40/#59, soak and fuzz the editor | 10–20 | Stability 60 → 85% |
 | 2 | PPTX real-deck corpus and fixes | 20–35 | File formats 58 → 75% |
-| 3 | PPTX round-trip losses (#70, #74), `.potx`/`.ppsx`/`.pptm` content types, MicroType embedded-font subsets | 8–15 | File formats → 80% |
-| 4 | EMF/WMF and SVG pictures | 8–14 | File formats, Pictures |
-| 5 | Vector PDF, printing | 10–16 | File formats, Files |
-| 6 | Localization infrastructure + zh-Hans, es, ja (with IME); de and fr are offered | 25–44 | Localization 8 → ~40% |
-| 7 | Font weights (#69), image paste on Windows (#1414), Tab in text (#78) | 6–11 | Features |
+| 3 | `.potx`/`.ppsx`/`.pptm` content types, MicroType embedded-font subsets | 8–15 | File formats → 80% |
+| 4 | SVG pictures | 8–14 | File formats, Pictures |
+| 5 | Vector PDF (native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306) | 5–8 | File formats, Files |
+| 6 | Localization: zh-Hant, ru, zh-Hans, ja (with IME); `en`, `de`, `fr`, `es` are shipped via `craft-i18n` | 25–44 | Localization 21 → ~40% |
+| 7 | Font weights (#69), image paste on Windows (#763) | 6–11 | Features |
 | 8 | Charts: data grid, elements | 6–10 | Features |
-| 10 | Presenter view on the right display, swap displays | 2–4 | Hardware, Slide show |
 | 9 | Animation Pane: effect options (the timeline and Play From are in) | 3–6 | Features |
+| 10 | Presenter view on the right display, swap displays | 2–4 | Hardware, Slide show |
 | 11 | Native macOS menu bar, Format Shape pane depth, start screen and window chrome fixes | 13–22 | UI/UX 60 → 75% |
 | 12 | Performance baseline and the obvious fixes | 4–8 | Performance |
-| **Total** | | **~120–210** | Ready ~55% → ~75% |
+| **Total** | | **110–197** | Ready ~55% → ~75% |
 
 Parallelizes well: 1 (engine/app), 2–5 (pptx, render, pdf), 6 (ui-egui catalogs), 8–11 (UI)
 touch different crates. Needs a human: the owner opening PPTX outputs in PowerPoint and making
 reference renders, a Windows tester with the affected GPUs, native speakers to review translations.
 
-## After beta: toward full parity (~245–440 h more)
+## After beta: toward full parity (~255–453 h more)
 
-SmartArt depth, the remaining animation effects and motion paths, edit-point segment types and
-3-D depth, bundled proofing dictionaries, Zoom depth, recording, video export, legacy `.ppt` import
-and `.odp` (owner decision), GPU rasterization, hardware video decode, pen tilt (pressure already
+Diagram depth, native OS print dialog (`File › Print` PDF flow covers Beta, #3306), the remaining animation effects and motion paths, edit-point segment types and
+3-D depth, bundled proofing dictionaries, Zoom depth, recording, video export, `.odp`
+(owner decision; legacy `.ppt` import landed in `#239`), GPU rasterization, hardware video decode, pen tilt (pressure already
 scales ink width) and pinch zoom, the other 21 languages with RTL mirroring, a larger template
 gallery (six original starters ship), and local AI features (owner decision on models). Itemized
 with hours in [gaps.md](gaps.md).
@@ -83,12 +82,12 @@ From the local execution plan (`plan/execution-plan.md`, gitignored). Status as 
 | M6 | Transitions and animations | mostly | Animation Pane timeline, remaining effects, transition sounds |
 | M7 | Slide show | mostly | second-display placement, laser, record |
 | M8 | Tables and charts | partly | chart data grid, elements, chartex types, draw table |
-| M9 | SmartArt, equations, WordArt | partly | SmartArt layouts and PowerPoint-diagram fidelity, equations (PR #55); the text pane, warp gallery and warp handles are in |
+| M9 | Diagram, equations, Decorative Text | partly | Diagram layouts and PowerPoint-diagram fidelity, equations (PR #192); the text pane, warp gallery and warp handles are in |
 | M10 | Views | done | Arrange All (grid options and New Window are in) |
-| M11 | Output | partly | vector PDF, SVG, GIF, MP4, print |
+| M11 | Output | partly | vector PDF, SVG, GIF, MP4, native OS print (Post-Beta; `File › Print` PDF flow covers Beta, #3306) |
 | M12 | Review | partly | dictionaries, AutoCorrect, find/replace dialog, compare |
 | M13 | Automation and CLI parity | done | |
-| M14 | 1.0 polish and release | partly | i18n, native menu bar, signed releases done (v0.4.0) |
+| M14 | 1.0 polish and release | partly | i18n, native menu bar, signed releases done (v0.21.0) |
 
 ## History: the 2026-10-07 alpha checklist
 
@@ -113,6 +112,8 @@ plan above.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-27 | trivial | Aligned native OS print dialog with #3306: moved out of Plan to beta into After beta (`File › Print` PDF flow covers Beta); row 5 is vector PDF only (5–8 h), exact sum 110–197 h; clarified M11; implementation status unchanged |
+| 2026-12-26 | minor | `v0.21.0` docs refresh: removed closed `#60`/`#75`/`#70`/`#74`/`#78`/EMF+ items and `#55`/`#68`/`#80`/`#34`; replaced `#1414`→`#763` and `#203`→`#1993`; fixed `9`/`10` row order; updated languages to EN/DE/FR/ES (`craft-i18n`); moved legacy `.ppt` import (`#239`) out of After beta; aligned `Diagram`/`Decorative Text` names and `v0.21.0` |
 | 2026-10-22 | trivial | Beta item 9: Animation Pane ▸ Play From landed, the item keeps effect options (3–6 h) |
 | 2026-10-18 | minor | Native chart payloads use referenced ZIP members and share media byte/item limits; old inline sidecars remain readable. Synthetic tests cover multi-megabyte layout, all shape owners, shared budgets, missing/corrupt members and invalid references. Scores and milestone scope unchanged |
 | 2026-10-15 | trivial | Native save/reopen retains imported chart workbooks and related parts; headless command tests cover a PPTX → native → PPTX cycle and stale-workbook rejection. Milestone scope and scores unchanged |
