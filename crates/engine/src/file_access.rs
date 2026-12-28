@@ -446,7 +446,7 @@ fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::Has
         // Windows takes the `..` of a relative target by name, so `missing\..\remote` is `remote`
         // though `missing` isn't there: judge that spelling as well as the one written.
         let by_name = lexical(&next);
-        if by_name != next
+        if by_name.as_os_str() != next.as_os_str()
             && let Some(why) = follow_links(&by_name, roots, judged, hops_left - 1)
         {
             return Some(why);
@@ -956,6 +956,30 @@ mod tests {
         let e = roots.check(&s(link.join("x.deckcraft")), Access::Read).unwrap_err();
         assert!(e.contains("device path"), "{e}");
         assert!(!e.contains("cannot resolve") && !e.to_ascii_lowercase().contains("os error"), "{e}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A `.` in a link target must not hide an earlier link to a network share from the path walk.
+    #[cfg(windows)]
+    #[test]
+    fn a_dot_component_cannot_hide_a_link_to_a_network_share() {
+        let (base, roots) = folders("dot-linked-unc");
+        let remote = base.join("in").join("remote");
+        let alias = base.join("in").join("alias");
+        if std::os::windows::fs::symlink_dir(r"\\127.0.0.1\deckcraft-no-share", &remote).is_err()
+            || std::os::windows::fs::symlink_dir(r"remote\.", &alias).is_err()
+        {
+            no_link_fixture("the system can't make the network and relative links");
+            let _ = std::fs::remove_dir_all(base);
+            return;
+        }
+        if std::fs::read_link(&alias).ok().as_deref() != Some(Path::new(r"remote\.")) {
+            no_link_fixture("Windows didn't preserve the dot component in the link target");
+            let _ = std::fs::remove_dir_all(base);
+            return;
+        }
+        let e = roots.check(&s(alias.join("x.deckcraft")), Access::Read).unwrap_err();
+        assert!(e.contains("UNC path"), "{e}");
         let _ = std::fs::remove_dir_all(base);
     }
 
