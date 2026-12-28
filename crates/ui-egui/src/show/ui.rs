@@ -160,9 +160,11 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     }
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn. While help is open, hold `wheel_taken` and
-    // temporarily remove `MouseWheel` events for the canvas pass so neither `ShowTool::each_pass`
-    // nor the canvas's Ctrl/Cmd+wheel zoom acts behind the overlay, then restore them so the help
-    // card's own scroll area still receives wheel input.
+    // temporarily remove `MouseWheel` events from `input.events` for the canvas pass, restoring
+    // them afterward so the help card's own scroll area still receives wheel input. Because
+    // `Canvas` reads Ctrl/Cmd+wheel and pinch zoom from `input.raw.events` via the runtime wheel
+    // service before the body runs, the body below also keeps `show.view`, `show.zoomed`, and
+    // `show.zoom_arm` unchanged and claims the canvas wheel share while help is open.
     show.wheel_taken = show.help_open;
     let mut held_wheel = Vec::new();
     if show.help_open {
@@ -203,12 +205,19 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     let pages: &[PageFrame] = if show.ended { &[] } else { &page };
                     Pasteboard::new(Word::plain("Slide show pasteboard"), pages).border(PageBorder::None).show_at(ui, body.rect);
                     let given = show.view.zoom;
-                    show.view = pass.view.unwrap_or_else(|| space.target());
-                    // The canvas zooms only with Ctrl or Cmd + wheel here; that zoom takes over an armed zoom click.
-                    if show.view.zoom != given {
-                        show.zoom_arm = false;
+                    if show.help_open {
+                        // `Canvas` reads Ctrl/Cmd+wheel and pinch zoom from `input.raw.events`
+                        // before the body runs, so ignore `pass.view` while help is open.
+                        let _ = space.claim_wheel(&ctx, egui::Vec2::ZERO);
+                        space.set_view(show.view);
+                    } else {
+                        show.view = pass.view.unwrap_or_else(|| space.target());
+                        // The canvas zooms only with Ctrl or Cmd + wheel here; that zoom takes over an armed zoom click.
+                        if show.view.zoom != given {
+                            show.zoom_arm = false;
+                        }
+                        show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     }
-                    show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     publish(bcx, show);
                     if !show.reading {
                         bars::show(ui, show, p.doc, p.room, p.now);
@@ -586,7 +595,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             }
             app.set_status("Slide timings recorded.");
         }
-        let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        if !show.preview_only {
+            let last = show.state.slide;
+            let _ = app.run("slide.go", json!({"index": last}));
+        }
     }
 }

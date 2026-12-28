@@ -186,6 +186,9 @@ pub struct SlideApp {
     pub comments_pane: craft::review::ui::CommentsPanelState,
     pane_menu: Option<(String, u64)>,
     smartart_focus: Option<usize>,
+    /// The Promote or Demote command whose button takes focus in the next Text Pane pass, because the button that
+    /// was activated is disabled after its action.
+    smartart_button_focus: Option<&'static str>,
     slide_reveal: Option<SlideId>,
     /// Slide zoom insertion's pending choices.
     pub(crate) insert_zoom: ribbon::ZoomPick,
