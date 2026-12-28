@@ -88,16 +88,11 @@ fn f(p: &Value, k: &str) -> Option<f32> {
 /// changes subtitle settings or the show instance.
 fn run_command(app: &mut SlideApp, id: &str, params: Value) -> Result<Value, String> {
     let roots = deckcraft_engine::file_access::current();
-    let before_prefs = app.session.prefs.subtitles.clone();
     let before_show = app.show.as_ref().map(|show| show.instance);
     let result = app.run(id, params);
-    if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "show.fromCurrent" | "view.reading") {
+    if result.is_ok() && matches!(id, "show.start" | "show.fromStart" | "show.fromCurrent" | "view.reading") {
         let after_show = app.show.as_ref().map(|show| show.instance);
-        let changed = match id {
-            "show.subtitles" => !app.session.prefs.subtitles.provider_equivalent(&before_prefs),
-            _ => after_show != before_show,
-        };
-        if changed {
+        if after_show != before_show {
             app.subtitles.remember_start_grant_for(roots, after_show);
         }
     }

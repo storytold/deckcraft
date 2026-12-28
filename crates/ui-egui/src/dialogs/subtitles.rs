@@ -8,7 +8,7 @@ use deckcraft_asr::caption::{MAX_FONT_PT, MAX_LINES_CAP, MIN_FONT_PT};
 use deckcraft_asr::settings::{AUTO_LANGUAGE, SPOKEN_LANGUAGES, SUBTITLE_LANGUAGES};
 use deckcraft_asr::{Accelerator, ModelState, Position, SubtitleSettings};
 use deckcraft_engine::file_access;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The languages menu label for a tag; an unknown tag shows as itself.
 fn language_label(list: &[(&str, &str)], tag: &str) -> String {
@@ -24,7 +24,17 @@ fn selectable(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(text.into()).selectable(true));
 }
 
-fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
+fn apply_patch(app: &mut SlideApp, patch: Value) -> bool {
+    match app.run("show.subtitles", patch) {
+        Ok(_) => true,
+        Err(e) => {
+            app.set_status(e);
+            false
+        }
+    }
+}
+
+fn apply(app: &mut SlideApp, settings: &SubtitleSettings) -> bool {
     let p = json!({
         "on": settings.on,
         "spoken": settings.spoken,
@@ -35,36 +45,23 @@ fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
         "maxLines": settings.max_lines,
         "accelerator": settings.accelerator.as_str(),
     });
-    if let Err(e) = app.run("show.subtitles", p) {
-        app.set_status(e);
-    }
+    apply_patch(app, p)
 }
 
 /// Capture the baseline when the dialog opens, and replace persisted tags the `show.subtitles`
 /// command would reject. A hand-edited `pt-br` cannot otherwise block every later dialog edit.
-pub(super) fn open(app: &mut SlideApp) -> String {
+pub(super) fn open(app: &mut SlideApp) -> SubtitleSettings {
     let previous = app.session.prefs.subtitles.clone();
     let mut settings = previous.clone();
     settings.spoken = accepted_spoken(&settings.spoken);
     settings.subtitle = accepted_subtitle(&settings.subtitle);
-    let baseline = serde_json::to_string(&settings).unwrap_or_default();
-    if settings != app.session.prefs.subtitles {
+    if settings != previous {
         apply(app, &settings);
-        // Opening normalizes a rejected persisted tag through the command; a confined caller's
-        // grant must stay in force for the later provider restart, as it does for a direct
-        // command. A cosmetic open leaves any remembered grant alone.
-        if !app.session.prefs.subtitles.provider_equivalent(&previous) {
-            let roots = file_access::current();
-            // Bind to the running show, as synchronization does, not to the cached subtitle
-            // instance from the previous frame.
-            let show = app.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
-            app.subtitles.remember_start_grant_for(roots, show);
-        }
     }
     // A fresh open re-enumerates the input devices: one connected or removed since the app
     // started must show up without a restart.
     app.subtitles.refresh_microphones();
-    baseline
+    app.session.prefs.subtitles.clone()
 }
 
 /// The spoken tag the dialog works with: `auto` or any known code, including codes the menu does
@@ -81,8 +78,8 @@ fn accepted_subtitle(tag: &str) -> String {
 }
 
 /// The Subtitle Settings window. Changes apply as they are made (through `show.subtitles`), so
-/// the show and the status line follow without an OK step; Cancel restores the settings the
-/// dialog opened with, and Close keeps them.
+/// the show and the status line follow without an OK step; Cancel restores the fields the dialog
+/// changed (unless another caller changed them since), and Close keeps them.
 pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
     if !app.subtitles.dialog_open {
         return;
@@ -105,7 +102,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
     let mut open = true;
     let mut closed = false;
     let mut cancel = false;
-    egui::Window::new("Subtitle Settings")
+    egui::Window::new(tl!("Subtitle Settings"))
         .id(egui::Id::unique(("subtitles", "settings")))
         .collapsible(false)
         .resizable(true)
@@ -117,11 +114,11 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
             let mut next = current.clone();
             let mut changed = false;
 
-            ui.label(egui::RichText::new("Captions").font(theme::bold(13.0)));
-            changed |= ui.checkbox(&mut next.on, "Always use subtitles in the slide show").changed();
+            ui.label(egui::RichText::new(tl!("Captions")).font(theme::bold(13.0)));
+            changed |= ui.checkbox(&mut next.on, tl!("Always use subtitles in the slide show")).changed();
 
             ui.horizontal(|ui| {
-                ui.label("Spoken language:");
+                ui.label(tl!("Spoken language:"));
                 egui::ComboBox::from_id_salt("subs_spoken").selected_text(language_label(SPOKEN_LANGUAGES, &next.spoken)).show_ui(ui, |ui| {
                     for (tag, label) in SPOKEN_LANGUAGES {
                         if ui.selectable_label(next.spoken == *tag, *label).clicked() {
@@ -132,7 +129,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 });
             });
             ui.horizontal(|ui| {
-                ui.label("Subtitle language:");
+                ui.label(tl!("Subtitle language:"));
                 // Translation is not implemented, so the choice has no effect yet: showing it enabled
                 // would promise a behaviour the build does not have.
                 ui.add_enabled_ui(false, |ui| {
@@ -149,24 +146,24 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                     );
                 });
             });
-            ui.label(egui::RichText::new("Captions are shown in the spoken language; translating them is not implemented yet.").weak());
+            ui.label(egui::RichText::new(tl!("Captions are shown in the spoken language; translating them is not implemented yet.")).weak());
 
             let devices = app.subtitles.microphones().to_vec();
             ui.horizontal(|ui| {
-                ui.label("Microphone:");
+                ui.label(tl!("Microphone:"));
                 let selected = match &next.microphone {
-                    None => "System default".to_string(),
+                    None => tl!("System default").to_string(),
                     Some(name) if devices.iter().any(|d| d == name) => name.clone(),
-                    Some(name) => format!("{name} (not available)"),
+                    Some(name) => crate::i18n::fmt(tl!("{name} (not available)"), &[("name", name.as_str())]),
                 };
                 egui::ComboBox::from_id_salt("subs_mic").selected_text(selected).show_ui(ui, |ui| {
-                    if ui.selectable_label(next.microphone.is_none(), "System default").clicked() {
+                    if ui.selectable_label(next.microphone.is_none(), tl!("System default")).clicked() {
                         next.microphone = None;
                         changed = true;
                     }
                     if devices.is_empty() {
                         // The selector stays visible with an explanation rather than vanishing.
-                        ui.add_enabled(false, egui::Label::new("No microphones found"));
+                        ui.add_enabled(false, egui::Label::new(tl!("No microphones found")));
                     }
                     for name in &devices {
                         if ui.selectable_label(next.microphone.as_deref() == Some(name.as_str()), name).clicked() {
@@ -180,10 +177,11 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 && !devices.iter().any(|d| d == name)
             {
                 let warn = theme::Tokens::get(ui.ctx()).warning;
-                ui.label(egui::RichText::new(format!("`{name}` is not available; choose System default or connect it.")).color(warn));
+                let text = crate::i18n::fmt(tl!("`{name}` is not available; choose System default or connect it."), &[("name", name.as_str())]);
+                ui.label(egui::RichText::new(text).color(warn));
             }
             ui.horizontal(|ui| {
-                ui.label("Position:");
+                ui.label(tl!("Position:"));
                 egui::ComboBox::from_id_salt("subs_position").selected_text(next.position.label()).show_ui(ui, |ui| {
                     for p in Position::ALL {
                         if ui.selectable_label(next.position == p, p.label()).clicked() {
@@ -194,7 +192,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 });
             });
             ui.horizontal(|ui| {
-                ui.label("Processor:");
+                ui.label(tl!("Processor:"));
                 egui::ComboBox::from_id_salt("subs_accelerator").selected_text(next.accelerator.label()).show_ui(ui, |ui| {
                     for a in Accelerator::ALL {
                         if ui.selectable_label(next.accelerator == a, a.label()).clicked() {
@@ -208,11 +206,13 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
             if let Some(note) = app.subtitles.runtime_note() {
                 ui.label(egui::RichText::new(note).color(tokens.warning));
             } else if !app.subtitles.accelerators().contains(&next.accelerator) {
-                ui.label(egui::RichText::new(format!("runs on CPU; {} not available", next.accelerator.label())).color(tokens.warning));
+                let text = crate::i18n::fmt(tl!("runs on CPU; {name} not available"), &[("name", next.accelerator.label())]);
+                ui.label(egui::RichText::new(text).color(tokens.warning));
             }
             ui.horizontal(|ui| {
-                changed |= ui.add(egui::Slider::new(&mut next.font_pt, MIN_FONT_PT..=MAX_FONT_PT).text("Text size (pt)")).changed();
-                ui.label("  Lines:");
+                changed |= ui.add(egui::Slider::new(&mut next.font_pt, MIN_FONT_PT..=MAX_FONT_PT).text(tl!("Text size (pt)"))).changed();
+                ui.add_space(8.0);
+                ui.label(tl!("Lines:"));
                 egui::ComboBox::from_id_salt("subs_lines").selected_text(next.max_lines.to_string()).show_ui(ui, |ui| {
                     for n in 1..=MAX_LINES_CAP {
                         if ui.selectable_label(next.max_lines == n, n.to_string()).clicked() {
@@ -223,8 +223,11 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 });
             });
 
-            if changed {
-                apply(app, &next);
+            if changed
+                && apply(app, &next)
+                && let Some(applied) = app.subtitles.dialog_applied.as_mut()
+            {
+                record_dialog_change(applied, &current, &next);
             }
 
             ui.separator();
@@ -232,10 +235,11 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
 
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(72.0, 24.0))).clicked() {
+                if ui.add(egui::Button::new(tl!("Cancel")).min_size(egui::vec2(72.0, 24.0))).clicked() {
                     cancel = true;
                 }
-                if ui.add(egui::Button::new("Close").min_size(egui::vec2(72.0, 24.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.add(egui::Button::new(tl!("Close")).min_size(egui::vec2(72.0, 24.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
                     closed = true;
                 }
             });
@@ -249,15 +253,68 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Close the window; Cancel restores the settings it opened with, Close keeps them.
-pub(super) fn close(app: &mut SlideApp, restore: bool) {
-    if restore
-        && let Some(raw) = app.subtitles.dialog_baseline.take()
-        && let Ok(settings) = serde_json::from_str::<SubtitleSettings>(&raw)
-    {
-        apply(app, &settings);
+/// Remember the fields the dialog itself changed, so Cancel restores those and not a newer
+/// decision made elsewhere while the dialog was open.
+fn record_dialog_change(applied: &mut SubtitleSettings, before: &SubtitleSettings, after: &SubtitleSettings) {
+    if before.on != after.on {
+        applied.on = after.on;
     }
-    app.subtitles.dialog_baseline = None;
+    if before.spoken != after.spoken {
+        applied.spoken.clone_from(&after.spoken);
+    }
+    if before.subtitle != after.subtitle {
+        applied.subtitle.clone_from(&after.subtitle);
+    }
+    if before.microphone != after.microphone {
+        applied.microphone.clone_from(&after.microphone);
+    }
+    if before.position != after.position {
+        applied.position = after.position;
+    }
+    if before.font_pt != after.font_pt {
+        applied.font_pt = after.font_pt;
+    }
+    if before.max_lines != after.max_lines {
+        applied.max_lines = after.max_lines;
+    }
+    if before.accelerator != after.accelerator {
+        applied.accelerator = after.accelerator;
+    }
+}
+
+/// The fields Cancel puts back: only fields the dialog changed, and only while no other caller
+/// has changed them since the dialog's last write.
+fn cancel_patch(opened: &SubtitleSettings, applied: &SubtitleSettings, current: &SubtitleSettings) -> Value {
+    let mut patch = serde_json::Map::new();
+    macro_rules! restore {
+        ($field:ident, $key:literal, $value:expr) => {
+            if opened.$field != applied.$field && current.$field == applied.$field {
+                let _ = patch.insert($key.to_owned(), $value);
+            }
+        };
+    }
+    restore!(on, "on", json!(opened.on));
+    restore!(spoken, "spoken", json!(opened.spoken.clone()));
+    restore!(subtitle, "subtitle", json!(opened.subtitle.clone()));
+    restore!(microphone, "microphone", json!(opened.microphone.clone()));
+    restore!(position, "position", json!(opened.position.as_str()));
+    restore!(font_pt, "fontSizePt", json!(opened.font_pt));
+    restore!(max_lines, "maxLines", json!(opened.max_lines));
+    restore!(accelerator, "accelerator", json!(opened.accelerator.as_str()));
+    Value::Object(patch)
+}
+
+/// Close the window; Cancel restores the settings the dialog changed, Close keeps them.
+pub(super) fn close(app: &mut SlideApp, restore: bool) {
+    let baseline = app.subtitles.dialog_baseline.take();
+    let applied = app.subtitles.dialog_applied.take();
+    if restore && let (Some(opened), Some(applied)) = (baseline, applied) {
+        let current = app.session.prefs.subtitles.clone();
+        let patch = cancel_patch(&opened, &applied, &current);
+        if patch.as_object().is_some_and(|object| !object.is_empty()) {
+            apply_patch(app, patch);
+        }
+    }
     app.subtitles.dialog_open = false;
     if let Some(ticket) = app.dialogs.model_pick.take() {
         app.host.files().forget(ticket);
@@ -270,23 +327,26 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let manifest = app.subtitles.manifest();
     let status = app.subtitles.model().clone();
     let verifying = app.subtitles.is_verifying();
-    ui.label(egui::RichText::new("Speech model").font(theme::bold(13.0)));
+    let verified = status.state == ModelState::Ready && !verifying && app.subtitles.verify_error.is_none();
+    ui.label(egui::RichText::new(tl!("Speech model")).font(theme::bold(13.0)));
     ui.label(format!("{} · {} · {} · {} files", manifest.name, manifest.license, size_label(manifest.total_bytes()), manifest.files.len()));
-    ui.label(format!("Runtime: {}", manifest.runtime));
+    ui.label(crate::i18n::fmt(tl!("Runtime: {runtime}"), &[("runtime", manifest.runtime.as_str())]));
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!("Source: {} @", manifest.repo));
+        let source = crate::i18n::fmt(tl!("Source: {repo} @"), &[("repo", manifest.repo.as_str())]);
+        ui.label(source);
         selectable(ui, manifest.revision.as_str());
     });
     for file in &manifest.files {
         ui.label(format!("{} · {}", file.name, size_label(file.bytes)));
         selectable(ui, format!("SHA-256 {}", file.sha256));
     }
-    ui.hyperlink_to("Model card and licence", &manifest.license_url);
-    let colour = if status.state == ModelState::Ready { tokens.text } else { tokens.warning };
-    ui.label(egui::RichText::new(status.summary()).color(colour));
+    ui.hyperlink_to(tl!("Model card and licence"), &manifest.license_url);
+    let colour = if verified { tokens.text } else { tokens.warning };
+    let summary = if status.state == ModelState::Ready && !verified { tl!("Model not verified").to_string() } else { status.summary() };
+    ui.label(egui::RichText::new(summary).color(colour));
     if verifying {
         // The hash result has not arrived yet: presence is not "installed".
-        ui.label(egui::RichText::new("Checking the files…").color(tokens.warning));
+        ui.label(egui::RichText::new(tl!("Checking the files…")).color(tokens.warning));
     }
     if let Some(error) = &app.subtitles.verify_error {
         ui.label(egui::RichText::new(error).color(tokens.error));
@@ -295,55 +355,65 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let can_pick = app.host.files().can_pick();
     let folder = !app.subtitles.model_dir.as_os_str().is_empty();
     // A confined caller must not read the operator's selected folder from the dialog.
-    let reveal = !folder
-        || (!app.redact_model_path.load(std::sync::atomic::Ordering::Relaxed) && file_access::check_read_path(&app.subtitles.model_dir).is_ok());
+    let redacted = app.redact_model_path.load(std::sync::atomic::Ordering::Relaxed);
+    let reveal = !folder || (!redacted && file_access::check_read_path(&app.subtitles.model_dir).is_ok());
     if reveal {
         if let Some(adopted) = app.subtitles.adopted_dir() {
-            ui.label(format!("Chosen folder (this session only): {}", adopted.display()));
+            let shown = adopted.display().to_string();
+            let text = crate::i18n::fmt(tl!("Chosen folder (this session only): {folder}"), &[("folder", shown.as_str())]);
+            ui.label(text);
         } else if folder {
-            ui.label(format!("Folder: {}", app.subtitles.model_dir.display()));
+            let shown = app.subtitles.model_dir.display().to_string();
+            ui.label(crate::i18n::fmt(tl!("Folder: {folder}"), &[("folder", shown.as_str())]));
         }
     } else {
-        ui.label("The model folder is not available to this caller.");
+        ui.label(tl!("The model folder is not available to this caller."));
     }
     if let Some(job) = &app.subtitles.download {
         let fraction = if job.total == 0 { 0.0 } else { job.done as f32 / job.total as f32 };
-        ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).text(format!("{} of {}", size_label(job.done), size_label(job.total))));
+        let done = size_label(job.done);
+        let total = size_label(job.total);
+        let text = crate::i18n::fmt(tl!("{done} of {total}"), &[("done", done.as_str()), ("total", total.as_str())]);
+        ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).text(text));
     }
     if let Some(error) = &app.subtitles.download_error {
-        ui.label(egui::RichText::new(error).color(tokens.error));
+        let shown = if redacted { tl!("the model download was refused").to_string() } else { error.clone() };
+        ui.label(egui::RichText::new(shown).color(tokens.error));
     }
     ui.horizontal(|ui| {
         let hook = app.services.download_model.clone();
         let busy = app.subtitles.download.is_some();
         // Presence alone is not "installed": while the hash check runs, a corrupt directory can
         // still be replaced by a download.
-        let ready = status.state == ModelState::Ready && !verifying && app.subtitles.verify_error.is_none();
-        if ui.add_enabled(!busy && hook.is_some() && !ready, egui::Button::new("Download")).clicked()
+        if ui.add_enabled(!busy && hook.is_some() && !verified, egui::Button::new(tl!("Download"))).clicked()
             && let Some(hook) = hook
         {
             app.subtitles.begin_download(hook);
         }
         let cancelling = app.subtitles.download.as_ref().is_some_and(|job| job.is_cancelling());
         if busy {
-            let label = if cancelling { "Cancelling…" } else { "Cancel download" };
+            let label = if cancelling { tl!("Cancelling…") } else { tl!("Cancel download") };
             if ui.add_enabled(!cancelling, egui::Button::new(label)).clicked() {
                 app.subtitles.cancel_download();
             }
         }
-        if ui.add_enabled(!busy && can_pick, egui::Button::new("Choose Files…")).clicked() {
-            let request = PickRequest::open("model").filter("Speech model files", &["safetensors", "json"]);
+        if ui.add_enabled(!busy && can_pick, egui::Button::new(tl!("Choose Files…"))).clicked() {
+            let request = PickRequest::open("model").filter(tl!("Speech model files"), &["safetensors", "json"]);
             app.dialogs.model_pick = Some(app.host.files().pick(request));
         }
-        if ui.add_enabled(!busy, egui::Button::new("Check Again")).on_hover_text("Re-check the folder in use; a folder you chose is kept").clicked() {
+        if ui
+            .add_enabled(!busy, egui::Button::new(tl!("Check Again")))
+            .on_hover_text(tl!("Re-check the folder in use; a folder you chose is kept"))
+            .clicked()
+        {
             app.subtitles.recheck();
         }
     });
     if !can_download {
         if can_pick {
-            ui.label("Downloading is not available here; choose the files you placed in the model folder.");
+            ui.label(tl!("Downloading is not available here; choose the files you placed in the model folder."));
         } else {
-            ui.label("Subtitles are not available here: this host can neither download the model nor open a file picker.");
+            ui.label(tl!("Subtitles are not available here: this host can neither download the model nor open a file picker."));
         }
     }
 }

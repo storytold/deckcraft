@@ -37,8 +37,9 @@ Two paths, both supported:
 1. **In the app.** Slide Show ▸ Subtitle Settings ▸ **Download**. The dialog shows the source,
    size, licence and hashes; the desktop host fetches the files over HTTPS (`ureq`) from the
    model hub: the manifest's initial URL must be HTTPS on an allowlisted hub host and is refused
-   before any request otherwise (the hub's own redirect to its CDN is followed by the client and
-   is not re-checked), and progress is reported. Each file is written to an exclusive,
+   before any request otherwise, automatic redirects are disabled, and each redirect target is
+   checked against the HTTPS model-host allowlist before the next request is made (at most five
+   hops); progress is reported. Each file is written to an exclusive,
    process-tagged `.part` file, checked against the manifest's size and SHA-256, and only then
    renamed, so an interrupted download never looks installed and a pre-planted file or symlink is
    not followed. A `manifest.json` provenance sidecar is written before the files are fetched;
@@ -81,7 +82,7 @@ Settings are per user (`prefs.json`, `Prefs::subtitles`), not part of the presen
 |---|---|
 | Always use subtitles | off by default |
 | Spoken language | detect, or one of 17 named languages in the dialog; `show.subtitles` accepts any of Whisper's 99 language tokens |
-| Subtitle language | the caption's language (translation is not implemented yet) |
+| Subtitle language | recorded only; it has no effect yet — captions are shown in the spoken language (translation is not implemented) |
 | Microphone | system default, or a named input device |
 | Position | bottom of slide, top of slide, below slide, above slide |
 | Text size | 8–96 pt (default 24) |

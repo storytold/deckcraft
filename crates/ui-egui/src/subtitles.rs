@@ -95,7 +95,10 @@ pub struct Subtitles {
     /// Whether Subtitle Settings is open.
     pub dialog_open: bool,
     /// The settings the dialog opened with, so Cancel can put them back.
-    pub dialog_baseline: Option<String>,
+    pub dialog_baseline: Option<SubtitleSettings>,
+    /// The last provider settings the dialog itself applied, so Cancel restores only what the
+    /// dialog changed and leaves a newer decision made elsewhere intact.
+    pub dialog_applied: Option<SubtitleSettings>,
     /// An explicit Check Again must show its own hash result, not the provider's earlier one.
     explicit_check: bool,
     /// A cancelled install may be verified for the dialog, but must not retry the current show.
@@ -135,6 +138,7 @@ impl Default for Subtitles {
             caption_cache: RefCell::new(CaptionCache::default()),
             dialog_open: false,
             dialog_baseline: None,
+            dialog_applied: None,
             explicit_check: false,
             suppress_retry: false,
             show_instance: None,

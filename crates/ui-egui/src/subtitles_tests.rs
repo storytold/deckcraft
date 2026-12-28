@@ -343,7 +343,7 @@ fn the_microphone_list_is_enumerated_once() {
 
 /// Opening Subtitle Settings leaves a valid language the menu does not list alone (the command
 /// accepts all 99 Whisper codes), refreshes the device list, and Cancel still restores the
-/// values the dialog opened with.
+/// values the dialog itself changed.
 #[test]
 fn opening_subtitle_settings_keeps_languages_and_cancel_restores_them() {
     use egui_kittest::kittest::Queryable;
@@ -360,14 +360,39 @@ fn opening_subtitle_settings_keeps_languages_and_cancel_restores_them() {
     assert!(h.state().subtitles.dialog_open);
     assert_eq!(h.state().session.prefs.subtitles.spoken, "ca", "a valid code outside the menu is kept");
     assert_eq!(h.state().session.prefs.subtitles.subtitle, "fi");
-    // A change while the window is open; Cancel must put back the baseline it captured.
-    h.state_mut().run("show.subtitles", serde_json::json!({"spoken": "es"})).unwrap();
-    assert_eq!(h.state().session.prefs.subtitles.spoken, "es");
+    // A change made through the dialog applies immediately; Cancel puts it back.
+    h.get_by_label("Always use subtitles in the slide show").click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs.subtitles.on, "the dialog change applies immediately");
     h.get_by_label("Cancel").click();
     h.run_steps(2);
     assert!(!h.state().subtitles.dialog_open);
-    assert_eq!(h.state().session.prefs.subtitles.spoken, "ca", "Cancel restores the language the dialog opened with");
+    assert!(!h.state().session.prefs.subtitles.on, "Cancel restores the caption switch the dialog changed");
+    assert_eq!(h.state().session.prefs.subtitles.spoken, "ca", "an untouched language keeps its value");
     assert_eq!(h.state().session.prefs.subtitles.subtitle, "fi");
+}
+
+/// Cancel must not overwrite a newer caption decision made through desktop control while the
+/// dialog was open with captions on.
+#[test]
+fn cancel_does_not_overwrite_a_newer_caption_decision() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = true;
+    session.prefs.subtitles.spoken = "ca".into();
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(3);
+    assert!(h.state().subtitles.dialog_open);
+    h.state_mut().run("show.subtitles", serde_json::json!({"on": false})).unwrap();
+    assert!(!h.state().session.prefs.subtitles.on, "desktop control turned captions off");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(!h.state().subtitles.dialog_open);
+    assert!(!h.state().session.prefs.subtitles.on, "Cancel leaves the newer desktop decision intact");
+    assert_eq!(h.state().session.prefs.subtitles.spoken, "ca");
 }
 
 /// Close keeps the settings applied while the window is open; only Cancel restores the baseline.
@@ -522,6 +547,163 @@ fn a_confined_caller_does_not_see_another_grants_cached_verdict() {
         assert_ne!(subs.presence_state(), ModelState::Ready, "a confined caller cannot reuse another grant's verdict");
         assert_ne!(subs.model_dir, operator, "the selected folder is not disclosed to the confined caller");
     });
+}
+
+/// A timed show that ends while the window is hidden must stop capture without waiting for a
+/// visible paint pass (the hidden logic path has no show UI finish).
+#[test]
+fn a_hidden_show_that_ends_stops_the_capture() {
+    use crate::test_harness::harness;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = true;
+    session.execute("transition.timing", &serde_json::json!({"index": 0, "after": 50})).unwrap();
+    let mut h = harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    let settings = h.state().session.prefs.subtitles.clone();
+    h.state_mut().subtitles.install(Box::new(FakeTranscriber::scripted(&["hello"])), &settings);
+    h.state_mut().start_show(0, false);
+    h.run_steps(1);
+    assert!(h.state().subtitles.is_running(), "the visible pass starts the installed provider");
+    assert_eq!(h.state().subtitles.caption.as_deref(), Some("hello"));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let ctx = h.ctx.clone();
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { minimized: Some(true), occluded: Some(false), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let app = h.state_mut();
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| app.logic(ctx));
+    assert!(app.show.as_ref().is_some_and(|show| show.ended), "the timed slide reached the end screen hidden");
+    assert!(!app.subtitles.is_running(), "the hidden show end stops the provider");
+    assert!(app.subtitles.caption.is_none(), "no caption outlives the show");
+    assert_eq!(app.session.subtitle_status.state, ProviderState::Stopped);
+}
+
+/// Turning captions off through desktop control while the window is hidden stops capture on the
+/// next logic pass, before any paint reconciles the preference.
+#[test]
+fn hidden_desktop_control_turns_captions_off() {
+    use crate::test_harness::harness;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = true;
+    let mut h = harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    let settings = h.state().session.prefs.subtitles.clone();
+    h.state_mut().subtitles.install(Box::new(FakeTranscriber::scripted(&["hello"])), &settings);
+    h.state_mut().start_show(0, false);
+    h.run_steps(1);
+    assert!(h.state().subtitles.is_running());
+    h.state_mut().run("show.subtitles", serde_json::json!({"on": false})).unwrap();
+    assert!(h.state().subtitles.is_running(), "the command changes the preference; the pass reconciles the provider");
+    let ctx = h.ctx.clone();
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { minimized: Some(true), occluded: Some(false), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let app = h.state_mut();
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| app.logic(ctx));
+    assert!(app.subtitles.caption.is_none());
+    assert!(!app.subtitles.is_running(), "the hidden logic pass stops capture after desktop control turned captions off");
+    assert_eq!(app.session.subtitle_status.state, ProviderState::Idle);
+}
+
+/// A local dialog or ribbon change (both call `show.subtitles`) clears an earlier agent
+/// command's remembered startup grant.
+#[test]
+fn a_local_provider_setting_change_clears_the_agents_start_grant() {
+    use crate::test_harness::harness;
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    let allowed = temp_dir("local-grant");
+    let _ = std::fs::remove_dir_all(&allowed);
+    std::fs::create_dir_all(&allowed).expect("granted folder");
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = false;
+    let mut h = harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().start_show(0, false);
+    h.run_steps(1);
+    file_access::confine(Some(&roots), || h.state_mut().run("show.subtitles", serde_json::json!({"on": true})).unwrap());
+    assert!(h.state().subtitles.has_restricted_start(), "the agent command's grant is remembered for the running show");
+    h.state_mut().run("show.subtitles", serde_json::json!({"on": false})).unwrap();
+    assert!(!h.state().subtitles.has_restricted_start(), "local input clears the agent's remembered restriction");
+    let _ = std::fs::remove_dir_all(&allowed);
+}
+
+/// Subtitle Settings must not report "Model installed" from a presence-only Ready before the
+/// background hash check succeeds, including when the check cannot start.
+#[test]
+fn subtitle_settings_waits_for_model_verification_before_claiming_installed() {
+    use crate::test_harness::harness;
+    use egui_kittest::kittest::Queryable;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = temp_dir("verifying-label");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for name in ["model.safetensors", "config.json", "tokenizer.json"] {
+        std::fs::write(dir.join(name), b"not the model").expect("write");
+    }
+    let mut h = harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(3);
+    h.state_mut().subtitles.verify_off_thread_with(dir.clone(), |_, _, _| Err(std::io::Error::other("cannot spawn")));
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("Model installed").next().is_none(), "a failed check is not installation");
+    assert!(h.query_all_by_label_contains("Model not verified").next().is_some(), "the dialog shows the unverified state");
+    let release = Arc::new(AtomicBool::new(false));
+    let worker_release = release.clone();
+    h.state_mut().subtitles.verify_off_thread_with(dir.clone(), move |dir, stop, tx| {
+        std::thread::Builder::new().name("test-model-check".into()).spawn(move || {
+            while !worker_release.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            if !stop.load(Ordering::Relaxed) {
+                let _ = tx.send(ModelStatus { state: ModelState::Ready, dir: Some(dir), problem: None });
+            }
+        })
+    });
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("Model installed").next().is_none(), "a pending check is not installation");
+    assert!(h.query_all_by_label_contains("Checking the files").next().is_some(), "the dialog shows the check is running");
+    release.store(true, Ordering::Relaxed);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.state().subtitles.is_verifying() && std::time::Instant::now() < deadline {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!h.state().subtitles.is_verifying(), "the background check finishes");
+    assert!(h.query_all_by_label_contains("Model installed").next().is_some(), "a verified model is installed");
+    assert!(h.query_all_by_label_contains("Model not verified").next().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Subtitle Settings redacts a stale download error during a confined screenshot, while the
+/// operator still sees the real error.
+#[test]
+fn subtitle_settings_redacts_the_download_error_during_a_confined_screenshot() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(2);
+    h.state_mut().subtitles.download_error = Some("cannot write /secret/models/whisper-tiny/model.safetensors".into());
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_some(), "the operator sees the real error");
+    h.state_mut().redact_model_path.store(true, std::sync::atomic::Ordering::Relaxed);
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_none(), "a confined capture must not carry the model folder");
+    assert!(h.query_all_by_label_contains("the model download was refused").next().is_some(), "the path-free refusal is shown instead");
 }
 
 /// A model directory whose hash-check worker could not start is not available: presence alone

@@ -426,6 +426,9 @@ impl SlideApp {
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock();
         self.tick_hidden_show(ctx, web_time::Instant::now());
+        // A hidden show that ends, or a desktop-control change to the subtitle settings, must
+        // start or stop the provider even when no paint pass runs.
+        self.sync_subtitles(ctx);
         // Hidden authored cues can start a voice after the media clock was ticked.
         if self.media.publish_status(&mut self.session) {
             ctx.request_repaint_after(std::time::Duration::from_millis(15));

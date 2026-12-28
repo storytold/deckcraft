@@ -247,7 +247,9 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
             // Reopening an already-open window must keep the baseline it opened with; otherwise
             // Cancel would restore settings the user changed while it was open.
             if !app.subtitles.dialog_open {
-                app.subtitles.dialog_baseline = Some(subtitles::open(app));
+                let opened = subtitles::open(app);
+                app.subtitles.dialog_applied = Some(opened.clone());
+                app.subtitles.dialog_baseline = Some(opened);
             }
             app.subtitles.dialog_open = true;
             Ok(None)
@@ -352,14 +354,7 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
         if named == Some("subtitles") || no_host_dialog {
             // Only Cancel restores provider settings; Close must leave a pending grant alone.
             if method == "ui.dialog.cancel" {
-                let before = app.session.prefs.subtitles.clone();
                 subtitles::close(app, true);
-                // A restore only changes authority when it actually changes provider settings.
-                if !app.session.prefs.subtitles.provider_equivalent(&before) {
-                    let roots = deckcraft_engine::file_access::current();
-                    let show = app.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
-                    app.subtitles.remember_start_grant_for(roots, show);
-                }
                 return Some(Ok(Value::Null));
             }
             subtitles::close(app, false);

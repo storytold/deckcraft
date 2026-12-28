@@ -45,9 +45,11 @@ Following the shared policy:
   the documented directory. Both paths are supported; the dialog shows the folder either way.
 - Files are written beside their final name, checked against the size and SHA-256, and only then
   renamed, so an interrupted download never looks installed. A missing or incomplete model
-  disables the feature with an explanation and never blocks the show; a hand-placed file whose
-  contents are wrong is caught by the full check on download and on **Choose Files…**, not by the
-  presence check that discovery and show start use.
+  disables the feature with an explanation and never blocks the show. Discovery starts with a
+  presence check and then hashes the files on a background worker; show start and the provider's
+  engine load also verify the files against their manifest hashes, and download and **Choose
+  Files…** perform full checks before reporting installed. A hand-placed file whose contents are
+  wrong is therefore caught by those paths, not left as a presence-only success.
 - No network at start-up, on file open, on pane open, or during inference.
 
 Model directories are resolved first hit wins: `$DECKCRAFT_MODELS`, the platform config directory

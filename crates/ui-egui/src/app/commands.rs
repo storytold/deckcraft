@@ -26,6 +26,7 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let before_subtitles = if id == "show.subtitles" { Some(self.session.prefs.subtitles.clone()) } else { None };
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
@@ -48,6 +49,17 @@ impl SlideApp {
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
+        if let Some(before) = before_subtitles
+            && r.is_ok()
+            && !self.session.prefs.subtitles.provider_equivalent(&before)
+        {
+            // The caller that changed a provider setting owns the startup authority: a local UI
+            // action clears a prior confined command's grant, and a confined one is remembered
+            // for the running show.
+            let roots = deckcraft_engine::file_access::current();
+            let show = self.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
+            self.subtitles.remember_start_grant_for(roots, show);
+        }
         match &r {
             Ok(v) if matches!(id, "comment.next" | "comment.prev") => {
                 if let (Some(slide), Some(index)) = (
