@@ -333,3 +333,59 @@ fn the_outline_gives_every_slide_a_title_field_and_wraps_long_paragraphs() {
         .expect("the long body shows in the Outline");
     assert!(body.rect().height() > 2.0 * line, "the long paragraph wraps: {} against a title line of {line}", body.rect().height());
 }
+
+/// The printable Notes Page editor uses light paper surface and dark ink even in Dark Mode,
+/// while the surrounding canvas keeps following the active Dark theme.
+#[test]
+fn notes_page_uses_light_paper_colors_in_dark_mode() {
+    use egui::{Color32, Shape};
+
+    fn luma(color: Color32) -> f32 {
+        0.2126 * f32::from(color.r()) + 0.7152 * f32::from(color.g()) + 0.0722 * f32::from(color.b())
+    }
+    fn collect_shapes(shapes: &[Shape], rects: &mut Vec<egui::epaint::RectShape>, texts: &mut Vec<egui::epaint::TextShape>) {
+        for shape in shapes {
+            match shape {
+                Shape::Rect(rect) => rects.push(rect.clone()),
+                Shape::Text(text) => texts.push(text.clone()),
+                Shape::Vec(nested) => collect_shapes(nested, rects, texts),
+                _ => {}
+            }
+        }
+    }
+
+    let mut s = Session::with_new();
+    s.execute("slide.notes", &json!({"index": 0, "text": "Speaker notes text"})).unwrap();
+    let mut h = crate::test_harness::harness(s, Services::default());
+    h.state_mut().ui.brightness = crate::Brightness::Dark;
+    h.state_mut().ui.view = crate::ViewMode::NotesPage;
+    h.run_steps(4);
+
+    let editor = h.get_by_role_and_label(Role::MultilineTextInput, "Notes").rect();
+    let shapes: Vec<Shape> = h.output().shapes.iter().map(|clipped| clipped.shape.clone()).collect();
+    let (mut rects, mut texts) = (Vec::new(), Vec::new());
+    collect_shapes(&shapes, &mut rects, &mut texts);
+
+    let editor_fill = rects
+        .iter()
+        .filter(|rect| rect.fill.a() == 255 && rect.rect.expand(2.0).contains_rect(editor) && rect.rect.area() <= editor.area() * 1.5)
+        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        .map(|rect| rect.fill)
+        .expect("the Notes Page editor paints an opaque background");
+    assert!(luma(editor_fill) > 200.0, "Notes Page editor should stay light in Dark Mode, got {editor_fill:?}");
+
+    let editor_ink = texts
+        .iter()
+        .find(|text| editor.expand(2.0).contains(text.pos) && text.galley.text() == "Speaker notes text")
+        .map(|text| text.fallback_color)
+        .expect("the Notes Page editor paints the note text");
+    assert!(luma(editor_ink) < 100.0, "Notes Page editor text should stay dark in Dark Mode, got {editor_ink:?}");
+
+    let canvas_fill = rects
+        .iter()
+        .filter(|rect| rect.fill.a() == 255 && rect.rect.contains_rect(editor))
+        .max_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        .map(|rect| rect.fill)
+        .expect("the Notes Page view paints a surrounding canvas");
+    assert!(luma(canvas_fill) < 120.0, "surrounding canvas should stay dark in Dark Mode, got {canvas_fill:?}");
+}
