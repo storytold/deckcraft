@@ -9291,7 +9291,8 @@ fn refused_presentation_saves_preserve_ime_until_an_accepted_save() {
         s.execute("text.edit", &json!({"id": title})).unwrap();
         s.compose_text("한글", None).unwrap();
         let st = s.doc().unwrap();
-        let (doc, baseline, undo, redo, revision) = (st.doc.clone(), st.saved_doc.clone(), st.history.undo.len(), st.history.redo.len(), st.revision);
+        let baseline = st.saved_doc.clone().expect("a new presentation has a saved baseline");
+        let (doc, undo, redo, revision) = (st.doc.clone(), st.history.undo.len(), st.history.redo.len(), st.revision);
         let settles = s.composition_settles();
         for params in [
             json!({"path": dir.join("copy.txt").to_string_lossy()}),
@@ -9301,7 +9302,7 @@ fn refused_presentation_saves_preserve_ime_until_an_accepted_save() {
             assert!(s.execute(command, &params).is_err(), "{command}: {params}");
             let st = s.doc().unwrap();
             assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
-            assert!(std::sync::Arc::ptr_eq(&st.saved_doc, &baseline));
+            assert!(st.saved_doc.as_ref().is_some_and(|saved| std::sync::Arc::ptr_eq(saved, &baseline)));
             assert_eq!((st.history.undo.len(), st.history.redo.len(), st.revision), (undo, redo, revision));
             assert!(st.composition.is_some(), "{command} must leave the preedit active");
             assert_eq!(s.composition_settles(), settles);
