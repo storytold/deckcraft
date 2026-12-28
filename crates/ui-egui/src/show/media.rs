@@ -255,10 +255,16 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
     let shown = |id: ShapeId| under.visible(id);
     // A hyperlink in text applies when its shape is the one on top.
     let top = show.state.top(doc, tl, &under.shapes, &shown);
-    let text = links.iter().rev().filter(|l| l.text).find(|l| {
+    let para = |shape, p| super::ParaState::from(tl.state_ordered(shape, Some(p), step, t, &plays, &stamps));
+    let text = links.iter().rev().find(|l| {
+        let Some(p) = l.para else { return false };
         let Some(i) = shapes.iter().position(|s| s.id == l.shape) else { return false };
         let Some((x, y)) = point_for(i) else { return false };
         if !(l.rect.x0 <= x && x <= l.rect.x1 && l.rect.y0 <= y && y <= l.rect.y1) {
+            return false;
+        }
+        let state = para(l.shape, p);
+        if !state.visible || state.opacity <= 0.001 {
             return false;
         }
         let mut at = top;
@@ -275,7 +281,6 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
         Some(l) => Some(Pick::Text(l.link.clone())),
         None => show.state.target(doc, tl, &under.shapes, &shown).map(|_| Pick::Shape),
     };
-    let para = |shape, p| super::ParaState::from(tl.state_ordered(shape, Some(p), step, t, &plays, &stamps));
     under.hover = hover_target(at, shapes, hovers, &states, &under, &para);
     Some(under)
 }

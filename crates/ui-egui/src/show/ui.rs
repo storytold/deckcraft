@@ -332,6 +332,7 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
                     // swallowed, as a trackpad flick past the last slide does.
                     show.state.end();
                     show.ended = true;
+                    show.primary_pressed = false;
                 }
             }
             _ => {}
@@ -382,15 +383,14 @@ fn run_tool(
 ) {
     // The background's hover respects controls and overlays, unlike the raw pointer position.
     // It cannot have an old active gesture, so following it must not cancel/spend the next press.
-    let hovering = matches!(pass.press.phase, craft::behavior::PressPhase::Hover)
-        && pointer::hovers(ui.ctx(), pass.id)
-        && !frames::covers_slide(&show.frames, media, p.doc, show.state.slide);
+    let hovering = matches!(pass.press.phase, craft::behavior::PressPhase::Hover) && pointer::hovers(ui.ctx(), pass.id);
+    let covered = frames::covers_slide(&show.frames, media, p.doc, show.state.slide);
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
         ToolHost::new().enabled(out.keep && !show.grid).run(
             ui,
             pass,
-            &mut ShowTool { show: &mut *show, doc: p.doc, under: None, hovering, out: &mut *out },
+            &mut ShowTool { show: &mut *show, doc: p.doc, under: None, hovering, covered, out: &mut *out },
         )
     });
     urls.extend(reply.urls);

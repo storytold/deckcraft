@@ -27,8 +27,8 @@ pub struct PlacedLink {
     pub link: Hyperlink,
     /// The shape that owns the link (for a text hyperlink, the shape holding the text).
     pub shape: ShapeId,
-    /// A hyperlink on text, not the shape's own action.
-    pub text: bool,
+    /// Owning paragraph for a text link; `None` for the shape's own action.
+    pub para: Option<usize>,
 }
 
 /// One visual piece of a text Mouse Over action. Pieces of the same logical span share `span`,
@@ -284,7 +284,7 @@ fn place(
         .unwrap_or(hovered);
     let rect = m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h));
     if let Some(link) = &s.click {
-        out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false });
+        out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, para: None });
     }
     let me = if own {
         let geometry = crate::geometry::scaled_geometry(s, animated, depth, x.w, x.h);
@@ -419,7 +419,7 @@ fn place_text(
         let first = run.glyphs.first().map(|g| g.1).unwrap_or(0.0);
         let (x0, x1) = line.span(run.chars.0, run.chars.1).unwrap_or((first, first));
         let r = Rect::new(x0, line.top, x1, line.bottom);
-        out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
+        out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, para: Some(run.para) });
     }
     if let Some(index) = owner_index {
         if hover_rect == tr {

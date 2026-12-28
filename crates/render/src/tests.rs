@@ -2979,7 +2979,7 @@ fn placed_shapes_give_the_click_boxes_of_a_slide_in_drawing_order() {
         assert!(child.rect.x0 >= group.rect.x0 - 0.01 && child.rect.x1 <= group.rect.x1 + 0.01);
     }
     // Shape actions come out as links owned by their shape, not as text links.
-    assert!(placed.links.iter().all(|l| !l.text));
+    assert!(placed.links.iter().all(|l| l.para.is_none()));
     assert_eq!(placed.links.iter().map(|l| l.shape.0).collect::<Vec<_>>(), vec![2, 10]);
 }
 
@@ -2999,7 +2999,7 @@ fn a_text_hyperlink_belongs_to_the_shape_that_holds_the_text() {
     }
     let sh = Shape { id: ShapeId(7), xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 60.0)), text: Some(body), ..Default::default() };
     let placed = place_slide(&deck_with(vec![sh]), 0);
-    assert!(placed.links.iter().any(|l| l.text && l.shape == ShapeId(7)));
+    assert!(placed.links.iter().any(|l| l.para == Some(0) && l.shape == ShapeId(7)));
     assert!(placed.shapes.iter().all(|s| s.link.is_none()), "a text link is not the shape's own action");
 }
 

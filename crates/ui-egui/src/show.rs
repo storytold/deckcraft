@@ -92,6 +92,8 @@ pub struct Show {
     wheel_carry: f32,
     /// A discrete wheel line was handled this frame, so the canvas tool must not turn the page too.
     wheel_taken: bool,
+    /// The audience owns a primary press that began on this visit to the slide.
+    primary_pressed: bool,
     pub ended: bool,
     /// The slide whose media was last started (auto-play runs once per visit).
     media_slide: Option<usize>,
@@ -253,6 +255,7 @@ impl Show {
             last_move: 0.0,
             wheel_carry: 0.0,
             wheel_taken: false,
+            primary_pressed: false,
             ended: false,
             media_slide: None,
             last_viewed: None,
@@ -519,6 +522,7 @@ impl Show {
             }
             ShowAction::Slide(i) => {
                 self.ended = false;
+                self.primary_pressed = false;
                 // The next canvas pass has the current room and restores fit before painting.
                 self.hover_view_reset |= self.zoomed;
                 self.zoomed = false;
@@ -562,6 +566,7 @@ impl Show {
             }
             ShowAction::End => {
                 self.ended = true;
+                self.primary_pressed = false;
                 if self.preview_only {
                     return false;
                 }

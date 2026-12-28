@@ -36,6 +36,8 @@ pub(crate) struct ShowTool<'a> {
     pub under: Option<Under>,
     /// The canvas background owns the pointer's hover, not a covering control or held gesture.
     pub hovering: bool,
+    /// A playing full-screen frame covers the slide, including the letterbox.
+    pub covered: bool,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
 }
@@ -61,6 +63,10 @@ impl ShowTool<'_> {
             && self.show.blank.is_none()
             && !self.show.zoomed
             && !self.show.zoom_arm
+    }
+
+    fn navigating(&self) -> bool {
+        self.out.actions.iter().any(|action| matches!(action, ShowAction::Slide(_) | ShowAction::End | ShowAction::Exit))
     }
 
     fn slide_point(&self, at: Point) -> bool {
@@ -155,8 +161,7 @@ impl CanvasTool for ShowTool<'_> {
         });
         // Wheel navigation mutates ShowState before the page installs its incoming transition.
         // Record occupancy, but never dispatch against that not-yet-presented landing.
-        let navigating = self.out.actions.iter().any(|action| matches!(action, ShowAction::Slide(_) | ShowAction::End | ShowAction::Exit));
-        let eligible = self.hovering && self.on_slide() && self.show.trans.is_none() && !navigating;
+        let eligible = self.hovering && !self.covered && self.on_slide() && self.show.trans.is_none() && !self.navigating();
         if self.show.hover_entry(target, eligible && cx.pointer_moved())
             && let Some(target) = target
         {
@@ -183,6 +188,9 @@ impl CanvasTool for ShowTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         if self.show.grid {
             return ToolAction::Ignored;
+        }
+        if pointer.button == PointerButton::Primary {
+            self.show.primary_pressed = !self.navigating();
         }
         if self.show.pen && pointer.button == PointerButton::Primary {
             let at = self.show.view.to_doc(pointer.pos);
@@ -219,7 +227,9 @@ impl CanvasTool for ShowTool<'_> {
             }
             return;
         }
-        if pointer.button != PointerButton::Primary {
+        // The wheel and release may arrive in one pass or in successive passes. Applying
+        // a slide change invalidates the press, even if the show returns to the same slide.
+        if pointer.button != PointerButton::Primary || !std::mem::take(&mut self.show.primary_pressed) || self.navigating() {
             return;
         }
         if self.show.pen {
@@ -239,7 +249,11 @@ impl CanvasTool for ShowTool<'_> {
             && let Some((id, _)) = media_hit(self.doc, self.show, at)
         {
             self.show.media_cues.push((id, "pause".into()));
-        } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
+        } else if self.covered && self.on_slide() {
+            return;
+        } else if self.show.trans.is_none()
+            && let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone())
+        {
             match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
                 LinkJump::Show(action) => self.out.actions.push(action),
                 LinkJump::Open(url) => cx.open_url(url),
@@ -290,6 +304,7 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.show.primary_pressed = false;
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
             cx.request_repaint();
@@ -335,7 +350,7 @@ impl CanvasTool for ShowTool<'_> {
             CursorIcon::Crosshair
         } else if self.show.laser {
             CursorIcon::None
-        } else if self.under.as_ref().is_some_and(|under| under.pick.is_some()) {
+        } else if !self.covered && !self.navigating() && self.under.as_ref().is_some_and(|under| under.pick.is_some()) {
             CursorIcon::PointingHand
         } else {
             CursorIcon::Default

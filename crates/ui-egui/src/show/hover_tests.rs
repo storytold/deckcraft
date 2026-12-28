@@ -215,7 +215,9 @@ fn fullscreen_video_coverage_suppresses_hover_without_forgetting_occupancy() {
             let mut video = shape(736, None);
             video.xfrm = Some(deckcraft_geom::Xfrm::new(700.0, 350.0, 100.0, 100.0));
             video.kind = ShapeKind::Media(clip);
-            Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape(735, Some(Action::Url { url: "https://example.org/covered-hover".into() })), video];
+            let mut target = shape(735, Some(Action::Url { url: "https://example.org/covered-hover".into() }));
+            target.click = Some(link(Action::Url { url: "https://example.org/covered-click".into() }));
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![target, video];
             doc.show.show_media_controls = false;
             Ok(())
         })
@@ -239,6 +241,10 @@ fn fullscreen_video_coverage_suppresses_hover_without_forgetting_occupancy() {
     move_to(&mut harness, Point::new(200.0, 150.0));
     assert_eq!(url_requests(&harness), 0, "full-screen video and its opaque letterbox cover authored targets elsewhere on the slide");
     assert!(harness.state().show.as_ref().unwrap().hover.is_some(), "coverage suppresses dispatch, not occupancy");
+    let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(200.0, 150.0));
+    super::tests::click_at(&mut harness, pos);
+    assert_eq!(url_requests(&harness), 0, "a click outside the authored media rectangle must not reach the covered link");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0);
     harness.state_mut().media.pause(ShapeId(736));
     move_to(&mut harness, Point::new(205.0, 152.0));
     assert_eq!(url_requests(&harness), 0, "uncovering the occupied target is not entry");
@@ -385,16 +391,37 @@ fn transition_and_held_gesture_suppress_dispatch_without_forgetting_occupancy() 
 }
 
 #[test]
+fn wheel_turn_and_release_cannot_open_a_link_on_the_incoming_slide() {
+    let mut target = shape(701, None);
+    target.click = Some(link(Action::Url { url: "https://example.org/landing".into() }));
+    let mut harness = show_with(vec![shape(700, None)], vec![target]);
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(200.0, 150.0));
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    harness.step();
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    harness.step();
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+    assert_eq!(url_requests(&harness), 0, "the incoming slide has not been presented to the user");
+    super::tests::click_at(&mut harness, pos);
+    assert_eq!(url_requests(&harness), 1, "a fresh click belongs to the landing slide");
+}
+
+#[test]
 fn show_click_urls_reach_platform_output_too() {
     let mut target = shape(701, None);
     target.click = Some(link(Action::Url { url: "https://example.org/click-regression".into() }));
     let mut harness = show_with(vec![target], vec![]);
     move_to(&mut harness, Point::new(200.0, 150.0));
     let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(200.0, 150.0));
-    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-    harness.step();
-    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-    harness.step();
+    super::tests::click_at(&mut harness, pos);
     assert_eq!(url_requests(&harness), 1);
 }
 
@@ -620,6 +647,7 @@ fn paragraph_hover_follows_entrance_visibility_opacity_and_motion() {
     let mut body = TextBody::from_text("Entrance paragraph\nMoving paragraph");
     for para in &mut body.paragraphs {
         para.runs[0].props.hover = Some(link(Action::NextSlide));
+        para.runs[0].props.link = Some(link(Action::Url { url: "https://example.org/paragraph".into() }));
     }
     text.text = Some(body);
     let mut doc = Presentation::default();
@@ -651,11 +679,18 @@ fn paragraph_hover_follows_entrance_visibility_opacity_and_motion() {
     let moving_at = moving.transform * moving.rect.center();
     let mut show = Show::new(&doc, 0, false, false);
     let hover_at = |show: &mut Show, point, now| super::media::shapes_under_pointer(show, &doc, point, now).unwrap().hover;
+    let clickable = |show: &mut Show, point, now| {
+        matches!(super::media::shapes_under_pointer(show, &doc, point, now).unwrap().pick, Some(super::media::Pick::Text(_)))
+    };
+    assert!(!clickable(&mut show, first_at, 0.0), "an unrevealed paragraph cannot open its URL");
+    assert!(clickable(&mut show, moving_at, 0.0), "another paragraph on the same shape is already clickable");
     assert!(hover_at(&mut show, first_at, 0.0).is_none(), "an unrevealed paragraph is not a hover target");
     assert!(hover_at(&mut show, moving_at, 0.0).is_some(), "other paragraphs retain independent visibility");
     let action = show.state.next(&doc);
     show.apply(action, &doc, 0.0);
     assert!(hover_at(&mut show, first_at, 0.0).is_none(), "zero-opacity entrance text must not activate");
+    assert!(!clickable(&mut show, first_at, 0.0));
+    assert!(clickable(&mut show, first_at, 0.25), "visible text can open its URL");
     assert!(hover_at(&mut show, first_at, 0.25).is_some(), "a visible entrance paragraph can be hovered");
     let action = show.state.next(&doc);
     show.apply(action, &doc, 1.0);
