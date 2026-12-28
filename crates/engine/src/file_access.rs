@@ -373,14 +373,14 @@ const MAX_SPELLINGS: usize = 1024;
 /// only an ancestor of the name. A link whose target can't be read, the one after
 /// [`MAX_LINK_HOPS`] in a row, or a walk past [`MAX_SPELLINGS`] spellings, is refused rather than
 /// opened.
-fn link_leads_to_refused_prefix(path: &Path, roots: &[&Path]) -> Option<&'static str> {
+fn link_leads_to_refused_prefix(path: &Path, roots: &[&Path]) -> Option<String> {
     follow_links(path, roots, &mut std::collections::HashSet::new(), MAX_LINK_HOPS)
 }
 
 /// [`link_leads_to_refused_prefix`] for one spelling of the path. `judged` holds every spelling the
 /// walk has scanned (so none is scanned twice, nor in a cycle forever) and `hops_left` the links
 /// still allowed in this chain, which the other spelling of a target does not use up.
-fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::HashSet<PathBuf>, hops_left: usize) -> Option<&'static str> {
+fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::HashSet<PathBuf>, hops_left: usize) -> Option<String> {
     // Without a trailing separator, the rest as written: Windows reads `remote\` as a folder to go into, so the probe itself would follow a link
     // named `remote` to wherever it leads instead of seeing a link.
     let normalized = without_trailing_separator(path);
@@ -389,7 +389,7 @@ fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::Has
         return None;
     }
     if judged.len() > MAX_SPELLINGS {
-        return Some("too many links");
+        return Some("too many links".into());
     }
     let mut ancestors: Vec<&Path> = path.ancestors().collect();
     ancestors.reverse();
@@ -398,36 +398,39 @@ fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::Has
             continue;
         }
         if let Some(why) = refused_prefix(prefix, roots) {
-            return Some(why);
+            return Some(why.into());
         }
         let meta = match std::fs::symlink_metadata(prefix) {
             Ok(meta) => meta,
             // Nothing is there, so no link is below it.
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return None,
             // Anything else (no permission to look): a link below it can't be seen, so don't go on.
-            Err(_) => return Some("a folder that can't be looked at"),
+            Err(e) => return Some(format!("a folder that can't be looked at ({e})")),
         };
         if !meta.file_type().is_symlink() {
             continue;
         }
         if hops_left == 0 {
-            return Some("too many links");
+            return Some("too many links".into());
         }
-        let Ok(target) = std::fs::read_link(prefix) else { return Some("a link that leads nowhere") };
+        let target = match std::fs::read_link(prefix) {
+            Ok(target) => target,
+            Err(e) => return Some(format!("a link that can't be read ({e})")),
+        };
         if cfg!(windows) && is_native_name(&target) {
-            return Some("device paths and rooted link targets without a drive are refused");
+            return Some("device paths and rooted link targets without a drive are refused".into());
         }
         // A reserved device name in a target (`NUL`, `COM1`) names the device in a Win32 lookup, so the joined path would not be the link's.
         if cfg!(windows) && target.components().any(|c| matches!(c, Component::Normal(n) if is_device_name(&n.to_string_lossy()))) {
-            return Some("a link to a reserved device name");
+            return Some("a link to a reserved device name".into());
         }
         // Win32 lookups trim a trailing period or space, the kernel follows a link target as written: the two could name different things.
         if cfg!(windows) && has_trimmed_name(&target) {
-            return Some("a link to a name Windows trims");
+            return Some("a link to a name Windows trims".into());
         }
         // Judged as written: joined onto the link's folder, a bare `\\server` would keep that folder's drive.
         if let Some(why) = refused_prefix(&target, roots) {
-            return Some(why);
+            return Some(why.into());
         }
         let joined = match prefix.parent() {
             Some(parent) if !target.is_absolute() && !parent.as_os_str().is_empty() => join_as_written(parent, &target),
@@ -438,7 +441,7 @@ fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::Has
             _ => joined,
         };
         if let Some(why) = refused_prefix(&next, roots) {
-            return Some(why);
+            return Some(why.into());
         }
         // Windows takes the `..` of a relative target by name, so `missing\..\remote` is `remote`
         // though `missing` isn't there: judge that spelling as well as the one written.
@@ -453,6 +456,20 @@ fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::Has
     None
 }
 
+#[cfg(test)]
+mod link_error_tests {
+    use super::*;
+
+    /// An inspection refusal retains the underlying filesystem error.
+    #[test]
+    fn link_walk_keeps_the_filesystem_error_when_a_folder_cannot_be_inspected() {
+        let path = Path::new("bad\0name");
+        let expected = std::fs::symlink_metadata(path).unwrap_err().to_string();
+        let reason = follow_links(path, &[], &mut std::collections::HashSet::new(), MAX_LINK_HOPS).unwrap();
+        assert!(reason.contains(&expected), "{reason}");
+    }
+}
+
 /// Whether `rest` (the part after `\\?\`) names a volume by its GUID, `Volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`: a local volume, such as the one
 /// a folder is a mount point of.
 fn is_volume_name(rest: &OsStr) -> bool {
@@ -463,11 +480,13 @@ fn is_volume_name(rest: &OsStr) -> bool {
         && bytes[7..43].iter().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { *b == b'-' } else { b.is_ascii_hexdigit() })
 }
 
-/// Whether `path` is a name that starts with one separator and no drive (`\Device\Mup\server\share`, `\RPC Control\x`,
-/// `\??\UNC\x`, `\work`), as a link may hold one: `std` sees no prefix in it, yet the system reads it in its own object
-/// namespace or on the link's drive, and may follow it to wherever it names. Joined onto the link's folder it would look local.
+/// Whether `path` is rooted at one Windows separator without a drive (`\Device\Mup\server\share`, `\RPC Control\x`,
+/// `\??\UNC\x`, `\work`, `/work`, `/`), as a link may hold one: `std` sees no prefix in it, yet the system reads it in its
+/// own object namespace or on the link's drive, and may follow it to wherever it names. Joined onto the link's folder it would look local.
 fn is_native_name(path: &Path) -> bool {
-    matches!(path.as_os_str().as_encoded_bytes(), [b'\\', rest @ ..] if rest.first() != Some(&b'\\'))
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let separator = |b: Option<&u8>| matches!(b, Some(b'\\' | b'/'));
+    separator(bytes.first()) && !separator(bytes.get(1))
 }
 
 /// `base` and `rest` as one path, each as it was written: `Path::join` onto a verbatim path (`\\?\C:\work`) drops a `..` of `rest`
@@ -900,12 +919,22 @@ mod tests {
     /// with the rest of the path after it.
     #[test]
     fn rooted_names_without_a_drive_are_native_names() {
-        for p in
-            [r"\Device", r"\Device\Mup\203.0.113.5\s", r"\RPC Control\remote", r"\BaseNamedObjects\x", r"\??\UNC\x\y", r"\GLOBAL??", r"\work", r"\"]
-        {
+        for p in [
+            r"\Device",
+            r"\Device\Mup\203.0.113.5\s",
+            r"\RPC Control\remote",
+            r"\BaseNamedObjects\x",
+            r"\??\UNC\x\y",
+            r"\GLOBAL??",
+            r"\work",
+            r"\",
+            "/Device",
+            "/work",
+            "/",
+        ] {
             assert!(is_native_name(Path::new(p)), "{p}");
         }
-        for p in [r"Device", r"work\x", r"C:\x", r"C:\Device", r"\\server\share", r"\\?\C:\x", ""] {
+        for p in [r"Device", r"work\x", r"C:\x", r"C:\Device", r"\\server\share", r"\\?\C:\x", "//server/share", ""] {
             assert!(!is_native_name(Path::new(p)), "{p}");
         }
     }
