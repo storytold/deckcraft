@@ -175,16 +175,22 @@ fn tab_moves_focus_out_of_text_pane_field_and_buttons_promote_demote() {
     h.run_steps(3);
     assert_eq!(levels(&h)[1].1, before[1].1 + 1, "Enter on the focused Demote button demotes the active node");
 
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
-    h.run_steps(3);
+    // Build is now at the deepest level, so Demote is disabled. Focus moves to the enabled Promote button rather
+    // than being dropped.
     assert!(
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Promote").is_focused(),
-        "Shift+Tab reaches the Promote button (focused: +Add={}, Remove={}, Demote={}, line={})",
+        "Demote disabled itself at its deepest level, so focus moves to Promote (focused: +Add={}, Remove={}, Demote={}, line={})",
         h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(),
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Remove").is_focused(),
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Demote").is_focused(),
         line(&h, "Build x").is_focused()
     );
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Remove").is_focused(), "Shift+Tab from Promote reaches Remove");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Promote").is_focused(), "Tab returns from Remove to Promote");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(levels(&h)[1].1, 0, "Enter on the focused Promote button promotes the active node");

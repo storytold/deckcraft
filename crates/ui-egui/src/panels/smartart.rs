@@ -47,7 +47,41 @@ fn take_outline_shortcuts(ui: &mut Ui) -> (Vec<&'static str>, Vec<egui::Event>) 
     (commands, taken)
 }
 
-fn pane_buttons(ui: &mut Ui, nodes: &[deckcraft_model::DiagramNode], index: usize) -> Option<(&'static str, usize, bool)> {
+/// Applies the outline command `command` (`smartArt.promote` or `smartArt.demote`) to the node at `index`. False when
+/// it changes nothing, which is also when its button is disabled.
+fn apply_outline(nodes: &mut [deckcraft_model::DiagramNode], index: usize, command: &str) -> bool {
+    match command {
+        "smartArt.promote" => deckcraft_engine::cmd::smartart::promote_node(nodes, index),
+        "smartArt.demote" => deckcraft_engine::cmd::smartart::demote_node(nodes, index),
+        _ => false,
+    }
+}
+
+/// The button that takes focus when the activation of `command` leaves its own button disabled: a disabled egui
+/// widget drops focus, so Demote hands focus to Promote at the deepest level and Promote to Demote at level 0.
+/// `None` while the activated button stays enabled, and for commands that are not Promote or Demote.
+fn focus_after_activation(nodes: &[deckcraft_model::DiagramNode], index: usize, command: &str) -> Option<&'static str> {
+    let other = match command {
+        "smartArt.promote" => "smartArt.demote",
+        "smartArt.demote" => "smartArt.promote",
+        _ => return None,
+    };
+    let mut after = nodes.to_vec();
+    if !apply_outline(&mut after, index, command) {
+        return None;
+    }
+    // The button is enabled next pass exactly when its command would still change the node.
+    (!apply_outline(&mut after, index, command)).then_some(other)
+}
+
+/// The Promote and Demote buttons. `take_focus` names the one that takes focus this pass (`smartArt.promote` or
+/// `smartArt.demote`), requested when the other button was activated and left disabled.
+fn pane_buttons(
+    ui: &mut Ui,
+    nodes: &[deckcraft_model::DiagramNode],
+    index: usize,
+    take_focus: Option<&'static str>,
+) -> Option<(&'static str, usize, bool)> {
     let can_promote = {
         let mut probe = nodes.to_vec();
         deckcraft_engine::cmd::smartart::promote_node(&mut probe, index)
@@ -62,8 +96,16 @@ fn pane_buttons(ui: &mut Ui, nodes: &[deckcraft_model::DiagramNode], index: usiz
         .show(ui, |ui, _| {
             let add = Button::new(tl!("+ Add")).show(ui).clicked();
             let remove = Button::new(tl!("Remove")).show(ui).clicked();
-            let promote = Button::new(tl!("Promote")).enabled(can_promote).show(ui).clicked();
-            let demote = Button::new(tl!("Demote")).enabled(can_demote).show(ui).clicked();
+            let mut promote_button = Button::new(tl!("Promote")).enabled(can_promote);
+            if take_focus == Some("smartArt.promote") {
+                promote_button = promote_button.request_focus(FocusRequest::Take);
+            }
+            let mut demote_button = Button::new(tl!("Demote")).enabled(can_demote);
+            if take_focus == Some("smartArt.demote") {
+                demote_button = demote_button.request_focus(FocusRequest::Take);
+            }
+            let promote = promote_button.show(ui).clicked();
+            let demote = demote_button.show(ui).clicked();
             if remove && !nodes.is_empty() {
                 Some(("smartArt.removeNode", index.saturating_sub(1), true))
             } else if add {
@@ -96,6 +138,7 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     let (shortcuts, taken) = take_outline_shortcuts(ui);
     let mut texts: Vec<String> = d.nodes.iter().map(|node| node.text.clone()).collect();
     let requested_focus = app.smartart_focus;
+    let button_focus = app.smartart_button_focus;
     let active_row = app.ui.smartart_row;
     let mut pane = Stack::new().sizing(Sizing::FillWidth).gap(Gap::Row).show(ui, |ui, _| {
         let rows = Stack::new()
@@ -130,7 +173,8 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             .unwrap_or_default();
         let focused_row = rows.iter().find(|(_, out, _)| focus::is_focused(&ctx, out.response.id)).map(|(i, _, _)| *i);
         let index = focused_row.unwrap_or(active_row).min(d.nodes.len().saturating_sub(1));
-        let buttons = pane_buttons(ui, &d.nodes, index);
+        let buttons = pane_buttons(ui, &d.nodes, index, button_focus);
+        let next_button_focus = buttons.and_then(|(command, _, _)| focus_after_activation(&d.nodes, index, command));
         let mut actions = Vec::new();
         for (i, out, text) in &rows {
             for event in out.events.iter() {
@@ -170,10 +214,10 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             actions.push(LineAction { index, text, structure: Some((command, fallback)), take_focus });
         }
         let requested_shown = requested_focus.is_some_and(|i| rows.iter().any(|(index, _, _)| *index == i));
-        (actions, focused_row, requested_shown)
+        (actions, focused_row, requested_shown, next_button_focus)
     });
     let actions = pane
-        .settle(|_, (actions, focused_row, requested_shown)| {
+        .settle(|_, (actions, focused_row, requested_shown, next_button_focus)| {
             if let Some(row) = *focused_row {
                 app.ui.smartart_row = row;
             } else if !taken.is_empty() {
@@ -183,6 +227,8 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             if *requested_shown {
                 app.smartart_focus = None;
             }
+            // Set every pass: a button focus request holds for the one pass after the activation that caused it.
+            app.smartart_button_focus = *next_button_focus;
             std::mem::take(actions)
         })
         .unwrap_or_default();
