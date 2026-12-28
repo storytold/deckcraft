@@ -2,7 +2,7 @@
 
 > **Generated:** 2026-12-26 (summary by `cargo xtask parity`; updated for DeckCraft `v0.21.0` and PowerPoint for Mac `16.118` offline rows) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
-> **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN/DE/FR/ES interface localization (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
+> **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
 
 The summary between `<!-- SUMMARY -->
 **Weighted breadth parity: 84%** over 197 features.
@@ -57,7 +57,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Application shell | Light and dark appearance | P1 | D |
 | Application shell | Multiple open presentations | P1 | P |
 | Application shell | Preferences (autosave, units, defaults) | P2 | P |
-| Application shell | Interface languages (EN, DE, FR, ES via `craft-i18n`, #1488/#2106/#2759; 26 in PowerPoint) | P1 | P |
+| Application shell | Interface languages (EN built-in; DE, FR, ES catalogs via `craft-i18n`, #1488/#2106/#2759 — embedded only when built with `CRAFT_I18N_DIR`, otherwise English-only; 26 in PowerPoint) | P1 | P |
 | Files | New blank presentation | P0 | D |
 | Files | Native file format (open/save; chart package parts retained, `crates/engine/tests/it/chart_native.rs`) | P0 | D |
 | Files | Open PowerPoint .pptx | P0 | D |

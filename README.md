@@ -193,9 +193,13 @@ package, the Flatpak and the Arch handoff all pass `--launch-profile nightly-v1 
 -- <files>` to the GUI, so an unpacked or distro-installed copy is isolated without the Launcher.
 
 The channel's packaging lives in `packaging/nightly-common.sh`, `packaging/{linux,macos,windows}/nightly*`
-and `.github/workflows/nightly*.yml`. The producer and signer workflows run on a daily schedule
-(`nightly.yml` + `nightly-dispatch.yml`) and can also be dispatched manually by the reviewed release
-managers.
+and `.github/workflows/nightly*.yml`. The unsigned producer (`nightly.yml`) runs on a daily schedule
+(`01:00 UTC`) and can also be dispatched manually by the reviewed release managers. For successful
+first-attempt scheduled runs on `main`, `nightly-dispatch.yml` (automatic transport only, no manual
+trigger) automatically dispatches the signer (`nightly-sign.yml` on `nightly-signer`). Manually
+running `nightly.yml` does not trigger signing: for manual runs, a reviewed release manager must
+separately dispatch `nightly-sign.yml` on `nightly-signer` with `producer_run_id` and
+`producer_run_attempt`.
 Read [`docs/nightly-release-preparation.md`](docs/nightly-release-preparation.md) before the first
 supervised run. The channel is compiled with `DECKCRAFT_BUILD_CHANNEL=nightly-v1`, which also
 selects the deeper-background icons recorded in
