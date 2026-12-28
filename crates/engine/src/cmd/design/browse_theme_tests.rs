@@ -289,3 +289,39 @@ fn missing_title_placeholder_is_recreated(s: &mut Session) {
     assert!((box_.x - 60.0).abs() < 0.01 && (box_.y - 29.0).abs() < 0.01);
     assert!((box_.w - 840.0).abs() < 0.01 && (box_.h - 104.0).abs() < 0.01);
 }
+
+#[test]
+fn a_template_brings_no_links_to_slides_of_its_own_deck() {
+    use deckcraft_model::text::{Action, Hyperlink};
+    let mut t = Session::with_new();
+    t.execute("slide.new", &json!({"layout": "titleAndContent", "title": "A", "body": "B"})).unwrap();
+    let target = t.doc().unwrap().doc.slides.last().unwrap().id;
+    let link = Hyperlink {
+        action: Action::Slide { slide: target },
+        tooltip: String::new(),
+        highlight_click: false,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    };
+    t.edit(|doc, _| {
+        let ids = [deckcraft_model::ShapeId(doc.alloc_id().unwrap()), deckcraft_model::ShapeId(doc.alloc_id().unwrap())];
+        let m = Arc::make_mut(doc.masters.get_mut(0).unwrap());
+        let button = |id| deckcraft_model::Shape { id, click: Some(link.clone()), ..Default::default() };
+        m.shapes.push(button(ids[0]));
+        m.layouts[0].shapes.push(button(ids[1]));
+        Ok(())
+    })
+    .unwrap();
+    let data = crate::cmd::base64_encode(&deckcraft_pptx::export_as(&t.doc().unwrap().doc, "pptx").unwrap());
+
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "Point one"})).unwrap();
+    s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+    let m = &s.doc().unwrap().doc.masters[0];
+    let slide_links = |shapes: &[deckcraft_model::Shape]| {
+        shapes.iter().filter(|sh| sh.click.as_ref().is_some_and(|h| matches!(h.action, Action::Slide { .. }))).count()
+    };
+    assert_eq!(slide_links(&m.shapes), 0, "the master's link names a slide of the other deck");
+    assert!(m.layouts.iter().all(|l| slide_links(&l.shapes) == 0), "so does a layout's");
+}

@@ -356,7 +356,7 @@ fn relink_styles(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
 
 /// Relink an imported master (`doc.masters[index]`): its shapes, text styles and layouts. Call after
 /// relinking its slides, whose text inherits from it.
-fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+pub(crate) fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let mut m = original.as_ref().clone();
     relink_shapes(Some(&resolve::Ctx::for_master(doc, &original)), &mut m.shapes, map, lost, 0);
@@ -515,7 +515,7 @@ fn drop_kept_links(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
 /// inherits from it takes the links into its own list style (the text of a layout or master
 /// placeholder, whose list style is shared too, onto its runs) and the shared styles give them up.
 /// Relinking each body then leaves only the removed ranges without a link. Call before relinking.
-fn localize_master_links(doc: &mut Presentation, index: usize, slides: &mut [Slide], map: &HashMap<SlideId, SlideId>) {
+pub(crate) fn localize_master_links(doc: &mut Presentation, index: usize, slides: &mut [Slide], map: &HashMap<SlideId, SlideId>) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let uses_master = |sl: &Slide| original.layouts.iter().any(|l| l.id == sl.layout);
     let shared = || {

@@ -396,6 +396,10 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         } else if let Some(slot) = doc.masters.get_mut(mi) {
             *slot = Arc::new(m);
         }
+        // The source deck's slides do not come along, so its slide ids would name unrelated slides here.
+        let (none, mut lost) = (Default::default(), 0);
+        super::reuse::localize_master_links(doc, mi, &mut [], &none);
+        super::reuse::relink_master(doc, mi, &none, &mut lost);
         for (i, l) in &moves {
             super::slide::apply_layout(doc, *i, *l)?;
         }
@@ -404,7 +408,7 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         }
         sel.shapes.clear();
         sel.text = None;
-        Ok(json!({"theme": theme, "layouts": layouts, "slides": moves.len()}))
+        Ok(json!({"theme": theme, "layouts": layouts, "slides": moves.len(), "lostLinks": lost}))
     })
 }
 
