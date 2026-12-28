@@ -511,7 +511,7 @@ fn invisible_text_outlines_do_not_supply_owner_hits() {
         let (left, right) = line.spans(0, 1)[0];
         assert_eq!(placed.shapes[0].contains(text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0)), painted);
         let image = render_slide(&doc, 0, &RenderOpts::default());
-        assert_eq!(image.pixels.chunks_exact(4).any(|pixel| pixel != [255, 255, 255, 255]), painted, "only visible outlines paint ink");
+        assert_eq!(image.pixels.as_chunks::<4>().0.iter().any(|pixel| *pixel != [255; 4]), painted, "only visible outlines paint ink");
     }
 }
 
