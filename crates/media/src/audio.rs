@@ -149,13 +149,13 @@ fn decode_mkv_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
         let n = file.tracks.get(ti).map(|t| t.samples.len()).unwrap_or(0);
         let mut truncated = false;
         for i in 0..n {
-            if MAX_PCM_SAMPLES.saturating_sub(out.len()) < channels.max(1) as usize {
-                truncated = true;
-                break;
-            }
             let Ok(p) = file.read_sample(src, ti, i) else { continue };
             if p.is_empty() {
                 continue;
+            }
+            if MAX_PCM_SAMPLES.saturating_sub(out.len()) < channels.max(1) as usize {
+                truncated = true;
+                break;
             }
             match dec.decode(Some(&p)) {
                 Ok(planes) => truncated |= Pcm::push_planar(&planes, &mut out, MAX_PCM_SAMPLES),
