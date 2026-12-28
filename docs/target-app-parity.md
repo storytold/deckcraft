@@ -1,6 +1,6 @@
 # DeckCraft vs Microsoft PowerPoint: parity assessment
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-15 · **Change:** trivial (DeckCraft v0.19.0 version preparation; the SmartArt and WordArt display names become Diagram and Decorative Text in DeckCraft's own feature labels — commands, contextual tab labels and messages — with the neutral labels guarded by tests (the PowerPoint-matching empty-diagram placeholder prompt still reads "Click icon to add SmartArt graphic", and saved control-channel identifiers such as the tab id "SmartArt Design" keep their keys); the wasm32 build no longer refers to the native-only opening generation; the control-protocol method reference is corrected; previous: reused slide contents fit the destination size; thumbnails remain; parity estimates unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (synced remaining effort to beta to 110–197 h after aligning native OS print dialog as Post-Beta with #3306; implementation status and percentages unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 The authoritative answer to "how close is DeckCraft to PowerPoint, and how much work is left?".
 [ROADMAP.md](../ROADMAP.md) summarizes it; [gaps.md](gaps.md) itemizes every shortfall;
@@ -11,14 +11,14 @@ number.
 
 | Number | Value | Kind |
 |---|---|---|
-| **Feature breadth** (weighted checklist) | **84%** over 191 features (P0 92%, P1 82%, P2 55%) | **measured**: `cargo xtask parity` formula over [parity-checklist.md](parity-checklist.md); rows re-scored by the 2026-10-14 community PR wave |
-| Menu-bar coverage | **59%** (128 of 217 app-specific PowerPoint menu items have a DeckCraft command or UI label of the same name) | **measured** (heuristic lower bound): script matching the 2026-10-07 PowerPoint menu dump against the 226 engine command labels of the d556ff9 snapshot (not re-measured since; the registry is 328 now) and the UI's strings; excludes the app, Window and Help menus and the subtitle language lists |
+| **Feature breadth** (weighted checklist) | **84%** over 197 features (P0 92%, P1 82%, P2 56%) | **measured**: `cargo xtask parity` formula over [parity-checklist.md](parity-checklist.md); updated for `v0.21.0` and PowerPoint `16.118` |
+| Menu-bar coverage | **59%** (128 of 217 app-specific PowerPoint menu items have a DeckCraft command or UI label of the same name) | **measured** (heuristic lower bound): script matching the 2026-10-07 PowerPoint menu dump against the 226 engine command labels of the d556ff9 snapshot (not re-measured since; the registry is 331 now) and the UI's strings; excludes the app, Window and Help menus and the subtitle language lists |
 | **Ready for real work** | **~55%** | **estimated**: weighted dimension table below (was ~56% until the features row was recomputed from written area weights) |
 | **Mainstream practitioner** | **~53%** | **estimated**: [method below](#mainstream-practitioner-and-essentials-user) |
 | **Essentials user** | **~62%** | **estimated**: [method below](#mainstream-practitioner-and-essentials-user) |
-| Stage | **alpha** (beta is ~20 points and ~120–210 h away) | judgement: ~55% is in the alpha band and all six core workflows pass the [alpha gate](roadmap.md#alpha-gate-powerpoints-core-workflows) |
-| Remaining effort to beta | **~120–210 Opus 5.5 agent hours** | estimated, itemized in [roadmap.md](roadmap.md) |
-| Remaining effort to full parity | **~365–650 Opus 5.5 agent hours** | estimated, by dimension below |
+| Stage | **alpha** (beta is ~20 points and 110–197 h away) | judgement: ~55% is in the alpha band and all six core workflows pass the [alpha gate](roadmap.md#alpha-gate-powerpoints-core-workflows) |
+| Remaining effort to beta | **110–197 Opus 5.5 agent hours** | estimated, itemized in [roadmap.md](roadmap.md) |
+| Remaining effort to full parity | **~350–626 Opus 5.5 agent hours** | estimated, by dimension below |
 
 The menu figure is lower than the checklist figure because PowerPoint's menu bar lists every chart
 type, SmartArt category, action button and media source as its own item, and many DeckCraft
@@ -37,21 +37,13 @@ Calibration is the same as for the full number (see [Calibration](#calibration-h
 
 ## Target and how it was measured
 
-- **Target:** Microsoft PowerPoint for Mac **16.113.4** (build 16.113.26100421), the Microsoft 365
-  build installed at `/Applications/Microsoft PowerPoint.app`. PowerPoint for Windows has a few
-  more features (Ink Replay, OLE editing, more export types, Hindi and Vietnamese UI); where it
-  matters this document says so.
-- **The installed app, black-box** (AGENTS.md §2: names and listings only):
-  - `Info.plist` `CFBundleDocumentTypes`: the formats PowerPoint opens and saves (13 roles; table in
-    [file-format-parity.md](file-format-parity.md)).
-  - `Contents/Resources/*.lproj`: 30 localizations plus Base (26 languages and 4 regional variants; table in
-    [localization-parity.md](localization-parity.md)).
-  - The menu-bar dump `plan/powerpoint/menu-tree.txt` (491 lines, observed 2026-10-07, local and
-    gitignored) and the ribbon/pane observations in `plan/powerpoint/01-observed-ui.md`.
-- **The code on `origin/main` at d556ff9:** 226 engine commands (`crates/engine/src/cmd/*`), 48
-  transitions and 64 animation effects (`crates/model/src/anim.rs`), 504 `#[test]` functions, the
-  PPTX reader/writer (`crates/pptx`, 9.0k lines), 27 dialogs and 10 ribbon tabs
-  (`crates/ui-egui`).
+- **Target:** Microsoft PowerPoint for Mac **16.118** (Microsoft 365), evaluated from publicly observable app capabilities and standard metadata. PowerPoint for Windows has a few more features (Ink Replay, OLE editing, more export types, Hindi and Vietnamese UI); where it matters this document says so.
+- **Publicly observable metadata and listings** (AGENTS.md §2: clean-room, names and listings only):
+  - Document types: 32 registered entries (13 active roles — 12 editor, 1 viewer — plus 19 legacy entries; table in [file-format-parity.md](file-format-parity.md)).
+  - Localizations: 30 localizations plus Base (26 languages and 4 regional variants; table in [localization-parity.md](localization-parity.md)).
+  - Effects and transitions: roughly 150 animation effects and 207 transition/directional-variant entries in PowerPoint's public scripting dictionary.
+  - The menu-bar dump `plan/powerpoint/menu-tree.txt` (491 lines, observed 2026-10-07, local and gitignored) and the ribbon/pane observations in `plan/powerpoint/01-observed-ui.md`.
+- **The code at `v0.21.0` (`main`):** 331 engine commands (`crates/engine/src/cmd/*`), 48 transitions and 64 animation effects (`crates/model/src/anim.rs`), 2,546 `#[test]` functions, 189k lines of Rust across 19 workspace packages, 41 dialog keys (40 distinct dialogs) and 10 ribbon tabs (`crates/ui-egui`). (Historical menu-bar measurement still references the `d556ff9` snapshot with 226 commands and 27 dialogs.)
 - **User reports:** 24 GitHub issues opened 2026-10-08 to 10-10 (16 still open), the best evidence
   of depth we have.
 - **Not measured:** rendering fidelity against PowerPoint (no reference renders or real-deck corpus
@@ -65,16 +57,16 @@ The weights are what those users actually depend on, written down so the total c
 | Dimension | Weight | Ready | Hours to full | Doc | Evidence |
 |---|---:|---:|---|---|---|
 | Features (breadth × depth) | 30% | ~62% | 140–240 | [parity-checklist.md](parity-checklist.md), [animation-parity.md](animation-parity.md), [slideshow-parity.md](slideshow-parity.md) | Breadth 84% measured. Depth lags: partial rows remain, and users found depth bugs in rows scored done within two days (#53, #60, #69, #70, #74, #77, #78) |
-| File formats | 20% | ~58% | 60–110 | [file-format-parity.md](file-format-parity.md) | PPTX reads and writes every main part and keeps unknown objects; files open in PowerPoint without repair. But it has never met a corpus of real decks, EMF/WMF/SVG pictures don't decode, comments and media settings are lost on round trip, and there is no `.ppt`, `.pptm`, `.odp`, video or GIF export |
-| UI/UX fidelity | 15% | ~60% | 30–50 | [ui-parity.md](ui-parity.md) | All 10 ribbon tabs and the contextual tabs exist; Format Shape pane, Animation Pane, dialogs and menus are thinner than PowerPoint's; no native macOS menu bar; user reports #17, #71, #73, #76 |
-| Stability | 10% | ~60% | 10–20 | [gaps.md](gaps.md) | Never-crash rules, a panic guard round every command, PPTX fuzz/malformed tests. But startup crashes on some Windows GPUs (#40, #59) and Close discards edits without asking (#60) |
+| File formats | 20% | ~58% | 60–110 | [file-format-parity.md](file-format-parity.md) | PPTX reads and writes every main part (including comments, media options, and EMF/WMF/EMF+ pictures) and keeps unknown objects; `.ppt`/`.pot`/`.pps` import and animated GIF export exist. Still untested on a corpus of real decks; SVG pictures, `.pptm`, `.odp`, and video export remain open |
+| UI/UX fidelity | 15% | ~60% | 30–50 | [ui-parity.md](ui-parity.md) | All 10 ribbon tabs and contextual tabs exist on `craft-ui` (#2449), with separate macOS Preferences window (#2442); Format Shape pane, Animation Pane, dialogs and menus are thinner than PowerPoint's; no native macOS menu bar |
+| Stability | 10% | ~60% | 10–20 | [gaps.md](gaps.md) | Never-crash rules, a panic guard round every command, PPTX fuzz/malformed tests, Flatpak hardening (#3164), Touch Bar crash fix (#2881). Startup crashes on some Windows GPUs (#40, #59) remain open |
 | Performance | 5% | ~55% | 10–20 | [hardware-parity.md](hardware-parity.md) | Unmeasured against PowerPoint. Slides rasterize on the CPU (`vello_cpu`); Morph aligns outlines once per transition (#67) |
 | Hardware | 5% | ~40% | 25–45 | [hardware-parity.md](hardware-parity.md) | GPU-composited window (wgpu), but CPU slide raster, software-only video decode, presenter view not placed on the second display, no pen tilt, no pinch zoom |
-| Platforms | 5% | ~80% | 5–10 | [ROADMAP.md](../ROADMAP.md) | Ahead in reach: macOS, Windows x64/x86/arm64, Linux (5 formats), FreeBSD and the web, all from one release workflow. Held back by the Windows GPU crashes and the Windows image-paste gap (#1414; Linux not re-checked) |
-| Localization | 5% | ~8% | 55–90 + native review | [localization-parity.md](localization-parity.md) | English only; no string catalog. PowerPoint for Mac ships 26 languages. Bidi and Arabic shaping in slide text exist |
+| Platforms | 5% | ~80% | 5–10 | [ROADMAP.md](../ROADMAP.md) | Ahead in reach: macOS (split Intel `x86_64` and Apple silicon `arm64` builds + strict DMG signing in `v0.21.0`), Windows x64/x86/arm64, Linux (5 formats), FreeBSD and the web. Held back by the Windows GPU crashes and Windows image paste (#763; Linux not re-checked) |
+| Localization | 5% | ~21% | 40–71 + native review | [localization-parity.md](localization-parity.md) | English built-in; German, French, and Spanish catalogs exist in shared `craft-i18n` (#1488, #2106, #2759) and are embedded only when the build sets `CRAFT_I18N_DIR` (builds without it, including the optional unsigned macOS nightly job, are English-only). PowerPoint for Mac ships 26 languages. Bidi and Arabic shaping in slide text exist |
 | Ecosystem (templates, add-ins) | 3% | ~25% | 10–20 | [gaps.md](gaps.md) | 8 original themes and 6 original starter decks; PowerPoint's large template gallery remains; no add-ins or VBA (out of scope by policy) |
 | AI features | 2% | ~10% | 20–40 (owner decision on models) | [gaps.md](gaps.md) | No Designer, Copilot, Speaker Coach, live subtitles or Translate (all Microsoft cloud services). Agents drive every command over MCP instead |
-| **Total** | 100% | **~55%** (Σ weight × ready = 55.3) | **~365–650** | | |
+| **Total** | 100% | **~55%** (earlier headline estimate; displayed rows sum to 55.95%) | **~350–626** | | |
 | Automation (✱, not weighted) | | ahead | 0 | [mcp.md](mcp.md), [control-protocol.md](control-protocol.md) | Every command is scriptable from the CLI, a JSON control channel and MCP, headless or against the running app; PowerPoint for Mac has AppleScript and VBA only |
 
 About 60% of the hours parallelize across crates (formats, render, text, UI, media, localization
@@ -98,11 +90,11 @@ PowerPoint is taken out of the areas and charged once, as a discount.
 
 | Area (weekly use) | Weight | Depth | Evidence |
 |---|---:|---:|---|
-| Text: typing, fonts, paragraphs, bullets | 18 | 70 | Every Home-tab control; font weights (#69), Tab in text boxes (#78) |
+| Text: typing, fonts, paragraphs, bullets | 18 | 70 | Every Home-tab control; font weights (#69) |
 | Slides, layouts, sections, views | 10 | 82 | Checklist 90% breadth in both areas |
 | Masters, themes, backgrounds | 8 | 75 | Slide Master view, 8 themes; Notes/Handout masters rarely used |
 | Shapes, format, arrange | 14 | 75 | Presets, connectors, smart guides; Format Shape pane thinner |
-| Pictures: insert, crop, styles | 8 | 62 | Works from file; paste fails on Windows (#1414); crop partial |
+| Pictures: insert, crop, styles | 8 | 62 | Works from file; paste fails on Windows (#763); crop partial |
 | Tables | 5 | 78 | Styles, merge/split, grow-to-fit |
 | Charts: column, bar, line, pie with data | 6 | 58 | Chart Data dialog; elements partial |
 | Transitions and common animations | 8 | 76 | 48/48 transitions; effects cover ~85% of use; pane has no timeline |
@@ -115,9 +107,9 @@ PowerPoint is taken out of the areas and charged once, as a discount.
 
 | Discount | Factor | Evidence |
 |---|---:|---|
-| Interaction fidelity | ×0.92 | No native macOS menu bar, thinner Format Shape pane, Tab ends text entry (#78), font faces (#69), window chrome (#71) |
-| Stability on real machines | ×0.92 | Startup crashes on some Windows GPUs (#40, #59); Close discards edits (#60; PR #75 was closed unmerged); video stalls in the editor on Ubuntu (#91); arrows reported dead in the show on Linux Mint (#17) |
-| File exchange with PowerPoint users | ×0.88 | Harsher than VectorCraft's ×0.92 because swapping `.pptx` is daily work for this user: never tested on real decks, EMF pictures blank, icons from PowerPoint don't come through (#56), comment threads and media options lost on save (#70, #74) |
+| Interaction fidelity | ×0.92 | No native macOS menu bar, thinner Format Shape pane, font faces (#69) |
+| Stability on real machines | ×0.92 | Startup crashes on some Windows GPUs (#40, #59); video stalls in the editor on Ubuntu (#91); arrows reported dead in the show on Linux Mint (#17) |
+| File exchange with PowerPoint users | ×0.88 | Harsher than VectorCraft's ×0.92 because swapping `.pptx` is daily work for this user: never tested on real decks, icons from PowerPoint don't come through (#56) |
 
 71.3 × 0.92 × 0.92 × 0.88 = **53.1 → ~53%**. This is about the same as the full number, unlike
 apps where mainstream comes out well above it. The dimensions mainstream leaves out
@@ -133,22 +125,22 @@ mainstream number leaves out.
 | Core feature | Weight | Depth | Evidence |
 |---|---:|---:|---|
 | Start a deck from a theme (start screen) | 8 | 70 | Works; layout problems on the start screen (#17, #76) |
-| Type titles and bullets, basic formatting | 20 | 78 | Works; #69, #78 |
+| Type titles and bullets, basic formatting | 20 | 78 | Works; #69 |
 | New slide, layout, reorder, duplicate | 12 | 88 | Works |
-| Insert a picture | 10 | 65 | From file yes; paste fails on Windows (#1414) |
+| Insert a picture | 10 | 65 | From file yes; paste fails on Windows (#763) |
 | Basic shapes and text boxes | 8 | 85 | Works |
 | Theme colours and background | 6 | 80 | Works |
 | Transitions | 6 | 85 | Works |
 | Simple animations | 5 | 80 | Works |
 | Present full screen and move through slides | 10 | 85 | Works; #17 on Linux Mint |
 | Undo / redo | 5 | 95 | Works |
-| Save and reopen | 6 | 85 | Works; Close doesn't ask to save (#60) |
+| Save and reopen | 6 | 85 | Works (UI Close prompts on unsaved changes) |
 | Export PDF / print | 4 | 70 | PDF yes, print no |
 | **Weighted depth** | 100 | **80.1** | |
 
 | Discount | Factor | Evidence |
 |---|---:|---|
-| Launch and stability | ×0.90 | Some Windows PCs can't start the app (#40, #59), and the workaround is an environment variable; Close loses work (#60) |
+| Launch and stability | ×0.90 | Some Windows PCs can't start the app (#40, #59), and the workaround is an environment variable |
 | Discoverability and UI clarity | ×0.95 | Familiar ribbon and tabs; no native menu bar, start-screen glitches |
 | Opening files people send them | ×0.90 | `.pptx` opens, but real decks are untested and EMF pictures and PowerPoint icons can come in blank (#56) |
 
@@ -178,26 +170,26 @@ Features row of the dimension table keeps ~62% until the next full re-measure). 
 
 | Area | Weight | Breadth (measured) | Ready (est.) | Hours | Main shortfalls | Doc |
 |---|---:|---:|---:|---|---|---|
-| Application shell | 5 | 81% | ~55% | 8–14 | No native macOS menu bar, contextual tabs and multiple-window handling thinner than PowerPoint's | [ui-parity.md](ui-parity.md) |
-| Files (commands) | 4 | 75% | ~50% | see file formats | Print, passwords, legacy and macro formats, video export; reuse content now fits destination size, but the picker still lacks thumbnails | [file-format-parity.md](file-format-parity.md) |
+| Application shell | 5 | 79% | ~55% | 8–14 | No native macOS menu bar, contextual tabs and multiple-window handling thinner than PowerPoint's | [ui-parity.md](ui-parity.md) |
+| Files (commands) | 4 | 78% | ~50% | see file formats | Native OS print dialog, passwords, macro formats, video export; reuse content now fits destination size, but the picker still lacks thumbnails | [file-format-parity.md](file-format-parity.md) |
 | Slides and sections | 6 | 92% | ~85% | 3–5 | Zoom (summary/section/slide) is partial, copying slides between decks keeps formatting only partly | [parity-checklist.md](parity-checklist.md) |
 | Views | 4 | 98% | ~80% | 3–6 | Arrange All (Grid Options and New Window are in) | [ui-parity.md](ui-parity.md) |
-| Masters and themes | 7 | 92% | ~70% | 8–14 | Notes/Handout master view polish, effect-scheme depth, Designer suggestions | [parity-checklist.md](parity-checklist.md) |
-| Shapes | 7 | 91% | ~75% | 8–14 | Edit points depth, WordArt depth (the Transform gallery and warp adjust handles are in) | [ui-parity.md](ui-parity.md) |
+| Masters and themes | 7 | 95% | ~70% | 8–14 | Effect-scheme depth, Designer suggestions | [parity-checklist.md](parity-checklist.md) |
+| Shapes | 7 | 91% | ~75% | 8–14 | Edit points depth, Decorative Text depth (the Transform gallery and warp adjust handles are in) | [ui-parity.md](ui-parity.md) |
 | Format (fill, line, effects) | 6 | 83% | ~65% | 8–14 | Format Shape pane depth, bevel and 3-D, picture/texture fill options | [ui-parity.md](ui-parity.md) |
 | Arrange | 3 | 100% | ~90% | 1–2 | More Rotation Options | [ui-parity.md](ui-parity.md) |
-| Text | 15 | 83% | ~62% | 18–30 | Font weights beyond Regular/Bold/Italic (#69), true vertical CJK, dictionaries, AutoFormat as you type, thesaurus depth, equations (PR #55 open) | [localization-parity.md](localization-parity.md) |
+| Text | 15 | 84% | ~62% | 18–30 | Font weights beyond Regular/Bold/Italic (#69), true vertical CJK, dictionaries, AutoFormat as you type, thesaurus depth, equations (PR #192 open) | [localization-parity.md](localization-parity.md) |
 | Tables | 5 | 97% | ~75% | 3–6 | Draw table depth, borders and cell effects depth | [parity-checklist.md](parity-checklist.md) |
 | Charts | 7 | 65% | ~45% | 12–20 | Data grid editing, chart elements, the `chartex` types (waterfall, funnel, treemap, sunburst, histogram, box) | [parity-checklist.md](parity-checklist.md) |
-| SmartArt | 4 | 50% | ~35% | 8–14 | PowerPoint diagrams editable (read their data model), the data model on save, more layouts | [parity-checklist.md](parity-checklist.md) |
-| Pictures | 7 | 60% | ~45% | 12–20 | SVG, EMF+ records, clipboard paste on Windows (#1414), remove background, artistic-effect and correction depth | [file-format-parity.md](file-format-parity.md) |
-| Media | 4 | 67% | ~60% | 8–14 | WMA/WMV decode, record audio/screen, 3-D models and stock content, playback options lost on PPTX round trip (#74) | [file-format-parity.md](file-format-parity.md) |
+| Diagram | 4 | 50% | ~35% | 8–14 | PowerPoint diagrams editable (read their data model), the data model on save, more layouts | [parity-checklist.md](parity-checklist.md) |
+| Pictures | 7 | 59% | ~45% | 12–20 | SVG, clipboard paste on Windows (#763), interactive crop handles/offsets, remove background depth, artistic-effect and correction depth | [file-format-parity.md](file-format-parity.md) |
+| Media | 4 | 62% | ~60% | 8–14 | WMA/WMV decode, offline closed captions (SRT/WebVTT), record audio/screen, 3-D models and stock content | [file-format-parity.md](file-format-parity.md) |
 | Transitions | 4 | 100% | ~80% | 4–8 | 3-D transitions approximated in 2-D | [animation-parity.md](animation-parity.md) |
-| Animations | 6 | 85% | ~65% | 10–16 | 64 of PowerPoint's ~190 effects | [animation-parity.md](animation-parity.md) |
+| Animations | 6 | 85% | ~65% | 10–16 | 64 of PowerPoint's ~150 effects | [animation-parity.md](animation-parity.md) |
 | Slide show and presenter view | 8 | 68% | ~60% | 10–16 | Second-display placement, laser from presenter view, recording, subtitles, ink depth | [slideshow-parity.md](slideshow-parity.md) |
-| Review | 3 | 70% | ~45% | 8–14 | Compare depth, version history, real spelling dictionaries | [file-format-parity.md](file-format-parity.md) |
+| Review | 3 | 58% | ~45% | 8–14 | Compare depth, version history, Reading Order Pane, real spelling dictionaries | [file-format-parity.md](file-format-parity.md) |
 | Draw (ink) | 2 | 50% | ~30% | 5–9 | Pen tilt, ink to math, lasso, ink to shape/text depth | [hardware-parity.md](hardware-parity.md) |
-| Undo and clipboard | 3 | 100% | ~75% | 3–5 | Image paste on Windows (#1414) | [ui-parity.md](ui-parity.md) |
+| Undo and clipboard | 3 | 100% | ~75% | 3–5 | Image paste on Windows (#763) | [ui-parity.md](ui-parity.md) |
 | Automation ✱ | — | 100% | ahead | 0 | | [mcp.md](mcp.md) |
 | Platforms ✱ | — | 67% | ~80% | see platforms | | [ROADMAP.md](../ROADMAP.md) |
 | **Total (feature areas)** | 110 | **84%** | **~62%** | **~140–240** | | |
@@ -220,8 +212,8 @@ Carried from the 2026-10-07 ROADMAP status and updated with what has landed sinc
   Evening Talk).
 - **Shapes:** ~180 preset geometries with adjustment handles, text boxes, pictures (crop,
   corrections, animated GIFs that play and pause), tables with styles, charts (column, bar, line,
-  area, pie, doughnut, scatter and more), basic SmartArt, groups, connectors glued to sites,
-  freeform/curve/scribble, merge shapes, ink, action buttons, WordArt; flipped shapes keep their
+  area, pie, doughnut, scatter and more), basic Diagram, groups, connectors glued to sites,
+  freeform/curve/scribble, merge shapes, ink, action buttons, Decorative Text; flipped shapes keep their
   text readable.
 - **Text:** in-place editing with caret, selection, keyboard and mouse; every Home-tab font and
   paragraph control; bullets and numbering; levels; autofit; columns; vertical text; date fields in
@@ -247,14 +239,12 @@ Carried from the 2026-10-07 ROADMAP status and updated with what has landed sinc
 - **Media:** MP3, AAC/M4A, ALAC, WAV, AIFF, CAF, FLAC, Ogg Vorbis and Opus audio; H.264, HEVC,
   VP9 and AV1 video in MP4/MOV/WebM/MKV with pure-Rust decoders; poster frames, trim, fades,
   volume, loop, play across slides.
-- **Files:** `.deckcraft` (zip + JSON), PPTX import/export (also opens `.potx`/`.ppsx`), PDF
-  export (slides, notes, handouts 1–9 per page, text layer, links, bookmarks), PNG/JPEG, outline
-  text, AutoRecover.
-- **Automation:** 328 engine commands (`cmd!` registrations in `crates/engine/src/cmd/*`), every
+- **Files:** `.deckcraft` (zip + JSON), PPTX import/export (also opens `.potx`/`.ppsx`), legacy `.ppt`/`.pot`/`.pps` import (`crates/ppt`), PDF export (slides, notes, handouts 1–9 per page, text layer, links, bookmarks, lower-resolution option #2904), animated GIF export, PNG/JPEG (single slide or all slides), outline text, AutoRecover.
+- **Automation:** 331 engine commands (`cmd!` registrations in `crates/engine/src/cmd/*`), every
   one reachable from `deckcraft-cli`, the JSON control channel and MCP. The menu-bar measurement
   and the d556ff9 snapshot still count 226.
-- **Platforms:** signed releases for macOS (universal), Windows x64/x86/arm64, Linux
-  (AppImage/deb/rpm/tar.gz/Flatpak, x86_64 and aarch64), FreeBSD and the web (v0.4.0, 2026-10-09).
+- **Platforms:** signed releases for macOS (split native Intel `x86_64`, Apple silicon `arm64`, and universal builds with strict DMG signing), Windows x64/x86/arm64, Linux
+  (AppImage/deb/rpm/tar.gz/Flatpak, x86_64 and aarch64), FreeBSD and the web (`v0.21.0`, 2026-12-26).
 
 ## Calibration: how the hours were derived
 
@@ -288,6 +278,8 @@ scored done (16 open issues).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-27 | trivial | Synced remaining effort to beta (110–197 h) after aligning native OS print dialog as Post-Beta with #3306; scores and implementation status unchanged |
+| 2026-12-26 | minor | DeckCraft `v0.21.0` refresh: target bumped to PowerPoint `16.118` (clean-room observable metrics), synced checklist (197 features, `84%`, `P2 56%`) and codebase counts (331 commands, 2,546 tests, 41 dialog keys), updated localization to EN built-in + DE/FR/ES `craft-i18n` catalogs when `CRAFT_I18N_DIR` is set (`~21%`), removed closed `#60`/`#70`/`#74`/`#78`/EMF+ bugs, replaced `#1414`→`#763` and `#203`→`#1993`, added `.ppt` import and animated GIF export, aligned `Diagram`/`Decorative Text` naming |
 | 2026-11-15 | trivial | DeckCraft v0.19.0 version preparation; the SmartArt and WordArt display names become Diagram and Decorative Text in DeckCraft's own labels (#1981; the PowerPoint-matching empty-placeholder prompt still reads "Click icon to add SmartArt graphic"); wasm32 build fix (#1954); control-protocol method reference corrected (#2132). Parity estimates unchanged, not re-measured |
 | 2026-11-02 | trivial | Reused slide content scales to the destination; picker thumbnails remain; parity estimates unchanged |
 | 2026-10-22 | trivial | Animations shortfall: preview from the selected effect (Play From) is in. Percentages unchanged |
