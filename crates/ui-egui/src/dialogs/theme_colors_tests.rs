@@ -61,3 +61,46 @@ fn save_applies_the_name_and_one_colour() {
     }
     assert_eq!(undo_len(&h), n + 1);
 }
+
+fn dialog_fields(h: &Harness<'_, SlideApp>) -> serde_json::Value {
+    super::inspect(&h.ctx).as_array().unwrap().iter().find(|dialog| dialog["key"] == "themeColors").unwrap()["fields"].clone()
+}
+
+#[test]
+fn open_without_colors_defaults_to_active_theme_colors() {
+    let mut h = harness_with(Session::with_new(), Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.run_steps(2);
+    let expected = scheme(&h);
+    assert!(SchemeSlot::THEME.iter().any(|&slot| expected.get(slot) != deckcraft_color::Rgba::BLACK));
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "themeColors"})).unwrap().unwrap();
+    h.run_steps(2);
+    let fields = dialog_fields(&h);
+    for slot in SchemeSlot::THEME {
+        assert_eq!(fields[slot.xml_name()].as_str(), Some(format!("#{}", expected.get(slot).hex()).as_str()), "slot {}", slot.xml_name());
+    }
+}
+
+#[test]
+fn open_with_partial_colors_overrides_only_supplied_slots() {
+    let mut h = harness_with(Session::with_new(), Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 1100.0)), |_| {});
+    h.run_steps(2);
+    let expected = scheme(&h);
+    let override_color = deckcraft_color::Rgba::rgb(0x12, 0x34, 0x56);
+    assert_ne!(expected.get(SchemeSlot::Accent1), override_color);
+    let ctx = h.ctx.clone();
+    super::control(
+        h.state_mut(),
+        &ctx,
+        "ui.dialog.open",
+        &json!({"id": "themeColors", "params": {"colors": {"accent1": format!("#{}", override_color.hex())}}}),
+    )
+    .unwrap()
+    .unwrap();
+    h.run_steps(2);
+    let fields = dialog_fields(&h);
+    for slot in SchemeSlot::THEME {
+        let want = if slot == SchemeSlot::Accent1 { override_color } else { expected.get(slot) };
+        assert_eq!(fields[slot.xml_name()].as_str(), Some(format!("#{}", want.hex()).as_str()), "slot {}", slot.xml_name());
+    }
+}
