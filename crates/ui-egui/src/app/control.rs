@@ -22,7 +22,12 @@ impl SlideApp {
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);
-        let Some(mut channel) = self.control.take() else { return };
+        let Some(mut channel) = self.control.take() else {
+            // The channel (and any capture it admitted) is gone: do not keep the local UI redacted.
+            self.redact_model_path.store(false, std::sync::atomic::Ordering::Relaxed);
+            self.pending_access_trees.clear();
+            return;
+        };
         let host = WindowHost::of(ctx);
         if host.injected_idle() {
             channel.poll_access_trees(ctx);
@@ -79,9 +84,13 @@ impl SlideApp {
             return;
         };
         let base = control::access_tree_result(tree.update());
+        // Paths may have been discovered by the frame that rendered the dialog after the request
+        // was queued: refresh the redaction context at read time as well as the queued snapshot.
+        let fresh = control::redaction_for(self);
         for pending in self.pending_access_trees.drain(..) {
             let mut result = base.clone();
             pending.redaction.apply(&mut result);
+            fresh.apply(&mut result);
             let _ = pending.request.reply.send(craft::automation::control::result_reply(Ok(result)));
         }
     }

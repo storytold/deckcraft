@@ -353,6 +353,17 @@ impl Subtitles {
         self.suppress_retry = false;
     }
 
+    /// Record the caption switch at the moment a command writes it, so an off→on toggle
+    /// between sync passes still clears a failed start and increments the activation.
+    pub(crate) fn record_switch(&mut self, on: bool) {
+        if on && !self.was_on {
+            self.suppress_retry = false;
+            self.activation = self.activation.wrapping_add(1);
+            self.applied = None;
+        }
+        self.was_on = on;
+    }
+
     /// The folder the user chose by hand this session, if any. The dialog labels it as
     /// session-only: it is not searched for again.
     pub fn adopted_dir(&self) -> Option<&std::path::Path> {
@@ -645,6 +656,7 @@ impl Subtitles {
         let (tx, rx) = channel::<DownloadEvent>();
         let progress = tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
+        let job_cancel = cancel.clone();
         let report_cancel = cancel.clone();
         let mut report = move |done: u64, total: u64| {
             if !report_cancel.load(Ordering::Relaxed) {
@@ -652,7 +664,7 @@ impl Subtitles {
             }
         };
         let spawned = std::thread::Builder::new().name("deckcraft-model-download".into()).spawn(move || {
-            let result = file_access::confine(roots.as_ref(), || hook(&manifest, &dir, &mut report));
+            let result = file_access::confine(roots.as_ref(), || hook(&manifest, &dir, &mut report, &cancel));
             // The completion signal is sent even after a cancel: the job stays busy until this
             // worker has exited, so a retry cannot share the same `.part` path with it.
             let _ = tx.send(DownloadEvent::Done(result));
@@ -664,7 +676,7 @@ impl Subtitles {
                 self.download_error = None;
                 self.download = Some(DownloadJob {
                     rx,
-                    cancel,
+                    cancel: job_cancel,
                     done: 0,
                     total: whisper_tiny().total_bytes(),
                     roots: job_roots,
@@ -676,9 +688,9 @@ impl Subtitles {
         }
     }
 
-    /// Ask the download to stop. The host's transfer is not interrupted (its hook has no cancel
-    /// seam), so the job stays in `download` until the worker exits and reports; the dialog shows
-    /// it as cancelling and Download stays disabled until then.
+    /// Ask the download to stop. The host's hook receives the cancel flag and stops between
+    /// reads/files, removing its unfinished temporary file; the job stays in `download` until the
+    /// worker exits and reports, so a retry cannot share its `.part` path.
     pub fn cancel_download(&mut self) {
         if let Some(job) = &mut self.download {
             job.cancel.store(true, Ordering::Relaxed);
@@ -841,11 +853,7 @@ impl Subtitles {
     pub fn sync(&mut self, settings: &SubtitleSettings, show_active: bool) -> Option<String> {
         self.poll_download();
         self.poll_verification();
-        if settings.on && !self.was_on {
-            self.suppress_retry = false;
-            self.activation = self.activation.wrapping_add(1);
-        }
-        self.was_on = settings.on;
+        self.record_switch(settings.on);
         // A preference changed with no active show must not lend its grant to a later desktop
         // start: only a grant bound to this show instance survives.
         if show_active && self.start_roots_show.is_none() {

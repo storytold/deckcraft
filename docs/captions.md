@@ -50,13 +50,15 @@ Two paths, both supported:
    installs under the first root below; a folder chosen with **Choose Files…** is never a download
    target.
 2. **By hand.** Put `model.safetensors`, `config.json` and `tokenizer.json` in a `whisper-tiny`
-   folder under one of the roots below, then press **Check Again**, which re-checks the folder in
-   use. A file placed in a different root after the dialog opened is not discovered by **Check
-   Again**: choose that folder with **Choose Files…**, or restart the app so discovery searches
-   the roots again. Or point the app at a folder elsewhere with **Choose Files…** (pick any of the
-   three), which checks that folder immediately. A folder chosen this way is used for the current
-   session only — the dialog labels it so — and after a restart discovery searches the roots
-   again, so copy the three files into one of them to keep the model installed.
+   folder under one of the roots below, then press **Check Again**. When no model has been found
+   yet, **Check Again** searches every listed root, so a complete set placed in another root is
+   found without restarting. When the dialog already has an incomplete or corrupt model folder,
+   **Check Again** rechecks that folder in place; a complete set placed in a different root then
+   needs **Choose Files…** or a restart so discovery searches the roots again. Or point the app
+   at a folder elsewhere with **Choose Files…** (pick any of the three), which checks that folder
+   immediately. A folder chosen this way is used for the current session only — the dialog labels
+   it so — and after a restart discovery searches the roots again, so copy the three files into
+   one of them to keep the model installed.
 
 The model directory is resolved first hit wins, the same shape as the other Craft apps:
 
@@ -155,9 +157,9 @@ library, so a machine with OpenVINO installed but no backend behaves exactly lik
   is running or a download is in progress. Stopping does not wait either: `stop` sets the worker's
   flag and hands the join to a short-lived reaper thread, so ending the show or turning subtitles
   off never blocks the UI thread for the length of the decode already in flight (2–3 s on an idle
-  machine, up to 27 s on a loaded one, per the measurements below). A worker that is still
+  machine, up to 27 s on a loaded one, per the measurements below).   A worker that is still
   starting stops between its stages — after the load, after the warm-up, or before the microphone
-  opens.
+  opens. A stop observed while the capture queue drains also prevents starting another decode.
 - Captions survive slide changes; they are covered by a blank screen and by See All Slides; they
   end with the show. Ending the show, turning subtitles off, or losing the microphone stops the
   provider and releases the model and the device; turning subtitles off reports `idle`, while
@@ -167,8 +169,10 @@ library, so a machine with OpenVINO installed but no backend behaves exactly lik
   capture stream stays open until then, so a few more audio samples may be collected while the
   status already reads `stopped`. The UI thread is never blocked by that wait.
 - A provider that fails after starting (the microphone is unplugged, the model file is damaged,
-  or the microphone delivers only digital silence for ten seconds — a denied or muted device)
-  reports once in the status bar and is not restarted by itself. To retry, turn subtitles off and
+  or the microphone delivers only digital silence for ten seconds from startup, never a nonzero
+  sample — a denied or muted device) reports once in the status bar and is not restarted by
+  itself. A microphone that goes silent after delivering audio does not raise this failure; it
+  simply produces no new captions until sound returns. To retry, turn subtitles off and
   on again, change the microphone or the spoken language, or start another show; the caption's
   position, text size, line count and subtitle language do not restart the stream. Download
   replaces an unavailable or corrupt model, not a microphone failure. A start that

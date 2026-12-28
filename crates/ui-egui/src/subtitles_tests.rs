@@ -851,6 +851,41 @@ fn confined_accessibility_replies_hide_model_paths_and_diagnostics() -> Result<(
     Ok(())
 }
 
+/// A folder discovered by the dialog's first render after a confined `ui.accessTree` was queued
+/// is still redacted when the held reply settles.
+#[test]
+fn confined_access_tree_hides_a_folder_discovered_after_queueing() -> Result<(), Box<dyn std::error::Error>> {
+    use craft::automation::control::{ControlChannel, ControlRequest};
+    use deckcraft_engine::file_access::AutomationRoots;
+    use std::sync::mpsc;
+    let (sender, receiver) = mpsc::channel();
+    let mut h = crate::test_harness::harness_with(
+        deckcraft_engine::Session::with_new(),
+        crate::Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |platform| platform.control = Some(ControlChannel::new(receiver)),
+    );
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let allowed = temp_dir("access-discover-root");
+    std::fs::create_dir_all(&allowed).expect("allowed folder");
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some root");
+    h.state_mut().control_roots = Some(roots);
+    let (open, _open_reply) = ControlRequest::new("ui.dialog.open", serde_json::json!({"id": "subtitles"}));
+    sender.send(open).expect("send dialog open");
+    let (request, reply) = ControlRequest::new("ui.accessTree", serde_json::json!({}));
+    sender.send(request).expect("send access tree");
+    h.run_steps(4);
+    let tree = reply.try_recv().expect("accessTree reply");
+    assert_eq!(tree["ok"], true, "{tree}");
+    let discovered = h.state().subtitles.model_dir.display().to_string();
+    assert!(!discovered.is_empty(), "the rendered dialog discovered the model folder");
+    let text = tree.to_string();
+    assert!(!text.contains(&discovered), "the confined tree omits the discovered folder {discovered}");
+    assert!(text.contains("[redacted]"), "the folder label is redacted: {text}");
+    let _ = std::fs::remove_dir_all(&allowed);
+    Ok(())
+}
+
 /// A control write that returns a field to the dialog's value is still a newer decision: Cancel
 /// must not revert it back to the dialog's opening value.
 #[test]
@@ -921,7 +956,7 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         assert!(subs.sync(&settings, true).is_some(), "the missing model is reported once");
-        let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _| Ok(()));
+        let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _, _| Ok(()));
         subs.begin_download(hook);
         subs.cancel_download();
         let mut reported = None;
@@ -969,7 +1004,7 @@ fn a_late_cancelled_download_does_not_undo_an_off_on_reset() {
     subs.set_model_dir(dir.clone());
     let release = Arc::new(AtomicBool::new(false));
     let waiting = release.clone();
-    let hook: crate::services::ModelDownloadFn = Arc::new(move |_, _, _| {
+    let hook: crate::services::ModelDownloadFn = Arc::new(move |_, _, _, _| {
         while !waiting.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -1009,7 +1044,7 @@ fn a_cancelled_completed_download_keeps_the_chosen_folder() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!subs.is_verifying(), "the chosen-folder verification finishes before the download starts");
-    let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _| Ok(()));
+    let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _, _| Ok(()));
     subs.begin_download(hook);
     subs.cancel_download();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1034,7 +1069,7 @@ fn an_agent_folder_grant_confines_the_model_download() {
     let _ = std::fs::remove_dir_all(&allowed);
     std::fs::create_dir_all(&allowed).expect("granted folder");
     let roots = AutomationRoots::new(&[], std::slice::from_ref(&allowed)).expect("roots").expect("some");
-    let hook: crate::services::ModelDownloadFn = Arc::new(|_, dir, _| file_access::check_write_path(dir));
+    let hook: crate::services::ModelDownloadFn = Arc::new(|_, dir, _, _| file_access::check_write_path(dir));
     let mut subs = Subtitles::default();
     file_access::confine(Some(&roots), || subs.begin_download(hook));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

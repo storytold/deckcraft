@@ -79,6 +79,9 @@ impl SlideApp {
                     writes.accelerator = writes.accelerator.wrapping_add(1);
                 }
             }
+            if params.as_object().is_some_and(|fields| fields.contains_key("on")) {
+                self.subtitles.record_switch(self.session.prefs.subtitles.on);
+            }
             if !self.session.prefs.subtitles.provider_equivalent(&before) {
                 // The caller that changed a provider setting owns the startup authority: a local
                 // UI action clears a prior confined command's grant, and a confined one is
@@ -338,6 +341,7 @@ impl SlideApp {
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
+            "app.subtitlesDialog" => self.open_dialog("subtitles", json!({})),
             "app.language" => {
                 if let Some(v) = p.get("language") {
                     let code = v.as_str().and_then(i18n::normalize_pref).ok_or_else(|| {

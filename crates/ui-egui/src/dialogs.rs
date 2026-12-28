@@ -348,6 +348,10 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
         return None;
     }
     if app.subtitles.dialog_open && matches!(method, "ui.dialog.close" | "ui.dialog.cancel") {
+        let params = match Params(params).only(None, &["dialog"]) {
+            Ok(params) => params,
+            Err(error) => return Some(Err(error)),
+        };
         let dialog_param = params.get("dialog");
         let named = dialog_param.and_then(Value::as_str);
         let omitted_or_top = dialog_param.is_none() || named == Some("top");

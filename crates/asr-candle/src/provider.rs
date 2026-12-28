@@ -417,6 +417,11 @@ fn run_stream<E: Decoder, M: Mic>(
         if last_decode.is_some_and(|at| !decode_due(at, Instant::now())) {
             continue;
         }
+        // `stop` may have run while the capture queue was draining; do not start another decode
+        // after cancellation.
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         new_samples = 0;
         voiced_since_final = false;
         match engine.transcribe(&ring, hint.as_deref()) {

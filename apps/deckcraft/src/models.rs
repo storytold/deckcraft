@@ -8,23 +8,34 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use deckcraft_asr::model::{self, ModelFile, ModelManifest};
 use deckcraft_engine::file_access;
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes as it
-/// goes, and write the provenance sidecar.
-pub fn download(manifest: &ModelManifest, dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
-    download_with(manifest, dir, progress, fetch)
+/// goes, and write the provenance sidecar. `cancel` stops between reads and files and removes the
+/// unfinished temporary file.
+pub fn download(manifest: &ModelManifest, dir: &Path, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBool) -> Result<(), String> {
+    download_with(manifest, dir, progress, cancel, fetch)
+}
+
+fn cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Relaxed)
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancelled(cancel) { Err("the download was cancelled".into()) } else { Ok(()) }
 }
 
 /// The download loop with an injectable fetch, so every failure path (a short body, an oversized
 /// body, a hash mismatch, a refused URL) is testable without a network.
-fn download_with<F>(manifest: &ModelManifest, dir: &Path, progress: &mut dyn FnMut(u64, u64), fetch: F) -> Result<(), String>
+fn download_with<F>(manifest: &ModelManifest, dir: &Path, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBool, fetch: F) -> Result<(), String>
 where
-    F: Fn(&ModelFile, &Path, u64, &mut u64, &mut dyn FnMut(u64, u64)) -> Result<(), String>,
+    F: Fn(&ModelFile, &Path, u64, &mut u64, &mut dyn FnMut(u64, u64), &AtomicBool) -> Result<(), String>,
 {
     manifest.validate()?;
+    check_cancel(cancel)?;
     // An agent can press the same Download button as a person; the worker must stay inside the
     // folder grant that was in force when it was started.
     file_access::check_write_path(dir)?;
@@ -40,6 +51,7 @@ where
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
+        check_cancel(cancel)?;
         let name = file.safe_name().ok_or_else(|| format!("the manifest names an unsafe file: {}", file.name))?;
         file_access::check_read_path(&dir.join(name))?;
         if model::verify_file(dir, file).is_ok() {
@@ -47,8 +59,9 @@ where
             progress(done, total);
             continue;
         }
-        fetch(file, dir, total, &mut done, progress)?;
+        fetch(file, dir, total, &mut done, progress, cancel)?;
     }
+    check_cancel(cancel)?;
     progress(total, total);
     Ok(())
 }
@@ -69,7 +82,8 @@ fn download_agent() -> ureq::Agent {
         .into()
 }
 
-fn fetch(file: &ModelFile, dir: &Path, total: u64, done: &mut u64, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+fn fetch(file: &ModelFile, dir: &Path, total: u64, done: &mut u64, progress: &mut dyn FnMut(u64, u64), cancel: &AtomicBool) -> Result<(), String> {
+    check_cancel(cancel)?;
     let name = file.safe_name().ok_or_else(|| format!("the manifest names an unsafe file: {}", file.name))?;
     // The manifest is user-writable: no request until the URL is HTTPS on the model hub.
     if !model::model_url_allowed(&file.url) {
@@ -83,6 +97,7 @@ fn fetch(file: &ModelFile, dir: &Path, total: u64, done: &mut u64, progress: &mu
     let mut url = file.url.clone();
     let mut response = None;
     for _ in 0..=5 {
+        check_cancel(cancel)?;
         if !model::model_url_allowed(&url) {
             let _ = std::fs::remove_file(&part);
             return Err(format!("{name}: the source is not HTTPS on the model hub"));
@@ -106,7 +121,7 @@ fn fetch(file: &ModelFile, dir: &Path, total: u64, done: &mut u64, progress: &mu
         return Err(format!("{name}: the server answered {}", response.status()));
     }
     let reader = response.body_mut().as_reader();
-    store(file, &part, &dest, reader, total, done, progress)
+    store(file, StoreJob { part: &part, dest: &dest, total, done, progress, cancel }, reader)
 }
 
 /// Resolve a redirect target and require every hop to stay on the model-hub allowlist.
@@ -127,20 +142,25 @@ fn redirect_target(base: &str, location: &str) -> Option<String> {
 /// Write `reader` to `part`, verify it against `file`, then rename it over `dest`. Every failure
 /// removes the temporary file, so a refused body never looks installed, and the temporary name
 /// is created exclusively (`create_new`) so a planted file or symlink is not followed.
-fn store(
-    file: &ModelFile,
-    part: &Path,
-    dest: &Path,
-    mut reader: impl Read,
+struct StoreJob<'a> {
+    part: &'a Path,
+    dest: &'a Path,
     total: u64,
-    done: &mut u64,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<(), String> {
+    done: &'a mut u64,
+    progress: &'a mut dyn FnMut(u64, u64),
+    cancel: &'a AtomicBool,
+}
+
+fn store(file: &ModelFile, job: StoreJob<'_>, mut reader: impl Read) -> Result<(), String> {
+    let StoreJob { part, dest, total, done, progress, cancel } = job;
     let name = file.safe_name().ok_or_else(|| format!("the manifest names an unsafe file: {}", file.name))?;
     let clean_up = |why: String| -> String {
         let _ = std::fs::remove_file(part);
         why
     };
+    if let Err(error) = check_cancel(cancel) {
+        return Err(clean_up(error));
+    }
     // A stale temporary from an interrupted run is replaced, but a symlink there is removed as a
     // link (never followed) before the exclusive create.
     if std::fs::symlink_metadata(part).is_ok() {
@@ -150,6 +170,9 @@ fn store(
     let mut buf = vec![0u8; 64 << 10];
     let mut written = 0u64;
     loop {
+        if cancelled(cancel) {
+            return Err(clean_up("the download was cancelled".into()));
+        }
         let n = reader.read(&mut buf).map_err(|e| clean_up(format!("{name}: {e}")))?;
         if n == 0 {
             break;
@@ -164,6 +187,9 @@ fn store(
     }
     out.flush().map_err(|e| clean_up(format!("{name}: {e}")))?;
     drop(out);
+    if cancelled(cancel) {
+        return Err(clean_up("the download was cancelled".into()));
+    }
     if written != file.bytes {
         return Err(clean_up(format!("{name}: got {written} bytes, the manifest says {}", file.bytes)));
     }
@@ -172,6 +198,9 @@ fn store(
     let (len, hash) = model::sha256_file(part).map_err(|e| clean_up(format!("{name}: {e}")))?;
     if len != file.bytes || !hash.eq_ignore_ascii_case(&file.sha256) {
         return Err(clean_up(format!("{name}: the SHA-256 does not match the manifest")));
+    }
+    if cancelled(cancel) {
+        return Err(clean_up("the download was cancelled".into()));
     }
     if std::fs::symlink_metadata(dest).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(clean_up(format!("{name}: refusing to replace a symlink")));
@@ -217,7 +246,7 @@ mod tests {
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("model.safetensors"), body).unwrap();
         let mut seen = Vec::new();
-        download(&manifest, &model_dir, &mut |done, total| seen.push((done, total))).unwrap();
+        download(&manifest, &model_dir, &mut |done, total| seen.push((done, total)), &AtomicBool::new(false)).unwrap();
         assert_eq!(seen.last(), Some(&(body.len() as u64, body.len() as u64)));
         // The sidecar is written and the file is untouched.
         assert!(model_dir.join("manifest.json").is_file());
@@ -229,7 +258,7 @@ mod tests {
         let d = temp("damaged");
         let mut manifest = manifest_with(b"x", "https://huggingface.co/owner/test/x");
         manifest.files[0].name = "../escape".into();
-        let err = download(&manifest, &d, &mut |_, _| {}).unwrap_err();
+        let err = download(&manifest, &d, &mut |_, _| {}, &AtomicBool::new(false)).unwrap_err();
         assert!(err.contains("unsafe"), "{err}");
     }
 
@@ -237,11 +266,11 @@ mod tests {
     fn a_url_off_the_model_hub_is_refused_before_a_request() {
         let file = manifest_with(b"x", "https://example.com/owner/test/x").files[0].clone();
         let mut done = 0;
-        let err = fetch(&file, Path::new("."), 1, &mut done, &mut |_, _| {}).unwrap_err();
+        let err = fetch(&file, Path::new("."), 1, &mut done, &mut |_, _| {}, &AtomicBool::new(false)).unwrap_err();
         assert!(err.contains("model hub"), "{err}");
         let mut plain = file.clone();
         plain.url = "http://huggingface.co/owner/test/x".into();
-        let err = fetch(&plain, Path::new("."), 1, &mut done, &mut |_, _| {}).unwrap_err();
+        let err = fetch(&plain, Path::new("."), 1, &mut done, &mut |_, _| {}, &AtomicBool::new(false)).unwrap_err();
         assert!(err.contains("model hub"), "{err}");
     }
 
@@ -251,7 +280,12 @@ mod tests {
         let part = d.join(format!("model.safetensors.{}.part", std::process::id()));
         let dest = d.join("model.safetensors");
         let mut done = 0;
-        let result = store(&file, &part, &dest, server, file.bytes, &mut done, &mut |_, _| {});
+        let cancel = AtomicBool::new(false);
+        let result = store(
+            &file,
+            StoreJob { part: &part, dest: &dest, total: file.bytes, done: &mut done, progress: &mut |_, _| {}, cancel: &cancel },
+            server,
+        );
         if result.is_ok() {
             assert!(!part.exists(), "the temporary file is renamed away");
             assert_eq!(std::fs::read(&dest).unwrap(), body);
@@ -290,7 +324,9 @@ mod tests {
         let d = temp("failure");
         let manifest = manifest_with(b"weights", "https://huggingface.co/owner/test/model.safetensors");
         let model_dir = d.join(&manifest.id);
-        let err = download_with(&manifest, &model_dir, &mut |_, _| {}, |_, _, _, _, _| Err("the server answered 503".into())).unwrap_err();
+        let err =
+            download_with(&manifest, &model_dir, &mut |_, _| {}, &AtomicBool::new(false), |_, _, _, _, _, _| Err("the server answered 503".into()))
+                .unwrap_err();
         assert!(err.contains("503"), "{err}");
         assert!(model_dir.join("manifest.json").is_file(), "provenance is committed before the model files");
         assert!(!model_dir.join("model.safetensors").exists(), "the failed fetch leaves no model file");
@@ -303,7 +339,7 @@ mod tests {
         let manifest = manifest_with(b"weights", "https://huggingface.co/owner/test/model.safetensors");
         let model_dir = d.join(&manifest.id);
         let calls = std::cell::Cell::new(0usize);
-        download_with(&manifest, &model_dir, &mut |_, _| {}, |file, dir, _, done, progress| {
+        download_with(&manifest, &model_dir, &mut |_, _| {}, &AtomicBool::new(false), |file, dir, _, done, progress, _| {
             calls.set(calls.get() + 1);
             let part = dir.join(format!("{}.test.part", file.name));
             std::fs::write(&part, b"weights").unwrap();
@@ -317,6 +353,43 @@ mod tests {
         assert!(model_dir.join("manifest.json").is_file());
     }
 
+    struct CancelAfterFirstRead<'a> {
+        cancel: &'a AtomicBool,
+        done: bool,
+    }
+
+    impl Read for CancelAfterFirstRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.done {
+                return Ok(0);
+            }
+            self.done = true;
+            self.cancel.store(true, Ordering::Relaxed);
+            buf[..7].copy_from_slice(b"weights");
+            Ok(7)
+        }
+    }
+
+    #[test]
+    fn a_cancelled_transfer_removes_its_temporary_file() {
+        let d = temp("cancel");
+        let file = manifest_with(b"weights", "https://huggingface.co/owner/test/model.safetensors").files[0].clone();
+        let part = d.join(format!("model.safetensors.{}.part", std::process::id()));
+        let dest = d.join("model.safetensors");
+        let cancel = AtomicBool::new(false);
+        let mut done = 0;
+        let err = store(
+            &file,
+            StoreJob { part: &part, dest: &dest, total: file.bytes, done: &mut done, progress: &mut |_, _| {}, cancel: &cancel },
+            CancelAfterFirstRead { cancel: &cancel, done: false },
+        )
+        .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(!part.exists(), "cancellation removes the unfinished temporary file");
+        assert!(!dest.exists(), "a cancelled file is not installed");
+        assert!(!cancel.load(Ordering::Relaxed) || done == 0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlinked_destination_is_refused() {
@@ -325,8 +398,15 @@ mod tests {
         std::fs::write(d.join("outside"), b"untouched").unwrap();
         std::os::unix::fs::symlink(d.join("outside"), d.join("model.safetensors")).unwrap();
         let part = d.join("part");
+        let dest = d.join("model.safetensors");
         let mut done = 0;
-        let err = store(&file, &part, &d.join("model.safetensors"), &b"weights"[..], file.bytes, &mut done, &mut |_, _| {}).unwrap_err();
+        let cancel = AtomicBool::new(false);
+        let err = store(
+            &file,
+            StoreJob { part: &part, dest: &dest, total: file.bytes, done: &mut done, progress: &mut |_, _| {}, cancel: &cancel },
+            &b"weights"[..],
+        )
+        .unwrap_err();
         assert!(err.contains("symlink"), "{err}");
         assert_eq!(std::fs::read(d.join("outside")).unwrap(), b"untouched", "the link target is untouched");
         assert!(!part.exists());
@@ -341,7 +421,14 @@ mod tests {
         let part = d.join("part");
         std::os::unix::fs::symlink(d.join("outside"), &part).unwrap();
         let mut done = 0;
-        store(&file, &part, &d.join("model.safetensors"), &b"weights"[..], file.bytes, &mut done, &mut |_, _| {}).unwrap();
+        let dest = d.join("model.safetensors");
+        let cancel = AtomicBool::new(false);
+        store(
+            &file,
+            StoreJob { part: &part, dest: &dest, total: file.bytes, done: &mut done, progress: &mut |_, _| {}, cancel: &cancel },
+            &b"weights"[..],
+        )
+        .unwrap();
         assert_eq!(std::fs::read(d.join("outside")).unwrap(), b"untouched", "the planted link's target is untouched");
         assert_eq!(std::fs::read(d.join("model.safetensors")).unwrap(), b"weights");
     }
