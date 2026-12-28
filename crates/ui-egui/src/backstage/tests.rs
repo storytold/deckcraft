@@ -1076,3 +1076,51 @@ fn byte_only_powerpoint_open_does_not_suggest_a_native_directory() {
     assert!(request.directory.is_none(), "a byte-only browser open does not supply a local folder");
     assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
 }
+
+#[test]
+fn print_preview_fits_vertically_at_desktop_sizes() {
+    for (width, height) in [(1440.0_f32, 900.0_f32), (1024.0_f32, 680.0_f32)] {
+        let mut session = Session::with_new();
+        for _ in 0..4 {
+            session.execute("slide.new", &json!({})).unwrap();
+        }
+        let mut h = crate::test_harness::harness_with(
+            session,
+            Services::default(),
+            Harness::builder().with_size(egui::vec2(width, height)).with_step_dt(1.0 / 60.0),
+            |platform| platform.host = platform.host.with_files(Arc::new(ScriptedFiles::new())),
+        );
+        h.state_mut().open_backstage(Page::Print);
+        h.state_mut().backstage.as_mut().unwrap().print_layout = "h4";
+        h.run_steps(3);
+        let preview = h.get_by_role_and_label(Role::Image, "Print preview").rect();
+        assert!(preview.height() >= 160.0, "at {width}x{height}: preview height {}", preview.height());
+        assert!(preview.bottom() <= height - 40.0, "at {width}x{height}: preview bottom {} leaves no room for the pager", preview.bottom());
+    }
+}
+
+#[test]
+fn document_qat_items_are_disabled_and_hidden_in_backstage() {
+    let mut h = new_app();
+    let in_title_bar = |node: Node<'_>| node.accesskit_node().bounding_box().is_some_and(|bounds| bounds.y1 <= 44.0);
+    let title_bar_has = |h: &Harness<'_, SlideApp>, label: &str| h.query_all_by(|node| node.label().as_deref() == Some(label)).any(in_title_bar);
+
+    assert!(crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(crate::qat::is_enabled(h.state(), "app.exportDialog"));
+    assert!(crate::qat::is_enabled(h.state(), "show.fromStart"));
+    assert!(title_bar_has(&h, "Save"));
+
+    h.state_mut().open_backstage(Page::Home);
+    h.run_steps(2);
+    assert!(crate::qat::is_enabled(h.state(), "app.home"));
+    assert!(!crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(!crate::qat::is_enabled(h.state(), "app.exportDialog"));
+    assert!(!crate::qat::is_enabled(h.state(), "show.fromStart"));
+    assert!(!title_bar_has(&h, "Save"), "document Save QAT button is hidden in Backstage");
+    assert!(!title_bar_has(&h, "Start from Beginning"), "Start from Beginning QAT button is hidden in Backstage");
+
+    h.state_mut().close_backstage();
+    h.run_steps(2);
+    assert!(crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(title_bar_has(&h, "Save"));
+}
