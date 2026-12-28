@@ -708,6 +708,7 @@ impl Subtitles {
         let _ = provider.start();
         self.status = provider.status();
         self.provider = Some(provider);
+        self.record_switch(settings.on);
         self.applied = Some(settings.clone());
     }
 

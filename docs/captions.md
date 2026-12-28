@@ -54,7 +54,10 @@ Two paths, both supported:
    yet, **Check Again** searches every listed root, so a complete set placed in another root is
    found without restarting. When the dialog already has an incomplete or corrupt model folder,
    **Check Again** rechecks that folder in place; a complete set placed in a different root then
-   needs **Choose Files…** or a restart so discovery searches the roots again. Or point the app
+   needs **Choose Files…** or a restart so discovery searches the roots again; note that restart
+   picks the first root whose folder has all three filenames even if that copy is corrupt, so
+   remove or repair an earlier corrupt folder, or use **Choose Files…** for the current session.
+   Or point the app
    at a folder elsewhere with **Choose Files…** (pick any of the three), which checks that folder
    immediately. A folder chosen this way is used for the current session only — the dialog labels
    it so — and after a restart discovery searches the roots again, so copy the three files into

@@ -387,7 +387,7 @@ mod tests {
         assert!(err.contains("cancelled"), "{err}");
         assert!(!part.exists(), "cancellation removes the unfinished temporary file");
         assert!(!dest.exists(), "a cancelled file is not installed");
-        assert!(!cancel.load(Ordering::Relaxed) || done == 0);
+        assert_eq!(done, 7, "progress recorded before cancellation is kept");
     }
 
     #[cfg(unix)]
