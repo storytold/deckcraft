@@ -284,6 +284,11 @@ impl SlideApp {
     /// What the status bar and the start screen show: the fresh status message, or else the
     /// standing notice.
     pub fn shown_status(&mut self) -> Option<String> {
+        // A confined capture must not carry a retained diagnostic that may name the model folder.
+        // The stored status stays intact so the local user sees it once the capture finishes.
+        if self.redact_model_path.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         self.fresh_status().map(str::to_owned).or_else(|| self.standing_status.clone())
     }
 

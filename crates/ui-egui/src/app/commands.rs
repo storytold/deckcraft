@@ -51,14 +51,16 @@ impl SlideApp {
         };
         if let Some(before) = before_subtitles
             && r.is_ok()
-            && !self.session.prefs.subtitles.provider_equivalent(&before)
         {
-            // The caller that changed a provider setting owns the startup authority: a local UI
-            // action clears a prior confined command's grant, and a confined one is remembered
-            // for the running show.
-            let roots = deckcraft_engine::file_access::current();
-            let show = self.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
-            self.subtitles.remember_start_grant_for(roots, show);
+            self.subtitles.write_marker = self.subtitles.write_marker.wrapping_add(1);
+            if !self.session.prefs.subtitles.provider_equivalent(&before) {
+                // The caller that changed a provider setting owns the startup authority: a local
+                // UI action clears a prior confined command's grant, and a confined one is
+                // remembered for the running show.
+                let roots = deckcraft_engine::file_access::current();
+                let show = self.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
+                self.subtitles.remember_start_grant_for(roots, show);
+            }
         }
         match &r {
             Ok(v) if matches!(id, "comment.next" | "comment.prev") => {

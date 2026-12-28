@@ -46,10 +46,11 @@ Following the shared policy:
 - Files are written beside their final name, checked against the size and SHA-256, and only then
   renamed, so an interrupted download never looks installed. A missing or incomplete model
   disables the feature with an explanation and never blocks the show. Discovery starts with a
-  presence check and then hashes the files on a background worker; show start and the provider's
-  engine load also verify the files against their manifest hashes, and download and **Choose
-  Files…** perform full checks before reporting installed. A hand-placed file whose contents are
-  wrong is therefore caught by those paths, not left as a presence-only success.
+  presence check and then hashes the files on a background worker; show startup checks presence
+  and starts the provider, whose engine worker verifies the files against the manifest while
+  loading, so a successful start can precede a hash failure reported by that worker; download
+  and **Choose Files…** perform full checks before reporting installed. A hand-placed file whose
+  contents are wrong is therefore caught by those paths, not left as a presence-only success.
 - No network at start-up, on file open, on pane open, or during inference.
 
 Model directories are resolved first hit wins: `$DECKCRAFT_MODELS`, the platform config directory

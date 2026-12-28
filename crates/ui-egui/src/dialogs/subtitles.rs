@@ -223,11 +223,8 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 });
             });
 
-            if changed
-                && apply(app, &next)
-                && let Some(applied) = app.subtitles.dialog_applied.as_mut()
-            {
-                record_dialog_change(applied, &current, &next);
+            if changed && apply(app, &next) {
+                record_dialog_change(&mut app.subtitles, &current, &next);
             }
 
             ui.separator();
@@ -255,7 +252,9 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
 
 /// Remember the fields the dialog itself changed, so Cancel restores those and not a newer
 /// decision made elsewhere while the dialog was open.
-fn record_dialog_change(applied: &mut SubtitleSettings, before: &SubtitleSettings, after: &SubtitleSettings) {
+fn record_dialog_change(subtitles: &mut crate::subtitles::Subtitles, before: &SubtitleSettings, after: &SubtitleSettings) {
+    subtitles.dialog_marker = Some(subtitles.write_marker);
+    let Some(applied) = subtitles.dialog_applied.as_mut() else { return };
     if before.on != after.on {
         applied.on = after.on;
     }
@@ -306,9 +305,13 @@ fn cancel_patch(opened: &SubtitleSettings, applied: &SubtitleSettings, current: 
 
 /// Close the window; Cancel restores the settings the dialog changed, Close keeps them.
 pub(super) fn close(app: &mut SlideApp, restore: bool) {
+    let marker = app.subtitles.dialog_marker.take();
     let baseline = app.subtitles.dialog_baseline.take();
     let applied = app.subtitles.dialog_applied.take();
-    if restore && let (Some(opened), Some(applied)) = (baseline, applied) {
+    if restore
+        && marker == Some(app.subtitles.write_marker)
+        && let (Some(opened), Some(applied)) = (baseline, applied)
+    {
         let current = app.session.prefs.subtitles.clone();
         let patch = cancel_patch(&opened, &applied, &current);
         if patch.as_object().is_some_and(|object| !object.is_empty()) {
@@ -328,6 +331,7 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let status = app.subtitles.model().clone();
     let verifying = app.subtitles.is_verifying();
     let verified = status.state == ModelState::Ready && !verifying && app.subtitles.verify_error.is_none();
+    let redacted = app.redact_model_path.load(std::sync::atomic::Ordering::Relaxed);
     ui.label(egui::RichText::new(tl!("Speech model")).font(theme::bold(13.0)));
     ui.label(format!("{} · {} · {} · {} files", manifest.name, manifest.license, size_label(manifest.total_bytes()), manifest.files.len()));
     ui.label(crate::i18n::fmt(tl!("Runtime: {runtime}"), &[("runtime", manifest.runtime.as_str())]));
@@ -342,7 +346,13 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     }
     ui.hyperlink_to(tl!("Model card and licence"), &manifest.license_url);
     let colour = if verified { tokens.text } else { tokens.warning };
-    let summary = if status.state == ModelState::Ready && !verified { tl!("Model not verified").to_string() } else { status.summary() };
+    let summary = if redacted && status.state != ModelState::Ready {
+        crate::i18n::fmt(tl!("Model {state}"), &[("state", status.state.as_str())])
+    } else if status.state == ModelState::Ready && !verified {
+        tl!("Model not verified").to_string()
+    } else {
+        status.summary()
+    };
     ui.label(egui::RichText::new(summary).color(colour));
     if verifying {
         // The hash result has not arrived yet: presence is not "installed".
@@ -355,7 +365,6 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let can_pick = app.host.files().can_pick();
     let folder = !app.subtitles.model_dir.as_os_str().is_empty();
     // A confined caller must not read the operator's selected folder from the dialog.
-    let redacted = app.redact_model_path.load(std::sync::atomic::Ordering::Relaxed);
     let reveal = !folder || (!redacted && file_access::check_read_path(&app.subtitles.model_dir).is_ok());
     if reveal {
         if let Some(adopted) = app.subtitles.adopted_dir() {

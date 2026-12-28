@@ -479,6 +479,21 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         });
     }
     if let Some(result) = craft::automation::access::access_method(method, &params, host, viewport) {
+        // The accessibility tree is kept from the last presented frame, which may have been a
+        // desktop pass. A confined caller gets the paths scrubbed before the reply leaves.
+        let result = match result {
+            Ok(mut value) if deckcraft_engine::file_access::current().is_some() => {
+                let paths: Vec<String> = [Some(app.subtitles.model_dir.clone()), app.subtitles.adopted_dir().map(std::path::Path::to_path_buf)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(|path| path.display().to_string())
+                    .collect();
+                scrub_model_paths(&mut value, &paths);
+                Ok(value)
+            }
+            other => other,
+        };
         return Some(wrap(result));
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -486,6 +501,23 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(wrap(result));
     }
     None
+}
+
+/// Remove the host's model paths from a confined accessibility reply (the tree it came from may
+/// still hold labels from an earlier desktop pass).
+fn scrub_model_paths(value: &mut Value, paths: &[String]) {
+    match value {
+        Value::String(text) => {
+            for path in paths {
+                if text.contains(path.as_str()) {
+                    *text = text.replace(path.as_str(), "[redacted]");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| scrub_model_paths(item, paths)),
+        Value::Object(fields) => fields.values_mut().for_each(|item| scrub_model_paths(item, paths)),
+        _ => {}
+    }
 }
 
 fn mods_from(p: &Value) -> Mods {
@@ -1401,6 +1433,18 @@ mod tests {
         assert_ne!(missing["ok"], true, "a flat drag without its end's y is refused: {missing}");
         assert!(missing.to_string().contains("toY"), "the refusal names the missing coordinate: {missing}");
         Ok(())
+    }
+
+    /// A confined accessibility reply does not carry the host model folder, even from a tree kept
+    /// from an earlier desktop pass.
+    #[test]
+    fn a_confined_access_reply_scrubs_the_model_path() {
+        let path = "/secret/models/whisper-tiny".to_string();
+        let mut reply = json!({"name": format!("Folder: {path}"), "value": path, "rect": [0, 0, 10, 10]});
+        scrub_model_paths(&mut reply, &[path.clone()]);
+        assert_eq!(reply["name"], "Folder: [redacted]");
+        assert_eq!(reply["value"], "[redacted]");
+        assert_eq!(reply["rect"], json!([0, 0, 10, 10]));
     }
 
     /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only

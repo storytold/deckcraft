@@ -99,6 +99,11 @@ pub struct Subtitles {
     /// The last provider settings the dialog itself applied, so Cancel restores only what the
     /// dialog changed and leaves a newer decision made elsewhere intact.
     pub dialog_applied: Option<SubtitleSettings>,
+    /// Advanced by every successful `show.subtitles` write; Cancel skips restoring when another
+    /// caller wrote after the dialog's last apply.
+    pub write_marker: u64,
+    /// The write marker of the dialog's last successful apply; `None` when the dialog is closed.
+    pub dialog_marker: Option<u64>,
     /// An explicit Check Again must show its own hash result, not the provider's earlier one.
     explicit_check: bool,
     /// A cancelled install may be verified for the dialog, but must not retry the current show.
@@ -139,6 +144,8 @@ impl Default for Subtitles {
             dialog_open: false,
             dialog_baseline: None,
             dialog_applied: None,
+            write_marker: 0,
+            dialog_marker: None,
             explicit_check: false,
             suppress_retry: false,
             show_instance: None,

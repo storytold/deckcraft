@@ -706,6 +706,72 @@ fn subtitle_settings_redacts_the_download_error_during_a_confined_screenshot() {
     assert!(h.query_all_by_label_contains("the model download was refused").next().is_some(), "the path-free refusal is shown instead");
 }
 
+/// Subtitle Settings hides the model problem text during a confined screenshot while keeping the
+/// full diagnosis for the local user.
+#[test]
+fn subtitle_settings_redacts_the_model_problem_during_a_confined_capture() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().subtitles.set_cached_model(ModelStatus {
+        state: ModelState::Corrupt,
+        dir: Some("/secret/models/whisper-tiny".into()),
+        problem: Some("cannot read /secret/models/whisper-tiny/model.safetensors".into()),
+    });
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(2);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_some(), "the operator sees the full model problem");
+    h.state_mut().redact_model_path.store(true, std::sync::atomic::Ordering::Relaxed);
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_none(), "a confined capture must not carry the model problem path");
+    assert!(h.query_all_by_label_contains("Model corrupt").next().is_some(), "the generic corrupt state stays visible");
+}
+
+/// A confined screenshot hides a retained status that may name the model folder, and the full
+/// diagnostic returns for the local user after the capture.
+#[test]
+fn a_confined_capture_hides_retained_status_text() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().set_status("Subtitles unavailable: Model not installed (/secret/models/whisper-tiny)");
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_some(), "the local user sees the status");
+    h.state_mut().redact_model_path.store(true, std::sync::atomic::Ordering::Relaxed);
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_none(), "a confined capture must not carry the status path");
+    assert!(!h.query_all_by_label_contains("Subtitles unavailable").next().is_some(), "the status message is hidden while the capture runs");
+    assert!(h.state_mut().fresh_status().is_some(), "the stored diagnostic is kept");
+    h.state_mut().redact_model_path.store(false, std::sync::atomic::Ordering::Relaxed);
+    h.run_steps(1);
+    assert!(h.query_all_by_label_contains("/secret/models").next().is_some(), "the full diagnostic returns for the local user");
+}
+
+/// A control write that returns a field to the dialog's value is still a newer decision: Cancel
+/// must not revert it back to the dialog's opening value.
+#[test]
+fn cancel_leaves_a_control_write_that_returns_to_the_dialog_value() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = false;
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(2);
+    h.get_by_label("Always use subtitles in the slide show").click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs.subtitles.on, "the dialog turned captions on");
+    h.state_mut().run("show.subtitles", serde_json::json!({"on": false})).unwrap();
+    h.state_mut().run("show.subtitles", serde_json::json!({"on": true})).unwrap();
+    assert!(h.state().session.prefs.subtitles.on, "the control client turned captions back on");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs.subtitles.on, "Cancel keeps the newer control decision even though it equals the dialog's value");
+}
+
 /// A model directory whose hash-check worker could not start is not available: presence alone
 /// is not a completed check, and the dialog must leave Download available.
 #[test]
