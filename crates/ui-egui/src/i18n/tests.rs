@@ -386,3 +386,21 @@ fn switching_to_portuguese_brazil_translates_the_interface_and_back() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Tab, "Insert");
 }
+
+#[test]
+fn an_embedded_portuguese_brazil_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "pt-br"), "craft-i18n has no pt-br/deckcraft.tsv: Brazilian Portuguese would be dropped");
+    let pt_br = Lang::from_code("pt-br").expect("pt-br is embedded, so it is offered");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(pt_br, key), "the Brazilian Portuguese catalog has no row for {key:?}");
+        assert_ne!(tr(pt_br, key), key, "{key:?} is not translated");
+    }
+    assert_ne!(tr(pt_br, "Slide {n} of {total}"), "Slide {n} of {total}");
+    for tag in ["pt-BR", "pt_BR.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(pt_br), "{tag}");
+    }
+}
