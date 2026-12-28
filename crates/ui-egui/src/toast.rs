@@ -359,7 +359,9 @@ mod tests {
         h.run_steps(2);
         h.state_mut().run("app.missingFonts", serde_json::json!({})).unwrap();
         h.run_steps(2);
-        assert!(h.get_by_role_and_label(egui::Role::Button, "Copy").is_focused());
+        h.query_all_by_role(egui::Role::Button)
+            .find(|node| node.is_focused() && node.accesskit_node().label().as_deref() == Some("Copy"))
+            .expect("the warning's Copy action must own keyboard focus");
         h.key_down(egui::Key::Enter);
         h.run_steps(1);
         let copied = h
