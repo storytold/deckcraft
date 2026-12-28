@@ -1324,7 +1324,6 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         y2_major: c.y2_major,
         y2_format: c.y2_format.clone(),
         y2_hidden: c.y2_hidden,
-        y2_title: None,
         lang: c.lang.clone(),
         subtotals: c.subtotals.clone(),
         category_levels: c.category_levels.clone(),
