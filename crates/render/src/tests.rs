@@ -392,9 +392,10 @@ fn chart_secondary_axis_title_is_drawn_on_the_right() {
     let bare = draw(None, false);
     let titled = draw(Some("Margin (%)"), false);
     let hidden = draw(Some("Margin (%)"), true);
+    let hidden_bare = draw(None, true);
     let right = (892, 150, 922, 390);
     assert!(ink(&titled, right) > ink(&bare, right) + 30, "secondary value axis title on the right");
-    assert_eq!(ink(&hidden, right), ink(&bare, right), "hidden secondary axis omits its title");
+    assert_eq!(ink(&hidden, right), ink(&hidden_bare, right), "hidden secondary axis omits its title");
 }
 
 #[test]
