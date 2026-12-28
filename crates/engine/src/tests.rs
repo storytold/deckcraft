@@ -10318,15 +10318,21 @@ fn external_slide_payload_discards_unreferenced_media_and_refuses_empty_slides()
     let html =
         |deck: &deckcraft_model::Presentation| format!("<!--deckcraft-slides:1:{}-->", cmd::base64_encode(&deckcraft_format::save(deck).unwrap()));
     let mut target = Session::with_new();
+    let initial_doc = std::sync::Arc::clone(&target.doc().unwrap().doc);
     target.execute("edit.paste", &json!({"text": "", "html": html(&deck)})).unwrap();
     assert_eq!(target.doc().unwrap().doc.slides.len(), 2);
     assert!(target.doc().unwrap().doc.media.is_empty());
     assert!(target.clipboard.media.is_empty());
     target.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
     let before = target.clipboard.slides.clone();
+    let before_doc = std::sync::Arc::clone(&target.doc().unwrap().doc);
     deck.slides.clear();
-    target.execute("edit.paste", &json!({"text": "Safe fallback", "html": html(&deck)})).unwrap();
+    let error = target.execute("edit.paste", &json!({"text": "Safe fallback", "html": html(&deck)})).unwrap_err();
+    assert!(matches!(error, crate::EngineError::BadParams { .. }), "an empty external payload must refuse ordinary paste");
+    assert_eq!(target.doc().unwrap().doc, before_doc, "refusal must not paste a partial text fallback");
     assert_eq!(target.clipboard.slides, before, "an empty external payload never clears the local copy");
+    target.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(target.doc().unwrap().doc, initial_doc, "refusal must not add an undo entry");
 }
 
 #[test]
