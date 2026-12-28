@@ -62,6 +62,17 @@ fn handshake_and_tool_list() {
     assert!(s.handle_line("{}").is_some());
 }
 
+/// #2576: the listing names the open presentations.
+#[test]
+fn list_presentations_names_the_open_documents() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    let r = tool(&mut s, "list_presentations", json!({}));
+    let docs = r["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 1, "{r}");
+    assert_eq!(docs[0]["active"], true, "{r}");
+}
+
 /// #1151: `insert_chart` takes x, y, w and h like `insert_picture` and `insert_table`.
 #[test]
 fn insert_chart_takes_a_box() {
