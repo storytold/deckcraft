@@ -411,11 +411,24 @@ fn language_list_keyboard_moves_the_lead_and_commits_the_new_language() {
         h.run_steps(2);
     }
     assert_eq!(state_of(&h, &target_name), Some((Some(true), true)), "the arrows move the selection and the focus together");
-    assert_eq!(state_of(&h, &en_gb), Some((Some(false), false)), "the old language is no longer selected");
     assert!(visible(&h, &target_name), "the list follows the lead to the newly selected language");
     // Later frames keep the lead where the keys left it.
     h.run_steps(10);
     assert_eq!(state_of(&h, &target_name), Some((Some(true), true)), "the reveal does not reset the selection or the focus");
+    // The list is virtualized, so the old row is out of the tree while the lead is far from it. Wheel back
+    // toward the top, where en-GB sits near the start, and check that the old row is no longer selected.
+    let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
+    h.hover_at(listbox);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 40_000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(10);
+    assert!(visible(&h, &en_gb), "the wheel brings the old language back into view");
+    assert_eq!(state_of(&h, &en_gb), Some((Some(false), false)), "the old language is no longer selected");
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "scope", "value": "all"})).unwrap();
     dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
     h.run_steps(4);
