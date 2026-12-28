@@ -10157,6 +10157,7 @@ mod owned_tags_copy {
     #[test]
     fn selected_slide_copies_keep_owned_tags_and_comment_anchors_across_section_boundaries() {
         let (mut s, members, image) = fixture(true);
+        s.execute("section.add", &json!({"name": "Retained objects", "at": 0})).unwrap();
         s.execute("comment.add", &json!({"text": "Check retained object", "id": members[0]})).unwrap();
         s.execute("slide.duplicate", &json!({"index": 0})).unwrap();
         s.edit(|doc, _| {
