@@ -22,7 +22,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     TitleBar::new().title_when_native().show_titled(
         ui,
         title,
-        |ui, _| super::qat::bar(app, ui),
+        |ui, cx| super::qat::bar(app, ui, cx),
         |ui, _| {
             // Keep the appearance control visually quiet while exposing its current state and action to assistive technology.
             let appearance_label = if dark { tl!("Dark appearance, switch to light") } else { tl!("Light appearance, switch to dark") };
