@@ -1698,6 +1698,54 @@ fn grouped_relative_moves_preserve_displacements_outside_slide_limits() {
 }
 
 #[test]
+fn command_space_moves_refuse_finite_positions_that_collapse_group_bounds() {
+    use deckcraft_geom::Vec2;
+    for sign in [-1.0, 1.0] {
+        for horizontal in [false, true] {
+            let mut s = session();
+            let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+            let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 950, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+            let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+            s.execute("shape.move", &json!({"ids": [group], "x": sign * 90000.0, "y": sign * 90000.0})).unwrap();
+            s.execute("shape.move", &json!({"ids": [a, b], "x": sign * 100000.0, "y": sign * 100000.0})).unwrap();
+            let before = s.doc().unwrap().doc.clone();
+            let revision = s.doc().unwrap().revision;
+            let slide = s.doc().unwrap().selection.slide;
+            let sites = [a, b].map(|id| command_space_sites(&s, id, slide));
+            let huge = if horizontal { Vec2::new(sign * 1e308, 0.0) } else { Vec2::new(0.0, sign * 1e308) };
+            let error = s.execute("shape.move", &json!({"ids": [a, b], "dx": huge.x, "dy": huge.y})).unwrap_err();
+            assert!(error.to_string().contains("collapse its frame"), "{error}");
+            assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "refused move changed the document");
+            assert_eq!(s.doc().unwrap().revision, revision);
+            // The same out-of-limit members must still accept ordinary slide-space nudges.
+            let small = if horizontal { Vec2::new(sign * 5.0, 0.0) } else { Vec2::new(0.0, sign * 5.0) };
+            s.execute("shape.move", &json!({"ids": [a, b], "dx": small.x, "dy": small.y})).unwrap();
+            for (id, sites) in [a, b].into_iter().zip(&sites) {
+                assert!(sites.iter().zip(command_space_sites(&s, id, slide)).all(|(p, q)| (q - *p - small).hypot() < 1e-6));
+            }
+            let bounds = command_space_bounds(&s, group);
+            assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
+        }
+    }
+}
+
+#[test]
+fn command_space_moves_keep_degenerate_rotated_frames_usable() {
+    let mut s = session();
+    for (w, h) in [(0, 50), (50, 0), (0, 0)] {
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("shape.resize", &json!({"ids": [id], "w": w, "h": h})).unwrap();
+        s.execute("shape.rotate", &json!({"ids": [id], "deg": 90})).unwrap();
+        let slide = s.doc().unwrap().selection.slide;
+        let before = command_space_sites(&s, id, slide);
+        s.execute("shape.move", &json!({"ids": [id], "dx": 100, "dy": 100})).unwrap();
+        assert!(
+            before.iter().zip(command_space_sites(&s, id, slide)).all(|(p, q)| (q - *p - deckcraft_geom::Vec2::new(100.0, 100.0)).hypot() < 1e-6)
+        );
+    }
+}
+
+#[test]
 fn command_space_overlap_ignores_locked_targets() {
     for locked_group in [false, true] {
         for (command, mut params) in [

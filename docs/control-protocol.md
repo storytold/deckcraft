@@ -41,8 +41,9 @@ invalid mappings and target lists containing both an unlocked group and its unlo
 Absolute-only positions do not require an invertible ancestor mapping. Relative movement limits
 apply in slide space to origins within the limits; an origin already outside them retains the
 requested displacement instead of snapping to a boundary. Absolute position limits remain in
-containing space. Position-only commands preserve stored frame dimensions, including grown tables
-(#3190).
+containing space. Positions that would collapse a nonzero frame dimension through rounding or
+make its bounds non-finite are refused atomically. Position-only commands preserve stored frame dimensions,
+including grown tables (#3190).
 
 | Method | Params | What it does |
 |---|---|---|

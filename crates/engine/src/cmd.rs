@@ -680,7 +680,21 @@ pub(crate) fn edit_command_positions(
             if !p.x.is_finite() || !p.y.is_finite() {
                 return Err(bad(cmd, "the object's new position is not finite"));
             }
-            Ok((x.id, Xfrm { x: p.x, y: p.y, ..x.xfrm }))
+            let xfrm = Xfrm { x: p.x, y: p.y, ..x.xfrm };
+            // Finite coordinates can still swallow the frame's extent through rounding.
+            // Refitting uses transformed corners; preserve their rank before committing.
+            let affine = xfrm.affine();
+            let corners = [(0.0, 0.0), (xfrm.w, 0.0), (0.0, xfrm.h), (xfrm.w, xfrm.h)].map(|p| affine * deckcraft_geom::Point::from(p));
+            let horizontal = corners[1] - corners[0];
+            let vertical = corners[2] - corners[0];
+            if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+                || (xfrm.w != 0.0 && horizontal == deckcraft_geom::Vec2::ZERO)
+                || (xfrm.h != 0.0 && vertical == deckcraft_geom::Vec2::ZERO)
+                || (xfrm.w != 0.0 && xfrm.h != 0.0 && horizontal.normalize().cross(vertical.normalize()) == 0.0)
+            {
+                return Err(bad(cmd, "the object's new position would collapse its frame or make its bounds non-finite"));
+            }
+            Ok((x.id, xfrm))
         })
         .collect::<Result<_>>()?;
     s.edit_with_reroute_selection(Some(target), |doc, _| {
