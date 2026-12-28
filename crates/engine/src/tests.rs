@@ -1796,10 +1796,12 @@ fn position_commands_preserve_a_grown_tables_stored_frame() {
     let mut s = session();
     let id = table_at(&mut s, &[80.0], json!([["first\nsecond\nthird"]]));
     s.execute("table.rowHeight", &json!({"id": id, "row": 0, "height": 4.0})).unwrap();
-    s.execute("shape.rotate", &json!({"ids": [id], "deg": 37})).unwrap();
+    // A saved deck can contain a transformed table even though the editor refuses new turns.
     s.edit(|doc, sel| {
         let shapes = crate::shapes_mut(doc, sel).unwrap();
-        deckcraft_model::find_shape_mut(shapes, id).unwrap().xfrm.as_mut().unwrap().flip_v = true;
+        let xfrm = deckcraft_model::find_shape_mut(shapes, id).unwrap().xfrm.as_mut().unwrap();
+        xfrm.rot = 37.0;
+        xfrm.flip_v = true;
         Ok(())
     })
     .unwrap();
