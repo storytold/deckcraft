@@ -181,7 +181,7 @@ fn picture_adjust_from(a: cd_style::PictureAdjust) -> dm_style::PictureAdjust {
 fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
     cd_style::PictureFill {
         media: media_id_to(p.media),
-        svg: None,
+        svg: p.svg.map(media_id_to),
         crop: p.crop,
         mode: picture_mode_to(&p.mode),
         alpha: p.alpha,
@@ -194,6 +194,7 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
 fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
     dm_style::PictureFill {
         media: media_id_from(p.media),
+        svg: p.svg.map(media_id_from),
         crop: p.crop,
         mode: picture_mode_from(p.mode),
         alpha: p.alpha,
