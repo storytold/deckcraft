@@ -1451,6 +1451,21 @@ fn tab_stops_align_the_text_after_them() {
 }
 
 #[test]
+fn explicit_tab_stops_in_a_right_to_left_paragraph_are_measured_from_the_right() {
+    let (p, mut sh) = setup("a\tb", 600.0, 300.0);
+    let pp = &mut sh.text.as_mut().unwrap().paragraphs[0].props;
+    pp.bullet = Some(Bullet::None);
+    pp.margin_left = Some(0.0);
+    pp.indent = Some(0.0);
+    pp.rtl = Some(true);
+    pp.align = Some(deckcraft_model::text::Align::Right);
+    pp.tabs = Some(vec![deckcraft_model::text::TabStop { pos: 200.0, align: "l".into() }]);
+    let l = lay(&p, &sh, 600.0, 300.0);
+    let right = l.inner.x0 + l.inner.width();
+    assert!((l.lines[0].edges[2].1 - (right - 200.0)).abs() < 0.01, "{:?}", l.lines[0].edges);
+}
+
+#[test]
 fn a_right_tab_stop_past_the_margin_ends_the_text_at_the_margin() {
     // #1663: a layout may set a right tab stop a little past the text area's right edge.
     // PowerPoint treats it as one at the margin: the text after it stays on one line and ends

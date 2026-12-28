@@ -69,7 +69,7 @@ use serde_json::{Value, json};
 
 #[cfg(test)]
 use app::web_image_files;
-pub use app::{AppError, key_name};
+pub use app::{AppError, key_name, ui_fonts};
 use canvas::preview;
 pub use canvas::squiggles;
 #[cfg(not(target_arch = "wasm32"))]

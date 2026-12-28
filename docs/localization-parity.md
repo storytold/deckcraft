@@ -1,6 +1,6 @@
 # Localization parity with PowerPoint
 
-> **Last reviewed:** 2026-12-27 · **Last updated:** 2026-12-27 · **Change:** minor (Arabic offered and mirrored right to left; previous: minor, Spanish interface, #2607; previous: minor, status bar messages follow the interface language, #2110; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-28 · **Last updated:** 2026-12-28 · **Change:** minor (Arabic offered and mirrored right to left; previous: minor, Spanish interface, #2607; previous: minor, status bar messages follow the interface language, #2110; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 DeckCraft's interface is shown in English, German, French, Spanish or Arabic; Arabic mirrors the
 window right to left and appears once the pinned craft-i18n commit has its DeckCraft catalog. Strings stay English literals in the code and
@@ -25,7 +25,7 @@ engine messages with variable parts (they need `@msg` template matching, which t
 in craft-i18n; each language is offered only once a DeckCraft change adds its code to `LANGUAGES`
 (see below). Dimension score: **~21% ready** (estimated: English complete, German, French and
 Spanish mostly, slide-text script
-support partly there), **40–71 h** to parity (the sum of the twelve rows below) plus native-speaker review.
+support partly there), **31–58 h** to parity (the sum of the twelve rows below) plus native-speaker review.
 
 ## How the numbers are measured
 
@@ -48,7 +48,7 @@ support partly there), **40–71 h** to parity (the sum of the twelve rows below
 | Simplified Chinese (Mandarin) | zh-Hans | 0 (0%) | no | native candidate optionally embeds LXGW WenKai Lite via craft-fonts, with existing per-character fallback; other builds use system CJK fonts (Noto CJK remains excluded); UAX #14 breaking; IME composition (#101); no true vertical layout | no | none | yes | 6–10 (incl. IME) |
 | Spanish | es | ~660 DeckCraft rows plus shared ones, AI-translated; a native speaker reviewed the DeckCraft rows, not the shared ones | partly / yes / no help | full (Latin) | DeckCraft rows yes | **partial** | yes (es, es-MX) | 1–3 |
 | Hindi | hi | 0 (0%) | no | Devanagari shaping through HarfRust, untested; no bundled Devanagari font | no | none | **no** (Windows only) | 4–7 |
-| Arabic | ar | catalog proposed in craft-i18n#1079, not in the pinned commit yet | no help | bidi, contextual shaping, kashida justification, RTL bullets and caret (#4); interface mirrored, with directional icons and the text ruler following; tab stops in RTL paragraphs are not mirrored; browser export of Arabic not re-checked since the web build embeds an Arabic face (#81) | no | **partial** (English until `craft-i18n.rev` moves) | yes | 1–3 |
+| Arabic | ar | catalog proposed in craft-i18n#1079, not in the pinned commit yet | no help | bidi, contextual shaping, kashida justification, RTL bullets and caret (#4); interface mirrored, with directional icons and the text ruler following; explicit tab stops are measured from the right, the implicit hanging-indent stop is not applied in RTL paragraphs; the floating slide-show control bar is not mirrored; browser export of Arabic not checked since the web build embeds an Arabic face (#81) | no | **partial** (English until `craft-i18n.rev` moves) | yes | 1–3 |
 | French | fr | ~650 DeckCraft rows plus shared ones, AI-assisted and not yet native-reviewed | partly / yes / no help | full (Latin) | no | **partial** | yes (fr, fr-CA) | 1–3 |
 | Portuguese | pt | 0 (0%) | no | full (Latin) | no | none | yes (pt-BR, pt-PT) | 3–5 |
 | Indonesian | id | 0 (0%) | no | full (Latin) | no | none | yes | 3–5 |
@@ -88,6 +88,7 @@ A dictionary of the other script would flag every word, so it is never used.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-27 | minor | Arabic (`ar`) offered and the window mirrored right to left (directional icons and text ruler too); English until the pinned craft-i18n commit has its catalog |
 | 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones, which no native speaker has reviewed; one catalog for Spain and Latin America |
 | 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
 | 2026-11-13 | minor | Status bar messages follow the interface language (#2110), also a failed save's; engine messages with variable parts stay English |

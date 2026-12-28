@@ -67,7 +67,7 @@ impl std::error::Error for AppError {}
 /// The app's font stack: the embedded craft-fonts faces, egui's monochrome emoji face as the fallback for every
 /// family (the comment reactions and other emoji text) and Hack for symbols such as ◀. Every window that draws the
 /// app's text installs this one.
-pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
+pub fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
     let faces: Vec<_> = deckcraft_fonts::CRAFT_FONTS
         .iter()
         .map(|face| craft::ui::fonts::EmbeddedFace {
@@ -95,7 +95,9 @@ impl SlideApp {
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
-        #[cfg(not(target_arch = "wasm32"))]
+        // البناء بلا craft-fonts لا يحوي وجهًا عربيًا، فنستعير خطوط النظام كي لا تظهر الواجهة العربية مربعات.
+        // تُستثنى الاختبارات كي لا تتوقف نتائجها على الخطوط المثبتة في الجهاز.
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
         let fonts = if deckcraft_fonts::CRAFT_FONTS.iter().any(|face| face.scripts.contains(&"Arab")) {
             fonts
         } else {

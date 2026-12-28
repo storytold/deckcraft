@@ -515,9 +515,6 @@ mod tests {
         }
     }
 
-    /// Native required builds need the real BIZ Bold face for weight metrics; wasm deliberately
-    /// embeds only Regular to stay within its size budget. This pins the contract the engine's
-    /// required-build metric pair assertion relies on.
     #[test]
     fn web_builds_keep_the_arabic_face() {
         let fixture = InputFixture::new();
@@ -525,6 +522,9 @@ mod tests {
         assert!(input_fonts(Some(&fixture.0), true, false).unwrap().contains("Noto Sans Arabic"));
     }
 
+    /// Native required builds need the real BIZ Bold face for weight metrics; wasm deliberately
+    /// embeds only Regular to stay within its size budget. This pins the contract the engine's
+    /// required-build metric pair assertion relies on.
     #[test]
     fn required_native_builds_need_biz_bold_but_wasm_does_not() {
         let fixture = InputFixture::new();

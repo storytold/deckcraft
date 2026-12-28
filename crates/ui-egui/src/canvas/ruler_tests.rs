@@ -114,6 +114,29 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     assert_eq!(ruler(&mut h)["tabs"], before_all, "moving all stops replaces the final vector in one undo step");
 }
 
+#[test]
+fn dragging_the_indent_marker_left_in_a_right_to_left_paragraph_grows_the_start_margin() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut h = editing_harness();
+    let words = Arc::new(OnceLock::new());
+    let resolved_words = words.clone();
+    h.ctx.on_end_pass(
+        "ruler words",
+        Arc::new(move |ui: &mut egui::Ui| {
+            resolved_words.get_or_init(|| Env::of(ui).words::<TextRulerWords>());
+        }),
+    );
+    h.state_mut().session.execute("format.rtl", &json!({"on": true})).unwrap();
+    h.run_steps(3);
+    let initial = ruler(&mut h);
+    assert_eq!(initial["rtl"], true);
+    let scale = h.state().canvas_scale();
+    let marker = h.get_by_label(words.get().unwrap().left_indent.as_str()).rect().center();
+    drag(&mut h, marker, marker - egui::vec2(36.0 * scale, 0.0));
+    let grown = ruler(&mut h)["marginLeft"].as_f64().unwrap() - initial["marginLeft"].as_f64().unwrap();
+    assert!((grown - 36.0).abs() <= 1.0, "the margin follows the drop: {grown}");
+}
+
 fn editing_harness() -> Harness<'static, SlideApp> {
     let mut session = Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();

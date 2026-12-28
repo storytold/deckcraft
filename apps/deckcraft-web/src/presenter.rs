@@ -2,7 +2,6 @@
 
 use craft::i18n::Word;
 use craft::ui::contract::{Politeness, Props as _, Show as _};
-use craft::ui::fonts::{I18nScripts, UiFonts};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::primitives::{CachedTexture, Revision, TextureStore, TextureStoreOptions};
 use craft::ui::runtime::env::WindowKey;
@@ -57,7 +56,7 @@ pub struct PopupApp {
 impl PopupApp {
     /// Installs the page runtime and connects to its same-origin audience window.
     pub fn new(ctx: &egui::Context, install: craft::ui::runtime::InstallSpec) -> Result<Self, String> {
-        embed::install(ctx, install, &UiFonts::new(&I18nScripts)).map_err(|error| error.to_string())?;
+        embed::install(ctx, install, &deckcraft_ui_egui::ui_fonts()).map_err(|error| error.to_string())?;
         let wake = ctx.clone();
         let peer = PopupPeer::connect("deckcraft", limits(MAX_SNAPSHOT, MAX_COMMAND), move || wake.request_repaint())
             .ok_or_else(|| "The audience window is unavailable".to_owned())?;
