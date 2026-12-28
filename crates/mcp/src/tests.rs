@@ -420,3 +420,19 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }
+
+/// An agent formats an existing shape through the high-level `format_shape` tool.
+#[test]
+fn agent_formats_a_shape() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    let box_ = tool(&mut s, "add_text_box", json!({"x": 100, "y": 100, "w": 300, "text": "Hello"}));
+    let id = box_["id"].as_u64().unwrap();
+
+    let r = tool(&mut s, "format_shape", json!({"id": id, "bold": true, "align": "center", "fill": "accent2"}));
+    assert_eq!(r, json!("Applied: bold, align, fill"));
+
+    let slide = tool(&mut s, "inspect_slide", json!({}));
+    let ids: Vec<u64> = slide["shapes"].as_array().unwrap().iter().map(|s| s["id"].as_u64().unwrap()).collect();
+    assert!(ids.contains(&id), "the formatted shape is still on the slide");
+}
