@@ -1,6 +1,11 @@
 # DeckCraft roadmap
 
-**Stage: alpha** · next: beta, ~20 points and ~120–210 h away
+**Stage: alpha** · next: beta, ~20 points and 110–197 h away
+
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; synced beta hours to 110–197 h; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+
+<details>
+<summary>Earlier review history</summary>
 
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-07 · **Change:** trivial (missing-font warnings clear when their presentation is no longer active, including while Copy has focus; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
@@ -48,6 +53,7 @@
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-20 · **Change:** trivial (empty chart number-format sections hide values; previous: minor, native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: ~60 landed items in the progress log, among them the Font, Paragraph, Photo Album, theme colour and font and Date and Time dialogs, presenter and show controls, the SmartArt Text Pane and PPTX corpus slices; breadth 84% after `cargo xtask parity`, ready stays ~55%, stage stays alpha; duplicated rows and headers folded; previous: minor, hours to ~95% per audience added) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-18 · **Change:** minor (Symbol-font characters (U+F0xx) remap to the installed Symbol face's real Unicode on macOS, so they draw from Symbol instead of a look-alike; previous: minor, native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: ~60 landed items in the progress log, among them the Font, Paragraph, Photo Album, theme colour and font and Date and Time dialogs, presenter and show controls, the SmartArt Text Pane and PPTX corpus slices; breadth 84% after `cargo xtask parity`, ready stays ~55%, stage stays alpha; duplicated rows and headers folded; previous: minor, hours to ~95% per audience added) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-21 · **Change:** minor (proofing language for the whole presentation; previous: minor, native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: ~60 landed items in the progress log, among them the Font, Paragraph, Photo Album, theme colour and font and Date and Time dialogs, presenter and show controls, the SmartArt Text Pane and PPTX corpus slices; breadth 84% after `cargo xtask parity`, ready stays ~55%, stage stays alpha; duplicated rows and headers folded; previous: minor, hours to ~95% per audience added) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+</details>
 
 DeckCraft aims at full PowerPoint parity, and to be better: faster, open (a documented zip+JSON
 format plus PPTX), scriptable by agents (CLI, JSON control channel, MCP), and available everywhere
@@ -59,12 +65,12 @@ format plus PPTX), scriptable by agents (CLI, JSON control channel, MCP), and av
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth** | **84%** weighted over 191 PowerPoint features (P0 92%, P1 82%, P2 55%) | measured: `cargo xtask parity` over [docs/parity-checklist.md](docs/parity-checklist.md) |
-| Menu-bar coverage | 59% of 217 app-specific PowerPoint menu items matched by name (lower bound) | measured: script over the PowerPoint menu dump and the 226 commands at d556ff9 (the registry has grown since; not re-measured) |
+| **Feature breadth** | **84%** weighted over 197 PowerPoint features (P0 92%, P1 82%, P2 56%) | measured: `cargo xtask parity` over [docs/parity-checklist.md](docs/parity-checklist.md) |
+| Menu-bar coverage | 59% of 217 app-specific PowerPoint menu items matched by name (lower bound) | measured: script over the PowerPoint menu dump and the 226 commands at d556ff9 (the registry has 331 now; not re-measured) |
 | **Ready for real work** | **~55%** | estimated: weighted dimensions below |
 | Mainstream practitioner | ~53% | estimated: weekly-use areas × discounts for interaction (×0.92), stability (×0.92) and `.pptx` exchange (×0.88), [method](docs/target-app-parity.md#mainstream-practitioner-and-essentials-user) |
 | Essentials user | ~62% | estimated: core features × discounts for launch (×0.90), clarity (×0.95) and opening received files (×0.90), [method](docs/target-app-parity.md#mainstream-practitioner-and-essentials-user) |
-| Hours to beta | **~120–210** Opus 5.5 agent hours (~40–70 h with 3–4 agents) | estimated, [docs/roadmap.md](docs/roadmap.md) |
+| Hours to beta | **110–197** Opus 5.5 agent hours (~37–66 h with 3–4 agents) | estimated, [docs/roadmap.md](docs/roadmap.md) |
 | Hours to full parity | **~365–650** Opus 5.5 agent hours | estimated, [docs/target-app-parity.md](docs/target-app-parity.md) |
 
 ### Readiness by audience
@@ -82,9 +88,10 @@ Calibration is the same as for the full number (see [docs/target-app-parity.md](
 `.pptx`, present, add tables and charts, share as PDF, review. Core workflows work end to end (build a deck, open and save `.pptx`, present with
 transitions, animations, media and presenter view, export PDF), but depth, fidelity and polish
 have known gaps, and PPTX has never been tested on a corpus of real decks. Beta needs ~75% ready
-and no blocking gap in `.pptx`: the real-deck corpus, the round-trip losses (#70, #74),
-EMF/SVG pictures, the data-loss and startup-crash bugs (#60, #40, #59) and the beta list in
-[docs/roadmap.md](docs/roadmap.md).
+and no blocking gap in `.pptx`: the real-deck corpus, SVG pictures,
+the startup-crash bugs (#40, #59), image paste on Windows (#763), and the beta list in
+[docs/roadmap.md](docs/roadmap.md). (The UI Close prompt #60, comment threads #70, media playback
+options #74, and EMF/WMF/EMF+ rendering are already implemented.)
 
 ## By dimension
 
@@ -106,23 +113,23 @@ EMF/SVG pictures, the data-loss and startup-crash bugs (#60, #40, #59) and the b
 
 | Area | Breadth (measured) | Ready (est.) | Hours | Doc |
 |---|---:|---:|---|---|
-| Application shell | 81% | ~55% | 8–14 | [ui-parity](docs/ui-parity.md) |
+| Application shell | 79% | ~55% | 8–14 | [ui-parity](docs/ui-parity.md) |
 | Slides and sections | 92% | ~85% | 3–5 | [checklist](docs/parity-checklist.md) |
 | Views | 98% | ~80% | 3–6 | [ui-parity](docs/ui-parity.md) |
-| Masters and themes | 92% | ~70% | 8–14 | [checklist](docs/parity-checklist.md) |
+| Masters and themes | 95% | ~70% | 8–14 | [checklist](docs/parity-checklist.md) |
 | Shapes | 91% | ~75% | 8–14 | [ui-parity](docs/ui-parity.md) |
 | Format (fill, line, effects) | 83% | ~65% | 8–14 | [ui-parity](docs/ui-parity.md) |
 | Arrange | 100% | ~90% | 1–2 | [ui-parity](docs/ui-parity.md) |
-| Text | 83% | ~62% | 18–30 | [gaps](docs/gaps.md#features) |
+| Text | 84% | ~62% | 18–30 | [gaps](docs/gaps.md#features) |
 | Tables | 97% | ~75% | 3–6 | [checklist](docs/parity-checklist.md) |
 | Charts | 65% | ~45% | 12–20 | [gaps](docs/gaps.md#charts-data-grid-elements-and-the-newer-chart-types) |
-| SmartArt | 50% | ~35% | 8–14 | [gaps](docs/gaps.md#smartart-editing-is-shallow) |
-| Pictures | 60% | ~45% | 12–20 | [file formats](docs/file-format-parity.md) |
-| Media | 67% | ~60% | 8–14 | [file formats](docs/file-format-parity.md) |
+| Diagram | 50% | ~35% | 8–14 | [gaps](docs/gaps.md#diagram-editing-is-shallow) |
+| Pictures | 59% | ~45% | 12–20 | [file formats](docs/file-format-parity.md) |
+| Media | 62% | ~60% | 8–14 | [file formats](docs/file-format-parity.md) |
 | Transitions | 100% | ~80% | 4–8 | [animation-parity](docs/animation-parity.md) |
 | Animations | 85% | ~65% | 10–16 | [animation-parity](docs/animation-parity.md) |
 | Slide show and presenter view | 68% | ~60% | 10–16 | [slideshow-parity](docs/slideshow-parity.md) |
-| Review | 70% | ~45% | 8–14 | [gaps](docs/gaps.md) |
+| Review | 58% | ~45% | 8–14 | [gaps](docs/gaps.md) |
 | Draw (ink) | 50% | ~30% | 5–9 | [hardware-parity](docs/hardware-parity.md) |
 | Undo and clipboard | 100% | ~75% | 3–5 | [ui-parity](docs/ui-parity.md) |
 | Files (commands; formats above) | 75% | ~50% | in file formats | [file formats](docs/file-format-parity.md) |
@@ -154,15 +161,15 @@ ships 26.
 
 Ranked; detail and the full beta plan in [docs/roadmap.md](docs/roadmap.md).
 
-1. **No data loss, no startup crashes:** Close's save prompt (#60), Windows GPU crashes (#40, #59),
-   image paste on Windows (#1414), editor soak tests. 10–20 h.
+1. **No data loss, no startup crashes:** Windows GPU crashes (#40, #59),
+   image paste on Windows (#763), editor soak tests. (UI Close prompts on unsaved changes; programmatic `file.close` does not.) 10–20 h.
 2. **PPTX on real decks:** the owned corpus now round-trips comments, links and actions, custom
    shows, rotated groups, inherited placeholders, text effects and body layout, theme effects,
-   fills, bevels, connectors, tables, charts, animations, media, sections, masters, 3-D models
-   and animation bounce end. Still open: a corpus of real decks, #70, #74, EMF+ records,
-   MicroType Express font subsets and SVG. 36–64 h.
+   fills, bevels, connectors, tables, charts, animations, media (including playback options), sections, masters, 3-D models,
+   animation bounce end, and EMF/WMF/EMF+ pictures. Still open: a corpus of real decks,
+   MicroType Express font subsets, and SVG. 36–64 h.
 3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French and Spanish have shipped). 10–17 h.
-4. **Output:** vector PDF, printing. 10–16 h.
+4. **Output:** vector PDF. 5–8 h. (Native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306.)
 5. **Depth that users hit:** font weights (#69), chart data and elements, Animation Pane timeline,
    presenter view on the right display, native macOS menu bar, Format Shape pane. 33–56 h.
 
@@ -188,6 +195,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-12-26 | **DeckCraft `v0.21.0` shipped** (release commit `fc21937d` from `main` `8569e20b`, 56 assets; `Cargo.toml` synced separately). Key highlights: German, French, and Spanish UI via `craft-i18n` (#1488, #2106, #2759); shared `craft-ui` port (#2449) and separate macOS Preferences window (#2442); `craft-pptx` reader/writer delegation (#2276); split Intel and Apple silicon macOS builds with bundled `deckcraft-cli` and strict DMG signing (#2931, #2932, #2933, #3067, #175); Flatpak sandbox hardening (#3164); macOS Touch Bar crash fix (#2881); `SECURITY.md` private vulnerability reporting (#3176); lower-resolution PDF export (#2904); FLAC→WAV export in PPTX (#2946); Diagram layout previews (#2935); and non-blocking Open/Insert Picture dialogs (#2120). Note on `#1232`: the `Crop` button and preset menu (`Crop to Shape`, `10%`, `20%`, `Reset`) are visible on the ribbon, while interactive canvas crop handles and numeric crop offsets remain open. |
 | 2026-12-10 | Missing-font warnings use the shared monotonic clock and registered icon buttons after the UI migration. The viewport overlay skips shell measurement, preventing duplicate control-stage claims. Full-list Copy, visible focus, bounded scrolling, reopening and document-scoped dismissal remain intact; File navigation follows the shared arrow-key model (#1844). |
 | 2026-12-07 | Missing-font warnings are scoped to their presentation's identity and clear on opening or switching to another presentation, or closing the last one, before stale text can be copied. This also applies to reopened warnings and does not repeat automatic warnings when returning to an already-noted presentation (#1829) |
 | 2026-11-30 | File › Missing Fonts and the command palette reopen the active presentation's complete warning after its automatic toast expires. Reopening recomputes fonts from the current document and installed-font database. Copy receives keyboard focus; Copy and Close work without closing the document. General notifications retain the shared notice center; font warnings retain their bounded scroll area and separate Copy/Close row (#1829; font mapping from #1827 remains outside this change) |
@@ -407,6 +415,7 @@ unmerged dependency revision is pinned here.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | `v0.21.0` docs refresh: collapsed stacked headers, synced checklist to 197 features / `84%` breadth (`P2 56%`), removed closed `#60`/`#70`/`#74`/EMF+ gaps, replaced `#1414` with `#763`, clarified `#1232`, recorded `v0.21.0` shipped highlights, aligned `Diagram`/`Decorative Text` naming |
 | 2026-12-07 | trivial | Clear the previous presentation's missing-font warning on document changes, including while Copy has focus; parity scores unchanged |
 | 2026-12-06 | trivial | Legacy Intel Mac startup uses shared craft-gpu configuration (#2146), retaining validation on Apple silicon under Rosetta; parity scores unchanged |
 | 2026-11-30 | minor | Persistent File-menu missing-font warning and keyboard Copy focus; viewport bounds and complete clipboard message retained; parity scores unchanged |
