@@ -488,11 +488,57 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         }
         "set_text" => wrap(exec(b, "text.set", a)),
         "format_shape" => {
-            let ids = a.get("ids").cloned().or_else(|| a.get("id").map(|id| json!([id])));
-            if let Some(ids) = ids
-                && let Err(e) = exec(b, "edit.select", json!({"ids": ids}))
+            // Reject fields present with the wrong JSON type (otherwise silently dropped).
+            for k in ["bold", "italic", "underline"] {
+                if a.get(k).is_some() && a.get(k).and_then(Value::as_bool).is_none() {
+                    return ToolResult::error(format!("format_shape: `{k}` must be a boolean"));
+                }
+            }
+            if a.get("size").is_some() && a.get("size").and_then(Value::as_f64).is_none() {
+                return ToolResult::error("format_shape: `size` must be a number");
+            }
+            for k in ["font", "color", "highlight", "align", "fill", "line"] {
+                if a.get(k).is_some() && a.get(k).and_then(Value::as_str).is_none() {
+                    return ToolResult::error(format!("format_shape: `{k}` must be a string"));
+                }
+            }
+            // Validate alignment and colours before any mutation.
+            if let Some(al) = a.get("align").and_then(Value::as_str)
+                && !["left", "center", "right", "justify", "justifyLow", "distributed"].contains(&al)
             {
-                return ToolResult::error(e);
+                return ToolResult::error(format!("format_shape: unsupported alignment `{al}`"));
+            }
+            for k in ["color", "highlight", "fill", "line"] {
+                if let Some(c) = a.get(k).and_then(Value::as_str) {
+                    let hex = c.strip_prefix('#').unwrap_or(c);
+                    let is_hex = hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit());
+                    let is_named = c == "none" || c.starts_with("accent");
+                    if !is_hex && !is_named {
+                        return ToolResult::error(format!("format_shape: invalid colour `{c}` for `{k}`"));
+                    }
+                }
+            }
+
+            let ids = a.get("ids").cloned().or_else(|| a.get("id").map(|id| json!([id])));
+            if let Some(ids) = ids.as_ref() {
+                match exec(b, "edit.select", json!({"ids": ids})) {
+                    Ok(v) => {
+                        let selected: Vec<u64> = v
+                            .get("selected")
+                            .and_then(Value::as_array)
+                            .map(|s| s.iter().filter_map(|x| x.as_u64()).collect())
+                            .unwrap_or_default();
+                        let requested: Vec<u64> = ids
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                            .unwrap_or_default();
+                        let unresolved: Vec<u64> = requested.into_iter().filter(|r| !selected.contains(r)).collect();
+                        if !unresolved.is_empty() {
+                            return ToolResult::error(format!("format_shape: shapes not found: {unresolved:?}"));
+                        }
+                    }
+                    Err(e) => return ToolResult::error(e),
+                }
             }
             let mut applied: Vec<String> = Vec::new();
             let mut first_err: Option<String> = None;

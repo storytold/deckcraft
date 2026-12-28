@@ -436,3 +436,23 @@ fn agent_formats_a_shape() {
     let ids: Vec<u64> = slide["shapes"].as_array().unwrap().iter().map(|s| s["id"].as_u64().unwrap()).collect();
     assert!(ids.contains(&id), "the formatted shape is still on the slide");
 }
+
+/// `format_shape` rejects wrong-typed fields, invalid values and unknown shapes.
+#[test]
+fn format_shape_rejects_bad_input() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    let box_ = tool(&mut s, "add_text_box", json!({"x": 100, "y": 100, "w": 300, "text": "Hello"}));
+    let id = box_["id"].as_u64().unwrap();
+
+    let bad = [
+        json!({"id": id, "bold": "true"}),
+        json!({"id": id, "align": "invalid"}),
+        json!({"id": id, "line": "#GGGGGG"}),
+        json!({"id": 999999, "bold": true}),
+    ];
+    for args in bad {
+        let r = call(&mut s, 9, "tools/call", json!({"name": "format_shape", "arguments": args}));
+        assert_eq!(r["result"]["isError"], true, "expected error for {args:#}: {r}");
+    }
+}
