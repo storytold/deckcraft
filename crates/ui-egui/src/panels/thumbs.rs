@@ -166,7 +166,8 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             CollectionEvent::Delete(_)
                 if ui.input(|input| input.modifiers.is_none()) && craft::ui::runtime::keys::held(ui.ctx()).contains(&craft::keymap::Key::Delete) =>
             {
-                let _ = app.run("edit.delete", json!({"scope": "slides"}));
+                let params = if app.has_slide_only_selection() { json!({"scope": "slides"}) } else { json!({}) };
+                let _ = app.run("edit.delete", params);
             }
             _ => {}
         }
@@ -175,7 +176,10 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // declares it, and selects slides; app commands fall through to the same run path the editor root uses.
     while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
         if fired.target.is_some()
-            && (command == EditCommands::SelectAll || (matches!(command, EditCommands::Copy | EditCommands::Cut) && app.has_slide_only_selection()))
+            && (command == EditCommands::SelectAll
+                || (matches!(command, EditCommands::Copy | EditCommands::Cut)
+                    && craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.response.id)
+                    && app.has_slide_only_selection()))
         {
             fired.command.params = json!({"scope": "slides"});
         }

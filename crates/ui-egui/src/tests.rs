@@ -898,7 +898,7 @@ fn ribbon_copy_and_cut_preserve_slide_selection_scope() {
 }
 
 #[test]
-fn bare_copy_and_cut_commands_preserve_slide_selection_scope() {
+fn bare_copy_and_cut_commands_do_not_infer_slide_selection_scope() {
     for cut in [false, true] {
         let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
         h.run_steps(2);
@@ -912,10 +912,89 @@ fn bare_copy_and_cut_commands_preserve_slide_selection_scope() {
                 sel.text = None;
             })
             .unwrap();
-        // Native-menu and palette commands have no ribbon-supplied parameters.
+        // Native-menu and palette commands have no list- or ribbon-supplied parameters.
         app.publish_clipboard(&ctx, cut);
-        assert_eq!(app.session.clipboard.slides[0].id, id);
-        assert_eq!(app.session.doc().unwrap().doc.slides.is_empty(), cut);
+        assert!(app.session.clipboard.slides.is_empty());
+        assert_eq!(app.session.doc().unwrap().doc.slides[0].id, id);
+    }
+}
+
+#[test]
+fn slide_shortcuts_follow_collection_focus_in_normal_and_sorter_views() {
+    for view in [crate::ViewMode::Normal, crate::ViewMode::Sorter] {
+        for focused in [false, true] {
+            for event in [egui::Event::Copy, egui::Event::Cut] {
+                let cut = matches!(event, egui::Event::Cut);
+                let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+                h.state_mut().ui.view = view;
+                h.run_steps(3);
+                let id = h.state().session.doc().unwrap().doc.slides[0].id;
+                h.state_mut()
+                    .session
+                    .select(|_, sel| {
+                        sel.slides = vec![id];
+                        sel.shapes.clear();
+                        sel.text = None;
+                    })
+                    .unwrap();
+                if focused {
+                    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+                    h.run_steps(2);
+                    assert!(h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").is_focused());
+                } else if view == crate::ViewMode::Sorter {
+                    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+                    h.run_steps(2);
+                    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+                    h.run_steps(2);
+                    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Add Section").is_focused());
+                }
+                h.event(event);
+                h.run_steps(2);
+                assert_eq!(h.state().session.clipboard.slides.iter().any(|slide| slide.id == id), focused);
+                assert_eq!(h.state().session.doc().unwrap().doc.slides.is_empty(), focused && cut);
+            }
+        }
+    }
+}
+
+#[test]
+fn focused_collection_delete_preserves_shape_text_and_empty_selection_scope() {
+    for view in [crate::ViewMode::Normal, crate::ViewMode::Sorter] {
+        for selection in ["empty", "shape", "text"] {
+            let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+            h.state_mut().ui.view = view;
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::ListItem, "1").click();
+            h.run_steps(2);
+            let shape = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+            let session = &mut h.state_mut().session;
+            if selection == "text" {
+                session.execute("text.edit", &json!({"id": shape.0})).unwrap();
+                session.execute("text.insert", &json!({"text": "Selected words"})).unwrap();
+                session.execute("text.selectAll", &json!({})).unwrap();
+            } else {
+                session
+                    .select(|_, sel| {
+                        if selection == "shape" {
+                            sel.shapes = vec![shape];
+                        } else {
+                            sel.slides.clear();
+                            sel.shapes.clear();
+                        }
+                        sel.text = None;
+                    })
+                    .unwrap();
+            }
+            h.key_press(egui::Key::Delete);
+            h.run_steps(2);
+            let slides = &h.state().session.doc().unwrap().doc.slides;
+            assert_eq!(slides.len(), 1);
+            let remaining = slides[0].shapes.iter().find(|candidate| candidate.id == shape);
+            assert_eq!(remaining.is_some(), selection != "shape");
+            if selection == "text" {
+                assert!(remaining.unwrap().text.as_ref().unwrap().is_empty());
+            }
+        }
     }
 }
 
@@ -995,6 +1074,8 @@ fn delete_slides_requires_thumbnail_focus_and_plain_delete() {
         (true, egui::Key::Backspace, egui::Modifiers::NONE, false),
         (true, egui::Key::Delete, egui::Modifiers::SHIFT, false),
         (true, egui::Key::Delete, egui::Modifiers::CTRL, false),
+        (true, egui::Key::Delete, egui::Modifiers::ALT, false),
+        (true, egui::Key::Delete, egui::Modifiers::MAC_CMD, false),
         (true, egui::Key::Delete, egui::Modifiers::NONE, true),
     ] {
         let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
@@ -2263,6 +2344,23 @@ fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_i
         started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
     }
     assert!(!started, "the status bar does not start a window drag");
+}
+
+#[test]
+fn title_bar_appearance_button_names_current_state_and_switches() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    h.get_by_role_and_label(Role::Button, "Light appearance, switch to dark").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Dark);
+    assert!(h.query_by_role_and_label(Role::Button, "Light appearance, switch to dark").is_none());
+    h.get_by_role_and_label(Role::Button, "Dark appearance, switch to light").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
 }
 
 /// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the

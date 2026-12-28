@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 use craft::behavior::{Selection, SelectionModel as _, keyed};
 use craft::text::ui::notes::NotesEditor;
-use craft::theme::ControlSize;
+use craft::theme::{ControlSize, Mode};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Lazy, Pad, Props as _, ReorderRule, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    WordSetCx as _,
+    ThemeScope, WordSetCx as _,
 };
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -21,7 +21,7 @@ use craft::ui::style::{DataColor, FieldLook, Ink, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, PictureEdge, Tile, TileGrid, TileGroup, TileZoom};
 use deckcraft_model::{Presentation, SlideId};
-use egui::{Color32, CornerRadius, Rect, Ui, vec2};
+use egui::{Color32, CornerRadius, Rect, Ui, UiBuilder, vec2};
 use serde_json::json;
 
 use crate::SlideApp;
@@ -126,14 +126,6 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             let enabled = deckcraft_engine::find_command(id).is_some_and(|spec| (spec.enabled)(&app.session).is_ok());
             cx.publish(command, CommandState::new().enabled(enabled));
         }
-        while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
-            if command == EditCommands::SelectAll || (matches!(command, EditCommands::Copy | EditCommands::Cut) && app.has_slide_only_selection()) {
-                fired.command.params = json!({"scope": "slides"});
-            }
-            if command != EditCommands::Delete {
-                app.fire(ui.ctx(), &fired);
-            }
-        }
         // The button stands off the window's edge, as production's 24 pt inset row.
         let add = Stack::new().pad(Pad::Roomy).show(ui, |ui, _| Button::new(words.add_section.clone()).show(ui).clicked());
         if add.inner == Some(true) {
@@ -228,9 +220,22 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                     if ui.input(|input| input.modifiers.is_none())
                         && craft::ui::runtime::keys::held(ui.ctx()).contains(&craft::keymap::Key::Delete) =>
                 {
-                    let _ = app.run("edit.delete", json!({"scope": "slides"}));
+                    let params = if app.has_slide_only_selection() { json!({"scope": "slides"}) } else { json!({}) };
+                    let _ = app.run("edit.delete", params);
                 }
                 _ => {}
+            }
+        }
+        while let Some((command, mut fired)) = cx.take_command::<EditCommands>() {
+            if command == EditCommands::SelectAll
+                || (matches!(command, EditCommands::Copy | EditCommands::Cut)
+                    && craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.response.id)
+                    && app.has_slide_only_selection())
+            {
+                fired.command.params = json!({"scope": "slides"});
+            }
+            if command != EditCommands::Delete {
+                app.fire(ui.ctx(), &fired);
             }
         }
         for event in out.events {
@@ -338,9 +343,19 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     painter.with_draw(|draw| {
         draw.stroke(&PaintShape::Rect(to_screen(slide_box), CornerRadius::ZERO), StrokeWidth::Thin, draw.role(|color| color.line.frame));
     });
+    let notes_rect = to_screen(notes_box);
     let mut edited = crate::notes::to_notes(&slide.notes);
-    let out = NotesEditor::new(words.notes.clone(), &mut edited).id_salt(("notes-page", uid, slide.id.0)).zoom(k).show_at(ui, to_screen(notes_box));
-    if out.changed {
+    let mut notes_ui = ui.new_child(UiBuilder::new().id_salt(("notes-page-paper", uid, slide.id.0)).max_rect(notes_rect));
+    // The notes box sits on the white printable page, so it reads in the light palette whatever the theme.
+    let changed = Stack::new()
+        .fill()
+        .theme(ThemeScope::new().mode(Mode::Light))
+        .show(&mut notes_ui, |ui, _| {
+            NotesEditor::new(words.notes.clone(), &mut edited).id_salt(("notes-page", uid, slide.id.0)).zoom(k).show_at(ui, notes_rect).changed
+        })
+        .inner
+        .unwrap_or(false);
+    if changed {
         let body = crate::notes::apply(&slide.notes, &edited);
         let _ = app.run("slide.notes", json!({"body": body, "index": index, "coalesce": true}));
     }
@@ -426,7 +441,7 @@ fn outline_field(app: &mut SlideApp, ui: &mut Ui, line: OutlineLine, text: &str,
     if let Some(edited) = out.events.committed().filter(|edited| edited.as_str() != text) {
         match line.shape {
             Some(id) => {
-                let _ = app.run("text.set", json!({"id": id, "text": edited}));
+                let _ = app.run("text.set", json!({"id": id, "text": edited, "outline": !title}));
             }
             None => app.set_status(words.no_title.as_str().to_owned()),
         }

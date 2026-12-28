@@ -1,4 +1,4 @@
-# Builds the unsigned Apple-silicon DeckCraft Nightly (packaging/macos/nightly.sh) on a hosted
+# Builds the unsigned native DeckCraft Nightly (packaging/macos/nightly.sh) on a hosted
 # macOS runner and checks the archive as the Launcher unpacks it, ending with the bundle's version
 # query (packaging/macos/nightly-verify.sh --expect unsigned). No secrets and no environment: the
 # real Nightly is signed and notarized by the shared release-ref signer (craft-common-actions),
@@ -23,14 +23,23 @@ concurrency:
 
 jobs:
   build:
-    name: Nightly .app (aarch64, unsigned)
+    name: Nightly .app (${{ matrix.arch }}, unsigned)
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
        (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
+      NIGHTLY_ARCH: ${{ matrix.arch }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
       RUST_BACKTRACE: 1
@@ -57,7 +66,7 @@ jobs:
       # The hosted image ships rustup: install the current stable plus the macOS target, with no new
       # action pin for one job. Cargo enforces [workspace.package] rust-version.
       - name: Install the Rust toolchain
-        run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+        run: rustup toolchain install stable --profile minimal --target "$NIGHTLY_ARCH-apple-darwin"
 
       # A version of the prepared Nightly form for this commit; the real one comes from the feed's
       # identity job. Only nightly.sh's input checks read it.
@@ -79,6 +88,6 @@ jobs:
           DIST: ${{ runner.temp }}/nightly-dist
           CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
           CRAFT_FONTS_REQUIRED: "1"
-        run: bash packaging/macos/nightly.sh --arch aarch64
+        run: bash packaging/macos/nightly.sh --arch "$NIGHTLY_ARCH"
       - name: Check the archive and the bundle's version
-        run: bash packaging/macos/nightly-verify.sh --expect unsigned --input "$RUNNER_TEMP/nightly-dist/deckcraft-$DECKCRAFT_VERSION-macos-aarch64-nightly.zip"
+        run: bash packaging/macos/nightly-verify.sh --expect unsigned --input "$RUNNER_TEMP/nightly-dist/deckcraft-$DECKCRAFT_VERSION-macos-${NIGHTLY_ARCH}-nightly.zip"

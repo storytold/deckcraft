@@ -3,7 +3,7 @@ use super::{SlideApp, Ui, Value, json};
 use crate::theme;
 use craft::behavior::Selection;
 use craft::ui::contract::{ActivateOn, Bind, BodyCx, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
-use craft::ui::display::{Picture, PictureSize};
+use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{Glyph, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
@@ -148,10 +148,19 @@ pub(crate) fn diagram_layout_tiles(
             // Layout pictures are opaque drawings on the tile: no transparency grid behind them.
             let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, pictures)
                 .aspect(ThumbAspect::new(96, 60))
-                .extent(PictureSize::Thumb(craft::ui::list::ThumbSize::Large))
+                .extent(PictureSize::Fit)
                 .checker(false);
             item.tip(move |ui| {
-                preview.show(ui);
+                // Bound the rich tip to the viewport, leaving room for its title.
+                let viewport = ui.ctx().content_rect().size();
+                let width = 310.0_f32.min((viewport.x - 24.0).max(0.0));
+                let height = 185.0_f32.min((viewport.y - 48.0).max(0.0));
+                ui.set_width(width);
+                Text::new(crate::i18n::t(label)).role(TypeRole::BodyStrong).show(ui);
+                ui.allocate_ui(egui::vec2(width, height), |ui| {
+                    ui.set_max_size(egui::vec2(width, height));
+                    preview.show(ui);
+                });
             });
             Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, pictures).checker(false))
         })
