@@ -197,17 +197,17 @@ impl SnapshotDelta {
 }
 
 /// Keeps omitted images and grid thumbnails from the previous accepted snapshot.
-pub fn merge(previous: Option<&Snapshot>, delta: SnapshotDelta) -> Snapshot {
+pub fn merge(previous: Option<Snapshot>, delta: SnapshotDelta) -> Snapshot {
     let SnapshotDelta { mut snapshot, current_changed, next_changed, .. } = delta;
     if let Some(previous) = previous {
         if !current_changed {
-            snapshot.current = previous.current.clone();
+            snapshot.current = previous.current;
         }
         if !next_changed {
-            snapshot.next = previous.next.clone();
+            snapshot.next = previous.next;
         }
         if snapshot.slides.is_none() {
-            snapshot.slides = previous.slides.clone();
+            snapshot.slides = previous.slides;
         }
     }
     snapshot
@@ -388,7 +388,10 @@ mod tests {
                         .unwrap_or_default()
                         .iter()
                         .enumerate()
-                        .map(|(index, preview)| store.get_or_put(ui.ctx(), index, Revision::new(0), || preview.image().unwrap()))
+                        .map(|(index, preview)| {
+                            let image = preview.image()?;
+                            Some(store.get_or_put(ui.ctx(), index, Revision::new(0), || image))
+                        })
                         .collect();
                     AppShell::new(WindowKey::main())
                         .page(
@@ -493,6 +496,38 @@ mod tests {
     }
 
     #[test]
+    fn malformed_thumbnail_keeps_other_slides_and_indices() {
+        use egui_kittest::kittest::Queryable;
+        let thumb = Preview { width: 16, height: 9, rgba: vec![200; 16 * 9 * 4] };
+        let bad = Preview { width: 1, height: 1, rgba: vec![0; 3] };
+        let mut snapshot = snapshot();
+        snapshot.total = 3;
+        snapshot.grid = true;
+        snapshot.slides = Some(vec![thumb.clone(), bad, thumb]);
+        let mut h = popup_harness(snapshot);
+        h.run_steps(2);
+        for label in ["1", "2", "3"] {
+            assert!(h.query_by_label(label).is_some(), "tile {label} stays visible when another thumbnail fails to decode");
+        }
+        h.get_by_label("3").click();
+        h.run_steps(2);
+        assert_eq!(h.state().sent, vec![Command::Goto { slide: 2 }], "clicking tile 3 still targets slide index 2");
+    }
+
+    #[test]
+    fn all_slides_grid_shows_cap_notice_past_48_slides() {
+        use egui_kittest::kittest::Queryable;
+        let thumb = Preview { width: 16, height: 9, rgba: vec![200; 16 * 9 * 4] };
+        let mut snapshot = snapshot();
+        snapshot.total = 50;
+        snapshot.grid = true;
+        snapshot.slides = Some(vec![thumb; 48]);
+        let mut h = popup_harness(snapshot);
+        h.run_steps(2);
+        assert!(h.query_by_label("First 48 slides").is_some(), "remote All-slides grid discloses the 48-slide cap when total > 48");
+    }
+
+    #[test]
     fn previews_are_bounded_and_bad_dimensions_are_rejected() {
         let image = egui::ColorImage::filled([1280, 720], egui::Color32::RED);
         let p = Preview::from_image(&image).unwrap();
@@ -516,25 +551,25 @@ mod tests {
             let delta = SnapshotDelta { snapshot, current_changed, next_changed, seq: 0 };
             SnapshotDelta::from_payload(&delta.to_payload()).unwrap()
         };
-        let kept = merge(Some(&previous), decode(incoming.clone(), false, false));
+        let kept = merge(Some(previous.clone()), decode(incoming.clone(), false, false));
         assert_eq!(kept.current, previous.current);
         assert_eq!(kept.next, previous.next);
         assert_eq!(kept.slides, previous.slides);
         assert!(kept.elapsed > previous.elapsed);
 
-        let current_cleared = merge(Some(&previous), decode(incoming.clone(), true, false));
+        let current_cleared = merge(Some(previous.clone()), decode(incoming.clone(), true, false));
         assert!(current_cleared.current.is_none());
         assert_eq!(current_cleared.next, previous.next);
-        let next_cleared = merge(Some(&previous), decode(incoming.clone(), false, true));
+        let next_cleared = merge(Some(previous.clone()), decode(incoming.clone(), false, true));
         assert_eq!(next_cleared.current, previous.current);
         assert!(next_cleared.next.is_none());
 
         // Arrival order matters: omission after an explicit clear must preserve the clear.
-        let cleared = merge(Some(&kept), decode(incoming.clone(), true, true));
-        let after_clear = merge(Some(&cleared), decode(incoming.clone(), false, false));
+        let cleared = merge(Some(kept.clone()), decode(incoming.clone(), true, true));
+        let after_clear = merge(Some(cleared), decode(incoming.clone(), false, false));
         assert!(after_clear.current.is_none() && after_clear.next.is_none());
         incoming.slides = Some(Vec::new());
-        let grid_cleared = merge(Some(&previous), decode(incoming.clone(), false, false));
+        let grid_cleared = merge(Some(previous.clone()), decode(incoming.clone(), false, false));
         assert!(grid_cleared.slides.as_ref().unwrap().is_empty());
 
         // Without a previous window state, even false flags retain the payload's pictures.
@@ -593,4 +628,5 @@ mod tests {
         }
         assert!(SnapshotDelta::from_payload("not JSON").is_none());
     }
+    mod receive_tests;
 }

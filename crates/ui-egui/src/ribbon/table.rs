@@ -288,10 +288,14 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             });
             Row::new().show(ui, |ui, _| {
-                for (label, anchor, position) in [("Top", "top", "top"), ("Center", "middle", "center"), ("Bottom", "bottom", "bottom")] {
+                for (label, anchor, tip) in [
+                    ("Top", "top", "Align text to the top of the cell"),
+                    ("Center", "middle", "Align text to the center of the cell"),
+                    ("Bottom", "bottom", "Align text to the bottom of the cell"),
+                ] {
                     Button::command(CommandRef::with_params("table.cellAlign", json!({"anchor": anchor})))
-                        .label(label)
-                        .tooltip(format!("Align text to the {position} of the cell"))
+                        .label(tl!(label))
+                        .tooltip(tl!(tip))
                         .show(ui);
                 }
                 let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);

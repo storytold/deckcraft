@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Slide",
             ["Home", "Slides"],
             Some("Cmd+Shift+N"),
-            "{layout?: layout name or kind (title, titleAndContent, sectionHeader, twoContent, comparison, titleOnly, blank, contentWithCaption, pictureWithCaption), at?: index, title?: text, body?: text}",
+            "{layout?: layout name or kind (title, titleAndContent, sectionHeader, twoContent, comparison, titleOnly, blank, contentWithCaption, pictureWithCaption), at?: index, title?: text, body?: text} (nonempty title or body requires a matching text placeholder or no slide is added)",
             has_doc,
             new
         ),
@@ -126,20 +126,24 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let mut slide = defaults::new_slide(doc, layout).ok_or_else(|| bad("slide.new", NO_ID_SPACE))?;
-        if let Some(t) = str_param(p, "title")
-            && let Some(sh) = slide.shapes.iter_mut().find(|x| x.ph_type().is_some_and(|k| k.is_title()))
-        {
-            sh.text = Some(TextBody::from_text(t));
-        }
-        if let Some(b) = str_param(p, "body")
-            && let Some(sh) = body_placeholder(&mut slide.shapes)
-        {
-            let mut body = TextBody::from_text(b);
-            // Leading tabs set the outline level, as in text.set.
-            for para in &mut body.paragraphs {
-                super::text::apply_leading_tabs(para);
+        if let Some(t) = str_param(p, "title") {
+            if let Some(sh) = slide.shapes.iter_mut().find(|x| x.ph_type().is_some_and(|k| k.is_title())) {
+                sh.text = Some(TextBody::from_text(t));
+            } else if !t.is_empty() {
+                return Err(bad("slide.new", "layout has no placeholder for the title"));
             }
-            sh.text = Some(body);
+        }
+        if let Some(b) = str_param(p, "body") {
+            if let Some(sh) = body_placeholder(&mut slide.shapes) {
+                let mut body = TextBody::from_text(b);
+                // Leading tabs set the outline level, as in text.set.
+                for para in &mut body.paragraphs {
+                    super::text::apply_leading_tabs(para);
+                }
+                sh.text = Some(body);
+            } else if !b.is_empty() {
+                return Err(bad("slide.new", "layout has no placeholder for body text"));
+            }
         }
         let at = usize_param(p, "at").unwrap_or(if doc.slides.is_empty() { 0 } else { sel.slide + 1 }).min(doc.slides.len());
         let id = slide.id;
@@ -168,20 +172,24 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// The placeholder a new slide's `body` goes into: the layout's main content placeholder.
-/// Prefers `idx="1"` (the content slot PowerPoint fills), then a full-size text placeholder over
-/// a `half`/`quarter` one, then a text placeholder over a picture/chart/table one; ties keep
-/// shape order, so a layout with a single body placeholder behaves as before.
-fn body_placeholder(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_model::Shape> {
+/// Whether a placeholder of this kind holds text (a picture, chart, table, diagram or media
+/// placeholder holds only its object).
+fn holds_text(kind: deckcraft_model::PhType) -> bool {
     use deckcraft_model::PhType;
+    kind.is_title() || matches!(kind, PhType::Body | PhType::Obj | PhType::SubTitle)
+}
+
+/// The placeholder a new slide's `body` goes into: the layout's main content placeholder.
+/// Among non-title text placeholders, prefer `idx="1"` (the content slot PowerPoint fills),
+/// then a full-size placeholder over a `half`/`quarter` one. Ties keep shape order.
+fn body_placeholder(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_model::Shape> {
     let rank = |sh: &deckcraft_model::Shape| {
         let ph = sh.ph.as_ref()?;
-        if ph.kind.is_title() {
+        if ph.kind.is_title() || !holds_text(ph.kind) {
             return None;
         }
-        let text = matches!(ph.kind, PhType::Body | PhType::Obj | PhType::SubTitle);
         let small = matches!(ph.size.as_deref(), Some("half" | "quarter"));
-        Some((ph.idx != 1, small, !text))
+        Some((ph.idx != 1, small))
     };
     let best = shapes.iter().enumerate().filter_map(|(i, sh)| rank(sh).map(|r| (r, i))).min()?.1;
     shapes.get_mut(best)
@@ -211,27 +219,36 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.edit(|doc, sel| {
         let last = *indices.last().unwrap_or(&0);
-        let mut new_ids = vec![];
-        for (k, i) in indices.iter().enumerate() {
-            let Some(src) = doc.slides.get(*i).map(|x| x.as_ref().clone()) else { continue };
-            let mut copy = src;
+        // The copies land as one run after the last selected slide and join the section of the
+        // slide before them, not each its source's: that keeps every section one run. After a
+        // slide in no section (a pasted one), only the copies of slides in no section go there and
+        // stay in none. The others go to the end of the nearest section before it: the Slide Sorter
+        // lists slides in no section last, so behind such a slide a section would not follow the
+        // deck order.
+        let before = doc.slides.iter().take(last.saturating_add(1)).rposition(|x| doc.section_of(x.id).is_some());
+        let (mut joining, mut loose) = (vec![], vec![]);
+        for i in &indices {
+            let Some(mut copy) = doc.slides.get(*i).map(|x| x.as_ref().clone()) else { continue };
+            let joins = before == Some(last) || doc.section_of(copy.id).is_some();
             copy.id = SlideId(doc.alloc_id().ok_or_else(|| bad("slide.duplicate", NO_ID_SPACE))?);
             // Animations follow the new shape ids, triggers included.
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);
-            let section = doc.section_of(src_id(doc, *i));
-            let at = (last + 1 + k).min(doc.slides.len());
+            super::edit::remap_comments(&mut copy.comments, &map);
+            if joins { &mut joining } else { &mut loose }.push(copy);
+        }
+        let near = before.map_or(0, |i| i + 1);
+        let joined: Vec<SlideId> = joining.iter().map(|x| x.id).collect();
+        let mut new_ids = joined.clone();
+        for (k, copy) in joining.into_iter().enumerate() {
+            doc.slides.insert((near + k).min(doc.slides.len()), Arc::new(copy));
+        }
+        for (k, copy) in loose.into_iter().enumerate() {
             new_ids.push(copy.id);
-            let nid = copy.id;
-            doc.slides.insert(at, Arc::new(copy));
-            if let Some(si) = section
-                && let Some(sec) = doc.sections.get_mut(si)
-            {
-                sec.slides.push(nid);
-                // Keep the section list in document order so the copy sits next to its source.
-                let order: Vec<SlideId> = doc.slides.iter().map(|x| x.id).collect();
-                sec.slides.sort_by_key(|x| order.iter().position(|o| o == x).unwrap_or(usize::MAX));
-            }
+            doc.slides.insert((last + 1 + joined.len() + k).min(doc.slides.len()), Arc::new(copy));
+        }
+        if !joined.is_empty() {
+            reassign_sections(doc, &joined, near);
         }
         sel.slide = (last + new_ids.len()).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
@@ -239,10 +256,6 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         sel.text = None;
         Ok(json!({"ids": new_ids}))
     })
-}
-
-fn src_id(doc: &Presentation, i: usize) -> SlideId {
-    doc.slides.get(i).map(|s| s.id).unwrap_or_default()
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -512,6 +525,16 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> Result<()> {
     let lay_shapes: Vec<deckcraft_model::Shape> =
         doc.layout(layout).map(|(_, l)| l.shapes.clone()).ok_or_else(|| bad("slide.layout", "no such layout"))?;
+    // Where the slide's placeholders without a position of their own are drawn on the old layout,
+    // for a leftover that keeps its content.
+    let old_pos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm)> = doc
+        .slides
+        .get(index)
+        .and_then(|sl| {
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, sl)?;
+            Some(sl.shapes.iter().filter(|o| o.ph.is_some() && o.xfrm.is_none()).map(|o| (o.id, deckcraft_model::resolve::xfrm(&ctx, o))).collect())
+        })
+        .unwrap_or_default();
     let mut fresh = vec![];
     for ls in lay_shapes.iter().filter(|x| x.ph.as_ref().is_some_and(|p| !p.kind.is_footer_kind())) {
         let id = deckcraft_model::ShapeId(doc.alloc_id().ok_or_else(|| bad("slide.layout", NO_ID_SPACE))?);
@@ -523,11 +546,14 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
     let mut out = vec![];
     for (id, ls) in fresh {
         let Some(lph) = ls.ph.clone() else { continue };
-        // Find matching old placeholder: same idx, else same title-ness/compatible type.
-        let k = old
-            .iter()
-            .position(|o| o.ph.as_ref().is_some_and(|p| p.kind == lph.kind && (p.idx == lph.idx || lph.kind.is_title())))
-            .or_else(|| old.iter().position(|o| o.ph.as_ref().is_some_and(|p| p.kind.is_title() == lph.kind.is_title() && !p.kind.is_footer_kind())));
+        // Find matching old placeholder: same idx, else same title-ness/compatible type. Text
+        // never moves into a placeholder that holds only a picture, chart, table or media.
+        let fits = |o: &deckcraft_model::Shape| holds_text(lph.kind) || !matches!(o.kind, deckcraft_model::ShapeKind::Shape);
+        let k =
+            old.iter().position(|o| o.ph.as_ref().is_some_and(|p| p.kind == lph.kind && (p.idx == lph.idx || lph.kind.is_title()))).or_else(|| {
+                old.iter()
+                    .position(|o| fits(o) && o.ph.as_ref().is_some_and(|p| p.kind.is_title() == lph.kind.is_title() && !p.kind.is_footer_kind()))
+            });
         match k {
             Some(k) => {
                 let mut o = old.remove(k);
@@ -544,9 +570,13 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
         }
     }
     // Leftover placeholders with content stay as they were (positioned); empty ones go.
-    for o in old {
+    for mut o in old {
         let empty_ph = o.ph.is_some() && o.text.as_ref().is_none_or(|t| t.is_empty()) && matches!(o.kind, deckcraft_model::ShapeKind::Shape);
         if !empty_ph {
+            // Keep it where it was drawn, not where the new layout's placeholder with its idx is.
+            if o.ph.is_some() && o.xfrm.is_none() {
+                o.xfrm = old_pos.iter().find(|(id, _)| *id == o.id).map(|(_, x)| *x);
+            }
             out.push(o);
         }
     }
@@ -1126,6 +1156,240 @@ mod tests {
         assert_eq!(sec.first(), Some(&orig));
     }
 
+    /// Two one-slide sections: "Default Section" holds slide 0, "Second" holds slide 1.
+    fn two_sections() -> Session {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"title": "B"})).expect("new slide");
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+        s
+    }
+
+    /// Appends a copy of the second slide to a `two_sections` deck and takes it out of every
+    /// section: deck [A, B, U], sections [A] and [B], U in none.
+    fn add_slide_in_no_section(s: &mut Session) {
+        s.execute("slide.go", &json!({"index": 1})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        s.edit(|doc, _| {
+            let u = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != u);
+            }
+            Ok(())
+        })
+        .expect("edit");
+    }
+
+    /// The slides of every section, joined in section order.
+    fn section_order(s: &Session) -> Vec<deckcraft_model::SlideId> {
+        s.doc().expect("doc").doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect()
+    }
+
+    fn slide_order(s: &Session) -> Vec<deckcraft_model::SlideId> {
+        s.doc().expect("doc").doc.slides.iter().map(|x| x.id).collect()
+    }
+
+    #[test]
+    fn duplicating_slides_from_two_sections_keeps_sections_in_slide_order() {
+        let mut s = two_sections();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(section_order(&s), slide_order(&s), "sections no longer follow the slide order: {:?}", doc.sections);
+        assert_eq!(doc.sections[1].slides.len(), 3, "the copies join the section of the slide before them");
+    }
+
+    /// A selection that ends in a slide in no section (a pasted one): the copy of a slide in a
+    /// section stays in it, and the copy of the pasted slide is in none.
+    #[test]
+    fn duplicating_a_slide_in_a_section_with_one_in_none_keeps_its_copy_in_the_section() {
+        // "Default Section" holds slide A, "Second" holds slide B; U, between them, is in none.
+        let mut s = Session::with_new();
+        for _ in 0..2 {
+            s.execute("slide.new", &json!({})).expect("new slide");
+        }
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("section");
+        s.edit(|doc, _| {
+            let u = doc.slides[1].id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != u);
+            }
+            Ok(())
+        })
+        .expect("edit");
+        let second = s.doc().expect("doc").doc.sections[1].clone();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        let sections: Vec<_> = doc.slides.iter().map(|x| doc.section_of(x.id)).collect();
+        assert_eq!(sections, [Some(0), Some(0), None, None, Some(1)], "A, A's copy, U, U's copy, B");
+        assert_eq!(doc.sections[1], second, "the other section is untouched");
+    }
+
+    /// Deck [A, B, U], sections [A] and [B], U in none: A's copy must not land behind U,
+    /// where no section could hold it and still follow the deck order.
+    #[test]
+    fn duplicating_across_sections_and_a_slide_in_none_keeps_the_sorter_in_deck_order() {
+        let mut s = two_sections();
+        add_slide_in_no_section(&mut s);
+        let [a, b, u] = slide_order(&s)[..] else { panic!("three slides") };
+        s.execute("slide.selectSlides", &json!({"indices": [0, 2]})).expect("select");
+        let r = s.execute("slide.duplicate", &json!({})).expect("dup");
+        let ids: Vec<deckcraft_model::SlideId> = serde_json::from_value(r["ids"].clone()).expect("ids");
+        let [a2, u2] = ids[..] else { panic!("two copies") };
+        let st = s.doc().expect("doc");
+        assert_eq!(slide_order(&s), [a, b, a2, u, u2]);
+        assert_eq!(st.doc.sections[0].slides, [a], "the first section is untouched");
+        assert_eq!(st.doc.sections[1].slides, [b, a2], "A's copy stays in a section, after the slide it follows");
+        assert_eq!((st.doc.section_of(u), st.doc.section_of(u2)), (None, None), "U and its copy are in none");
+        // The Slide Sorter shows the sections in order, then the slides in none.
+        let mut sorter = section_order(&s);
+        sorter.extend(slide_order(&s).into_iter().filter(|id| st.doc.section_of(*id).is_none()));
+        assert_eq!(sorter, slide_order(&s), "the Slide Sorter follows the deck order");
+        assert_eq!(st.selection.slides, ids, "the copies are selected");
+        assert_eq!(st.doc.slides[st.selection.slide].id, u2);
+    }
+
+    #[test]
+    fn duplicating_one_slide_puts_the_copy_in_its_section() {
+        let mut s = two_sections();
+        s.execute("slide.duplicate", &json!({"index": 0})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(section_order(&s), slide_order(&s));
+        assert_eq!(doc.section_of(doc.slides[1].id), Some(0), "the copy follows its source in the first section");
+    }
+
+    #[test]
+    fn duplicating_slides_of_one_section_keeps_the_copies_in_it() {
+        // "Default Section" holds slides 0 and 1, "Second" holds slide 2.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).expect("new slide");
+        s.execute("slide.new", &json!({})).expect("new slide");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("section");
+        let before: Vec<usize> = s.doc().expect("doc").doc.sections.iter().map(|x| x.slides.len()).collect();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(section_order(&s), slide_order(&s));
+        let after: Vec<usize> = doc.sections.iter().map(|x| x.slides.len()).collect();
+        assert_eq!(after[0], before[0] + 2, "both copies stay in their own section: {:?}", doc.sections);
+        assert_eq!(after[1..], before[1..], "other sections are untouched");
+    }
+
+    #[test]
+    fn duplicating_a_slide_in_no_section_leaves_the_copy_in_none() {
+        // A slide in no section: deck [A, B, U] with sections [A] and [B].
+        let mut s = two_sections();
+        add_slide_in_no_section(&mut s);
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        assert_eq!(s.doc().expect("doc").doc.section_of(slide_order(&s)[2]), None, "the slide is in no section");
+        s.execute("slide.duplicate", &json!({"index": 2})).expect("dup");
+        assert_eq!(s.doc().expect("doc").doc.sections, sections, "the copy joins no section, as its source");
+    }
+
+    #[test]
+    fn duplicating_a_slide_past_the_end_changes_nothing() {
+        let mut s = two_sections();
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        let r = s.execute("slide.duplicate", &json!({"index": usize::MAX})).expect("dup");
+        assert_eq!(r["ids"], json!([]));
+        assert_eq!(s.doc().expect("doc").doc.sections, sections);
+    }
+
+    #[test]
+    fn undoing_a_duplicate_across_sections_restores_them() {
+        let mut s = two_sections();
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.sections, sections);
+    }
+
+    #[test]
+    fn duplicated_slide_keeps_comment_attached_to_the_copied_shape() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 300.0, 160.0], "text": "Budget"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("comment.add", &json!({"text": "Check these figures", "id": id})).unwrap();
+        s.execute("slide.duplicate", &json!({"index": 0})).unwrap();
+        let doc = s.doc().unwrap().doc.clone();
+        let copy = &doc.slides[1];
+        let anchor = copy.comments[0].shape.expect("the copied comment keeps an anchor");
+        let on_copy: Vec<_> = copy.shapes.iter().map(|x| x.id).collect();
+        assert!(on_copy.contains(&anchor), "copied comment points at shape {anchor:?}, which is not on the copy (shapes {on_copy:?})");
+    }
+
+    /// Replies and shapes inside a group follow the copy too; a comment on the slide stays on
+    /// the slide, and an anchor naming no shape of the slide is cleared.
+    #[test]
+    fn duplicated_slide_moves_group_and_reply_anchors_and_clears_stale_ones() {
+        use deckcraft_model::{Comment, Shape, ShapeId, ShapeKind};
+        let mut s = Session::with_new();
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let child = ShapeId(doc.alloc_id().unwrap());
+        let group = ShapeId(doc.alloc_id().unwrap());
+        let stale = ShapeId(doc.alloc_id().unwrap());
+        let sl = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        sl.shapes.push(Shape {
+            id: group,
+            kind: ShapeKind::Group { children: vec![Shape { id: child, ..Default::default() }], child: Default::default() },
+            ..Default::default()
+        });
+        let reply = Comment { shape: Some(child), ..Default::default() };
+        sl.comments = vec![
+            Comment { shape: Some(child), replies: vec![reply], ..Default::default() },
+            Comment::default(),
+            Comment { shape: Some(stale), ..Default::default() },
+        ];
+        s.execute("slide.duplicate", &json!({"index": 0})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let copy = &doc.slides[1];
+        let new_child = match &copy.shapes.last().unwrap().kind {
+            ShapeKind::Group { children, .. } => children[0].id,
+            _ => panic!("the group is copied"),
+        };
+        assert_ne!(new_child, child, "the copy's shapes have fresh ids");
+        assert_eq!(copy.comments[0].shape, Some(new_child), "a comment on a grouped shape follows its copy");
+        assert_eq!(copy.comments[0].replies[0].shape, Some(new_child), "a reply's anchor follows the copy");
+        assert_eq!(copy.comments[1].shape, None, "a comment on the slide stays on the slide");
+        assert_eq!(copy.comments[2].shape, None, "an anchor naming no copied shape is cleared");
+        assert_eq!(doc.slides[0].comments[0].shape, Some(child), "the original keeps its anchor");
+    }
+
+    #[test]
+    fn new_slide_rejects_text_without_a_matching_placeholder() {
+        let (mut s, ids) = deck(1);
+        let before = selected(&s);
+        for (params, key) in [
+            (json!({"layout": "blank", "title": "Heading", "body": "Detail"}), "title"),
+            (json!({"layout": "titleOnly", "title": "Heading", "body": "Detail"}), "body"),
+        ] {
+            let err = s.execute("slide.new", &params).expect_err("missing placeholder");
+            assert!(err.to_string().contains(key), "{err}");
+            assert_eq!(order(&s), ids);
+            assert_eq!(selected(&s), before);
+        }
+        s.execute("slide.new", &json!({"layout": "blank", "title": "", "body": ""})).expect("empty strings need no placeholders");
+        assert_eq!(order(&s).len(), ids.len() + 1);
+    }
+
+    #[test]
+    fn new_slide_rejects_body_when_only_a_picture_can_be_inserted() {
+        let mut s = Session::with_new();
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().expect("doc").doc);
+        let layout = std::sync::Arc::make_mut(&mut doc.masters[0])
+            .layouts
+            .iter_mut()
+            .find(|l| l.kind == deckcraft_model::LayoutType::PictureWithCaption)
+            .expect("layout");
+        layout.shapes.retain(|sh| sh.ph_type() == Some(deckcraft_model::PhType::Picture));
+        assert!(!layout.shapes.is_empty());
+        let err = s.execute("slide.new", &json!({"layout": "pictureWithCaption", "body": "Caption"})).expect_err("no caption slot");
+        assert!(err.to_string().contains("body"), "{err}");
+    }
+
     #[test]
     fn new_slide_body_leading_tabs_become_levels() {
         let mut s = Session::with_new();
@@ -1138,6 +1402,59 @@ mod tests {
         let got: Vec<(u8, String)> = paras.iter().map(|p| (p.level, p.text())).collect();
         let want = [(0, "Level one"), (1, "Level two"), (2, "Level three"), (0, "Level one again")];
         assert_eq!(got, want.iter().map(|(l, t)| (*l, t.to_string())).collect::<Vec<_>>());
+    }
+
+    /// The current slide's placeholder texts by kind, leaving out empty ones.
+    fn texts_by_kind(s: &Session) -> Vec<(deckcraft_model::PhType, String)> {
+        let st = s.doc().expect("doc");
+        let slide = st.doc.slides.get(st.selection.slide).expect("slide");
+        slide.shapes.iter().filter_map(|x| Some((x.ph.as_ref()?.kind, x.text.as_ref()?.text()))).filter(|(_, t)| !t.is_empty()).collect()
+    }
+
+    #[test]
+    fn new_slide_body_skips_a_picture_placeholder() {
+        // Picture with Caption has its picture placeholder at idx 1; the body is the caption.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "pictureWithCaption", "title": "T", "body": "Caption"})).expect("new slide");
+        let texts = texts_by_kind(&s);
+        assert!(texts.contains(&(deckcraft_model::PhType::Body, "Caption".into())), "{texts:?}");
+        assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
+    }
+
+    #[test]
+    fn layout_change_does_not_put_text_in_a_picture_placeholder() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "One\nTwo"})).expect("new slide");
+        s.execute("slide.layout", &json!({"layout": "pictureWithCaption"})).expect("layout");
+        let texts = texts_by_kind(&s);
+        assert!(texts.contains(&(deckcraft_model::PhType::Body, "One\nTwo".into())), "{texts:?}");
+        assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
+    }
+
+    #[test]
+    fn leftover_text_keeps_its_position_when_the_new_layout_has_only_a_picture() {
+        // A layout with a picture placeholder at idx 1 and no text placeholder after it.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "One\nTwo"})).expect("new slide");
+        let st = s.doc_mut().expect("doc");
+        let slide_index = st.selection.slide;
+        let master = super::current_master(&st.doc, &st.selection);
+        let target = super::find_layout(&st.doc, &json!("pictureWithCaption"), master).expect("layout");
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        for m in &mut doc.masters {
+            if let Some(l) = std::sync::Arc::make_mut(m).layouts.iter_mut().find(|l| l.id == target) {
+                l.shapes.retain(|x| x.ph.as_ref().is_none_or(|p| p.kind != deckcraft_model::PhType::Body));
+            }
+        }
+        let before = {
+            let sl = &doc.slides[slide_index];
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, sl).expect("ctx");
+            let body = sl.shapes.iter().find(|x| x.text.as_ref().is_some_and(|t| t.text() == "One\nTwo")).expect("body");
+            deckcraft_model::resolve::xfrm(&ctx, body)
+        };
+        super::apply_layout(doc, slide_index, target).expect("apply");
+        let body = doc.slides[slide_index].shapes.iter().find(|x| x.text.as_ref().is_some_and(|t| t.text() == "One\nTwo")).expect("body kept");
+        assert_eq!(body.xfrm, Some(before));
     }
 
     fn deck_of(n: usize) -> Session {

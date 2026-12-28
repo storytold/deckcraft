@@ -16,6 +16,11 @@ pub(crate) fn second_display(ctx: &egui::Context) -> bool {
 }
 
 impl SlideApp {
+    /// Disable Presenter View for an embedded app. Set before starting the first slide show.
+    pub fn disable_presenter_view(&mut self) {
+        self.presenter_disabled = true;
+    }
+
     /// First slide Play from Start should open: the custom show or range, skipping hidden slides.
     pub fn show_start_index(&self) -> usize {
         self.session.active().and_then(|d| deckcraft_anim::show_order(&d.doc).first().copied()).unwrap_or(0)
@@ -206,7 +211,8 @@ impl crate::SlideApp {
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
-        let presenter = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
+        let presenter =
+            if self.presenter_disabled || (presenter == show::PresenterStart::Setting && reading) { show::PresenterStart::Off } else { presenter };
         // Presenter View needs a screen of its own: the slides go full screen on another one. A
         // show started over a running one keeps its screens: the window is now on the slides'
         // screen, so choosing again would swap them and put the speaker notes in front of the
