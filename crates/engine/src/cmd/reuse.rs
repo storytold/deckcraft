@@ -254,13 +254,14 @@ fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lo
 }
 
 /// Relink a text body's click and hover links. `shared` holds the imported styles it inherits
-/// from, nearest first, as they were before relinking.
-fn relink_text(t: &mut TextBody, shared: &[&ListStyle], map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+/// from, nearest first, as they were before relinking. With `prompt`, a link the text has only
+/// from its own list style is relinked but not counted.
+fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let inherited = |of: fn(&RunProps) -> &Option<Hyperlink>| -> Vec<Option<Hyperlink>> {
         (0..9).map(|level| shared.iter().filter_map(|l| l.level(level)).find_map(|l| of(&l.run).clone())).collect()
     };
-    relink_text_links(t, &inherited(|r| &r.link), map, lost, |r| &mut r.link);
-    relink_text_links(t, &inherited(|r| &r.hover), map, lost, |r| &mut r.hover);
+    relink_text_links(t, &inherited(|r| &r.link), prompt, map, lost, |r| &mut r.link);
+    relink_text_links(t, &inherited(|r| &r.hover), prompt, map, lost, |r| &mut r.hover);
 }
 
 /// Relink one kind of link (`of`) in a text body. A run or end mark has its own link, else its
@@ -273,6 +274,7 @@ fn relink_text(t: &mut TextBody, shared: &[&ListStyle], map: &HashMap<SlideId, S
 fn relink_text_links(
     t: &mut TextBody,
     inherited: &[Option<Hyperlink>],
+    prompt: bool,
     map: &HashMap<SlideId, SlideId>,
     lost: &mut usize,
     of: fn(&mut RunProps) -> &mut Option<Hyperlink>,
@@ -291,13 +293,15 @@ fn relink_text_links(
     let mut uncovered = false;
     for p in &mut t.paragraphs {
         let level = usize::from(p.level);
-        let was_default = of(&mut p.def_props).clone().or_else(|| was_levels.get(level).cloned().flatten());
+        let was_own_default = of(&mut p.def_props).clone();
+        let was_default = was_own_default.clone().or_else(|| was_levels.get(level).cloned().flatten());
         relink(of(&mut p.def_props), map);
         let default = of(&mut p.def_props).clone().or_else(|| levels.get(level).cloned().flatten());
         let shared = inherited.get(level).cloned().flatten();
         let runs = p.runs.iter_mut().map(|r| (!r.text.is_empty(), &mut r.props));
         for (has_text, props) in runs.chain(std::iter::once((false, &mut p.end_props))) {
             let own = of(props);
+            let from_list = own.is_none() && was_own_default.is_none();
             let mut link = own.clone().or_else(|| was_default.clone());
             relink(own, map);
             if link.is_none() && shared.is_some() && !has_text {
@@ -305,11 +309,14 @@ fn relink_text_links(
                 continue;
             }
             link = link.or_else(|| shared.clone());
-            let removed = relink(&mut link, map);
+            let mut removed = relink(&mut link, map);
+            uncovered |= removed.is_some() && link.is_none() && default.is_some();
+            if prompt && from_list {
+                removed = None;
+            }
             if removed.is_some() && removed != prev {
                 *lost += 1;
             }
-            uncovered |= removed.is_some() && link.is_none() && default.is_some();
             prev = removed;
             kept.push(link);
         }
@@ -378,14 +385,11 @@ fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap
         let prompt = sh.ph.is_some() && ctx.is_some_and(|c| !matches!(c.owner, resolve::Owner::Slide)) && !matches!(sh.kind, ShapeKind::Table(_));
         let shared = ctx.filter(|_| !prompt).map(|c| shared_styles(c, sh)).unwrap_or_default();
         if let Some(t) = &mut sh.text {
-            if prompt {
-                relink_styles(&mut t.list_style, map);
-            }
-            relink_text(t, &shared, map, lost);
+            relink_text(t, &shared, prompt, map, lost);
         }
         if let ShapeKind::Table(t) = &mut sh.kind {
             for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                relink_text(&mut c.text, &shared, map, lost);
+                relink_text(&mut c.text, &shared, false, map, lost);
             }
         }
         if let Some(ch) = sh.children_mut() {
@@ -756,7 +760,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             let imported = doc.masters.iter().skip(first_imported_master).any(|m| m.layouts.iter().any(|l| l.id == sl.layout));
             let ctx = if imported { resolve::Ctx::for_slide(doc, sl) } else { None };
             relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost_links, 0);
-            relink_text(&mut sl.notes, &[], &slide_map, &mut lost_links);
+            relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost_links);
         }
         for index in first_imported_master..doc.masters.len() {
             relink_master(doc, index, &slide_map, &mut lost_links);
@@ -1468,6 +1472,37 @@ mod tests {
             let left = lists.chain([&master.title_style, &master.other_style]).flat_map(|l| l.levels.iter().flatten()).any(|l| l.run.link.is_some());
             assert!(!left, "{from}: the shared style's link is removed");
         }
+    }
+
+    /// A prompt's list-style link to a reused slide follows the copy once: relinked a second time,
+    /// the copy's id would read as a source id and the link would be removed or sent elsewhere.
+    #[test]
+    fn a_surviving_prompt_list_style_link_is_relinked_once() {
+        let mut src = defaults::new_presentation(None);
+        let slide = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+        let mut level = deckcraft_model::text::LevelStyle::default();
+        level.run.link = Some(link_to(slide.id));
+        let master = src.masters.first_mut().map(Arc::make_mut).expect("master");
+        let at = master.layouts.iter().position(|l| l.id == slide.layout).expect("layout");
+        let prompt = master.layouts[at].shapes.iter_mut().find(|s| s.ph_type().is_some_and(|k| k.is_title())).expect("title");
+        let mut text = TextBody::from_text("hint");
+        text.list_style.set(0, level);
+        prompt.text = Some(text);
+        let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+        let mut s = Session::with_new();
+        for _ in 0..3 {
+            s.execute("slide.new", &json!({})).expect("new");
+        }
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0], "keepFormatting": true})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out.get("ids").cloned().unwrap_or_default()).expect("ids");
+        let copy = new.first().copied().expect("copy");
+        assert_ne!(copy, slide.id, "the copy's id differs from its source's");
+        let master = s.doc().expect("doc").doc.masters.last().expect("imported master");
+        let prompt = master.layouts[at].shapes.iter().find(|s| s.ph_type().is_some_and(|k| k.is_title())).and_then(|s| s.text.as_ref());
+        let link = prompt.and_then(|t| t.list_style.level(0)).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
+        assert_eq!(link, Some(Action::Slide { slide: copy }), "the prompt's style link follows the copy");
+        assert_eq!(out.get("lostLinks"), Some(&json!(0)), "{out}");
     }
 
     /// Without the source formatting the copies take this deck's styles, whose links are its own.
