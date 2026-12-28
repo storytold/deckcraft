@@ -455,6 +455,8 @@ fn empty_external_text_pastes_the_copied_shape() {
     let pasted = shapes.last().unwrap();
     assert_ne!(pasted.id, original.id);
     assert_eq!(pasted.kind, original.kind);
+    assert_eq!(pasted.geom, original.geom);
+    assert_eq!(pasted.text_box, original.text_box);
     assert_eq!(pasted.text, original.text, "the copied words survive, not an empty text box");
 }
 
@@ -467,7 +469,8 @@ fn nonempty_external_paste_preserves_whitespace_and_words() {
         s.execute("edit.paste", &json!({"text": text})).unwrap();
         let pasted = s.doc().unwrap().current_slide().unwrap().shapes.last().unwrap();
         assert_eq!(pasted.text.as_ref().unwrap().text(), text);
-        assert_ne!(pasted.kind, s.clipboard.shapes[0].kind, "nonempty external text never reuses the copied ellipse");
+        assert!(pasted.text_box, "nonempty external text becomes a text box, never the copied ellipse");
+        assert_ne!(pasted.geom, s.clipboard.shapes[0].geom);
     }
 }
 

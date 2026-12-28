@@ -2005,10 +2005,13 @@ fn empty_plain_clipboard_falls_back_but_nonempty_text_stays_external() {
         let pasted = shapes.last().unwrap();
         if text.is_empty() {
             assert_eq!(pasted.kind, original.kind);
+            assert_eq!(pasted.geom, original.geom);
+            assert_eq!(pasted.text_box, original.text_box);
             assert_eq!(pasted.text, original.text);
         } else {
             assert_eq!(pasted.text.as_ref().unwrap().text(), text);
-            assert_ne!(pasted.kind, original.kind);
+            assert!(pasted.text_box);
+            assert_ne!(pasted.geom, original.geom);
         }
     }
 }
