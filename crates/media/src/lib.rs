@@ -8,8 +8,8 @@
 //!   [`video::Frame`]s (our own decoders, ported from FilmCraft); [`video::poster_png`].
 //! - [`clip::ClipParams`]: trim, fade in/out and volume.
 //! - [`player::Player`]: the playback mixer and clock the UI host drives, over an
-//!   [`player::AudioOut`] it injects (cpal on desktop; none on the web or in tests, where the clock
-//!   runs on wall time); [`feed::VideoFeed`] decodes video ahead of that clock.
+//!   [`player::AudioOut`] it injects (CPAL on desktop and web, wall time without an output device);
+//!   [`feed::VideoFeed`] decodes video ahead of that clock.
 //!
 //! Layer L2: depends only on the codec crates, never on the model or the UI. Builds for
 //! `wasm32-unknown-unknown` (no threads there: decoding runs inline).

@@ -84,7 +84,7 @@ pub fn start() {
                         host,
                         settings: Location::Memory,
                         intake: Some(intake),
-                        audio_out: None,
+                        audio_out: Some(Box::new(crate::audio::WebAudio::default())),
                         control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
                         frame: Frame::Native,
                         at_exit: None,

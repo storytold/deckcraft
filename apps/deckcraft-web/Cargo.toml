@@ -25,6 +25,9 @@ serde_json = { workspace = true }
 craft = { workspace = true, features = ["web-api", "web-host", "platform-browser"] }
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
+# Use the same CPAL revision as the desktop player, with its Web Audio backend.
+cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04", features = ["wasm-bindgen"] }
+deckcraft-media = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
