@@ -180,6 +180,8 @@ pub(crate) mod equation {
             DialogFields::new(),
             vec![
                 Param::read_only_text("note", "", tl!("Type an equation in linear form (e.g. a^2+b^2=c^2, x=(-b±√(b^2-4ac))/2a).")).full_width(),
+                Param::read_only_text("plain_text_note", "", tl!("Equations currently insert as plain text without formatted math layout."))
+                    .full_width(),
                 Param::new("eq", tl!("Equation"), ParamKind::text("")).hint(tl!("Equation")).full_width(),
             ],
             "Insert",
