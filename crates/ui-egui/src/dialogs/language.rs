@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use super::SlideApp;
 
 /// The selection's proofing language and whether it's marked Do Not Check Spelling: the run at
@@ -51,12 +53,16 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         })
         .collect();
     let fields = DialogFields::from_pairs([("lang", language), ("scope", if has_selection { "sel" } else { "all" }.to_owned())]);
+    // The list scrolls to the current language when the dialog opens and when the selected language changes, so the
+    // wheel can move the list away from it and later frames do not scroll it back. A new opening makes a new record.
+    let revealed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     HostedParamDialog::new(ctx, "language", fields, move |fields| {
+        let revealed = revealed.clone();
         let mut scope = Param::new(
             "scope",
             tl!("Apply to"),
             ParamKind::radio(
-                vec![("sel".into(), "Selected text".into()), ("all".into(), "Whole presentation".into())],
+                vec![("sel".into(), tl!("Selected text").into()), ("all".into(), tl!("Whole presentation").into())],
                 Some(if has_selection { "sel" } else { "all" }.into()),
             ),
         )
@@ -68,24 +74,39 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         let params = vec![
             scope,
             Param::custom("lang", "Language", move |ui, fields, _| {
-                let heading =
-                    Text::new(if fields.text("scope") == Some("all") { "Mark all text in the presentation as:" } else { "Mark selected text as:" })
-                        .show(ui);
+                let heading = Text::new(if fields.text("scope") == Some("all") {
+                    tl!("Mark all text in the presentation as:")
+                } else {
+                    tl!("Mark selected text as:")
+                })
+                .show(ui);
                 let current = fields.text("lang").and_then(|tag| rows.iter().find(|row| row.1.eq_ignore_ascii_case(tag))).map(|row| row.1.clone());
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
-                let out = List::new("Language").select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection)).show_items(
-                    ui,
-                    &source,
-                    &mut |tag, _| {
-                        let row = rows.iter().find(|row| &row.1 == tag);
-                        let mut item = ListRow::new(row.map_or_else(|| tag.clone(), |row| row.0.clone()));
-                        if row.is_some_and(|row| row.2) {
-                            item = item.detail("(dictionary)");
-                        }
-                        item
-                    },
-                );
+                let mut list = List::new("Language").listbox().select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection));
+                // A measuring pass rebuilds this body but its scroll is discarded, so it must not consume the one-shot reveal.
+                let reveal = if craft::ui::runtime::measure::active(ui.ctx()) {
+                    None
+                } else {
+                    let mut last = revealed.lock().unwrap_or_else(PoisonError::into_inner);
+                    let changed = *last != current;
+                    *last = current.clone();
+                    current.as_ref().filter(|_| changed)
+                };
+                if let Some(tag) = reveal {
+                    list = list.reveal(tag.clone());
+                }
+                let out = list.show_items(ui, &source, &mut |tag, cx| {
+                    let row = rows.iter().find(|row| &row.1 == tag);
+                    let mut item = ListRow::new(row.map_or_else(|| tag.clone(), |row| row.0.clone()))
+                        .state(cx.row.clone())
+                        .option()
+                        .check(current.as_ref() == Some(tag));
+                    if row.is_some_and(|row| row.2) {
+                        item = item.detail("(dictionary)");
+                    }
+                    item
+                });
                 if selection.items.first() != current.as_ref() {
                     if let Some(tag) = selection.items.first() {
                         fields.set("lang", tag.clone());
