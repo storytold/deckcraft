@@ -73,8 +73,8 @@ enum Paint {
     Pattern(String, Rgba, Rgba),
     /// `a:noFill`: only the outline, if any, shows.
     Nothing,
-    /// A line series' legend key: its colour and width, and whether it carries a marker.
-    Line(Rgba, f64, bool),
+    /// A line series' legend key: its colour and width, and the symbol of its marker if it has one.
+    Line(Rgba, f64, Option<String>),
 }
 
 /// The paint of fill `f` as a bar or legend key draws it; the palette's `fallback` when the file
@@ -108,8 +108,8 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
             ctx.set_paint(color(*c, 1.0));
             ctx.set_stroke(kurbo::Stroke::new(width.min(r.height() * 0.4)));
             ctx.stroke_path(&p);
-            if *marker {
-                ctx.fill_path(&kurbo::Circle::new(((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3).to_path(0.1));
+            if let Some(symbol) = marker {
+                ctx.fill_path(&marker_path(symbol, Point::new((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3));
             }
         }
     }
@@ -142,6 +142,32 @@ fn pie_slice_color(ctx: &Ctx, c: &Chart, s: Option<&deckcraft_model::chart::Seri
     s.and_then(|s| s.point_fills.iter().find(|(k, _)| *k == i))
         .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(ctx.color(cc, None)) } else { None })
         .unwrap_or_else(|| series_color(ctx, c, i))
+}
+
+/// A point's marker (`c:marker/c:symbol`), reaching `r` to each side of `at`; a circle for
+/// `auto`, `picture` and names the format doesn't have.
+pub(crate) fn marker_path(symbol: &str, at: Point, r: f64) -> BezPath {
+    let bars = |degrees: &[f64]| -> BezPath {
+        let bar = Rect::new(-r, -r * 0.2, r, r * 0.2).to_path(0.1);
+        degrees.iter().flat_map(|d| Affine::rotate(d.to_radians()) * bar.clone()).collect()
+    };
+    let polygon = |pts: &[(f64, f64)]| {
+        let mut p = polyline(&pts.iter().map(|(x, y)| Point::new(x * r, y * r)).collect::<Vec<_>>());
+        p.close_path();
+        p
+    };
+    let p = match symbol {
+        "square" => polygon(&[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]),
+        "diamond" => polygon(&[(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]),
+        "triangle" => polygon(&[(0.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]),
+        "dash" => bars(&[0.0]),
+        "dot" => polygon(&[(0.0, -0.2), (1.0, -0.2), (1.0, 0.2), (0.0, 0.2)]),
+        "plus" => bars(&[0.0, 90.0]),
+        "x" => bars(&[45.0, -45.0]),
+        "star" => bars(&[45.0, -45.0, 90.0]),
+        _ => kurbo::Circle::new(Point::ZERO, r).to_path(0.1),
+    };
+    Affine::translate(at.to_vec2()) * p
 }
 
 fn polyline(pts: &[Point]) -> BezPath {
@@ -679,11 +705,9 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
                 let line = !k.is_bar_like() && !matches!(k, ChartType::Area | ChartType::StackedArea | ChartType::FilledRadar);
                 if matches!(k, ChartType::Line | ChartType::LineMarkers | ChartType::StackedLine | ChartType::Radar) {
                     let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
-                    (
-                        s.name.clone(),
-                        Paint::Line(series_line(rctx, c, i, s), lw, k == ChartType::LineMarkers || (k == ChartType::Radar && s.marker.is_some())),
-                        None,
-                    )
+                    let marked = k == ChartType::LineMarkers || (k == ChartType::Radar && s.marker.is_some());
+                    let marker = marked.then(|| s.marker.clone().unwrap_or_else(|| "circle".into()));
+                    (s.name.clone(), Paint::Line(series_line(rctx, c, i, s), lw, marker), None)
                 } else if line {
                     (s.name.clone(), Paint::Color(series_line(rctx, c, i, s)), None)
                 } else if k.is_bar_like() {
@@ -1035,7 +1059,7 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         if matches!(kind, ChartType::LineMarkers | ChartType::Scatter | ChartType::Bubble) {
             ctx.set_paint(color(col, 1.0));
             for q in &pts {
-                ctx.fill_path(&kurbo::Circle::new(*q, 3.5).to_path(0.1));
+                ctx.fill_path(&marker_path(s.marker.as_deref().unwrap_or("circle"), *q, 3.5));
             }
         }
         // A line series that asks for value labels (`c:dLbls/c:showVal`) shows each point's value
