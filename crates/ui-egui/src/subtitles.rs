@@ -63,6 +63,21 @@ struct VerifyJob {
     handle: Option<JoinHandle<()>>,
 }
 
+/// One generation per subtitle field, advanced by every successful `show.subtitles` command that
+/// names the field. The dialog records its own writes per field so Cancel restores only fields no
+/// newer caller has written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SubtitleWrites {
+    pub on: u64,
+    pub spoken: u64,
+    pub subtitle: u64,
+    pub microphone: u64,
+    pub position: u64,
+    pub font_pt: u64,
+    pub max_lines: u64,
+    pub accelerator: u64,
+}
+
 /// The subtitle host: the provider, the caption on screen and the model's state.
 pub struct Subtitles {
     /// The line the show draws: the newest partial, or the last final line.
@@ -99,11 +114,10 @@ pub struct Subtitles {
     /// The last provider settings the dialog itself applied, so Cancel restores only what the
     /// dialog changed and leaves a newer decision made elsewhere intact.
     pub dialog_applied: Option<SubtitleSettings>,
-    /// Advanced by every successful `show.subtitles` write; Cancel skips restoring when another
-    /// caller wrote after the dialog's last apply.
-    pub write_marker: u64,
-    /// The write marker of the dialog's last successful apply; `None` when the dialog is closed.
-    pub dialog_marker: Option<u64>,
+    /// Per-field generations from `show.subtitles` writes.
+    pub subtitle_writes: SubtitleWrites,
+    /// The per-field generations the dialog's last successful apply recorded.
+    pub dialog_writes: Option<SubtitleWrites>,
     /// An explicit Check Again must show its own hash result, not the provider's earlier one.
     explicit_check: bool,
     /// A cancelled install may be verified for the dialog, but must not retry the current show.
@@ -144,8 +158,8 @@ impl Default for Subtitles {
             dialog_open: false,
             dialog_baseline: None,
             dialog_applied: None,
-            write_marker: 0,
-            dialog_marker: None,
+            subtitle_writes: SubtitleWrites::default(),
+            dialog_writes: None,
             explicit_check: false,
             suppress_retry: false,
             show_instance: None,
@@ -343,6 +357,62 @@ impl Subtitles {
     /// session-only: it is not searched for again.
     pub fn adopted_dir(&self) -> Option<&std::path::Path> {
         self.adopted.as_deref()
+    }
+
+    /// Paths of the model folders a confined reply must not carry: the folder in use, a folder
+    /// chosen by hand, the independent download destination, and the diagnosed folder.
+    pub(crate) fn redaction_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for path in [Some(self.model_dir.as_path()), self.adopted.as_deref(), Some(self.install_dir.as_path()), self.model.dir.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let text = path.display().to_string();
+            if !text.is_empty() && !paths.contains(&text) {
+                paths.push(text);
+            }
+        }
+        paths
+    }
+
+    /// Path-bearing diagnostics the dialog would redact for a confined screenshot, with the
+    /// path-free text the confined reply carries instead.
+    pub(crate) fn redaction_replacements(&self) -> Vec<(String, String)> {
+        let mut replacements = Vec::new();
+        if self.model.state != ModelState::Ready
+            && let Some(problem) = &self.model.problem
+        {
+            let redacted = crate::i18n::fmt(tl!("Model {state}"), &[("state", self.model.state.as_str())]);
+            let summary = self.model.summary();
+            if summary != redacted {
+                replacements.push((summary, redacted.clone()));
+            }
+            if !problem.is_empty() && problem != &redacted {
+                replacements.push((problem.clone(), redacted));
+            }
+        }
+        if let Some(error) = &self.download_error {
+            let redacted = tl!("the model download was refused").to_string();
+            if error != &redacted {
+                replacements.push((error.clone(), redacted));
+            }
+        }
+        replacements
+    }
+
+    /// Model-state summary prefixes for the path-bearing diagnostic the dialog would redact, so a
+    /// retained tree's label is replaced even if its wording differs from the cached summary.
+    pub(crate) fn redaction_prefixes(&self) -> Vec<(String, String)> {
+        let mut prefixes = Vec::new();
+        for state in [ModelState::Incomplete, ModelState::Corrupt] {
+            let prefix = format!("Model {}:", state.as_str());
+            let redacted = crate::i18n::fmt(tl!("Model {state}"), &[("state", state.as_str())]);
+            prefixes.push((prefix, redacted));
+        }
+        prefixes
     }
 
     /// Check Again: re-check the folder in use (including one chosen by hand) without silently
@@ -633,6 +703,16 @@ impl Subtitles {
     pub(crate) fn set_model_dir(&mut self, dir: PathBuf) {
         self.model_dir = dir;
         self.checked = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_adopted_dir(&mut self, dir: PathBuf) {
+        self.adopted = Some(dir);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_install_dir(&mut self, dir: PathBuf) {
+        self.install_dir = dir;
     }
 
     /// The state `locate()` leaves behind: a folder reported by presence alone, with no check

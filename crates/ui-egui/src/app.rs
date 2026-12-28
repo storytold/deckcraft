@@ -144,6 +144,7 @@ impl SlideApp {
             control_roots: None,
             agent_input: None,
             redact_model_path: std::sync::atomic::AtomicBool::new(false),
+            pending_access_trees: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             autosave: None,
@@ -279,6 +280,11 @@ impl SlideApp {
     /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).
     pub fn set_standing_status(&mut self, msg: impl Into<String>) {
         self.standing_status = Some(msg.into());
+    }
+
+    /// The status text a confined reply must not carry, independent of the screenshot redaction.
+    pub(crate) fn status_for_redaction(&self) -> Option<&str> {
+        self.fresh_status().or(self.standing_status.as_deref())
     }
 
     /// What the status bar and the start screen show: the fresh status message, or else the

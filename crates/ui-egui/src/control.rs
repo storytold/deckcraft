@@ -480,16 +480,11 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
     }
     if let Some(result) = craft::automation::access::access_method(method, &params, host, viewport) {
         // The accessibility tree is kept from the last presented frame, which may have been a
-        // desktop pass. A confined caller gets the paths scrubbed before the reply leaves.
+        // desktop pass. A confined caller gets the model paths and diagnostics filtered before
+        // the reply leaves.
         let result = match result {
             Ok(mut value) if deckcraft_engine::file_access::current().is_some() => {
-                let paths: Vec<String> = [Some(app.subtitles.model_dir.clone()), app.subtitles.adopted_dir().map(std::path::Path::to_path_buf)]
-                    .into_iter()
-                    .flatten()
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .map(|path| path.display().to_string())
-                    .collect();
-                scrub_model_paths(&mut value, &paths);
+                redaction_for(app).apply(&mut value);
                 Ok(value)
             }
             other => other,
@@ -503,21 +498,97 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
     None
 }
 
-/// Remove the host's model paths from a confined accessibility reply (the tree it came from may
-/// still hold labels from an earlier desktop pass).
-fn scrub_model_paths(value: &mut Value, paths: &[String]) {
-    match value {
-        Value::String(text) => {
-            for path in paths {
-                if text.contains(path.as_str()) {
-                    *text = text.replace(path.as_str(), "[redacted]");
+/// What a confined reply must filter out of an accessibility tree or control description: the
+/// model folders and the path-bearing diagnostics the dialog would hide for a confined capture.
+/// Captured when a held request is queued, before its confined scope ends.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Redaction {
+    paths: Vec<String>,
+    replacements: Vec<(String, String)>,
+    prefixes: Vec<(String, String)>,
+}
+
+impl Redaction {
+    pub(crate) fn apply(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                for (from, to) in &self.replacements {
+                    if !from.is_empty() && text.contains(from.as_str()) {
+                        *text = text.replace(from.as_str(), to);
+                    }
+                    if text.is_empty() {
+                        break;
+                    }
+                }
+                for (prefix, to) in &self.prefixes {
+                    if let Some(at) = text.find(prefix.as_str()) {
+                        text.replace_range(at.., to);
+                    }
+                }
+                for path in &self.paths {
+                    if !path.is_empty() && text.contains(path.as_str()) {
+                        *text = text.replace(path.as_str(), "[redacted]");
+                    }
                 }
             }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.apply(item)),
+            Value::Object(fields) => fields.values_mut().for_each(|item| self.apply(item)),
+            _ => {}
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| scrub_model_paths(item, paths)),
-        Value::Object(fields) => fields.values_mut().for_each(|item| scrub_model_paths(item, paths)),
-        _ => {}
     }
+}
+
+/// The redaction context for a request made under the current file-access scope.
+pub(crate) fn redaction_for(app: &SlideApp) -> Redaction {
+    let mut replacements = app.subtitles.redaction_replacements();
+    if let Some(status) = app.status_for_redaction() {
+        replacements.push((status.to_owned(), String::new()));
+    }
+    Redaction { paths: app.subtitles.redaction_paths(), replacements, prefixes: app.subtitles.redaction_prefixes() }
+}
+
+/// Validate and admit a confined `ui.accessTree` request, capturing its redaction context now.
+pub(crate) fn queue_access_tree(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, params: &Value) -> Result<Redaction, String> {
+    if params.as_object().is_none_or(|fields| !fields.is_empty()) {
+        return Err("ui.accessTree takes no parameters".into());
+    }
+    host.keep_access_trees();
+    ctx.request_repaint();
+    Ok(redaction_for(app))
+}
+
+/// A confined `ui.accessTree` waiting for the settled tree; the reply is filtered with the
+/// context captured at queue time, because settlement happens outside `file_access::confine`.
+pub(crate) struct PendingAccessTree {
+    pub(crate) request: ControlRequest,
+    pub(crate) redaction: Redaction,
+}
+
+/// The reply shape of `ui.accessTree` for a settled AccessKit update.
+pub(crate) fn access_tree_result(update: &egui::accesskit::TreeUpdate) -> Value {
+    let nodes: Vec<Value> = update
+        .nodes
+        .iter()
+        .map(|(id, node)| {
+            let children: Vec<u64> = node.children().iter().map(|child| child.0).collect();
+            let mut entry = json!({"id": id.0, "role": format!("{:?}", node.role()), "children": children});
+            if let Some(name) = node.label() {
+                entry["name"] = json!(name);
+            }
+            if let Some(value) = node.value() {
+                entry["value"] = json!(value);
+            }
+            if let Some(selection) = node.text_selection() {
+                entry["textSelection"] = json!({
+                    "anchor": {"node": selection.anchor.node.0, "character": selection.anchor.character_index},
+                    "focus": {"node": selection.focus.node.0, "character": selection.focus.character_index},
+                });
+            }
+            entry
+        })
+        .collect();
+    let root = update.tree.as_ref().map(|tree| tree.root.0);
+    json!({"nodes": nodes, "focus": update.focus.0, "root": root})
 }
 
 fn mods_from(p: &Value) -> Mods {
@@ -1435,15 +1506,18 @@ mod tests {
         Ok(())
     }
 
-    /// A confined accessibility reply does not carry the host model folder, even from a tree kept
-    /// from an earlier desktop pass.
+    /// A confined accessibility reply does not carry the host model folder or a path-bearing
+    /// diagnostic, even from a tree kept from an earlier desktop pass.
     #[test]
     fn a_confined_access_reply_scrubs_the_model_path() {
         let path = "/secret/models/whisper-tiny".to_string();
-        let mut reply = json!({"name": format!("Folder: {path}"), "value": path, "rect": [0, 0, 10, 10]});
-        scrub_model_paths(&mut reply, &[path.clone()]);
+        let error = format!("cannot write {path}/model.safetensors");
+        let mut reply = json!({"name": format!("Folder: {path}"), "value": path, "description": error, "rect": [0, 0, 10, 10]});
+        Redaction { paths: vec![path.clone()], replacements: vec![(error, "the model download was refused".into())], ..Redaction::default() }
+            .apply(&mut reply);
         assert_eq!(reply["name"], "Folder: [redacted]");
         assert_eq!(reply["value"], "[redacted]");
+        assert_eq!(reply["description"], "the model download was refused");
         assert_eq!(reply["rect"], json!([0, 0, 10, 10]));
     }
 

@@ -250,7 +250,7 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
                 let opened = subtitles::open(app);
                 app.subtitles.dialog_applied = Some(opened.clone());
                 app.subtitles.dialog_baseline = Some(opened);
-                app.subtitles.dialog_marker = Some(app.subtitles.write_marker);
+                app.subtitles.dialog_writes = Some(app.subtitles.subtitle_writes);
             }
             app.subtitles.dialog_open = true;
             Ok(None)

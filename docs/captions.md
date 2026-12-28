@@ -3,9 +3,12 @@
 > **Last reviewed:** 2026-11-07 · **Last updated:** 2026-11-07 · **Change:** created (#1811)
 
 Slide Show ▸ Captions & Subtitles recognises what the presenter says with a speech model that runs
-on this machine and draws the text over the slide, or in the letterbox beside it. Nothing is sent
-anywhere: the model is downloaded once, the microphone is read locally, and inference makes no
-network call.
+on this machine and draws the text over the slide, or in the letterbox beside it. The caption
+pipeline sends nothing anywhere: the model is downloaded once, the microphone is read locally, and
+inference makes no network call. When the desktop's *AI agents* switch admits local automation
+clients, they drive the same show as the operator and can capture the window or read its
+accessibility tree, including captions drawn on the slide; that local admission is separate from
+the caption pipeline's offline inference (see [decisions.md](decisions.md#automation-and-room-speech)).
 
 The feature is one row of [slideshow-parity.md](slideshow-parity.md); the choices behind it are in
 [decisions.md](decisions.md).
@@ -90,8 +93,9 @@ Settings are per user (`prefs.json`, `Prefs::subtitles`), not part of the presen
 | Processor | CPU (default), or a requested accelerator; an unavailable one falls back to the CPU with a note |
 
 A deck carried to another machine keeps that machine's microphone, language and position, as
-PowerPoint's per-user show settings do. The caption text is not stored anywhere and disappears
-when the show ends.
+PowerPoint's per-user show settings do. The caption text is not stored in the deck, preferences or
+logs and disappears when the show ends; while a show runs, an admitted local automation client can
+still capture the window or read its accessibility tree, as it can any other content on screen.
 
 ## Commands
 

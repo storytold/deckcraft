@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use craft::automation::control::Reply;
 use craft::automation::screenshot::settle_ms;
 use craft::ui::runtime::{frame, windows::WindowHost};
 use deckcraft_engine::file_access::{self, AutomationRoots};
@@ -25,11 +26,32 @@ impl SlideApp {
         let host = WindowHost::of(ctx);
         if host.injected_idle() {
             channel.poll_access_trees(ctx);
+            self.poll_pending_access_trees(ctx, &host);
         }
         let roots = self.control_roots.clone();
         while host.injected_idle() {
             let Some(request) = channel.next_request() else { break };
-            let reply = file_access::confine(roots.as_ref(), || control::handle(self, ctx, &request));
+            let mut queued = None;
+            let reply = file_access::confine(roots.as_ref(), || {
+                // A confined access-tree reply settles after this scope has ended: hold it here
+                // with the caller's redaction context and filter it when the tree is read.
+                if request.method == "ui.accessTree" && file_access::current().is_some() {
+                    match control::queue_access_tree(self, ctx, &host, &request.params) {
+                        Ok(redaction) => {
+                            queued = Some(redaction);
+                            None
+                        }
+                        Err(error) => Some(Reply::from_result(Err(error))),
+                    }
+                } else {
+                    Some(control::handle(self, ctx, &request))
+                }
+            });
+            if let Some(redaction) = queued {
+                self.pending_access_trees.push(control::PendingAccessTree { request, redaction });
+                continue;
+            }
+            let Some(reply) = reply else { continue };
             // The keys and clicks it queued fire their commands in later passes: they stay held to the folders.
             if let Some(roots) = &roots
                 && !host.injected_idle()
@@ -43,6 +65,25 @@ impl SlideApp {
         let finished = channel.captures.drain(craft::ui::runtime::motion::now(), document);
         control::finish_captures(self, &mut channel, finished);
         self.control = Some(channel);
+    }
+
+    /// Answers held confined `ui.accessTree` requests from the settled tree, filtered with each
+    /// request's captured redaction context.
+    fn poll_pending_access_trees(&mut self, ctx: &egui::Context, host: &WindowHost) {
+        if self.pending_access_trees.is_empty() {
+            return;
+        }
+        let Some(tree) = host.access_tree(egui::ViewportId::ROOT) else {
+            host.keep_access_trees();
+            ctx.request_repaint();
+            return;
+        };
+        let base = control::access_tree_result(tree.update());
+        for pending in self.pending_access_trees.drain(..) {
+            let mut result = base.clone();
+            pending.redaction.apply(&mut result);
+            let _ = pending.request.reply.send(craft::automation::control::result_reply(Ok(result)));
+        }
     }
 
     /// The folders in force for this pass: the agent folders while input an agent queued is still

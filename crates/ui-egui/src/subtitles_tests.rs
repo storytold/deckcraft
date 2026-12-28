@@ -749,6 +749,108 @@ fn a_confined_capture_hides_retained_status_text() {
     assert!(h.query_all_by_label_contains("/secret/models").next().is_some(), "the full diagnostic returns for the local user");
 }
 
+/// A control write to a different field does not prevent Cancel restoring the field the dialog
+/// changed and the control client left alone.
+#[test]
+fn cancel_restores_fields_a_control_write_did_not_touch() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = false;
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(2);
+    h.get_by_label("Always use subtitles in the slide show").click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs.subtitles.on, "the dialog turned captions on");
+    h.state_mut().run("show.subtitles", serde_json::json!({"fontSizePt": 30})).unwrap();
+    assert_eq!(h.state().session.prefs.subtitles.font_pt, 30.0, "the control client changed the text size");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(!h.state().session.prefs.subtitles.on, "Cancel restores the caption switch the dialog changed");
+    assert_eq!(h.state().session.prefs.subtitles.font_pt, 30.0, "Cancel keeps the control client's text size");
+}
+
+/// An empty control command changes no field, so Cancel still restores what the dialog changed.
+#[test]
+fn an_empty_control_command_does_not_block_the_dialog_cancel() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = false;
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(2);
+    h.get_by_label("Always use subtitles in the slide show").click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs.subtitles.on, "the dialog turned captions on");
+    h.state_mut().run("show.subtitles", serde_json::json!({})).unwrap();
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(!h.state().session.prefs.subtitles.on, "the empty control command does not block restoration");
+}
+
+/// A confined accessibility reply filters model paths and the dialog's path-bearing diagnostics
+/// even when the kept tree came from an unconfined desktop frame.
+#[test]
+fn confined_accessibility_replies_hide_model_paths_and_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
+    use craft::automation::control::{ControlChannel, ControlRequest};
+    use deckcraft_engine::file_access::AutomationRoots;
+    use egui_kittest::kittest::Queryable;
+    use std::sync::mpsc;
+    let (sender, receiver) = mpsc::channel();
+    let mut h = crate::test_harness::harness_with(
+        deckcraft_engine::Session::with_new(),
+        crate::Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |platform| platform.control = Some(ControlChannel::new(receiver)),
+    );
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    let chosen = temp_dir("access-chosen");
+    let install = temp_dir("access-install");
+    std::fs::create_dir_all(&chosen).expect("chosen folder");
+    let model_problem = format!("cannot read {}/model.safetensors", chosen.display());
+    let download_error = format!("cannot write {}", install.join("whisper-tiny/model.safetensors").display());
+    h.state_mut().subtitles.set_cached_model(ModelStatus {
+        state: ModelState::Corrupt,
+        dir: Some(chosen.clone()),
+        problem: Some(model_problem.clone()),
+    });
+    h.state_mut().subtitles.set_adopted_dir(chosen.clone());
+    h.state_mut().subtitles.set_install_dir(install.clone());
+    h.state_mut().subtitles.download_error = Some(download_error);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(2);
+    let chosen_text = chosen.display().to_string();
+    let install_text = install.display().to_string();
+    assert!(h.query_all_by_label_contains(&chosen_text).next().is_some(), "the operator sees the chosen folder and model problem");
+    assert!(h.query_all_by_label_contains(&install_text).next().is_some(), "the operator sees the download destination");
+
+    let allowed = temp_dir("access-root");
+    std::fs::create_dir_all(&allowed).expect("allowed folder");
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some root");
+    h.state_mut().control_roots = Some(roots);
+
+    let (request, reply) = ControlRequest::new("ui.accessTree", serde_json::json!({}));
+    sender.send(request).expect("send ui.accessTree");
+    h.run_steps(3);
+    let tree = reply.try_recv().expect("ui.accessTree reply");
+    assert_eq!(tree["ok"], true, "{tree}");
+    let text = tree.to_string();
+    for path in [&chosen_text, &install_text] {
+        assert!(!text.contains(path.as_str()), "the confined access tree does not carry {path}");
+    }
+    assert!(text.contains("the model download was refused"), "the download diagnostic is filtered");
+    assert!(!text.contains("cannot read"), "the model problem is filtered: {text}");
+    let _ = std::fs::remove_dir_all(&chosen);
+    let _ = std::fs::remove_dir_all(&install);
+    let _ = std::fs::remove_dir_all(&allowed);
+    Ok(())
+}
+
 /// A control write that returns a field to the dialog's value is still a newer decision: Cancel
 /// must not revert it back to the dialog's opening value.
 #[test]

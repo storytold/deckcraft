@@ -52,7 +52,33 @@ impl SlideApp {
         if let Some(before) = before_subtitles
             && r.is_ok()
         {
-            self.subtitles.write_marker = self.subtitles.write_marker.wrapping_add(1);
+            if let Some(fields) = params.as_object() {
+                let writes = &mut self.subtitles.subtitle_writes;
+                if fields.contains_key("on") {
+                    writes.on = writes.on.wrapping_add(1);
+                }
+                if fields.contains_key("spoken") {
+                    writes.spoken = writes.spoken.wrapping_add(1);
+                }
+                if fields.contains_key("subtitle") {
+                    writes.subtitle = writes.subtitle.wrapping_add(1);
+                }
+                if fields.contains_key("microphone") {
+                    writes.microphone = writes.microphone.wrapping_add(1);
+                }
+                if fields.contains_key("position") {
+                    writes.position = writes.position.wrapping_add(1);
+                }
+                if fields.contains_key("fontSizePt") {
+                    writes.font_pt = writes.font_pt.wrapping_add(1);
+                }
+                if fields.contains_key("maxLines") {
+                    writes.max_lines = writes.max_lines.wrapping_add(1);
+                }
+                if fields.contains_key("accelerator") {
+                    writes.accelerator = writes.accelerator.wrapping_add(1);
+                }
+            }
             if !self.session.prefs.subtitles.provider_equivalent(&before) {
                 // The caller that changed a provider setting owns the startup authority: a local
                 // UI action clears a prior confined command's grant, and a confined one is

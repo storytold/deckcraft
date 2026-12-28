@@ -34,18 +34,42 @@ fn apply_patch(app: &mut SlideApp, patch: Value) -> bool {
     }
 }
 
-fn apply(app: &mut SlideApp, settings: &SubtitleSettings) -> bool {
-    let p = json!({
-        "on": settings.on,
-        "spoken": settings.spoken,
-        "subtitle": settings.subtitle,
-        "position": settings.position.as_str(),
-        "microphone": settings.microphone,
-        "fontSizePt": settings.font_pt,
-        "maxLines": settings.max_lines,
-        "accelerator": settings.accelerator.as_str(),
-    });
-    apply_patch(app, p)
+/// The command fields that differ between two settings snapshots.
+fn settings_patch(before: &SubtitleSettings, after: &SubtitleSettings) -> Value {
+    let mut fields = serde_json::Map::new();
+    if before.on != after.on {
+        fields.insert("on".into(), json!(after.on));
+    }
+    if before.spoken != after.spoken {
+        fields.insert("spoken".into(), json!(after.spoken));
+    }
+    if before.subtitle != after.subtitle {
+        fields.insert("subtitle".into(), json!(after.subtitle));
+    }
+    if before.microphone != after.microphone {
+        fields.insert("microphone".into(), json!(after.microphone.clone()));
+    }
+    if before.position != after.position {
+        fields.insert("position".into(), json!(after.position.as_str()));
+    }
+    if before.font_pt != after.font_pt {
+        fields.insert("fontSizePt".into(), json!(after.font_pt));
+    }
+    if before.max_lines != after.max_lines {
+        fields.insert("maxLines".into(), json!(after.max_lines));
+    }
+    if before.accelerator != after.accelerator {
+        fields.insert("accelerator".into(), json!(after.accelerator.as_str()));
+    }
+    Value::Object(fields)
+}
+
+fn apply(app: &mut SlideApp, before: &SubtitleSettings, after: &SubtitleSettings) -> bool {
+    let patch = settings_patch(before, after);
+    if patch.as_object().is_some_and(|fields| fields.is_empty()) {
+        return true;
+    }
+    apply_patch(app, patch)
 }
 
 /// Capture the baseline when the dialog opens, and replace persisted tags the `show.subtitles`
@@ -56,7 +80,7 @@ pub(super) fn open(app: &mut SlideApp) -> SubtitleSettings {
     settings.spoken = accepted_spoken(&settings.spoken);
     settings.subtitle = accepted_subtitle(&settings.subtitle);
     if settings != previous {
-        apply(app, &settings);
+        apply(app, &previous, &settings);
     }
     // A fresh open re-enumerates the input devices: one connected or removed since the app
     // started must show up without a restart.
@@ -223,7 +247,7 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 });
             });
 
-            if changed && apply(app, &next) {
+            if changed && apply(app, &current, &next) {
                 record_dialog_change(&mut app.subtitles, &current, &next);
             }
 
@@ -253,41 +277,46 @@ pub(super) fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
 /// Remember the fields the dialog itself changed, so Cancel restores those and not a newer
 /// decision made elsewhere while the dialog was open.
 fn record_dialog_change(subtitles: &mut crate::subtitles::Subtitles, before: &SubtitleSettings, after: &SubtitleSettings) {
-    subtitles.dialog_marker = Some(subtitles.write_marker);
+    let current = subtitles.subtitle_writes;
     let Some(applied) = subtitles.dialog_applied.as_mut() else { return };
-    if before.on != after.on {
-        applied.on = after.on;
+    let Some(writes) = subtitles.dialog_writes.as_mut() else { return };
+    macro_rules! record {
+        ($field:ident, clone) => {
+            if before.$field != after.$field {
+                applied.$field.clone_from(&after.$field);
+                writes.$field = current.$field;
+            }
+        };
+        ($field:ident, copy) => {
+            if before.$field != after.$field {
+                applied.$field = after.$field;
+                writes.$field = current.$field;
+            }
+        };
     }
-    if before.spoken != after.spoken {
-        applied.spoken.clone_from(&after.spoken);
-    }
-    if before.subtitle != after.subtitle {
-        applied.subtitle.clone_from(&after.subtitle);
-    }
-    if before.microphone != after.microphone {
-        applied.microphone.clone_from(&after.microphone);
-    }
-    if before.position != after.position {
-        applied.position = after.position;
-    }
-    if before.font_pt != after.font_pt {
-        applied.font_pt = after.font_pt;
-    }
-    if before.max_lines != after.max_lines {
-        applied.max_lines = after.max_lines;
-    }
-    if before.accelerator != after.accelerator {
-        applied.accelerator = after.accelerator;
-    }
+    record!(on, copy);
+    record!(spoken, clone);
+    record!(subtitle, clone);
+    record!(microphone, clone);
+    record!(position, copy);
+    record!(font_pt, copy);
+    record!(max_lines, copy);
+    record!(accelerator, copy);
 }
 
 /// The fields Cancel puts back: only fields the dialog changed, and only while no other caller
-/// has changed them since the dialog's last write.
-fn cancel_patch(opened: &SubtitleSettings, applied: &SubtitleSettings, current: &SubtitleSettings) -> Value {
+/// has written the field since the dialog's last write.
+fn cancel_patch(
+    opened: &SubtitleSettings,
+    applied: &SubtitleSettings,
+    current: &SubtitleSettings,
+    writes: &crate::subtitles::SubtitleWrites,
+    dialog_writes: &crate::subtitles::SubtitleWrites,
+) -> Value {
     let mut patch = serde_json::Map::new();
     macro_rules! restore {
         ($field:ident, $key:literal, $value:expr) => {
-            if opened.$field != applied.$field && current.$field == applied.$field {
+            if opened.$field != applied.$field && current.$field == applied.$field && writes.$field == dialog_writes.$field {
                 let _ = patch.insert($key.to_owned(), $value);
             }
         };
@@ -305,15 +334,12 @@ fn cancel_patch(opened: &SubtitleSettings, applied: &SubtitleSettings, current: 
 
 /// Close the window; Cancel restores the settings the dialog changed, Close keeps them.
 pub(super) fn close(app: &mut SlideApp, restore: bool) {
-    let marker = app.subtitles.dialog_marker.take();
     let baseline = app.subtitles.dialog_baseline.take();
     let applied = app.subtitles.dialog_applied.take();
-    if restore
-        && marker == Some(app.subtitles.write_marker)
-        && let (Some(opened), Some(applied)) = (baseline, applied)
-    {
+    let dialog_writes = app.subtitles.dialog_writes.take();
+    if restore && let (Some(opened), Some(applied), Some(dialog_writes)) = (baseline, applied, dialog_writes) {
         let current = app.session.prefs.subtitles.clone();
-        let patch = cancel_patch(&opened, &applied, &current);
+        let patch = cancel_patch(&opened, &applied, &current, &app.subtitles.subtitle_writes, &dialog_writes);
         if patch.as_object().is_some_and(|object| !object.is_empty()) {
             apply_patch(app, patch);
         }

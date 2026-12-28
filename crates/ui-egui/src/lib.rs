@@ -156,6 +156,9 @@ pub struct SlideApp {
     /// Hide the Subtitle Settings model-folder path while a confined capture is pending; the
     /// capture is painted on a later desktop pass, so the request's scope is gone by then.
     pub(crate) redact_model_path: std::sync::atomic::AtomicBool,
+    /// Confined `ui.accessTree` requests waiting for the settled tree, with the redaction
+    /// context captured when each was queued.
+    pub(crate) pending_access_trees: Vec<control::PendingAccessTree>,
     /// The agents link while the ArtCraft Launcher's switch may let agents in ([`SlideApp::with_agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     agents: Option<Box<agents::Agents>>,

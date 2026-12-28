@@ -98,5 +98,23 @@ microphone, position, text size, maximum lines and the processor (accelerator). 
 - The engine's `Prefs` is already the per-user settings channel the desktop persists at exit, so
   the control channel and MCP see and change the same values.
 
-The caption text itself is not stored anywhere: it is this show's caption and disappears when the
-show ends.
+The caption text itself is not stored in the deck, preferences or logs: it is this show's caption
+and disappears when the show ends.
+
+## Automation and room speech
+
+The caption pipeline is local: the model is downloaded once, the microphone is read on this
+machine, and inference makes no network call. Desktop automation is a separate local boundary. An
+agent admitted by the ArtCraft Launcher's *AI agents* switch authenticates to the open window's
+control channel and can drive the same show the operator can; the OS microphone permission is the
+other gate when capture opens the device. Those two gates are the decision, not a separate
+per-caption presenter approval: an admitted agent can already start and end shows and read or
+capture the window, and the caption overlay is part of what the show draws.
+
+The same confinement and redaction rules apply to captions as to the rest of the window:
+`show.subtitles` through a confined request carries that request's file-access grant, so it cannot
+start a provider when the model folder is outside the grant; screenshot destinations are checked
+against the agent folders and model paths are redacted from confined screenshots and accessibility
+replies, while recognized speech in the running overlay is show content like any other slide text.
+The caption text is only in memory for the running show and in any window capture or accessibility
+reply an admitted local client asks for; it is not stored in the deck, preferences or logs.
