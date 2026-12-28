@@ -20,7 +20,7 @@ use craft::ui::style::{TypeRole, Variant};
 use craft::ui::text::TextField;
 
 /// Save As and Change File Type: (id for [`SlideApp::export_as`], label, detail).
-pub const SAVE_TYPES: [(&str, &str, &str); 9] = [
+pub const SAVE_TYPES: [(&str, &str, &str); 11] = [
     ("pptx", "PowerPoint Presentation (*.pptx)", "Opens in PowerPoint and other presentation apps"),
     ("deckcraft", "DeckCraft Presentation (*.deckcraft)", "DeckCraft's own format: everything is kept"),
     ("pdf", "PDF (*.pdf)", "A fixed copy that keeps its layout on any device"),
@@ -28,8 +28,10 @@ pub const SAVE_TYPES: [(&str, &str, &str); 9] = [
     ("rtf", "Outline/RTF (*.rtf)", "The slide titles and bullet text for word processors"),
     ("png", "PNG Picture (*.png)", "The current slide as a picture"),
     ("jpeg", "JPEG Picture (*.jpg)", "The current slide as a compressed picture"),
+    ("jxl", "JPEG XL Picture (*.jxl)", "The current slide as a losslessly compressed picture"),
     ("pngAll", "PNG Pictures, all slides (*.png)", "Every slide as its own picture"),
     ("jpegAll", "JPEG Pictures, all slides (*.jpg)", "Every slide as its own compressed picture"),
+    ("jxlAll", "JPEG XL Pictures, all slides (*.jxl)", "Every slide as its own losslessly compressed picture"),
 ];
 
 /// Info page properties: (`file.properties` key, label, hint).

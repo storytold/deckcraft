@@ -112,3 +112,13 @@ in craft-fonts, including the LXGW Reserved Font Names and original Klee notice.
 ## FreeBSD audio
 
 The FreeBSD build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/ec472292dccc9969d9dfe407adc605b5e61f1e04) (Apache-2.0) with the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT). Its licence is in `NOTICE`.
+
+## JPEG XL slide export
+
+`craft-image-codecs` (storytold/craft-libs, MIT OR Apache-2.0) writes `.jxl` slide pictures. It brings in these crates, unmodified; their notices are in `NOTICE`.
+
+| Crate | Author | Source | Licence | Used for |
+|---|---|---|---|---|
+| zune-jpegxl 0.5.2 | zune-image developers | https://crates.io/crates/zune-jpegxl/0.5.2 | MIT OR Apache-2.0 OR Zlib | The lossless JPEG XL encoder |
+| jpeg-encoder 0.7.1 | Volker Ströbel; parts from the Independent JPEG Group's software | https://crates.io/crates/jpeg-encoder/0.7.1 | (MIT OR Apache-2.0) AND IJG | Required by `craft-image-codecs` |
+| qoi 0.4.1 | Ivan Smirnov | https://crates.io/crates/qoi/0.4.1 | MIT OR Apache-2.0 | Required by `craft-image-codecs` |

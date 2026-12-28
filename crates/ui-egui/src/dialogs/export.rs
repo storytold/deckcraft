@@ -53,6 +53,8 @@ fn rows(n: i64) -> Vec<Param> {
                     ("pngAll", "PNG images (all slides)"),
                     ("jpeg", "JPEG image (current slide)"),
                     ("jpegAll", "JPEG images (all slides)"),
+                    ("jxl", "JPEG XL image (current slide)"),
+                    ("jxlAll", "JPEG XL images (all slides)"),
                     ("pptx", "PowerPoint Presentation (.pptx)"),
                     ("outline", "Outline (.txt)"),
                     ("gif", "Animated GIF (.gif)"),
@@ -82,7 +84,7 @@ fn rows(n: i64) -> Vec<Param> {
         Param::new("hidden", tl!("Include hidden slides"), ParamKind::bool(false)).visible_when("fmt", "pdf"),
         Param::new("smallerPdf", smaller_pdf_label(), ParamKind::bool(false)).visible_when("fmt", "pdf"),
         Param::new("pngTransparent", tl!("Transparent background"), ParamKind::bool(false))
-            .visible_when_in("fmt", ["png", "pngAll"])
+            .visible_when_in("fmt", ["png", "pngAll", "jxl", "jxlAll"])
             .tooltip(tl!("Leave the slide background out: only what is on the slide is drawn")),
         Param::new("gifSize", tl!("Size:"), ParamKind::choice(sizes, Some("medium".into()))).visible_when("fmt", "gif"),
         Param::new(
@@ -123,7 +125,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
                 fields.bool("smallerPdf").unwrap_or(false),
             )
         }
-        "png" | "pngAll" => {
+        "png" | "pngAll" | "jxl" | "jxlAll" => {
             json!({"transparentBackground": fields.bool("pngTransparent").unwrap_or(false)})
         }
         "gif" => {

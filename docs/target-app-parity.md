@@ -248,7 +248,7 @@ Carried from the 2026-10-07 ROADMAP status and updated with what has landed sinc
   VP9 and AV1 video in MP4/MOV/WebM/MKV with pure-Rust decoders; poster frames, trim, fades,
   volume, loop, play across slides.
 - **Files:** `.deckcraft` (zip + JSON), PPTX import/export (also opens `.potx`/`.ppsx`), PDF
-  export (slides, notes, handouts 1–9 per page, text layer, links, bookmarks), PNG/JPEG, outline
+  export (slides, notes, handouts 1–9 per page, text layer, links, bookmarks), PNG/JPEG/JPEG XL, outline
   text, AutoRecover.
 - **Automation:** 328 engine commands (`cmd!` registrations in `crates/engine/src/cmd/*`), every
   one reachable from `deckcraft-cli`, the JSON control channel and MCP. The menu-bar measurement

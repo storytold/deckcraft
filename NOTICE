@@ -88,6 +88,18 @@ Code dependencies
   licence is retained in licenses/pdf-writer/LICENSE-ICC.txt and exact files, sources
   and hashes are in ATTRIBUTION.md.
 
+- JPEG XL slide export uses craft-image-codecs from craft-libs (same owner, MIT OR Apache-2.0),
+  which brings in these crates, used unmodified:
+  zune-jpegxl 0.5.2 (https://crates.io/crates/zune-jpegxl/0.5.2), MIT OR Apache-2.0 OR Zlib,
+  Copyright (c) zune-image developers;
+  qoi 0.4.1 (https://crates.io/crates/qoi/0.4.1), MIT OR Apache-2.0,
+  Copyright (c) 2022 Ivan Smirnov;
+  jpeg-encoder 0.7.1 (https://crates.io/crates/jpeg-encoder/0.7.1), (MIT OR Apache-2.0) AND IJG,
+  Copyright (c) 2021 Volker Ströbel. Its IJG-derived portions are copyright (C) 1991-2020,
+  Thomas G. Lane, Guido Vollbeding, and come with no warranty; the terms are in the crate's
+  LICENSE-IJG file.
+  This software is based in part on the work of the Independent JPEG Group.
+
 
 egui icon font subset (dependency asset)
 ----------------------------------------

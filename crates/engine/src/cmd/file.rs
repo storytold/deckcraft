@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?: deckcraft|pptx|potx|ppsx}", has_doc, save_as),
         cmd!(noundo "file.saveTemplate", "Save as Template…", ["File"], None, "{path}", has_doc, save_as),
         cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx|potx|ppsx|outline|txt|rtf|pdf|gif} → {data: base64}", has_doc, save_bytes_cmd),
-        cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg; files carry the format's extension when path has none); gif adds frames, width, height, secondsPerSlide", has_doc, export),
+        cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|jxl|pptx|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png, jxl: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg, jxl; files carry the format's extension when path has none); gif adds frames, width, height, secondsPerSlide", has_doc, export),
         cmd!(
             query "file.info",
             "Info",
@@ -463,7 +463,7 @@ pub fn save_bytes(doc: &Presentation, format: &str) -> Result<Vec<u8>> {
         "rtf" => Ok(deckcraft_format::rtf::slides_to_rtf(doc).into_bytes()),
         "pdf" => deckcraft_pdf::export(doc, &Default::default()).map_err(|e| EngineError::Other(e.to_string())),
         "gif" => gif_bytes(doc, &Value::Null),
-        "png" | "jpeg" | "jpg" => Err(EngineError::Other("saving a presentation as a single image isn't supported; use file.export".into())),
+        "png" | "jpeg" | "jpg" | "jxl" => Err(EngineError::Other("saving a presentation as a single image isn't supported; use file.export".into())),
         "deckcraft" => deckcraft_format::save(doc).map_err(|e| EngineError::Other(e.to_string())),
         _ => Err(EngineError::Other(format!("unknown save format `{format}`"))),
     }
@@ -559,7 +559,7 @@ pub fn pdf_bytes(doc: &Presentation, p: &Value) -> Result<Vec<u8>> {
 }
 
 /// The output extensions [`format_for_path`] maps to a writer of that format.
-pub const WRITABLE_EXTENSIONS: &[&str] = &["deckcraft", "pptx", "potx", "ppsx", "pdf", "png", "jpg", "jpeg", "gif", "txt", "md", "rtf"];
+pub const WRITABLE_EXTENSIONS: &[&str] = &["deckcraft", "pptx", "potx", "ppsx", "pdf", "png", "jpg", "jpeg", "jxl", "gif", "txt", "md", "rtf"];
 
 /// The format a file named `path` is written in, or `None` when its extension names no format
 /// DeckCraft writes (`.odp`, `.svg`, no extension …): [`format_for_path`] would save
@@ -612,7 +612,7 @@ pub fn validate_presentation_save(path: Option<&str>, format: Option<&str>) -> R
 fn writable_format(path: &str) -> Result<&'static str> {
     writable_format_for_path(path).ok_or_else(|| {
         EngineError::Other(format!(
-            "{path}: DeckCraft cannot save this file type; save as .pptx, .potx, .ppsx, .deckcraft, .pdf, .png, .jpg/.jpeg, .gif, .txt, .md or .rtf"
+            "{path}: DeckCraft cannot save this file type; save as .pptx, .potx, .ppsx, .deckcraft, .pdf, .png, .jpg/.jpeg, .jxl, .gif, .txt, .md or .rtf"
         ))
     })
 }
@@ -664,6 +664,8 @@ pub fn format_for_path(path: &str) -> &'static str {
         "png"
     } else if l.ends_with(".jpg") || l.ends_with(".jpeg") {
         "jpeg"
+    } else if l.ends_with(".jxl") {
+        "jxl"
     } else if l.ends_with(".pdf") {
         "pdf"
     } else if l.ends_with(".gif") {
@@ -737,19 +739,40 @@ pub fn render_png(doc: &Presentation, index: usize, scale: f64, edit: bool) -> (
 
 /// [`render_png`]; `transparent` leaves the slide background out (#784).
 pub fn render_png_with(doc: &Presentation, index: usize, scale: f64, edit: bool, transparent: bool) -> (Vec<u8>, u32, u32) {
+    let (img, scale) = render_image(doc, index, scale, edit, transparent);
+    (img.to_png_at(deckcraft_render::dpi_for_scale(scale)), img.width, img.height)
+}
+
+/// [`render_png_with`] as lossless JPEG XL.
+pub fn render_jxl_with(doc: &Presentation, index: usize, scale: f64, edit: bool, transparent: bool) -> Result<(Vec<u8>, u32, u32)> {
+    let (img, _) = render_image(doc, index, scale, edit, transparent);
+    Ok((img.to_jxl().map_err(EngineError::Other)?, img.width, img.height))
+}
+
+/// Slide `index` drawn at [`image_scale`]`(scale)`, and that scale.
+fn render_image(doc: &Presentation, index: usize, scale: f64, edit: bool, transparent: bool) -> (deckcraft_render::Image, f64) {
     let scale = image_scale(doc, scale);
     let opts = deckcraft_render::RenderOpts { scale, edit, transparent_background: transparent, ..Default::default() };
-    let img = deckcraft_render::render_slide(doc, index, &opts);
-    (img.to_png_at(deckcraft_render::dpi_for_scale(scale)), img.width, img.height)
+    (deckcraft_render::render_slide(doc, index, &opts), scale)
 }
 
 fn finite_scale(scale: f64) -> f64 {
     if scale.is_finite() { scale.clamp(0.01, 16.0) } else { 1.0 }
 }
 
-fn picture_bytes(img: &deckcraft_render::Image, format: &str, scale: f64) -> Vec<u8> {
+/// Whether a picture format keeps transparency, so an export can leave the slide background out.
+pub fn picture_keeps_transparency(format: &str) -> bool {
+    matches!(format, "png" | "jxl")
+}
+
+/// `img`, drawn at `scale` pixels per point, as a `png`, `jxl` or JPEG file.
+pub fn picture_bytes(img: &deckcraft_render::Image, format: &str, scale: f64) -> Result<Vec<u8>> {
     let dpi = deckcraft_render::dpi_for_scale(scale);
-    if format == "png" { img.to_png_at(dpi) } else { img.to_jpeg_at(92, Some(dpi)) }
+    match format {
+        "png" => Ok(img.to_png_at(dpi)),
+        "jxl" => img.to_jxl().map_err(EngineError::Other),
+        _ => Ok(img.to_jpeg_at(92, Some(dpi))),
+    }
 }
 
 fn render(s: &mut Session, p: &Value) -> Result<Value> {
@@ -814,11 +837,11 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let scale = finite_scale(f64_or(p, "scale", 2.0));
     let transparent = bool_or(p, "transparentBackground", false);
-    if transparent && format != "png" {
-        return Err(bad("file.export", format!("a transparent background is for PNG export, not {format}")));
+    if transparent && !picture_keeps_transparency(&format) {
+        return Err(bad("file.export", format!("a transparent background is for PNG and JPEG XL export, not {format}")));
     }
     match format.as_str() {
-        "png" | "jpeg" | "jpg" => {
+        "png" | "jpeg" | "jpg" | "jxl" => {
             let slides: Vec<usize> = match opt_usize_param(p, "slide", "file.export")? {
                 Some(i) => vec![i],
                 None if bool_or(p, "all", false) => (0..st.doc.slides.len()).collect(),
@@ -836,7 +859,6 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
                     *i,
                     &deckcraft_render::RenderOpts { scale, transparent_background: transparent, ..Default::default() },
                 );
-                let bytes = picture_bytes(&img, &format, scale);
                 let out = if slides.len() == 1 {
                     picture_path(&path, &format)
                 } else {
@@ -845,8 +867,10 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
                     let ext = pth.extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| format.clone());
                     pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()
                 };
-                // Say which slides made it when one can't be written (disk full part-way).
-                write_file(&out, &bytes)
+                // Say which slides made it when one can't be written (disk full part-way). Slides share
+                // one size, so a picture too small for its format is refused at the first.
+                picture_bytes(&img, &format, scale)
+                    .and_then(|bytes| write_file(&out, &bytes))
                     .map_err(|e| if written.is_empty() { e } else { EngineError::Other(format!("{e} (slides 1–{k} were written)")) })?;
                 written.push(out);
             }

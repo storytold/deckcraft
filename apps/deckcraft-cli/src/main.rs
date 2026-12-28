@@ -305,6 +305,7 @@ fn info(args: &[String]) -> Result<(), String> {
 }
 
 fn render(args: &[String]) -> Result<(), String> {
+    use deckcraft_engine::cmd::file::{format_for_path, render_jxl_with, render_png_with};
     let mut input = None;
     let mut sample = false;
     let mut slide: Option<usize> = None;
@@ -332,7 +333,7 @@ fn render(args: &[String]) -> Result<(), String> {
                     && !sample
                     && !other.starts_with("--")
                     && out.is_none()
-                    && !(other.ends_with(".png") || other.ends_with(".jpg"))
+                    && !(other.ends_with(".png") || other.ends_with(".jpg") || other.ends_with(".jxl"))
                     || (input.is_none() && !sample && std::path::Path::new(other).is_file()) =>
             {
                 input = Some(other.to_string())
@@ -346,13 +347,18 @@ fn render(args: &[String]) -> Result<(), String> {
     let st = s.doc().map_err(|e| e.to_string())?;
     let n = st.doc.slides.len();
     let list = slide_indices(n, all, slide)?;
+    let jxl = !all && format_for_path(&out) == "jxl";
     if all {
         std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
     }
     for i in list {
-        let (png, w, h) = deckcraft_engine::cmd::file::render_png_with(&st.doc, i, scale, edit, transparent);
+        let (bytes, w, h) = if jxl {
+            render_jxl_with(&st.doc, i, scale, edit, transparent).map_err(|e| format!("{out}: {e}"))?
+        } else {
+            render_png_with(&st.doc, i, scale, edit, transparent)
+        };
         let path = if all { format!("{out}/slide-{:02}.png", i + 1) } else { out.clone() };
-        std::fs::write(&path, png).map_err(|e| format!("{path}: {e}"))?;
+        std::fs::write(&path, bytes).map_err(|e| format!("{path}: {e}"))?;
         outln!("{path} ({w}×{h})");
     }
     Ok(())

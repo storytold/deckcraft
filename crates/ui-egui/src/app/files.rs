@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
 use deckcraft_engine::cmd::file::{
-    WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format, save_bytes,
+    WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, picture_bytes, picture_keeps_transparency,
+    presentation_save_format, save_bytes,
 };
 use deckcraft_model::Presentation;
 
@@ -247,8 +248,8 @@ impl SlideApp {
         format!("{name}.{ext}")
     }
 
-    /// Exports the active presentation as `fmt` (`pdf`, `png`, `pngAll`, `jpeg`, `jpegAll`, `pptx`,
-    /// `deckcraft`, `outline`) through the installed file service. `extra` supplies export options.
+    /// Exports the active presentation as `fmt` (`pdf`, `png`, `pngAll`, `jpeg`, `jpegAll`, `jxl`,
+    /// `jxlAll`, `pptx`, `deckcraft`, `outline`) through the installed file service. `extra` supplies export options.
     /// The presentation keeps its own file; a pending ticket returns false until it settles.
     pub fn export_as(&mut self, fmt: &str, extra: Value) -> bool {
         succeeded(&self.export_copies(fmt, extra, None))
@@ -264,6 +265,8 @@ impl SlideApp {
             "pngAll" => ("png", "png", true),
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
+            "jxl" => ("jxl", "jxl", false),
+            "jxlAll" => ("jxl", "jxl", true),
             "pptx" => ("pptx", "pptx", false),
             "outline" | "txt" => ("txt", "txt", false),
             "rtf" => ("rtf", "rtf", false),
@@ -278,9 +281,12 @@ impl SlideApp {
         };
         let suggested = self.suggested_name(ext);
         let files = match format {
-            "png" | "jpeg" => {
+            "png" | "jpeg" | "jxl" => {
                 let transparent = extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false);
-                web_image_files(&doc, slide, all, &title, ext, transparent)
+                match web_image_files(&doc, slide, all, &title, ext, transparent) {
+                    Ok(files) => files,
+                    Err(e) => return self.file_failure(e.to_string()),
+                }
             }
             _ => {
                 let bytes = match format {
@@ -822,7 +828,7 @@ impl SlideApp {
 
 /// Images for the browser download: the current slide, or every slide (named `<name>1.png`,
 /// `<name>2.png`... like the native export) when `all`. `transparent` leaves the slide
-/// background out (PNG only, #784).
+/// background out (PNG and JPEG XL only, #784).
 pub(crate) fn web_image_files(
     doc: &deckcraft_model::Presentation,
     current: usize,
@@ -830,20 +836,19 @@ pub(crate) fn web_image_files(
     name: &str,
     ext: &str,
     transparent: bool,
-) -> Vec<(String, Vec<u8>)> {
+) -> deckcraft_engine::Result<Vec<(String, Vec<u8>)>> {
     let slides: Vec<usize> = if all { (0..doc.slides.len()).collect() } else { vec![current] };
     let single = slides.len() == 1;
     let scale = 2.0;
-    let dpi = deckcraft_render::dpi_for_scale(scale);
+    let transparent_background = transparent && picture_keeps_transparency(ext);
     slides
         .into_iter()
         .enumerate()
         .map(|(k, i)| {
-            let opts = deckcraft_render::RenderOpts { scale, transparent_background: transparent && ext == "png", ..Default::default() };
+            let opts = deckcraft_render::RenderOpts { scale, transparent_background, ..Default::default() };
             let img = deckcraft_render::render_slide(doc, i, &opts);
-            let bytes = if ext == "png" { img.to_png_at(dpi) } else { img.to_jpeg_at(92, Some(dpi)) };
-            let file = image_file_name(name, ext, k, single);
-            (file, bytes)
+            let bytes = picture_bytes(&img, ext, scale)?;
+            Ok((image_file_name(name, ext, k, single), bytes))
         })
         .collect()
 }
