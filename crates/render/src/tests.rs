@@ -372,6 +372,32 @@ fn chart_axis_titles_are_drawn() {
 }
 
 #[test]
+fn chart_secondary_axis_title_is_drawn_on_the_right() {
+    let draw = |y2_title: Option<&str>, y2_hidden: bool| {
+        let mut c = Chart::sample(ChartType::Combo);
+        c.title = None;
+        c.legend = None;
+        c.axis_titles = (None, None);
+        if let Some(last) = c.series.last_mut() {
+            last.secondary_axis = true;
+        }
+        c.y2_title = y2_title.map(str::to_owned);
+        c.y2_hidden = y2_hidden;
+        let sh = Shape { id: ShapeId(625), xfrm: Some(Xfrm::new(0.0, 0.0, 960.0, 540.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let ink = |img: &Image, r: (u32, u32, u32, u32)| {
+        (r.0..r.2).flat_map(|x| (r.1..r.3).map(move |y| (x, y))).filter(|(x, y)| img.pixel(*x, *y)[0] < 160).count()
+    };
+    let bare = draw(None, false);
+    let titled = draw(Some("Margin (%)"), false);
+    let hidden = draw(Some("Margin (%)"), true);
+    let right = (892, 150, 922, 390);
+    assert!(ink(&titled, right) > ink(&bare, right) + 30, "secondary value axis title on the right");
+    assert_eq!(ink(&hidden, right), ink(&bare, right), "hidden secondary axis omits its title");
+}
+
+#[test]
 fn column_series_draw_their_pattern_fill_and_no_fill_with_their_outline() {
     // Three column series, as PowerPoint draws them: a red-on-yellow pattern, no fill with a blue
     // outline, and no fill at all. None takes a palette colour; the legend keys match the bars.

@@ -918,6 +918,24 @@ fn draw_axis_titles(ctx: &mut RenderContext, rctx: &Ctx, draw: &AxisTitleDrawing
         );
         area.x0 += band_h + base * 0.3;
     }
+    if !horiz
+        && !c.y2_hidden
+        && c.axis_scale(true, 5).is_some()
+        && let Some(t) = c.y2_title.as_deref().filter(|t| !t.is_empty())
+    {
+        let (cx, cy) = (area.x1 - band_h / 2.0, (area.y0 + area.y1) / 2.0);
+        let turned = m * Affine::translate((cx, cy)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        let half = area.height() / 2.0;
+        label(
+            ctx,
+            rctx,
+            turned,
+            t,
+            Rect::new(-half, -band_h / 2.0, half, band_h / 2.0),
+            LabelStyle { size: base, align: Align::Center, anchor: Anchor::Middle, col: text_col, bold: true },
+        );
+        area.x1 -= band_h + base * 0.3;
+    }
     area
 }
 
