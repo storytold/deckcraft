@@ -18,7 +18,7 @@ number.
 | **Essentials user** | **~62%** | **estimated**: [method below](#mainstream-practitioner-and-essentials-user) |
 | Stage | **alpha** (beta is ~20 points and 110–197 h away) | judgement: ~55% is in the alpha band and all six core workflows pass the [alpha gate](roadmap.md#alpha-gate-powerpoints-core-workflows) |
 | Remaining effort to beta | **110–197 Opus 5.5 agent hours** | estimated, itemized in [roadmap.md](roadmap.md) |
-| Remaining effort to full parity | **~365–650 Opus 5.5 agent hours** | estimated, by dimension below |
+| Remaining effort to full parity | **~350–626 Opus 5.5 agent hours** | estimated, by dimension below |
 
 The menu figure is lower than the checklist figure because PowerPoint's menu bar lists every chart
 type, SmartArt category, action button and media source as its own item, and many DeckCraft
@@ -66,7 +66,7 @@ The weights are what those users actually depend on, written down so the total c
 | Localization | 5% | ~21% | 40–71 + native review | [localization-parity.md](localization-parity.md) | English built-in; German, French, and Spanish catalogs exist in shared `craft-i18n` (#1488, #2106, #2759) and are embedded only when the build sets `CRAFT_I18N_DIR` (builds without it, including the optional unsigned macOS nightly job, are English-only). PowerPoint for Mac ships 26 languages. Bidi and Arabic shaping in slide text exist |
 | Ecosystem (templates, add-ins) | 3% | ~25% | 10–20 | [gaps.md](gaps.md) | 8 original themes and 6 original starter decks; PowerPoint's large template gallery remains; no add-ins or VBA (out of scope by policy) |
 | AI features | 2% | ~10% | 20–40 (owner decision on models) | [gaps.md](gaps.md) | No Designer, Copilot, Speaker Coach, live subtitles or Translate (all Microsoft cloud services). Agents drive every command over MCP instead |
-| **Total** | 100% | **~55%** (Σ weight × ready = 55.3) | **~365–650** | | |
+| **Total** | 100% | **~55%** (earlier headline estimate; displayed rows sum to 55.95%) | **~350–626** | | |
 | Automation (✱, not weighted) | | ahead | 0 | [mcp.md](mcp.md), [control-protocol.md](control-protocol.md) | Every command is scriptable from the CLI, a JSON control channel and MCP, headless or against the running app; PowerPoint for Mac has AppleScript and VBA only |
 
 About 60% of the hours parallelize across crates (formats, render, text, UI, media, localization
