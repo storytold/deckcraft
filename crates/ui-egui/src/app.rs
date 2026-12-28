@@ -95,8 +95,8 @@ impl SlideApp {
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
-        // البناء بلا craft-fonts لا يحوي وجهًا عربيًا، فنستعير خطوط النظام كي لا تظهر الواجهة العربية مربعات.
-        // تُستثنى الاختبارات كي لا تتوقف نتائجها على الخطوط المثبتة في الجهاز.
+        // A build without craft-fonts carries no Arabic face, so borrow system fonts to keep the Arabic interface from drawing as boxes.
+        // Tests are excluded so their results do not depend on the fonts installed on the machine.
         #[cfg(all(not(target_arch = "wasm32"), not(test)))]
         let fonts = if deckcraft_fonts::CRAFT_FONTS.iter().any(|face| face.scripts.contains(&"Arab")) {
             fonts

@@ -44,7 +44,7 @@ fn every_tab_dialog_pane_and_view_lays_out_right_to_left() {
 
     for page in crate::backstage::Page::ALL {
         run(&mut h, "app.backstage", json!({"page": page.id()}));
-        // القائمة الجانبية لصفحات الملف تظهر في الجهة اليمنى.
+        // The backstage side menu sits on the right.
         let nav = h.get_all_by_label("Save As").map(|n| n.rect().center().x).fold(f32::MIN, f32::max);
         assert!(nav > h.ctx.content_rect().center().x, "{}: the backstage navigation is on the right", page.id());
         run(&mut h, "app.backstage", json!({"on": false}));
@@ -60,12 +60,12 @@ fn every_tab_dialog_pane_and_view_lays_out_right_to_left() {
     let title = h.state().session.active().and_then(|d| d.current_slide()).map(|s| s.shapes[0].id.0).unwrap();
     let typed = ["paragraph", "tabs", "hyperlink", "customShow", "find", "spelling", "about", "preferences", "accessibility"];
     for dialog in crate::dialogs::FORMS.iter().map(|(id, _)| *id).chain(typed) {
-        // بعض النوافذ، مثل علامات الجدولة، لا يفتح إلا أثناء تحرير نص.
+        // Some dialogs, such as Tabs, only open while text is being edited.
         run(&mut h, "text.edit", json!({"id": title}));
         h.state_mut().open_dialog(dialog, json!({}));
         h.run_steps(3);
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "{dialog} opens");
-        // زر الإلغاء في ذيل النافذة ينتقل إلى نصفها الأيسر.
+        // The Cancel button in the dialog footer moves to the left half.
         for cancel in h.query_all_by_label("Cancel") {
             assert!(cancel.rect().center().x < h.ctx.content_rect().center().x, "{dialog}: the footer is mirrored");
             footers += 1;

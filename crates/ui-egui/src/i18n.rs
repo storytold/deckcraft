@@ -113,12 +113,12 @@ impl Lang {
         self.i18n().name(self.lang)
     }
 
-    /// هل تُكتب هذه اللغة من اليمين إلى اليسار.
+    /// Whether this language is written right to left.
     pub fn rtl(self) -> bool {
         self.i18n().rtl(self.lang)
     }
 
-    /// اتجاه تخطيط الواجهة في هذه اللغة.
+    /// The layout direction of the interface in this language.
     pub fn direction(self) -> craft_i18n::Direction {
         if self.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr }
     }
