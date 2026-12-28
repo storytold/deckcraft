@@ -3700,7 +3700,16 @@ fn series_markers_draw_their_own_symbol() {
         magenta_pixels(&render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 4.0, ..Default::default() }))
     };
     let symbols = ["circle", "square", "diamond", "triangle", "dash", "dot", "plus", "x", "star"];
-    for (kind, legend) in [(ChartType::LineMarkers, false), (ChartType::LineMarkers, true), (ChartType::Radar, false)] {
+    for m in symbols {
+        assert!(
+            kurbo::Shape::area(&crate::chart::marker_path(m, kurbo::Point::ZERO, 3.5)).abs() > 1.0,
+            "{m} has a shape of its own, whatever line is drawn under it"
+        );
+    }
+    let scatter = ChartType::Scatter;
+    for (kind, legend) in
+        [(ChartType::LineMarkers, false), (ChartType::LineMarkers, true), (ChartType::Radar, false), (scatter, false), (scatter, true)]
+    {
         let inks = symbols.map(|m| ink(kind, legend, Some(m)));
         for (i, a) in inks.iter().enumerate() {
             assert!(!a.is_empty(), "{kind:?}, legend {legend}: {} is drawn", symbols[i]);

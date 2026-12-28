@@ -75,6 +75,8 @@ enum Paint {
     Nothing,
     /// A line series' legend key: its colour and width, and the symbol of its marker if it has one.
     Line(Rgba, f64, Option<String>),
+    /// A scatter series' legend key: the symbol its points draw, without a line.
+    Marker(Rgba, String),
 }
 
 /// The paint of fill `f` as a bar or legend key draws it; the palette's `fallback` when the file
@@ -111,6 +113,11 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
             if let Some(symbol) = marker {
                 ctx.fill_path(&marker_path(symbol, Point::new((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3));
             }
+        }
+        Paint::Marker(c, symbol) => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(*c, 1.0));
+            ctx.fill_path(&marker_path(symbol, r.center(), r.height() * 0.4));
         }
     }
 }
@@ -161,6 +168,7 @@ pub(crate) fn marker_path(symbol: &str, at: Point, r: f64) -> BezPath {
         "diamond" => polygon(&[(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]),
         "triangle" => polygon(&[(0.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]),
         "dash" => bars(&[0.0]),
+        // The right half of a dash: the closing-price tick of a high-low-close chart.
         "dot" => polygon(&[(0.0, -0.2), (1.0, -0.2), (1.0, 0.2), (0.0, 0.2)]),
         "plus" => bars(&[0.0, 90.0]),
         "x" => bars(&[45.0, -45.0]),
@@ -709,7 +717,9 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
                     let marker = marked.then(|| s.marker.clone().unwrap_or_else(|| "circle".into()));
                     (s.name.clone(), Paint::Line(series_line(rctx, c, i, s), lw, marker), None)
                 } else if line {
-                    (s.name.clone(), Paint::Color(series_line(rctx, c, i, s)), None)
+                    let col = series_line(rctx, c, i, s);
+                    let symbol = s.marker.clone().filter(|_| matches!(k, ChartType::Scatter | ChartType::Bubble));
+                    (s.name.clone(), symbol.map_or(Paint::Color(col), |symbol| Paint::Marker(col, symbol)), None)
                 } else if k.is_bar_like() {
                     let paint = if c.vary_colors && c.series.len() == 1 && s.fill.is_none() {
                         Paint::Color(series_color(rctx, c, i))
