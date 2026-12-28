@@ -50,6 +50,8 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
             fill.alpha = None;
             if let Some(a) = fill.artistic.take() {
                 fill.media = a.original;
+                // The restored original is not the bitmap the retained vector describes.
+                fill.svg = None;
             }
         }
         sh.effects = None;
@@ -65,6 +67,7 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     edit_shapes(s, p, "picture.change", |sh| {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
             fill.media = media;
+            fill.svg = None;
             fill.crop = [0.0; 4];
             fill.artistic = None;
         }
