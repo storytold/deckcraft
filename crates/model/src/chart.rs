@@ -345,6 +345,9 @@ pub struct Chart {
     pub palette: String,
     pub plot_fill: Option<Fill>,
     pub chart_fill: Option<Fill>,
+    /// Outer chart border (`c:chartSpace/c:spPr/a:ln`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart_line: Option<Line>,
     pub text_color: Option<ColorRef>,
     pub hole_size: f64,
     pub gap_width: f64,
@@ -483,6 +486,7 @@ impl Default for Chart {
             palette: "colorful1".into(),
             plot_fill: None,
             chart_fill: None,
+            chart_line: None,
             text_color: None,
             hole_size: 0.5,
             gap_width: 2.19,

@@ -6,7 +6,7 @@ use deckcraft_model::text::{Action, Hyperlink, Run, TextBody};
 use deckcraft_model::{Presentation, Shape, SlideId};
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::{Value, json};
 
 use super::{common_click, current_link_of, link_covering};
@@ -114,6 +114,38 @@ fn export_dialog_writes_an_animated_gif() {
     assert!(!bytes.windows(11).any(|w| w == b"NETSCAPE2.0"), "Loop forever unticked: plays once");
 }
 
+#[test]
+fn export_dialog_uses_the_selected_pdf_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        session.execute("insert.textBox", &json!({"rect": [12, 12, 100, 22], "text": "Small text"})).unwrap();
+        let mut h = export_harness(session, files.clone());
+        h.run_steps(2);
+        h.state_mut().run("app.exportDialog", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!(dialog_fields(&h, "export")["smallerPdf"].as_bool(), Some(false), "the option exists and is unticked by default");
+        if smaller {
+            dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "smallerPdf", "value": true})).unwrap();
+        }
+        dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
+        h.run_steps(6);
+        let written = files.written();
+        assert_eq!(written.len(), 1);
+        let bytes = files.file(&written[0]).unwrap();
+        assert!(bytes.starts_with(b"%PDF"));
+        widths.push(crate::test_harness::widest_pdf_image(&bytes).expect("the page is rasterized"));
+        assert!(bytes.windows(6).any(|part| part == b"/SMask"), "the rasterized text still composites over the backdrop");
+        assert!(bytes.windows(10).any(|part| part == b"/ToUnicode"), "the PDF still carries selectable text");
+    }
+    let [default, smaller] = widths[..] else { panic!("one export per setting") };
+    assert!(smaller < default, "the smaller PDF rasterizes at a lower resolution");
+    assert_eq!(smaller * 4, default * 3, "150 DPI is three quarters of the default 200 DPI");
+}
+
 /// The transparent PNG option omits the slide background from the exported pixels.
 #[test]
 fn export_dialog_writes_a_png_with_a_transparent_background() {
@@ -123,6 +155,8 @@ fn export_dialog_writes_a_png_with_a_transparent_background() {
     h.state_mut().run("app.exportDialog", json!({})).unwrap();
     h.run_steps(2);
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "fmt", "value": "png"})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Smaller PDF").is_none(), "the PDF option is hidden for PNG");
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "pngTransparent", "value": true})).unwrap();
     dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
     h.run_steps(6);
@@ -235,4 +269,169 @@ fn the_open_dialog_reads_the_caret_word_and_the_shape_click() {
         h.run_steps(3);
         assert!(super::open_keys(&h.ctx).is_empty());
     }
+}
+
+#[test]
+fn equation_dialog_notes_plain_text_insertion() {
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), Services::default());
+    h.state_mut().open_dialog("equation", Value::Null);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Equations currently insert as plain text").is_some());
+}
+
+#[test]
+fn language_dialog_exposes_selected_listbox_option() {
+    use egui::accesskit::Role;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+    session.execute("format.language", &json!({"lang": "en-GB"})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().open_dialog("language", Value::Null);
+    h.run_steps(3);
+    assert!(h.query_all_by_role_and_label(Role::ListBox, "Language").next().is_some());
+    let en_gb = crate::squiggles::display_lang_name(&h.ctx, "en-GB");
+    let en_us = crate::squiggles::display_lang_name(&h.ctx, "en-US");
+    let selected_of = |h: &Harness<'_, SlideApp>, name: &str| {
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .and_then(|node| node.accesskit_node().is_selected())
+    };
+    assert_eq!(selected_of(&h, &en_gb), Some(true));
+    assert_eq!(selected_of(&h, &en_us), Some(false));
+}
+
+#[test]
+fn language_list_reveals_current_language_once_per_opening() {
+    use egui::accesskit::Role;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+    session.execute("format.language", &json!({"lang": "en-GB"})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().open_dialog("language", Value::Null);
+    h.run_steps(3);
+    let en_gb = crate::squiggles::display_lang_name(&h.ctx, "en-GB");
+    // The current language's option is inside the listbox's visible rows.
+    let shows_en_gb = |h: &Harness<'_, SlideApp>| {
+        let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(&en_gb)))
+            .is_some_and(|node| node.rect().intersects(listbox))
+    };
+    assert!(shows_en_gb(&h), "the current language is revealed when the dialog opens");
+    // The wheel moves the list away from it, and later frames do not scroll it back.
+    let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
+    h.hover_at(listbox);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -40_000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(10);
+    assert!(!shows_en_gb(&h), "the wheel scrolls the current language out of view and it stays there");
+}
+
+#[test]
+fn language_list_reveals_off_screen_current_language_on_open_and_keeps_wheel_scroll() {
+    use egui::accesskit::Role;
+    // pt-PT sits in the top half of the list and ar-SA near its end, so the wheel direction that moves
+    // each one out of view depends on where it sits; a fixed direction would leave ar-SA in place.
+    let tags: Vec<&str> = crate::squiggles::LANGS.iter().map(|(_, tag)| *tag).collect();
+    for tag in ["pt-PT", "ar-SA"] {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+        session.execute("format.language", &json!({"lang": tag})).unwrap();
+        let mut h = crate::test_harness::harness(session, Services::default());
+        h.state_mut().open_dialog("language", Value::Null);
+        h.run_steps(3);
+        let name = crate::squiggles::display_lang_name(&h.ctx, tag);
+        let shows = |h: &Harness<'_, SlideApp>| {
+            let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
+            h.query_all_by_role(Role::ListBoxOption)
+                .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(&name)))
+                .is_some_and(|node| node.rect().intersects(listbox))
+        };
+        assert!(shows(&h), "{tag} is past the visible rows, so opening the dialog reveals it");
+        // Scroll toward the end of the list that is farther from the row, so the row can leave the view.
+        // Positive wheel delta moves the list toward its top, negative toward its bottom.
+        let index = tags.iter().position(|t| *t == tag).unwrap();
+        let delta = if index * 2 < tags.len() { -40_000.0 } else { 40_000.0 };
+        let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
+        h.hover_at(listbox);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, delta),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(10);
+        assert!(!shows(&h), "{tag}: the wheel scrolls it away after the open-time reveal");
+        h.run_steps(10);
+        assert!(!shows(&h), "{tag}: later frames do not scroll it back");
+    }
+}
+
+#[test]
+fn language_list_keyboard_moves_the_lead_and_commits_the_new_language() {
+    use egui::accesskit::Role;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+    session.execute("format.language", &json!({"lang": "en-GB"})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().open_dialog("language", Value::Null);
+    h.run_steps(3);
+    // Twelve arrows go past the ten visible rows, so the list has to follow the lead.
+    let tags: Vec<&str> = crate::squiggles::LANGS.iter().map(|(_, tag)| *tag).collect();
+    let start = tags.iter().position(|tag| *tag == "en-GB").unwrap();
+    let target = tags[start + 12];
+    let en_gb = crate::squiggles::display_lang_name(&h.ctx, "en-GB");
+    let target_name = crate::squiggles::display_lang_name(&h.ctx, target);
+    // (selected, focused) of the option whose name the row starts with.
+    let state_of = |h: &Harness<'_, SlideApp>, name: &str| {
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .map(|node| (node.accesskit_node().is_selected(), node.is_focused()))
+    };
+    let visible = |h: &Harness<'_, SlideApp>, name: &str| {
+        let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .is_some_and(|node| node.rect().intersects(listbox))
+    };
+    h.get_by_role_and_label(Role::ListBox, "Language").focus();
+    h.run_steps(2);
+    for _ in 0..12 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert_eq!(state_of(&h, &target_name), Some((Some(true), true)), "the arrows move the selection and the focus together");
+    assert!(visible(&h, &target_name), "the list follows the lead to the newly selected language");
+    // Later frames keep the lead where the keys left it.
+    h.run_steps(10);
+    assert_eq!(state_of(&h, &target_name), Some((Some(true), true)), "the reveal does not reset the selection or the focus");
+    // The list is virtualized, so the old row is out of the tree while the lead is far from it. Wheel back
+    // toward the top, where en-GB sits near the start, and check that the old row is no longer selected.
+    let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect().center();
+    h.hover_at(listbox);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 40_000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(10);
+    assert!(visible(&h, &en_gb), "the wheel brings the old language back into view");
+    assert_eq!(state_of(&h, &en_gb), Some((Some(false), false)), "the old language is no longer selected");
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "scope", "value": "all"})).unwrap();
+    dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog": "top"})).unwrap();
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).is_empty(), "the dialog closes after applying");
+    assert_eq!(super::language::selected_language(h.state()).0, target, "the chosen language is applied");
 }
