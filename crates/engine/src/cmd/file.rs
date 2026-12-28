@@ -1075,7 +1075,7 @@ mod color_at_tests;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{parse_slide_range, write_file};
+    use super::parse_slide_range;
 
     #[test]
     fn broad_and_repeated_slide_ranges_expand_once() {

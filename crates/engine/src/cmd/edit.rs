@@ -363,6 +363,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     if !clip.slides.is_empty() {
         let at = s.doc()?.selection.slide + 1;
         return s.edit(|doc, sel| {
+            let at = at.min(doc.slides.len());
             let media = bring_media("edit.paste", doc, &clip.media)?;
             let mut new_ids = vec![];
             for (k, sl) in clip.slides.iter().enumerate() {
@@ -378,6 +379,10 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 new_ids.push(sl.id);
                 let i = (at + k).min(doc.slides.len());
                 doc.slides.insert(i, Arc::new(sl));
+            }
+            // After a slide in no section the copies stay in none, so the sections keep the slide order.
+            if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
+                super::slide::reassign_sections(doc, &new_ids, at);
             }
             sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
             sel.slides = new_ids.clone();
@@ -896,5 +901,59 @@ mod tests {
         s.execute("edit.cut", &json!({"scope": "slides"})).unwrap();
         s.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
         check(&s, 1);
+    }
+
+    #[test]
+    fn pasted_slides_join_the_section_of_the_slide_they_follow() {
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        let before = s.doc().expect("doc").doc.sections.clone();
+
+        s.execute("slide.go", &json!({"index": 0})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+
+        let st = s.doc().expect("doc");
+        let pasted = st.doc.slides[1].id;
+        assert_eq!(st.selection.slides, vec![pasted]);
+        let sec = st.doc.section_of(pasted).and_then(|i| st.doc.sections.get(i)).map(|x| x.name.as_str());
+        assert_eq!(sec, Some("First"), "sections {:?}", st.doc.sections);
+        let order: Vec<_> = st.doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect();
+        let slides: Vec<_> = st.doc.slides.iter().map(|x| x.id).collect();
+        assert_eq!(order, slides, "sections follow the slide order");
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "undo restores the sections");
+    }
+
+    #[test]
+    fn slides_pasted_after_a_slide_in_no_section_join_none() {
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("Second");
+        s.edit(|doc, _| {
+            let last = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != last);
+            }
+            Ok(json!({}))
+        })
+        .expect("edit");
+        let before = s.doc().expect("doc").doc.sections.clone();
+
+        s.execute("slide.go", &json!({"index": 2})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+
+        let st = s.doc().expect("doc");
+        let pasted = st.doc.slides[3].id;
+        assert_eq!(st.doc.section_of(pasted), None, "sections {:?}", st.doc.sections);
+        assert_eq!(st.doc.sections, before, "no section gains the copy");
     }
 }
