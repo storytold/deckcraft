@@ -52,6 +52,9 @@ Save, Save As, Save as Template and Revert through `CommandSpec::blocked_by_read
 `Session::edit` and its target-aware connector-rerouting helper refuse direct tool and off-screen
 edits too. Text refitting guards both visible and explicit-slide targets because resize release
 may call it outside `edit`, including when a host enables read-only during a drag.
+Editor replacements and text-session cancellation also refuse changes after a host freezes the
+session. Cancelling a pending drag keeps its frozen document and records its existing edits for
+Undo when the session becomes writable again, rather than restoring a pre-freeze snapshot.
 Viewing, selection and navigation remain available; this flag is session-only. Mixed undoable
 commands permit visible Selection-pane picks and existing notes/handout master views, including an
 empty notes master, but cannot reveal hidden objects or create a missing master. Writable reveal

@@ -131,7 +131,7 @@ impl PopupApp {
         let Some(snapshot) = &self.snapshot else { return };
         let current = self.picture(ui.ctx(), Picture::Current, self.current_revision, snapshot.current.as_ref());
         let next = self.picture(ui.ctx(), Picture::Next, self.next_revision, snapshot.next.as_ref());
-        // Slide(0), Slide(1), Slide(2) remain tiles 1, 2, 3; a malformed image must not shift later picks.
+        // Slide(0), Slide(1), Slide(2) remain tiles 1, 2, 3; a malformed image renders a placeholder and must not clear or shift later tiles.
         let slides: Vec<_> = snapshot
             .slides
             .as_deref()
@@ -139,8 +139,7 @@ impl PopupApp {
             .iter()
             .enumerate()
             .map(|(index, preview)| self.picture(ui.ctx(), Picture::Slide(index), self.slides_revision, Some(preview)))
-            .collect::<Option<_>>()
-            .unwrap_or_default();
+            .collect();
         let model = PresenterModel {
             aspect: snapshot.aspect,
             slide: snapshot.slide,

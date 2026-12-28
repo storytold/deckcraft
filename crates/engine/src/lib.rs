@@ -705,6 +705,14 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), READ_ONLY_REFUSED.into()));
         }
         if self.depth == 0 {
+            // A refused Save must not settle preedit or change the text/Undo boundary.
+            if self.active().is_some() && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate") {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| if id == "file.save" { self.active().and_then(|st| st.path.as_deref()) } else { None });
+                cmd::file::validate_presentation_save(path, params.get("format").and_then(Value::as_str))?;
+            }
             let text_input = matches!(
                 id,
                 "text.edit"
@@ -959,6 +967,11 @@ fn clamp_selection(st: &mut DocState) {
         }
         _ => {}
     }
+    if let Some((id, ..)) = st.selection.cells
+        && (st.selection.shapes != [id] || !matches!(st.shape(id).map(|sh| &sh.kind), Some(deckcraft_model::ShapeKind::Table(_))))
+    {
+        st.selection.cells = None;
+    }
 }
 
 /// Default for [`History::byte_limit`].
@@ -1082,6 +1095,9 @@ impl Session {
     /// Atomically replaces character offsets in the current flattened edited body.
     /// Restores text, selection, composition and history on error.
     pub fn replace_text_range(&mut self, range: std::ops::Range<usize>, text: &str, kind: TextReplaceKind) -> Result<TextReplaceResult> {
+        if self.read_only {
+            return Err(EngineError::Disabled("text.replaceRange".into(), READ_ONLY_REFUSED.into()));
+        }
         let before = self.doc()?.clone();
         let boundary = self.text_edit_session.clone();
         let journal = self.journal.clone();
@@ -1135,6 +1151,13 @@ impl Session {
     /// Never crosses a sealed document or target boundary.
     pub fn finish_text_edit_session(&mut self, cancel: bool) -> Result<()> {
         let matches = self.text_boundary_matches();
+        if cancel
+            && self.read_only
+            && matches
+            && self.text_edit_session.as_ref().is_some_and(|boundary| self.active().is_some_and(|st| !Arc::ptr_eq(&st.doc, &boundary.before.doc)))
+        {
+            return Err(EngineError::Disabled("text.cancel".into(), READ_ONLY_REFUSED.into()));
+        }
         let Some(boundary) = self.text_edit_session.take() else { return Ok(()) };
         if !matches {
             return Ok(());
