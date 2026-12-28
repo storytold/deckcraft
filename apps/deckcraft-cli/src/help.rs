@@ -21,9 +21,9 @@ The shapes of one slide, with their ids, boxes and text, come from the slide.ins
         name: "render",
         usage: "render (FILE | --sample) [--slide N | --all] [--scale S] [--edit] [--transparent] OUT",
         summary: "draw slides as PNG or JPEG XL images",
-        details: "Draws slides of FILE, or of the sample presentation with --sample, as PNG images. FILE comes first;
-OUT is the image to write, as lossless JPEG XL when its name ends in .jxl. With --all, OUT is a folder that gets one slide-01.png, slide-02.png… per
-slide. Prints each image's path and size.
+        details: "Draws slides of FILE, or of the sample presentation with --sample, as PNG images, or one slide as
+lossless JPEG XL when OUT's name ends in .jxl. FILE comes first; OUT is the image to write. With --all,
+OUT is a folder that gets one slide-01.png, slide-02.png… per slide. Prints each image's path and size.
 
   --slide N        the slide at index N; indices start at 0, and 0 is the default
   --scale S        pixels per point, 2 by default: a 960×540 slide becomes 1920×1080
