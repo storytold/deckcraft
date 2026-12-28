@@ -5,6 +5,18 @@ use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 
 const OBJECTS_MARKER_PREFIX: &str = "\u{2060}\u{2063}";
 
+#[derive(Clone)]
+struct CanvasPaste {
+    frame: u64,
+    document: u64,
+    editor: egui::Id,
+    content: ClipContent,
+}
+
+fn canvas_paste_id() -> egui::Id {
+    egui::Id::unique("deckcraft-canvas-paste")
+}
+
 fn is_objects_marker(text: &str) -> bool {
     text == "\u{2060}" || text.starts_with(OBJECTS_MARKER_PREFIX)
 }
@@ -105,6 +117,61 @@ impl SlideApp {
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
         }
+    }
+
+    /// Preserve only app-owned paste content before the framework consumes the native events.
+    /// It remains bound to this frame, document and focused canvas editor.
+    pub(super) fn capture_canvas_paste(&self, ctx: &egui::Context, raw: &egui::RawInput) -> Result<(), String> {
+        ctx.data_mut(|data| data.remove::<CanvasPaste>(canvas_paste_id()));
+        if crate::dialogs::modal_open(ctx) || self.palette_open || self.backstage_open() || self.opening.is_some() {
+            return Ok(());
+        }
+        let Some(state) = self.session.active().filter(|state| state.selection.text.as_ref().is_some_and(|target| !target.notes)) else {
+            return Ok(());
+        };
+        let Some(editor) = crate::canvas::text_host::focused_editor(ctx) else {
+            return Ok(());
+        };
+        let structured = !self.session.clipboard.shapes.is_empty() || !self.session.clipboard.slides.is_empty();
+        let route_text = |text: &str| {
+            text.is_empty()
+                || is_objects_marker(text)
+                || (structured && text == self.session.clipboard.plain && ClipboardHandle::of(ctx).holds_ours())
+        };
+        let mut content = ClipContent::default();
+        match raw.events.iter().rev().find(|event| matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))) {
+            Some(egui::Event::Paste(text)) if route_text(text) => content.text = Some(text.as_str().into()),
+            Some(egui::Event::PasteImage(image)) => content.image = Some(image.clone()),
+            Some(_) => return Ok(()),
+            None if raw.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift)
+            }) => {
+                let text = ClipboardHandle::of(ctx).read_text().map_err(|error| error.to_string())?.unwrap_or_default();
+                if !route_text(&text) {
+                    return Ok(());
+                }
+                content.text = Some(text.into());
+            }
+            None => return Ok(()),
+        }
+        let paste = CanvasPaste { frame: ctx.cumulative_frame_nr(), document: state.uid, editor, content };
+        ctx.data_mut(|data| data.insert_temp(canvas_paste_id(), paste));
+        Ok(())
+    }
+
+    /// Reads without taking the framework's Paste intent; the editor still consumes it normally.
+    pub(crate) fn canvas_paste(&self, ctx: &egui::Context, editor: egui::Id) -> Option<ClipContent> {
+        let paste = ctx.data_mut(|data| {
+            let paste = data.get_temp::<CanvasPaste>(canvas_paste_id());
+            data.remove::<CanvasPaste>(canvas_paste_id());
+            paste
+        })?;
+        let current = paste.frame == ctx.cumulative_frame_nr()
+            && paste.editor == editor
+            && self.session.active().is_some_and(|state| state.uid == paste.document);
+        let routed = craft::ui::runtime::keys::intents_of(ctx, Some(editor), false)
+            .untaken(&craft::ui::runtime::keys::Intent::Edit(craft::behavior::EditCommand::Paste));
+        (current && routed).then_some(paste.content)
     }
 
     /// Pastes this event's content, or reads the installed clipboard for a bare paste chord.

@@ -380,6 +380,9 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        if let Err(error) = self.capture_canvas_paste(ctx, raw) {
+            self.set_status(error);
+        }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }
