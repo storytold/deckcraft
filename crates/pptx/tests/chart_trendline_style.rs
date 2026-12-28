@@ -4,10 +4,10 @@
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
-use deckcraft_color::Rgba;
+use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_geom::Xfrm;
 use deckcraft_model::chart::{Chart, ChartType, Trendline, TrendlineType};
-use deckcraft_model::style::{ColorRef, Dash, Fill};
+use deckcraft_model::style::{ColorRef, Dash, Fill, LineCap};
 use deckcraft_model::{LayoutType, Presentation, Shape, ShapeId, ShapeKind, defaults};
 
 fn chart_pptx(setup: impl FnOnce(&mut Chart)) -> Vec<u8> {
@@ -117,4 +117,36 @@ fn trendline_line_style_imports_per_series_and_round_trips() {
     let reimported = deckcraft_pptx::import(&reexported).expect("re-import");
     assert_eq!(chart_of(&reimported).series[0].trendlines[0].line.as_ref(), Some(t0));
     assert_eq!(chart_of(&reimported).series[0].trendlines[1].line.as_ref(), Some(t1));
+}
+
+#[test]
+fn trendline_preserves_props_on_bad_color_and_keeps_color_transforms() {
+    let bytes = chart_pptx(|c| {
+        c.series[0].trendlines = vec![
+            Trendline { kind: TrendlineType::Linear, name: Some("BadColor".into()), ..Default::default() },
+            Trendline { kind: TrendlineType::Linear, name: Some("SchemeMods".into()), ..Default::default() },
+        ];
+    });
+    let bad_color =
+        r#"<c:spPr><a:ln w="19050" cap="rnd"><a:solidFill><a:srgbClr val="zz0000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr>"#;
+    let scheme_mods = r#"<c:spPr><a:ln w="12700"><a:solidFill><a:schemeClr val="accent1"><a:lumMod val="50000"/><a:alphaMod val="60000"/></a:schemeClr></a:solidFill><a:custDash><a:ds d="400000" sp="200000"/></a:custDash></a:ln></c:spPr>"#;
+    let patched = patch_chart_xml(&bytes, |xml| {
+        let xml = inject_trendline_sppr(xml, 1, scheme_mods);
+        inject_trendline_sppr(&xml, 0, bad_color)
+    });
+    let imported = deckcraft_pptx::import(&patched).expect("import");
+    let c = chart_of(&imported);
+
+    let t0 = c.series[0].trendlines[0].line.as_ref().expect("bad-color trendline keeps props");
+    assert_eq!(t0.width, Some(1.5));
+    assert_eq!(t0.cap, Some(LineCap::Round));
+    assert_eq!(t0.dash, Some(Dash::Preset { name: "dash".into() }));
+    assert_eq!(t0.fill, None);
+
+    let t1 = c.series[0].trendlines[1].line.as_ref().expect("scheme-transform trendline");
+    assert_eq!(
+        t1.fill,
+        Some(Fill::solid(ColorRef::scheme(SchemeSlot::Accent1).with(ColorTransform::LumMod(50_000)).with(ColorTransform::AlphaMod(60_000))))
+    );
+    assert_eq!(t1.dash, Some(Dash::Custom { pattern: vec![(4.0, 2.0)] }));
 }

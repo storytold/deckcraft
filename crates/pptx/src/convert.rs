@@ -1389,6 +1389,15 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
+fn solid_fill_has_valid_color(solid: &craft_xml::El) -> bool {
+    solid.elements().any(|c| match c.local() {
+        "srgbClr" => c.attr_local("val").and_then(deckcraft_color::Rgba::from_hex).is_some(),
+        "schemeClr" => c.attr_local("val").and_then(deckcraft_color::SchemeSlot::from_xml).is_some(),
+        "sysClr" | "prstClr" | "scrgbClr" | "hslClr" => true,
+        _ => false,
+    })
+}
+
 fn apply_trendline_lines(raw: &str, series: &mut [dm_chart::Series]) {
     let Ok(root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
         return;
@@ -1402,59 +1411,16 @@ fn apply_trendline_lines(raw: &str, series: &mut [dm_chart::Series]) {
             t.child(craft_xml::Local("trendlineType")).and_then(|e| e.attr_local("val")).and_then(dm_chart::TrendlineType::from_xml).is_some()
         });
         for (t_el, dst_t) in trends.zip(dst_ser.trendlines.iter_mut()) {
-            dst_t.line = (|| {
-                let ln = t_el.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
-                let width = ln.attr_local("w").and_then(|v| v.trim().parse::<i64>().ok()).filter(|&w| w >= 0).map(|w| w as f64 / 12_700.0);
-                let cap = ln.attr_local("cap").and_then(|v| match v.trim() {
-                    "flat" => Some(dm_style::LineCap::Flat),
-                    "rnd" => Some(dm_style::LineCap::Round),
-                    "sq" => Some(dm_style::LineCap::Square),
-                    _ => None,
-                });
-                let align = ln.attr_local("algn").and_then(|v| dm_style::LineAlign::from_xml(v.trim()));
-                let compound = ln.attr_local("cmpd").map(|v| dm_style::Compound::from_xml(v.trim()));
-                let fill = if ln.child(craft_xml::Local("noFill")).is_some() {
-                    Some(dm_style::Fill::None)
-                } else if let Some(solid) = ln.child(craft_xml::Local("solidFill")) {
-                    let color = if let Some(clr) = solid.child(craft_xml::Local("srgbClr")) {
-                        let rgba = clr.attr_local("val").and_then(deckcraft_color::Rgba::from_hex)?;
-                        let mut c = dm_style::ColorRef::rgb(rgba);
-                        if let Some(a) =
-                            clr.child(craft_xml::Local("alpha")).and_then(|e| e.attr_local("val")).and_then(|v| v.trim().parse::<i32>().ok())
-                        {
-                            c = c.with(deckcraft_color::ColorTransform::Alpha(a));
-                        }
-                        c
-                    } else {
-                        let clr = solid.child(craft_xml::Local("schemeClr"))?;
-                        let slot = clr.attr_local("val").and_then(deckcraft_color::SchemeSlot::from_xml)?;
-                        let mut c = dm_style::ColorRef::scheme(slot);
-                        if let Some(a) =
-                            clr.child(craft_xml::Local("alpha")).and_then(|e| e.attr_local("val")).and_then(|v| v.trim().parse::<i32>().ok())
-                        {
-                            c = c.with(deckcraft_color::ColorTransform::Alpha(a));
-                        }
-                        c
-                    };
-                    Some(dm_style::Fill::solid(color))
-                } else {
-                    None
-                };
-                let dash = ln
-                    .child(craft_xml::Local("prstDash"))
-                    .and_then(|d| d.attr_local("val"))
-                    .map(|name| dm_style::Dash::Preset { name: name.to_string() });
-                let join = if ln.child(craft_xml::Local("round")).is_some() {
-                    Some(dm_style::LineJoin::Round)
-                } else if ln.child(craft_xml::Local("bevel")).is_some() {
-                    Some(dm_style::LineJoin::Bevel)
-                } else if ln.child(craft_xml::Local("miter")).is_some() {
-                    Some(dm_style::LineJoin::Miter)
-                } else {
-                    None
-                };
-                Some(dm_style::Line { fill, width, dash, cap, join, align, compound, ..Default::default() })
-            })();
+            dst_t.line = t_el.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")]).map(|ln| {
+                let mut line = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
+                // Leave fill unset instead of defaulting to black when a solidFill color is invalid or unsupported.
+                if let Some(solid) = ln.child(craft_xml::Local("solidFill"))
+                    && !solid_fill_has_valid_color(solid)
+                {
+                    line.fill = None;
+                }
+                line
+            });
         }
     }
 }

@@ -1431,7 +1431,7 @@ fn draw_trendline_path(ctx: &mut RenderContext, rctx: &Ctx, t: &deckcraft_model:
         Some(line) if matches!(line.fill, Some(Fill::None)) => {}
         Some(line) => {
             let lw = line.width.unwrap_or(1.6);
-            if !lw.is_finite() || lw <= 0.0 {
+            if !lw.is_finite() || lw < 0.0 {
                 return;
             }
             if line.fill.is_some() {
