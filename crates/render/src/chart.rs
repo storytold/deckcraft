@@ -353,9 +353,15 @@ fn draw_chart_border(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, w: f64, h: 
     if !lw.is_finite() || lw <= 0.0 || w <= 0.0 || h <= 0.0 {
         return;
     }
-    let inset = (lw * 0.5).min(w * 0.5).min(h * 0.5);
+    let frame = Rect::new(0.0, 0.0, w, h);
+    let min_w = 0.5 / crate::geometry::scale_of(m).max(1e-6);
+    let sw = lw.max(min_w);
+    let inset = (sw * 0.5).min(w * 0.5).min(h * 0.5);
     let border = Rect::new(inset, inset, (w - inset).max(inset), (h - inset).max(inset));
+    ctx.set_transform(m);
+    ctx.push_clip_layer(&frame.to_path(0.1));
     crate::stroke(ctx, rctx, line, None, &border.to_path(0.1), None, m, lw, 1.0);
+    ctx.pop_layer();
 }
 
 fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<'_>) {
