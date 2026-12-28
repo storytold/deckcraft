@@ -833,8 +833,18 @@ mod tests {
                 shadow.rotate_with_shape = relative;
             }
             let items = rasterize(&doc, pair, || false).ok_or("missing flipped line plan")?;
-            let Drawing::StraightLine { offset, .. } = &items.last().ok_or("no connector")?.image else { return Err("expected a line") };
-            assert!((offset[0] - dx).abs() < 1e-6 && (offset[1] - dy).abs() < 1e-6);
+            let line = items.last().ok_or("no connector")?;
+            let Drawing::StraightLine { pad, offset, .. } = &line.image else { return Err("expected a line") };
+            let now = deckcraft_anim::morph_xfrm(line.start, line.end, 0.5);
+            let (mesh, ends) = line_mesh(egui::TextureId::default(), *pad, *offset, now, Color32::WHITE, |x, y| pos2(x as f32, y as f32));
+            let rect = Rect::from_min_size(pos2(now.x as f32, now.y as f32), egui::vec2(now.w as f32, now.h as f32));
+            let (left, right) = if flip_h { (rect.right(), rect.left()) } else { (rect.left(), rect.right()) };
+            let (top, bottom) = if flip_v { (rect.bottom(), rect.top()) } else { (rect.top(), rect.bottom()) };
+            assert_eq!(ends, [pos2(left, top), pos2(right, bottom)]);
+            for (i, end) in [0, 4].into_iter().zip(ends) {
+                let centre = mesh.vertices[i].pos.lerp(mesh.vertices[i + 3].pos, 0.5);
+                assert!((centre - end - egui::vec2(dx, dy)).length() < 0.001);
+            }
         }
         for slide in &mut doc.slides {
             let shape = &mut Arc::make_mut(slide).shapes[0];
