@@ -415,7 +415,7 @@ fn follow_links(path: &Path, roots: &[&Path], judged: &mut std::collections::Has
         }
         let Ok(target) = std::fs::read_link(prefix) else { return Some("a link that leads nowhere") };
         if cfg!(windows) && is_native_name(&target) {
-            return Some("device paths are refused");
+            return Some("device paths and rooted link targets without a drive are refused");
         }
         // A reserved device name in a target (`NUL`, `COM1`) names the device in a Win32 lookup, so the joined path would not be the link's.
         if cfg!(windows) && target.components().any(|c| matches!(c, Component::Normal(n) if is_device_name(&n.to_string_lossy()))) {
@@ -1113,7 +1113,6 @@ mod tests {
     /// files.
     #[test]
     fn commands_do_not_touch_the_file_system_themselves() {
-        /// Every `.rs` file under `dir`, added to `files`.
         /// Every `.rs` file under `dir`, added to `files`.
         fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
