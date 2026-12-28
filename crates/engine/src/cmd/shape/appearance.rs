@@ -368,6 +368,50 @@ fn shadow_preset(v: &Value) -> Option<Option<Shadow>> {
     }
 }
 
+/// Materialize a theme effect without losing its style-matrix colour reference.
+fn effects_for_edit(ctx: &deckcraft_model::resolve::Ctx<'_>, shape: &deckcraft_model::Shape) -> Effects {
+    let (effects, placeholder_color) = deckcraft_model::resolve::effects(ctx, shape);
+    let Some(mut effects) = effects else { return Effects::default() };
+    if placeholder_color.is_none() {
+        return effects;
+    }
+    let (layout, master) = deckcraft_model::resolve::parents(ctx, shape);
+    let reference = [Some(shape), layout, master]
+        .into_iter()
+        .flatten()
+        .find(|source| source.effects.is_some() || source.style.is_some())
+        .filter(|source| source.effects.is_none())
+        .and_then(|source| source.style.as_ref())
+        .map(|style| &style.effect_ref.1);
+    if let Some(reference) = reference {
+        let rebase = |color: &mut ColorRef| {
+            if matches!(color.base, deckcraft_model::style::ColorBase::Scheme { slot: SchemeSlot::PhClr }) {
+                let mut rebased = reference.clone();
+                rebased.mods.append(&mut color.mods);
+                *color = rebased;
+            }
+        };
+        for shadow in effects.outer_shadow.iter_mut().chain(effects.inner_shadow.iter_mut()) {
+            rebase(&mut shadow.color);
+        }
+        if let Some(glow) = &mut effects.glow {
+            rebase(&mut glow.color);
+        }
+        if let Some(overlay) = &mut effects.fill_overlay {
+            match &mut overlay.fill {
+                Fill::Solid { color } => rebase(color),
+                Fill::Gradient(gradient) => gradient.stops.iter_mut().for_each(|stop| rebase(&mut stop.color)),
+                Fill::Pattern(pattern) => {
+                    rebase(&mut pattern.fg);
+                    rebase(&mut pattern.bg);
+                }
+                _ => {}
+            }
+        }
+    }
+    effects
+}
+
 pub(super) fn effects(s: &mut Session, p: &Value) -> Result<Value> {
     // `glow: null` and `softEdges: null` clear those effects (No Glow, No Soft Edges), so a null
     // counts as something to set for them.
@@ -403,12 +447,18 @@ pub(super) fn effects(s: &mut Session, p: &Value) -> Result<Value> {
     let shadow_props = p.get("shadowProps").filter(|v| v.is_object()).cloned();
     let glow_props = p.get("glowProps").filter(|v| v.is_object()).cloned();
     let refl_props = p.get("reflectionProps").filter(|v| v.is_object()).cloned();
+    let doc = s.doc()?.doc.clone();
+    let selection = target_selection(s, p, "shape.effects")?;
+    let ctx = super::super::text::ctx_for(&doc, &selection);
     edit_shapes(s, p, "shape.effects", |sh| {
         if reset {
             sh.effects = None;
             return Ok(());
         }
-        let e = sh.effects.get_or_insert_with(Effects::default);
+        // Editing one property must keep the other resolved properties, including a
+        // shape-owned theme shadow's kind, rather than replacing them with defaults.
+        let resolved = if sh.effects.is_none() { ctx.as_ref().map(|ctx| effects_for_edit(ctx, sh)) } else { None };
+        let e = sh.effects.get_or_insert_with(|| resolved.unwrap_or_default());
         if let Some(sw) = &shadow {
             match sw {
                 Some(x) if x.inner => {

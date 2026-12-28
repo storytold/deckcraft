@@ -20,6 +20,16 @@ use crate::panels::{cref_param, effect_presets, run};
 /// Shows the Shadow, Reflection, Glow, Soft Edges and 3-D controls.
 pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
     let (fx, inherited) = super::resolved_shape_effects(app, sh);
+    // Commands affect every selected shape, not just the representative shown in this pane.
+    let inherited = inherited
+        || app.session.active().is_some_and(|state| {
+            state
+                .selection
+                .shapes
+                .iter()
+                .filter_map(|id| state.shape(*id))
+                .any(|shape| shape.id != sh.id && super::resolved_shape_effects(app, shape).1)
+        });
     if inherited {
         craft::ui::display::Text::new(Word::plain(tl!("Inherited from layout or master"))).show(ui);
     }
@@ -110,6 +120,15 @@ pub(super) fn tab(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) 
 
 pub(super) fn text_section(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
     let (fx, inherited) = super::resolved_text_effects(app, sh);
+    let inherited = inherited
+        || app.session.active().is_some_and(|state| {
+            state
+                .selection
+                .shapes
+                .iter()
+                .filter_map(|id| state.shape(*id))
+                .any(|shape| shape.id != sh.id && super::resolved_text_effects(app, shape).1)
+        });
     Section::fixed(Word::plain(tl!("Text Effects"))).id_salt((sh.id.0, "text-effects")).show(ui, |ui, _| {
         if inherited {
             craft::ui::display::Text::new(Word::plain(tl!("Inherited from text style"))).show(ui);

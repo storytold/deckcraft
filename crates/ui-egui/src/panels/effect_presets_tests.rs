@@ -150,13 +150,20 @@ fn inherited_text_shadow_is_shown_in_text_options() {
 #[test]
 fn shape_owned_theme_effects_are_editable_and_can_reset_to_theme() {
     let mut h = harness();
+    // Keep Reset in view with both the shadow detail rows and soft-edge controls expanded.
+    h.set_size(egui::vec2(1800.0, 1800.0));
+    h.state_mut().session.execute("shape.effects", &json!({"shadow": "inner"})).unwrap();
+    let mut shadow = effects(&h).inner_shadow.unwrap();
+    shadow.color = deckcraft_model::ColorRef::scheme(deckcraft_model::SchemeSlot::PhClr).with(deckcraft_model::ColorTransform::Alpha(35000));
     h.state_mut()
         .session
         .edit(|doc, sel| {
-            std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.effects = vec![Effects { soft_edge: Some(5.0), ..Default::default() }];
+            std::sync::Arc::make_mut(&mut doc.masters[0]).theme.format.effects =
+                vec![Effects { inner_shadow: Some(shadow.clone()), soft_edge: Some(5.0), ..Default::default() }];
             let sh = std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.iter_mut().find(|s| sel.shapes.contains(&s.id)).unwrap();
             sh.effects = None;
-            sh.style.get_or_insert_with(|| deckcraft_model::style::ShapeStyle::accent(deckcraft_model::SchemeSlot::Accent1)).effect_ref.0 = 1;
+            sh.style.get_or_insert_with(|| deckcraft_model::style::ShapeStyle::accent(deckcraft_model::SchemeSlot::Accent1)).effect_ref =
+                (1, deckcraft_model::ColorRef::scheme(deckcraft_model::SchemeSlot::Accent2));
             Ok(())
         })
         .unwrap();
@@ -165,6 +172,8 @@ fn shape_owned_theme_effects_are_editable_and_can_reset_to_theme() {
     assert_eq!(h.get_by_label("5 pt soft edges").accesskit_node().is_selected(), Some(true));
     click(&mut h, "10 pt soft edges");
     assert_eq!(effects(&h).soft_edge, Some(10.0));
+    shadow.color.base = deckcraft_model::style::ColorBase::Scheme { slot: deckcraft_model::SchemeSlot::Accent2 };
+    assert_eq!(effects(&h).inner_shadow, Some(shadow), "editing soft edges preserves the theme's inner shadow and style colour");
     click(&mut h, "Reset Effects");
     assert!(h.state().session.active().unwrap().selected_shapes()[0].effects.is_none());
     assert_eq!(h.get_by_label("5 pt soft edges").accesskit_node().is_selected(), Some(true));
@@ -275,6 +284,66 @@ fn layout_owned_shape_effects_remain_read_only() {
     assert!(h.get_by_label("Reset Effects").accesskit_node().is_disabled());
     assert!(h.get_by_label("10 pt soft edges").accesskit_node().is_disabled());
     assert_eq!(h.get_by_label("5 pt soft edges").accesskit_node().is_selected(), Some(true));
+}
+
+#[test]
+fn mixed_shape_selection_keeps_inherited_shape_and_text_effects_read_only() {
+    use deckcraft_model::text::TextBody;
+    use deckcraft_model::{PhType, Placeholder, ShapeId};
+    use std::sync::Arc;
+
+    let mut h = harness();
+    h.state_mut().session.execute("shape.effects", &json!({"shadow": "outer"})).unwrap();
+    let shadow = effects(&h).outer_shadow.unwrap();
+    let direct = h.state().session.active().unwrap().selected_shapes()[0].id;
+    let inserted = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [400.0, 80.0, 200.0, 120.0]})).unwrap();
+    let inherited = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    h.state_mut()
+        .session
+        .edit(|doc, sel| {
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            let local = slide.shapes.iter_mut().find(|shape| shape.id == direct).unwrap();
+            local.text = Some(TextBody::from_text("direct"));
+            local.text.as_mut().unwrap().paragraphs[0].runs[0].props.shadow = Some(shadow.clone());
+            local.effects.as_mut().unwrap().soft_edge = Some(10.0);
+            let child = slide.shapes.iter_mut().find(|shape| shape.id == inherited).unwrap();
+            child.text = Some(TextBody::from_text("inherited"));
+            child.style = None;
+            child.effects = None;
+            child.ph = Some(Placeholder { kind: PhType::Body, idx: 7, vertical: false, size: None, has_custom_prompt: false });
+            let mut parent = child.clone();
+            parent.effects = Some(Effects { soft_edge: Some(5.0), ..Default::default() });
+            let layout = slide.layout;
+            let master = Arc::make_mut(&mut doc.masters[0]);
+            master.layouts.iter_mut().find(|candidate| candidate.id == layout).unwrap().shapes.push(parent);
+            let mut level = master.body_style.level(0).cloned().unwrap_or_default();
+            level.run.shadow = Some(shadow.clone());
+            master.body_style.set(0, level);
+            sel.shapes = vec![direct, inherited];
+            Ok(())
+        })
+        .unwrap();
+
+    for ids in [[direct, inherited], [inherited, direct]] {
+        h.state_mut().session.select(|_, sel| sel.shapes = ids.to_vec()).unwrap();
+        let before = h.state().session.active().unwrap().doc.clone();
+        h.state_mut().ui.format_tab = "effects".into();
+        h.run_steps(3);
+        assert!(h.get_by_label("Reset Effects").accesskit_node().is_disabled());
+        assert!(h.get_by_label("10 pt soft edges").accesskit_node().is_disabled());
+        let radius = if ids[0] == direct { "10 pt soft edges" } else { "5 pt soft edges" };
+        assert_eq!(h.get_by_label(radius).accesskit_node().is_selected(), Some(true));
+        h.state_mut().ui.format_tab = "text".into();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Text shadow").accesskit_node().toggled(), Some(Toggled::True));
+        assert!(h.get_by_label("Text shadow").accesskit_node().is_disabled());
+        assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc), "displaying effects must not write local overrides");
+    }
+    h.state_mut().session.select(|_, sel| sel.shapes = vec![direct]).unwrap();
+    h.run_steps(3);
+    assert!(!h.get_by_label("Text shadow").accesskit_node().is_disabled(), "a local-only selection stays editable");
+    click(&mut h, "Text shadow");
+    assert!(h.state().session.active().unwrap().selected_shapes()[0].text.as_ref().unwrap().paragraphs[0].runs[0].props.shadow.is_none());
 }
 
 #[test]
