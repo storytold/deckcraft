@@ -103,6 +103,7 @@ fn copy_opts<'a>(o: &RenderOpts<'a>) -> RenderOpts<'a> {
         edit: o.edit,
         show_hidden: o.show_hidden,
         state: o.state,
+        prompt: o.prompt,
         skip: o.skip,
         skip_text: o.skip_text,
         editing_text: o.editing_text,
@@ -114,7 +115,6 @@ fn copy_opts<'a>(o: &RenderOpts<'a>) -> RenderOpts<'a> {
         date_text: o.date_text.clone(),
         now: o.now,
         transparent_background: o.transparent_background,
-        prompt_translate: o.prompt_translate,
     }
 }
 
