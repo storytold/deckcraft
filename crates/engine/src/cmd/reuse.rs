@@ -205,7 +205,7 @@ fn shape_ids(shapes: &[deckcraft_model::Shape]) -> Vec<ShapeId> {
 }
 
 /// Point connector ends at the renumbered shapes.
-fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
+pub(crate) fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
     if depth > 64 {
         return;
     }
@@ -373,7 +373,7 @@ fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, Sl
 
 /// Point the slide links under `shapes` (click and hover actions, text links) at the copies. `ctx`
 /// is where they take inherited links from, `None` when that did not come along.
-fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
+pub(crate) fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
     if depth > 64 {
         return;
     }

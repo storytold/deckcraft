@@ -2,7 +2,8 @@
 //! by slide, and accepting a revised slide into the open one or rejecting it.
 //!
 //! Slides match by id (a revised copy of the same deck keeps them); when the two decks share no
-//! slide id at all, by position. Shapes match by id, then by name.
+//! slide id at all, by position. Shapes match by id, then by name. A file in another format has no
+//! ids in common with the open deck, so [`align`] pairs them by content first.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,6 +11,10 @@ use std::sync::Arc;
 use deckcraft_model::resolve::Ctx;
 use deckcraft_model::{MediaId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId};
 use serde::Serialize;
+
+mod align;
+mod noise;
+pub use align::align;
 
 /// The revised presentation a document is being compared with.
 #[derive(Clone, Debug)]
@@ -583,6 +588,53 @@ mod tests {
         let at = ins["slide"].as_u64().unwrap() as usize;
         assert_eq!(at, n, "after the open slide matching the revised one before it");
         assert_eq!(s.doc().unwrap().doc.slides.len(), n, "comparing alone changes nothing");
+    }
+
+    /// The slides `titles` as the bytes of a `.pptx`, made on their own.
+    fn pptx(titles: &[&str]) -> Vec<u8> {
+        let mut s = Session::with_new();
+        for t in titles {
+            s.execute("slide.new", &json!({"layout": "titleAndContent", "title": t, "body": format!("About {t}")})).unwrap();
+        }
+        s.execute("slide.delete", &json!({"index": 0})).unwrap();
+        deckcraft_pptx::export(&s.doc().unwrap().doc).unwrap()
+    }
+
+    /// Two `.pptx` files number their slides and shapes in reading order, so the same id names
+    /// different slides once one is added.
+    #[test]
+    fn pptx_files_compare_by_content_not_by_the_ids_they_got_on_opening() {
+        use crate::cmd::base64_encode;
+
+        let mut s = Session::new();
+        s.execute("file.openBytes", &json!({"name": "open.pptx", "data": base64_encode(&pptx(&["Water", "Calendar", "What to plant"]))})).unwrap();
+        let other = base64_encode(&pptx(&["Welcome", "Water", "Calendar", "What to plant now"]));
+        let v = s.execute("review.compare", &json!({"name": "other.pptx", "data": other})).unwrap();
+        let changes = v["changes"].as_array().unwrap();
+        assert_eq!(kinds(&v), ["inserted", "changed"], "{v}");
+        assert_eq!((&changes[0]["slide"], &changes[1]["slide"]), (&json!(0), &json!(2)), "{v}");
+        assert_eq!(changes[0]["details"], json!(["Welcome"]));
+        assert_eq!(changes[1]["details"].as_array().unwrap().len(), 2, "the title and the text: {v}");
+        s.execute("review.accept", &json!({"all": true})).unwrap();
+        assert_eq!(s.execute("review.revisions", &json!({})).unwrap()["changes"], json!([]));
+        assert_eq!(s.doc().unwrap().doc.slides.iter().map(|x| x.title()).collect::<Vec<_>>(), ["Welcome", "Water", "Calendar", "What to plant now"]);
+    }
+
+    #[test]
+    fn a_repeated_pptx_slide_goes_with_its_neighbours() {
+        use crate::cmd::base64_encode;
+
+        let mut s = Session::new();
+        let open = pptx(&["Break", "Break", "Water", "Break", "Calendar"]);
+        s.execute("file.openBytes", &json!({"name": "open.pptx", "data": base64_encode(&open)})).unwrap();
+        let other = base64_encode(&pptx(&["Break", "Break", "Water", "Sun", "Break", "Calendar"]));
+        let v = s.execute("review.compare", &json!({"name": "other.pptx", "data": other})).unwrap();
+        assert_eq!(kinds(&v), ["inserted"], "{v}");
+        assert_eq!(v["changes"][0]["details"], json!(["Sun"]));
+        let other = base64_encode(&pptx(&["Break", "Break", "Break", "Water", "Break", "Calendar"]));
+        let v = s.execute("review.compare", &json!({"name": "other.pptx", "data": other})).unwrap();
+        assert_eq!(kinds(&v), ["inserted"], "{v}");
+        assert_eq!(v["changes"][0]["slide"], json!(0));
     }
 
     #[test]

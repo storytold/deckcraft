@@ -922,8 +922,11 @@ fn revisions_json(st: &crate::DocState) -> Result<Value> {
 
 fn compare(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, bytes) = revised_bytes(p)?;
-    let revised = super::file::open_presentation(&name, &bytes)?;
+    let mut revised = super::file::open_presentation(&name, &bytes)?;
     let st = s.doc_mut()?;
+    if !deckcraft_format::sniff(&bytes) {
+        crate::compare::align(&st.doc, &mut revised);
+    }
     let by_position = crate::compare::unrelated(&st.doc, &revised);
     st.compare = Some(crate::compare::Compare { name, revised: Arc::new(revised), by_position, rejected: Default::default() });
     s.ui_requests.push(UiRequest::Pane { id: "revisions".into() });
