@@ -127,3 +127,19 @@ fn editing_chart_after_native_reopen_does_not_export_a_stale_workbook() {
     assert_eq!(chart(&back).series[0].values[0], Some(99.0));
     assert!(chart(&back).kept.parts.is_empty(), "stale source workbook must not be attached to edited chart data");
 }
+
+#[test]
+fn chart_data_edit_clears_kept_parts_in_native_save() {
+    let mut s = open(&source(), "owned.pptx");
+    let id = s.doc().expect("doc").doc.slides[0].shapes[0].id.0;
+    assert_eq!(chart(&s.doc().expect("doc").doc).kept.parts.len(), 2);
+    s.execute("chart.data", &json!({"id": id, "series": [{"name": "Updated", "values": [99.0, 2.0, 3.0]}]})).expect("chart.data");
+    let bytes = save(&mut s, "deckcraft");
+    let z = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip");
+    assert!(!z.file_names().any(|name| name.starts_with("chart-parts/")), "edited chart must not write stale chart-parts/ into .deckcraft");
+    let reopened = open(&bytes, "owned.deckcraft");
+    let c = chart(&reopened.doc().expect("doc").doc);
+    assert_eq!(c.series[0].values[0], Some(99.0));
+    assert!(c.kept.parts.is_empty());
+    assert!(c.kept.rels.is_empty());
+}

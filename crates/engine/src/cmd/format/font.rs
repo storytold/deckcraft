@@ -148,6 +148,7 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
                     ch.text_color = Some(tc.clone());
                     ch.legend_entries.iter_mut().for_each(|e| e.color = None);
                     ch.raw = None;
+                    ch.kept = Default::default();
                 }
                 Ok(())
             })?;
