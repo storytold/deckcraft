@@ -119,6 +119,15 @@ The checks hold for every thread of the server process. A path is checked, then 
 program that swaps a link in between can still win that race, so the roots keep an agent to the
 files it was given rather than guarding against other software on the computer.
 
+## Inspect a template
+
+Call `run_command` with `{"command":"document.layouts","params":{}}` to enumerate every
+slide master and its layouts without switching views. Each master and layout has an
+`index`, `id` and `name`. Pass the zero-based master and layout indices to
+`view.slideMaster`. Names can repeat across masters. A layout lists its top-level
+placeholders (shape `id`, OOXML `kind` and placeholder `idx`) and the slide indices
+that reference it. `unresolvedSlides` lists slide indices whose layout id is missing.
+
 ## Tools
 
 | Tool | What it does |
