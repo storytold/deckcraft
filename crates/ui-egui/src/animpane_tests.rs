@@ -306,3 +306,61 @@ fn ctrl_click_tracks_distinct_effects_on_the_same_shape() {
     let at = play(&mut h, "▶ Play From");
     assert!((3.0..3.1).contains(&at), "plays from the remaining selected row: {at}");
 }
+
+#[test]
+fn external_same_shape_reorder_resets_picked_row() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.state_mut()
+        .session
+        .execute("animation.add", &json!({"effect": "spin", "class": "emphasis", "start": "afterPrevious", "duration": 1000}))
+        .unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 3, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![false, true, false]);
+
+    h.state_mut().session.execute("animation.move", &json!({"index": 2, "to": 3})).unwrap();
+    h.run_steps(3);
+    assert_eq!(alpha_selected(&h), vec![true, true, true]);
+}
+
+#[test]
+fn canvas_selection_change_clears_stale_picked_row() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 3, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
+
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[1]]})).unwrap();
+    h.run_steps(3);
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.run_steps(3);
+    assert_eq!(alpha_selected(&h), vec![true, true]);
+}

@@ -27,6 +27,21 @@ pub struct AnimPaneState {
     picked: Option<PickedAnims>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AnimKey {
+    shape: ShapeId,
+    class: AnimClass,
+    effect: String,
+    option: String,
+    paragraph: Option<u32>,
+}
+
+impl AnimKey {
+    fn from_anim(a: &deckcraft_model::anim::Animation) -> Self {
+        Self { shape: a.shape, class: a.class, effect: a.effect.clone(), option: a.option.clone(), paragraph: a.paragraph }
+    }
+}
+
 struct PickedAnims {
     uid: u64,
     slide: usize,
@@ -35,8 +50,8 @@ struct PickedAnims {
     anchor: Option<usize>,
     /// Shape selection written when these rows were picked; a different canvas selection resets this.
     shapes: Vec<ShapeId>,
-    /// Per-row shape ids when picked; catches external animation add/remove/reorder.
-    anim_shapes: Vec<ShapeId>,
+    /// Per-row effect identity when picked; catches external add/remove/reorder even for the same shape.
+    anim_keys: Vec<AnimKey>,
 }
 
 fn same_shapes(a: &[ShapeId], b: &[ShapeId]) -> bool {
@@ -72,7 +87,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let uid = st.uid;
     let slide_index = st.selection.slide;
     let anims = slide.animations.clone();
-    let anim_shapes: Vec<ShapeId> = anims.iter().map(|a| a.shape).collect();
+    let anim_keys: Vec<AnimKey> = anims.iter().map(AnimKey::from_anim).collect();
     let anim_shapes_exist: Vec<bool> = anims.iter().map(|a| st.shape(a.shape).is_some()).collect();
     let sel_shapes = st.selection.shapes.clone();
     let tl = deckcraft_anim::Timeline::new(slide, st.doc.slide_size.width, st.doc.slide_size.height);
@@ -81,7 +96,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         .anim_pane
         .picked
         .as_ref()
-        .filter(|p| p.uid == uid && p.slide == slide_index && p.anim_shapes == anim_shapes && same_shapes(&p.shapes, &sel_shapes))
+        .filter(|p| p.uid == uid && p.slide == slide_index && p.anim_keys == anim_keys && same_shapes(&p.shapes, &sel_shapes))
     {
         Some(p) => (
             p.selected.iter().copied().filter(|&i| i < anims.len()).collect::<Vec<_>>(),
@@ -89,6 +104,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             p.anchor.filter(|&i| i < anims.len()),
         ),
         None => {
+            app.anim_pane.picked = None;
             let selected: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| sel_shapes.contains(&a.shape)).map(|(i, _)| i).collect();
             let anchor = selected.first().copied();
             (selected, None, anchor)
@@ -246,7 +262,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             }
             let ids: Vec<u32> = shapes.iter().map(|id| id.0).collect();
             app.anim_pane.picked =
-                Some(PickedAnims { uid, slide: slide_index, selected: new_selected, lead: new_lead, anchor: new_anchor, shapes, anim_shapes });
+                Some(PickedAnims { uid, slide: slide_index, selected: new_selected, lead: new_lead, anchor: new_anchor, shapes, anim_keys });
             if ids.is_empty() {
                 run(app, "edit.deselect", json!({}));
             } else {
