@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use deckcraft_model::text::TextBody;
-use deckcraft_model::{MediaId, Shape, ShapeId, Slide, SlideId};
+use deckcraft_model::{MediaId, Shape, ShapeId, ShapeKind, Slide, SlideId};
 use serde_json::{Value, json};
 
 use super::{
@@ -246,6 +246,9 @@ pub(crate) fn reid(cmd: &str, doc: &mut deckcraft_model::Presentation, shapes: &
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad(cmd, NO_ID_SPACE))?);
             map.insert(s.id, id);
             s.id = id;
+            if let ShapeKind::Media(clip) = &mut s.kind {
+                clip.identity = Arc::new(());
+            }
             if let Some(ch) = s.children_mut() {
                 rec(cmd, doc, ch, map, depth + 1)?;
             }
@@ -316,7 +319,7 @@ fn remap_media(map: &HashMap<MediaId, MediaId>) -> impl FnMut(&mut MediaId) + '_
 }
 
 /// Add the clipboard's media to `doc` and return the ids that changed: an id already used in
-/// `doc` by other bytes (another deck) gets a fresh id, and the pasted shapes must use it.
+/// `doc` by another deck is reused only for the same bytes and a compatible caption format.
 fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deckcraft_model::MediaItem]) -> Result<HashMap<MediaId, MediaId>> {
     let mut map = HashMap::new();
     for m in media {
@@ -326,9 +329,9 @@ fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deck
                 doc.media.push(m.clone());
                 doc.next_id = doc.next_id.max(m.id.0);
             }
-            Some(x) if x.data == m.data => {}
+            Some(x) if x.data == m.data && crate::media_refs::compatible_caption_format(&m.name, x) => {}
             Some(_) => {
-                let id = doc.add_media(&m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
+                let id = crate::media_refs::add_media(doc, &m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
                 map.insert(m.id, id);
             }
         }

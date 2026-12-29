@@ -1782,6 +1782,7 @@ fn media_clip_to(m: &deckcraft_model::MediaClip) -> craft_pptx::MediaClip {
 
 fn media_clip_from(m: craft_pptx::MediaClip) -> deckcraft_model::MediaClip {
     deckcraft_model::MediaClip {
+        identity: Default::default(),
         media: media_id_from(m.media),
         video: m.video,
         poster: m.poster.map(media_id_from),

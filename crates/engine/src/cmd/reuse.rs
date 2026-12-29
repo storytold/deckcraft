@@ -521,7 +521,7 @@ fn copy_media(cmd: &str, doc: &mut Presentation, src: &Presentation, used: &[Med
             doc.media.push(item);
             new
         } else {
-            doc.add_media(&m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?
+            crate::media_refs::add_media(doc, &m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?
         };
         map.insert(id, new);
     }

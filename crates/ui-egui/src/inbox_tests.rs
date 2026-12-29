@@ -244,6 +244,34 @@ fn change_picture_replaces_the_picture_selected_when_the_dialog_opened() {
 }
 
 #[test]
+fn offline_caption_picker_rejects_a_reused_shape_id() {
+    let (mut h, files) = setup();
+    let app = h.state_mut();
+    let data = deckcraft_engine::cmd::base64_encode(&wav());
+    let audio = json!({"name": "silence.wav", "data": data});
+    let id = app.run("insert.audio", audio.clone()).unwrap()["id"].clone();
+    app.run("app.attachCaptionDialog", json!({"id": id})).unwrap();
+    let ticket = app.pending_files[0].ticket;
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.run("insert.audio", audio).unwrap()["id"], id, "undo makes the original id available again");
+    // Original synthetic cue text. The two clips use identical generated WAV bytes.
+    let captions = b"1\n00:00:00,000 --> 00:00:01,000\nOriginal clip only\n";
+    deliver(&files, ticket, "original.srt", captions.to_vec());
+    app.take_file_answers();
+    assert_eq!(app.run("media.captions.list", json!({"id": id})).unwrap()["tracks"], json!([]));
+
+    app.run("app.attachCaptionDialog", json!({"id": id})).unwrap();
+    let ticket = app.pending_files[0].ticket;
+    app.run("media.options", json!({"id": id, "volume": 0.5})).unwrap();
+    app.run("slide.new", json!({})).unwrap();
+    deliver(&files, ticket, "replacement.srt", captions.to_vec());
+    app.take_file_answers();
+    assert_eq!(app.session.active().unwrap().selection.slide, 1);
+    app.run("slide.go", json!({"index": 0})).unwrap();
+    assert_eq!(app.run("media.captions.at", json!({"id": id, "ms": 0})).unwrap()["text"], json!(["Original clip only"]));
+}
+
+#[test]
 fn a_transition_sound_goes_to_the_slides_selected_when_the_dialog_opened() {
     for later in [&[0usize][..], &[2]] {
         let (mut h, files) = setup();

@@ -152,7 +152,7 @@ fn captions_attach(s: &mut Session, p: &Value) -> Result<Value> {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(&name);
     let content_type = if name.to_ascii_lowercase().ends_with(".vtt") { "text/vtt" } else { "application/x-subrip" };
     let track = s.edit(|doc, sel| {
-        let track = doc.add_media(name, content_type, bytes).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
+        let track = crate::media_refs::add_media(doc, name, content_type, bytes).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
         let clip = clip_mut(doc, sel, id, cmd)?;
         if !clip.captions.contains(&track) {
             clip.captions.push(track);
@@ -385,6 +385,67 @@ mod tests {
             s.execute("edit.undo", &json!({})).unwrap();
             assert_eq!(s.execute("media.captions.at", &json!({"ms": 200})).unwrap()["text"], json!([text]));
         }
+    }
+
+    #[test]
+    fn offline_caption_attachment_preserves_format_when_bytes_match_other_media() {
+        // Original synthetic SRT and generated WAV.
+        let captions = base64_encode(b"1\n00:00:00,000 --> 00:00:01,000\nA cue\n");
+        let mut s = Session::with_new();
+        let id = s.execute("insert.audio", &json!({"name": "tone.wav", "data": base64_encode(&wav())})).unwrap()["id"].clone();
+        let other = s.execute("insert.audio", &json!({"name": "unplayable.wav", "data": captions})).unwrap()["id"].clone();
+        let track = s.execute("media.captions.attach", &json!({"id": id, "name": "cue.srt", "data": captions})).unwrap()["track"].clone();
+        assert_eq!(s.execute("media.captions.at", &json!({"id": id, "ms": 0})).unwrap()["text"], json!(["A cue"]));
+        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.wav");
+        assert_eq!(s.execute("media.captions.attach", &json!({"id": id, "name": "same.SRT", "data": captions})).unwrap()["track"], track);
+    }
+
+    fn check_caption_paste_collision(same_id: bool) {
+        // Original synthetic SRT and generated WAV.
+        let captions = base64_encode(b"1\n00:00:00,000 --> 00:00:01,000\nA pasted cue\n");
+        let audio = json!({"name": "tone.wav", "data": base64_encode(&wav())});
+        let mut s = Session::with_new();
+        let id = s.execute("insert.audio", &audio).unwrap()["id"].clone();
+        let track = s.execute("media.captions.attach", &json!({"id": id, "name": "cue.srt", "data": captions})).unwrap()["track"].clone();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("insert.audio", &audio).unwrap();
+        if !same_id {
+            s.execute("insert.audio", &json!({"name": "different.wav", "data": base64_encode(b"other bytes")})).unwrap();
+        }
+        let other = s.execute("insert.audio", &json!({"name": "unplayable.wav", "data": captions})).unwrap()["id"].clone();
+        let (_, clip) = super::target(&s, &json!({"id": other}), "media.info").unwrap();
+        assert_eq!(json!(clip.media) == track, same_id);
+        s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(s.execute("media.captions.at", &json!({"ms": 0})).unwrap()["text"], json!(["A pasted cue"]));
+        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.wav");
+    }
+
+    #[test]
+    fn offline_caption_paste_rejects_an_incompatible_same_id() {
+        check_caption_paste_collision(true);
+    }
+
+    #[test]
+    fn offline_caption_paste_rejects_an_incompatible_byte_match() {
+        check_caption_paste_collision(false);
+    }
+
+    #[test]
+    fn offline_caption_reuse_slides_preserves_the_caption_format() {
+        // Original synthetic WebVTT and generated WAV.
+        let captions = base64_encode(b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nA reused cue\n");
+        let mut s = Session::with_new();
+        s.execute("insert.audio", &json!({"name": "tone.wav", "data": base64_encode(&wav())})).unwrap();
+        s.execute("media.captions.attach", &json!({"name": "cue.vtt", "data": captions})).unwrap();
+        let saved = s.execute("file.saveBytes", &json!({"format": "deckcraft"})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        let other = s.execute("insert.audio", &json!({"name": "unplayable.wav", "data": captions})).unwrap()["id"].clone();
+        s.execute("slide.reuse", &json!({"name": "source.deckcraft", "data": saved["data"], "slides": [0]})).unwrap();
+        s.execute("slide.go", &json!({"index": 1})).unwrap();
+        assert_eq!(s.execute("media.captions.at", &json!({"ms": 0})).unwrap()["text"], json!(["A reused cue"]));
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.wav");
     }
 
     #[test]

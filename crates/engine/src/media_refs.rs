@@ -10,7 +10,19 @@
 
 use std::collections::HashSet;
 
-use deckcraft_model::{MediaId, Presentation, Shape, Slide};
+use deckcraft_media::captions::format_for_name;
+use deckcraft_model::{MediaId, MediaItem, Presentation, Shape, Slide};
+
+/// Caption parsing uses the stored filename, even when identical bytes have other uses.
+pub(crate) fn compatible_caption_format(name: &str, existing: &MediaItem) -> bool {
+    let format = format_for_name(name);
+    format == format_for_name(&existing.name) && (format.is_none() || existing.link.is_none())
+}
+
+/// Store embedded media arriving through attachment or transfer.
+pub(crate) fn add_media(doc: &mut Presentation, name: &str, content_type: &str, data: Vec<u8>) -> Option<MediaId> {
+    doc.add_media_matching(name, content_type, data, |existing| compatible_caption_format(name, existing))
+}
 
 macro_rules! walkers {
     ($($m:tt)?) => {

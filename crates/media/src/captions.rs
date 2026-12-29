@@ -3,7 +3,7 @@
 use craft_captions::{Cue, Format, TICKS_PER_SECOND, Tick};
 
 /// The formats DeckCraft accepts for attached captions.
-fn format_for_name(name: &str) -> Option<Format> {
+pub fn format_for_name(name: &str) -> Option<Format> {
     let (_, extension) = name.rsplit_once('.')?;
     match extension.to_ascii_lowercase().as_str() {
         "srt" => Some(Format::Srt),

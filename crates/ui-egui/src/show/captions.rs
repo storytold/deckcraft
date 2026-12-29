@@ -15,7 +15,7 @@ use deckcraft_media::{Bytes, PlayState, captions::Track};
 use deckcraft_model::{MediaId, Presentation, ShapeId};
 use egui::{Context, Rect, Ui, UiBuilder, pos2, vec2};
 
-use super::{Show, commands::ShowCommands};
+use super::{Show, commands::ShowCommands, media::TRANSITION_SOUND};
 use crate::{
     icons::Icon,
     media::{MediaHost, Owner},
@@ -28,18 +28,21 @@ pub(super) struct Cache {
 
 impl Cache {
     /// Retain only the current voices' tracks, and reparse if their embedded bytes change.
-    fn text(&mut self, media: &MediaHost, doc: &Presentation) -> String {
+    fn text(&mut self, media: &MediaHost, doc: &Presentation, slide: usize) -> String {
         let mut ids = media.ids();
         ids.sort_unstable();
         let voices: Vec<_> = ids
             .into_iter()
             .filter_map(|id| {
-                if media.owner(id) != Some(Owner::Show) {
+                if id == TRANSITION_SOUND || media.owner(id) != Some(Owner::Show) {
                     return None;
                 }
-                let track = *media.clip(id)?.captions.first()?;
                 let position = media.status(id)?;
-                matches!(position.state, PlayState::Playing | PlayState::Paused).then_some((track, position.position))
+                if !matches!(position.state, PlayState::Playing | PlayState::Paused) {
+                    return None;
+                }
+                let track = *media.live_clip(doc, id, slide)?.captions.first()?;
+                Some((track, position.position))
             })
             .collect();
         self.tracks.retain(|id, _| voices.iter().any(|(track, _)| track == id));
@@ -81,7 +84,7 @@ pub(super) fn overlay(ui: &mut Ui, show: &mut Show, media: &MediaHost, doc: &Pre
     if !show.captions_on || show.blank.is_some() || show.ended || fitted.width() <= 0.0 || fitted.height() <= 0.0 {
         return;
     }
-    let text = show.caption_cache.text(media, doc);
+    let text = show.caption_cache.text(media, doc, show.state.slide);
     if text.is_empty() {
         return;
     }
