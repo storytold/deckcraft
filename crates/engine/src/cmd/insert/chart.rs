@@ -65,8 +65,12 @@ fn _kinds() -> RunKind {
     RunKind::Text
 }
 
-fn with_chart(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Chart) -> Result<()>) -> Result<Value> {
+pub(crate) fn with_chart(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Chart) -> Result<()>) -> Result<Value> {
     edit_shapes(s, p, cmd, |sh| match &mut sh.kind {
+        // The original XML may be the only copy of the series. An edit would discard it.
+        ShapeKind::Chart(c) if c.verbatim => {
+            Err(bad(cmd, format!("chart {} is read-only because the chart data limit was reached during import", sh.id.0)))
+        }
         ShapeKind::Chart(c) => f(c),
         _ => Err(bad(cmd, "not a chart")),
     })

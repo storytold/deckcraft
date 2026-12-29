@@ -26,6 +26,7 @@ pub use album::{
 };
 use album::{photo_album, photo_album_edit};
 pub use chart::chart_type;
+pub(crate) use chart::with_chart;
 use chart::{chart, chart_data, chart_options, chart_type_cmd};
 use links::{action_button, hyperlink, shape_action};
 pub use picture::content_type;
