@@ -524,10 +524,10 @@ impl MorphCache {
         let current = self.uploaded.as_ref() == Some(&key) && store.state(ctx, &key, key.revision()).shown().is_some();
         match drawn {
             Drawn::Nothing if current => return,
-            Drawn::Part(block @ (x, y, _, _)) if current => {
-                if store.put_region(ctx, &key, key.revision(), [x, y], cut_block(&image, block)).is_some() {
-                    return;
-                }
+            Drawn::Part(block @ (x, y, _, _))
+                if current && store.put_region(ctx, &key, key.revision(), [x, y], cut_block(&image, block)).is_some() =>
+            {
+                return;
             }
             _ => {}
         }
