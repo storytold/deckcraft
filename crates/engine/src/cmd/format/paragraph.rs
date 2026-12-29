@@ -1,6 +1,6 @@
 use super::{
     Align, Anchor, AutoFit, Bullet, Result, Session, Spacing, TextDir, Value, bad, bool_or, color_param, current_para, f64_or, f64_param,
-    format_body, format_para, format_para_with_alignment, json, ok, on_param, require_any, resolve, str_param,
+    format_body, format_para, format_para_with_props, json, ok, on_param, require_any, resolve, str_param,
 };
 
 pub(super) fn align_to(s: &mut Session, a: Align) -> Result<Value> {
@@ -25,11 +25,12 @@ pub(super) fn align(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn rtl(s: &mut Session, p: &Value) -> Result<Value> {
     let on = on_param(p, current_para(s).rtl);
     let notes = s.doc()?.selection.text.as_ref().is_some_and(|text| text.notes);
-    format_para_with_alignment(s, &move |para, inherited_align| {
-        if para.props.rtl.unwrap_or(false) != on {
+    format_para_with_props(s, &move |para, resolved| {
+        let old = resolved.unwrap_or(&para.props);
+        if old.rtl.unwrap_or(false) != on {
             // Speaker notes have no shape or placeholder alignment to inherit, so the engine's
             // default for their unset paragraph alignment is Left.
-            match para.props.align.or(inherited_align).or(notes.then_some(Align::Left)) {
+            match old.align.or(notes.then_some(Align::Left)) {
                 Some(Align::Left) => para.props.align = Some(Align::Right),
                 Some(Align::Right) => para.props.align = Some(Align::Left),
                 _ => {}

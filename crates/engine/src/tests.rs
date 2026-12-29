@@ -2937,6 +2937,42 @@ fn rtl_toggle_mirrors_inherited_placeholder_alignment_and_undo_restores_it() {
 }
 
 #[test]
+fn switching_inherited_rtl_to_ltr_mirrors_alignment_and_undo_restores_inheritance() {
+    use deckcraft_model::text::{Align, LevelStyle};
+
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "body": "Inherited direction"})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let slide = std::sync::Arc::make_mut(doc.slides.last_mut().unwrap());
+    let shape = slide.shapes.iter_mut().find(|shape| shape.ph_type() == Some(deckcraft_model::PhType::Obj)).unwrap();
+    let body = shape.id;
+    let text = shape.text.as_mut().unwrap();
+    let mut style = LevelStyle::default();
+    style.para.rtl = Some(true);
+    style.para.align = Some(Align::Right);
+    text.list_style.set(text.paragraphs[0].level, style);
+
+    let check = |s: &Session, local, effective| {
+        let st = s.doc().unwrap();
+        let slide = st.current_slide().unwrap();
+        let shape = st.shape(body).unwrap();
+        let para = &shape.text.as_ref().unwrap().paragraphs[0];
+        assert_eq!((para.props.rtl, para.props.align), local);
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&st.doc, slide).unwrap();
+        let props = deckcraft_model::resolve::para(&ctx, shape, para);
+        assert_eq!((props.rtl, props.align), effective);
+    };
+    let inherited = (Some(true), Some(Align::Right));
+    let ltr = (Some(false), Some(Align::Left));
+    s.execute("edit.select", &json!({"ids": [body.0]})).unwrap();
+    check(&s, (None, None), inherited);
+    s.execute("format.rtl", &json!({"on": false})).unwrap();
+    check(&s, ltr, ltr);
+    s.execute("edit.undo", &json!({})).unwrap();
+    check(&s, (None, None), inherited);
+}
+
+#[test]
 fn typing_kurdish_or_arabic_auto_detects_rtl_and_advances_caret_smoothly() {
     let mut s = session();
     let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;

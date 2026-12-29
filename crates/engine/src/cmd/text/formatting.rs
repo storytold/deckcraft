@@ -213,24 +213,25 @@ pub(crate) fn format_para(s: &mut Session, f: &(dyn Fn(&mut deckcraft_model::tex
     format_para_inner(s, &|para, _| f(para), false)
 }
 
-/// Paragraph formatting that also receives each paragraph's pre-edit effective alignment.
-pub(crate) fn format_para_with_alignment(
+/// Paragraph formatting that also receives each paragraph's pre-edit effective properties.
+pub(crate) fn format_para_with_props(
     s: &mut Session,
-    f: &(dyn Fn(&mut deckcraft_model::text::Paragraph, Option<deckcraft_model::text::Align>) + Send + Sync),
+    f: &(dyn Fn(&mut deckcraft_model::text::Paragraph, Option<&deckcraft_model::text::ParaProps>) + Send + Sync),
 ) -> Result<Value> {
     format_para_inner(s, f, true)
 }
 
 fn format_para_inner(
     s: &mut Session,
-    f: &(dyn Fn(&mut deckcraft_model::text::Paragraph, Option<deckcraft_model::text::Align>) + Send + Sync),
-    resolve_alignment: bool,
+    f: &(dyn Fn(&mut deckcraft_model::text::Paragraph, Option<&deckcraft_model::text::ParaProps>) + Send + Sync),
+    resolve_props: bool,
 ) -> Result<Value> {
     let st = s.doc()?;
     if let Some(t) = st.selection.text.clone() {
         let (a, b) = t.ordered();
-        let doc = resolve_alignment.then(|| st.doc.clone());
-        let shape = resolve_alignment.then(|| st.shape(t.shape).cloned()).flatten();
+        // A notes selection's default shape id can belong to a real slide shape.
+        let doc = (resolve_props && !t.notes).then(|| st.doc.clone());
+        let shape = doc.as_ref().and_then(|_| st.shape(t.shape).cloned());
         let ctx = doc.as_ref().and_then(|doc| crate::cmd::text::ctx_for(doc, &st.selection));
         // Only the list-style levels of the paragraphs touched, on a layout or master placeholder.
         let levels: Vec<u8> = master_levels(st, &t, (a, b)).into_iter().map(|(l, _)| l).collect();
@@ -241,13 +242,13 @@ fn format_para_inner(
             let last = body.paragraphs.len().saturating_sub(1);
             for pi in a.0..=b.0.min(last) {
                 if let Some(p) = body.paragraphs.get_mut(pi) {
-                    let align = shape.as_ref().zip(ctx.as_ref()).and_then(|(shape, ctx)| resolve::para(ctx, shape, p).align);
-                    f(p, align);
+                    let props = shape.as_ref().zip(ctx.as_ref()).map(|(shape, ctx)| resolve::para(ctx, shape, p));
+                    f(p, props.as_ref());
                 }
             }
             for l in levels {
-                let inherited = shape.as_ref().zip(ctx.as_ref()).map(|(shape, ctx)| resolve::level_style(ctx, shape, l).para.align).unwrap_or(None);
-                format_list_level(body, l, &|p| f(p, inherited));
+                let inherited = shape.as_ref().zip(ctx.as_ref()).map(|(shape, ctx)| resolve::level_style(ctx, shape, l).para);
+                format_list_level(body, l, &|p| f(p, inherited.as_ref()));
             }
         })?;
         return ok();
@@ -258,30 +259,30 @@ fn format_para_inner(
     }
     let cells = st.selection.cells;
     let on_master = editing_master(st);
-    let doc = resolve_alignment.then(|| st.doc.clone());
+    let doc = resolve_props.then(|| st.doc.clone());
     let ctx = doc.as_ref().and_then(|doc| crate::cmd::text::ctx_for(doc, &st.selection));
     edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
         let id = sh.id;
         let inherited = on_master && sh.ph.is_some();
-        let mut table_alignments = VecDeque::new();
+        let mut table_props = VecDeque::new();
         if let (Some(ctx), ShapeKind::Table(table)) = (ctx.as_ref(), &sh.kind) {
             let range = crate::cmd::table::selected_range(cells, id, table);
             for (r, row) in table.rows.iter().enumerate() {
                 for (c, cell) in row.cells.iter().enumerate() {
                     if crate::cmd::table::in_range(range, r, c) {
-                        table_alignments.extend(cell.text.paragraphs.iter().map(|p| resolve::para(ctx, sh, p).align));
+                        table_props.extend(cell.text.paragraphs.iter().map(|p| resolve::para(ctx, sh, p)));
                     }
                 }
             }
         }
-        let style_shape = (resolve_alignment && !matches!(&sh.kind, ShapeKind::Table(_))).then(|| sh.clone());
+        let style_shape = (resolve_props && !matches!(&sh.kind, ShapeKind::Table(_))).then(|| sh.clone());
         match &mut sh.kind {
             ShapeKind::Table(t) => {
                 let range = crate::cmd::table::selected_range(cells, id, t);
                 for (r, row) in t.rows.iter_mut().enumerate() {
                     for (c, cell) in row.cells.iter_mut().enumerate() {
                         if crate::cmd::table::in_range(range, r, c) {
-                            cell.text.paragraphs.iter_mut().for_each(|p| f(p, table_alignments.pop_front().flatten()));
+                            cell.text.paragraphs.iter_mut().for_each(|p| f(p, table_props.pop_front().as_ref()));
                         }
                     }
                 }
@@ -292,15 +293,14 @@ fn format_para_inner(
                     body.paragraphs.push(Default::default());
                 }
                 body.paragraphs.iter_mut().for_each(|p| {
-                    let align = ctx.as_ref().zip(style_shape.as_ref()).and_then(|(ctx, shape)| resolve::para(ctx, shape, p).align);
-                    f(p, align);
+                    let props = ctx.as_ref().zip(style_shape.as_ref()).map(|(ctx, shape)| resolve::para(ctx, shape, p));
+                    f(p, props.as_ref());
                 });
                 // The whole shape is selected: every level of its list style.
                 if inherited {
                     for l in 0..LIST_LEVELS {
-                        let inherited =
-                            ctx.as_ref().zip(style_shape.as_ref()).map(|(ctx, shape)| resolve::level_style(ctx, shape, l).para.align).unwrap_or(None);
-                        format_list_level(body, l, &|p| f(p, inherited));
+                        let inherited = ctx.as_ref().zip(style_shape.as_ref()).map(|(ctx, shape)| resolve::level_style(ctx, shape, l).para);
+                        format_list_level(body, l, &|p| f(p, inherited.as_ref()));
                     }
                 }
             }
