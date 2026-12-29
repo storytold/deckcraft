@@ -2112,8 +2112,12 @@ fn perpendicular_elbows_turn_once_and_remain_adjustable_after_pptx_reopen() {
     let start = Point::new(200.0, 140.0);
     let corner = Point::new(450.0, 140.0);
     let end = Point::new(450.0, 300.0);
-    for (from, to, i, j) in [(&a, &b, 3, 0), (&b, &a, 0, 3)] {
-        s.execute("shape.connect", &json!({"from": from, "to": to, "fromSite": i, "toSite": j, "preset": "bentConnector3"})).unwrap();
+    for (from, to, i, j, expected, value) in [(&a, &b, 3, 0, [start, corner, end], 100_000), (&b, &a, 0, 3, [end, corner, start], 0)] {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to, "fromSite": i, "toSite": j, "preset": "bentConnector3"})).unwrap();
+        let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+        assert_eq!(route(s.doc().unwrap().shape(id).unwrap()), expected);
+        // Explicitly choose the automatic extreme before saving.
+        s.execute("shape.adjust", &json!({"ids": [id.0], "value": value})).unwrap();
     }
     let bytes = cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
     let mut s = session();
@@ -2140,17 +2144,55 @@ fn perpendicular_elbows_turn_once_and_remain_adjustable_after_pptx_reopen() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(route(s.doc().unwrap().shape(id).unwrap()), [start, corner, end]);
 
-    // Both directions follow their sites. A new pair of opposing sites restores the middle leg.
     s.execute("shape.move", &json!({"ids": [b.0], "dx": 20, "dy": 40})).unwrap();
     let moved = Point::new(470.0, 340.0);
     assert_eq!(route(s.doc().unwrap().shape(other).unwrap()), [moved, Point::new(moved.x, start.y), start]);
     s.execute("shape.connect", &json!({"id": id.0, "from": a.0, "to": b.0, "fromSite": 3, "toSite": 1})).unwrap();
-    assert_eq!(route(s.doc().unwrap().shape(id).unwrap()).len(), 4);
+    s.execute("shape.connect", &json!({"id": other.0, "from": b.0, "to": a.0, "fromSite": 1, "toSite": 3})).unwrap();
+    // The new sites face each other, but re-gluing must preserve both stored bends.
+    let left = Point::new(420.0, 380.0);
+    let bend = Point::new(left.x, start.y);
+    assert_eq!(route(s.doc().unwrap().shape(id).unwrap()), [start, bend, left]);
+    assert_eq!(route(s.doc().unwrap().shape(other).unwrap()), [left, bend, start]);
 
-    // An explicit bend at the opposite extreme is not the old automatic corner.
+    // A bend at the opposite extreme also survives re-gluing.
     s.execute("shape.adjust", &json!({"ids": [id.0], "value": 0})).unwrap();
     s.execute("shape.connect", &json!({"id": id.0, "from": a.0, "to": b.0, "fromSite": 3, "toSite": 0})).unwrap();
     assert_eq!(route(s.doc().unwrap().shape(id).unwrap()), [start, Point::new(start.x, moved.y), moved]);
+}
+
+#[test]
+fn drawing_an_elbow_uses_the_glued_sites_for_its_initial_bend() {
+    use crate::tools::{PointerEvent, PointerKind, ToolKind};
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 300, 100, 80]})).unwrap();
+    s.execute("edit.deselect", &json!({})).unwrap();
+    s.set_tool(ToolKind::Shape { preset: "bentConnector3".into() });
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Default::default(), tol: 4.0, pressure: None };
+    // Both points are near the midpoints but off the actual edges.
+    s.pointer(ev(PointerKind::Down, 202.0, 141.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 448.0, 298.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 448.0, 298.0)).unwrap();
+    let sh = s.doc().unwrap().shapes().iter().find(|sh| sh.is_line()).unwrap();
+    assert!(matches!(&sh.geom, deckcraft_model::Geom::Preset { adj, .. } if adj.as_slice() == [100_000.0]));
+}
+
+#[test]
+fn gluing_an_existing_elbow_leaves_its_default_bend_alone() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].clone();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 300, 100, 80]})).unwrap()["id"].clone();
+    let r = s.execute("shape.insert", &json!({"preset": "bentConnector3", "rect": [200, 140, 250, 160]})).unwrap();
+    let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+    let check_default = |s: &Session| {
+        let sh = s.doc().unwrap().shape(id).unwrap();
+        assert!(matches!(&sh.geom, deckcraft_model::Geom::Preset { adj, .. } if adj.is_empty()));
+    };
+    s.execute("shape.connect", &json!({"id": id.0, "from": a, "to": b, "fromSite": 3, "toSite": 0})).unwrap();
+    check_default(&s);
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [600, 100, 40, 40]})).unwrap();
+    check_default(&s);
 }
 
 #[test]

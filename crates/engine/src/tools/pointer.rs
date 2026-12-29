@@ -571,6 +571,9 @@ impl Session {
                                         crate::connect::set_glue(list, id, 0, g0.map(|g| (g.0, g.1)));
                                         crate::connect::set_glue(list, id, 1, g1.map(|g| (g.0, g.1)));
                                     }
+                                    if preset == "bentConnector3" {
+                                        crate::connect::init_elbow(doc, sel, id);
+                                    }
                                     Ok(())
                                 });
                             }

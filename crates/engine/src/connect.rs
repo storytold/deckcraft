@@ -174,22 +174,35 @@ fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
     Xfrm { x: centre.x - w / 2.0, y: centre.y - h / 2.0, w, h, rot: VERTICAL_BEND_ROTATION, flip_h: delta.y < 0.0, flip_v: delta.x > 0.0 }
 }
 
+fn site(doc: &Presentation, sel: &Selection, (id, idx): (ShapeId, u32), bent: bool) -> Option<Site> {
+    let (shape, to_abs) = locate(doc, sel, crate::shapes_of(doc, sel), id)?;
+    let sites = sites_in(doc, sel, shape, to_abs);
+    let exact = sites.get(idx as usize);
+    let point = *exact.or(sites.first())?;
+    let direction = if bent && exact.is_some() { site_direction(point, &xfrm_of(doc, sel, shape), to_abs) } else { None };
+    Some((point, direction))
+}
+
+/// Only at creation: DrawingML stores automatic corners and manual bends identically.
+pub(crate) fn init_elbow(doc: &mut Presentation, sel: &Selection, id: ShapeId) {
+    let shapes = crate::shapes_of(doc, sel);
+    let Some(i) = shapes.iter().position(|s| s.id == id) else { return };
+    let sh = &shapes[i];
+    let ShapeKind::Connector { start: Some(a), end: Some(b) } = sh.kind else { return };
+    if sh.locked || !matches!(&sh.geom, Geom::Preset { name, adj } if name == "bentConnector3" && adj.is_empty()) {
+        return;
+    }
+    let Some(value) = corner_guide(site(doc, sel, a, true), site(doc, sel, b, true)) else { return };
+    if let Some(sh) = crate::shapes_mut(doc, sel).and_then(|list| list.get_mut(i))
+        && let Geom::Preset { adj, .. } = &mut sh.geom
+    {
+        adj.push(value);
+    }
+}
+
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
-    reroute_after_edit(doc, sel, None);
-}
-
-pub(crate) fn reroute_after_edit(doc: &mut Presentation, sel: &Selection, before: Option<&Presentation>) {
-    let site = |doc: &Presentation, (id, idx): (ShapeId, u32), bent: bool| {
-        // Anywhere in the tree: a connector glued to a shape that is then grouped keeps following it.
-        let (shape, to_abs) = locate(doc, sel, crate::shapes_of(doc, sel), id)?;
-        let sites = sites_in(doc, sel, shape, to_abs);
-        let exact = sites.get(idx as usize);
-        let point = *exact.or(sites.first())?;
-        let direction = if bent && exact.is_some() { site_direction(point, &xfrm_of(doc, sel, shape), to_abs) } else { None };
-        Some((point, direction))
-    };
     let mut updates = vec![];
     for (i, s) in crate::shapes_of(doc, sel).iter().enumerate() {
         let ShapeKind::Connector { start, end } = &s.kind else { continue };
@@ -202,8 +215,8 @@ pub(crate) fn reroute_after_edit(doc: &mut Presentation, sel: &Selection, before
         // and the middle leg can be dragged past an end, so facing vertical sites always get
         // the vertical frame.
         let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
-        let a = start.and_then(|target| site(doc, target, bent));
-        let b = end.and_then(|target| site(doc, target, bent));
+        let a = start.and_then(|target| site(doc, sel, target, bent));
+        let b = end.and_then(|target| site(doc, sel, target, bent));
         let p0 = a.map_or(old_start, |(point, _)| point);
         let p1 = b.map_or(old_end, |(point, _)| point);
         // A three-leg elbow can respect both directions when the sites face
@@ -215,28 +228,8 @@ pub(crate) fn reroute_after_edit(doc: &mut Presentation, sel: &Selection, before
         // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.
         let moved = (p0 - old_start).hypot() > MOVED_TOLERANCE || (p1 - old_end).hypot() > MOVED_TOLERANCE;
         let both_glued = a.is_some() && b.is_some();
-        // A stored 0 or 100% can also be a manual adjustment. Replace it only
-        // when it matched the previous automatic corner and that corner changed.
-        let previous_corner = |old_doc: &Presentation| {
-            let old = deckcraft_model::find_shape(crate::shapes_of(old_doc, sel), s.id)?;
-            let ShapeKind::Connector { start: Some(from), end: Some(to) } = old.kind else { return None };
-            if old.geom != s.geom {
-                return None;
-            }
-            corner_guide(site(old_doc, from, true), site(old_doc, to, true))
-        };
-        let corner = corner_guide(a, b);
-        // Explicitly detaching an end differs from deleting its target, which
-        // must leave the surviving line where it was.
         let drop_a = start.is_some() && a.is_none();
         let drop_b = end.is_some() && b.is_none();
-        let update_guide = bent
-            && !s.locked
-            && !drop_a
-            && !drop_b
-            && matches!(&s.geom, Geom::Preset { adj, .. }
-                if matches!(adj.as_slice(), [] | [0.0] | [100_000.0])
-                    && adj.first().copied() != corner && adj.first().copied() == before.and_then(previous_corner));
         // A stationary elbow keeps its bends when one or both targets disappear.
         let keep_frame = vertical_frame && !both_glued && !moved;
         // The ordinary frame can have the same box and flips as the vertical frame.
@@ -248,24 +241,18 @@ pub(crate) fn reroute_after_edit(doc: &mut Presentation, sel: &Selection, before
             || nx.flip_h != x.flip_h
             || nx.flip_v != x.flip_v
             || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
-        if (changed && !keep_frame) || drop_a || drop_b || update_guide {
-            updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b, update_guide.then_some(corner)));
+        if (changed && !keep_frame) || drop_a || drop_b {
+            updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b));
         }
     }
     if updates.is_empty() {
         return;
     }
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
-    for (i, nx, drop_a, drop_b, guide) in updates {
+    for (i, nx, drop_a, drop_b) in updates {
         if let Some(s) = list.get_mut(i) {
             if let Some(nx) = nx {
                 s.xfrm = Some(nx);
-            }
-            if let Some(value) = guide
-                && let Geom::Preset { adj, .. } = &mut s.geom
-            {
-                adj.clear();
-                adj.extend(value);
             }
             if let ShapeKind::Connector { start, end } = &mut s.kind {
                 if drop_a {
