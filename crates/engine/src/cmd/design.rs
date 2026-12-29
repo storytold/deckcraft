@@ -402,8 +402,7 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         // The source deck's slides do not come along, so its slide ids would name unrelated slides here.
         // Those links go; the shared styles keep their other links (web pages) for every slide that
         // uses this master, the existing ones and those added later.
-        let (none, mut lost) = (Default::default(), super::reuse::style_slide_links(doc, mi));
-        super::reuse::relink_master(doc, mi, &none, &mut lost);
+        let lost = super::reuse::drop_theme_slide_links(doc, mi);
         if let Target::Layout { master, .. } = sel.target {
             sel.target = Target::Master { master };
         }

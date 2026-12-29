@@ -354,11 +354,9 @@ fn relink_styles(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
     }
 }
 
-/// Relink an imported master (`doc.masters[index]`): its shapes, text styles and layouts. Call after
-/// relinking its slides, whose text inherits from it.
 /// Links to slides in a master's shared text styles (`doc.masters[index]`), which relinking it with
 /// an empty map removes.
-pub(crate) fn style_slide_links(doc: &Presentation, index: usize) -> usize {
+fn style_slide_links(doc: &Presentation, index: usize) -> usize {
     let Some(m) = doc.masters.get(index) else { return 0 };
     let slide = |h: &Option<Hyperlink>| h.as_ref().is_some_and(|h| matches!(h.action, Action::Slide { .. }));
     [&m.title_style, &m.body_style, &m.other_style]
@@ -368,6 +366,29 @@ pub(crate) fn style_slide_links(doc: &Presentation, index: usize) -> usize {
         .sum()
 }
 
+/// Remove the slide links of a master another deck's theme brought (`doc.masters[index]`): that
+/// deck's slides do not come along. Returns how many were removed, each counted once where it is
+/// stored: a shared style's link is not counted again for every master or layout text showing it.
+pub(crate) fn drop_theme_slide_links(doc: &mut Presentation, index: usize) -> usize {
+    let mut lost = style_slide_links(doc, index);
+    let none = HashMap::new();
+    let Some(original) = doc.masters.get(index).cloned() else { return 0 };
+    let mut m = original.as_ref().clone();
+    relink_shapes(None, &mut m.shapes, &none, &mut lost, 0);
+    for list in [&mut m.title_style, &mut m.body_style, &mut m.other_style] {
+        relink_styles(list, &none);
+    }
+    for l in &mut m.layouts {
+        relink_shapes(None, &mut l.shapes, &none, &mut lost, 0);
+    }
+    if let Some(to) = doc.masters.get_mut(index) {
+        *to = Arc::new(m);
+    }
+    lost
+}
+
+/// Relink an imported master (`doc.masters[index]`): its shapes, text styles and layouts. Call after
+/// relinking its slides, whose text inherits from it.
 pub(crate) fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let mut m = original.as_ref().clone();

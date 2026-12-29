@@ -358,3 +358,42 @@ fn a_template_keeps_its_web_links_when_it_drops_its_slide_links() {
     assert!(style.level(1).and_then(|l| l.run.link.as_ref()).is_none(), "the slide link is gone");
     assert_eq!(out.get("lostLinks"), Some(&json!(1)), "the removed style link is reported: {out}");
 }
+
+#[test]
+fn a_dropped_style_link_counts_once_however_many_master_tables_show_it() {
+    use deckcraft_model::text::{Action, Hyperlink, LevelStyle, TextBody};
+    let mut t = Session::with_new();
+    t.execute("slide.new", &json!({"layout": "titleAndContent", "title": "A", "body": "B"})).unwrap();
+    let target = t.doc().unwrap().doc.slides.last().unwrap().id;
+    t.edit(|doc, _| {
+        let ids = [deckcraft_model::ShapeId(doc.alloc_id().unwrap()), deckcraft_model::ShapeId(doc.alloc_id().unwrap())];
+        let m = Arc::make_mut(doc.masters.get_mut(0).unwrap());
+        let mut level = LevelStyle::default();
+        level.run.link = Some(Hyperlink {
+            action: Action::Slide { slide: target },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        });
+        m.other_style.set(0, level);
+        // Two tables on the master show the style's link in their cells; it is still one link.
+        let table = |id, text| {
+            let mut table = deckcraft_model::Table::new(1, 1, 100.0, 24.0);
+            table.rows[0].cells[0].text = TextBody::from_text(text);
+            deckcraft_model::Shape { id, kind: deckcraft_model::ShapeKind::Table(table), ..Default::default() }
+        };
+        m.shapes.push(table(ids[0], "Confidential"));
+        m.shapes.push(table(ids[1], "Draft"));
+        Ok(())
+    })
+    .unwrap();
+    let data = crate::cmd::base64_encode(&deckcraft_pptx::export_as(&t.doc().unwrap().doc, "pptx").unwrap());
+
+    let mut s = Session::with_new();
+    let out = s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+    let m = &s.doc().unwrap().doc.masters[0];
+    assert!(m.other_style.level(0).and_then(|l| l.run.link.as_ref()).is_none(), "the slide link is gone");
+    assert_eq!(out.get("lostLinks"), Some(&json!(1)), "the style's one link, not once more per table showing it: {out}");
+}
