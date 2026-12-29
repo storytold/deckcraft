@@ -556,6 +556,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if preview && (rehearse || presenter) {
         return Err("`transitionPreview` cannot be combined with `rehearse` or `presenter`".into());
     }
+    if presenter && app.presenter_disabled {
+        return Err("presenter view is disabled by the host".into());
+    }
     let reading = flag("reading")? || preview;
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
@@ -636,6 +639,9 @@ fn icon_sheet(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         None => "",
         Some(value) => value.as_str().ok_or("`filter` must be text")?,
     };
+    if open {
+        app.palette_open = false;
+    }
     app.icon_sheet = open.then(|| filter.to_owned());
     ctx.request_repaint();
     Ok(json!({"open": open, "icons": crate::icon_sheet::matching(filter).count()}))
@@ -903,6 +909,7 @@ fn set_state_hooks(app: &mut SlideApp, params: &Value) -> Result<(), String> {
     if let Some((query, selected)) = palette {
         app.palette_state.query = query;
         app.palette_state.selected = selected;
+        app.icon_sheet = None;
         app.palette_open = true;
     }
     if let Some(edit) = backstage {
@@ -1058,6 +1065,92 @@ mod tests {
             assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{reply}");
         }
         assert!(harness.state().show.is_none(), "an invalid start never launches a show");
+        Ok(())
+    }
+
+    #[test]
+    fn opening_icon_sheet_or_dialog_closes_palette() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let mut harness =
+            harness_with(session, crate::Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)), |platform| {
+                platform.control = Some(ControlChannel::new(receiver))
+            });
+
+        harness.state_mut().run("app.palette", json!({}))?;
+        harness.run_steps(1);
+        assert!(harness.state().palette_open);
+
+        let reply = call(&mut harness, &sender, "ui.iconSheet", json!({"open": true}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(harness.state().icon_sheet.is_some());
+        assert!(!harness.state().palette_open, "opening the icon sheet closes the command palette");
+
+        let reply = call(&mut harness, &sender, "ui.iconSheet", json!({"open": false}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        harness.state_mut().icon_sheet = Some(String::new());
+        harness.state_mut().run("app.palette", json!({}))?;
+        assert!(harness.state().palette_open);
+        assert!(harness.state().icon_sheet.is_none(), "opening the command palette closes the icon sheet");
+        harness.run_steps(2);
+        assert!(harness.state().palette_open, "the palette stays open on later frames");
+
+        harness.state_mut().run("app.palette", json!({}))?;
+        assert!(harness.state().palette_open);
+        harness.state_mut().open_dialog("about", json!({}));
+        assert!(!harness.state().palette_open, "opening a dialog closes the command palette");
+        Ok(())
+    }
+
+    #[test]
+    fn show_start_rejects_disabled_presenter_without_starting_a_show() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({}))?;
+        let (sender, receiver) = mpsc::channel();
+        let mut harness =
+            harness_with(session, crate::Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)), |platform| {
+                platform.control = Some(ControlChannel::new(receiver))
+            });
+        harness.state_mut().disable_presenter_view();
+
+        let reply = call(&mut harness, &sender, "show.start", json!({"presenter": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("presenter view is disabled")), "{reply}");
+        assert!(harness.state().show.is_none(), "a rejected presenter request does not start a show");
+
+        for params in [json!({}), json!({"presenter": false})] {
+            let reply = call(&mut harness, &sender, "show.start", params)?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            let show = harness.state().show.as_ref().expect("ordinary audience show started");
+            assert!(!show.presenter, "host-disabled playback remains an audience show");
+            harness.state_mut().show = None;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ui_set_keeps_the_presenter_preference_when_the_host_disables_presenter_view() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().ui.presenter_view = true;
+        harness.state_mut().disable_presenter_view();
+
+        for on in [false, true] {
+            let reply = call(&mut harness, &sender, "ui.set", json!({"presenterView": on}))?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["result"]["presenterView"], on);
+            assert_eq!(harness.state().ui.presenter_view, on);
+        }
+
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.presenter", "params": {"on": true}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"], json!({"on": false, "window": false}));
+        assert!(harness.state().ui.presenter_view);
         Ok(())
     }
 

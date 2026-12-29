@@ -94,15 +94,21 @@ fn close_prompt_open(h: &Harness<'_, SlideApp>) -> bool {
         .with(|host| host.get::<craft::ui::dialog::UnsavedChangesDialog>().is_some())
 }
 
-fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
+/// Wait until `done` — the caller's terminal state — holds. The picker and
+/// the read both run off the UI thread, and a fast open can start and finish
+/// between frames, so `opening` being `Some` may never be observed; only the
+/// outcome the caller expects proves the attempt landed. Fails loudly on
+/// timeout instead of letting the caller's assertions race a slow machine.
+fn wait_for_open(h: &mut Harness<'_, SlideApp>, what: &str, done: impl Fn(&Harness<'_, SlideApp>) -> bool) {
     for _ in 0..500 {
         h.run_steps(1);
-        if h.state().opening.is_none() {
-            break;
+        if done(h) {
+            h.run_steps(3);
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    h.run_steps(3);
+    panic!("timed out waiting for {what}");
 }
 
 #[test]
@@ -194,7 +200,11 @@ fn open_lists_recent_files_and_opens_one() {
     h.run_steps(2);
     assert!(h.query_all_by_label_contains("Other.pptx").next().is_none(), "the search filters by file name");
     page_choice(&h, "Quarterly review.pptx").click();
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the recent file to open", |h| {
+        h.state().session.documents().len() == 2
+            && h.state().session.active().is_some_and(|doc| doc.path.as_deref() == Some(path.as_str()))
+            && h.state().backstage.is_none()
+    });
     assert_eq!(h.state().session.documents().len(), 2);
     assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some(path.as_str()));
     assert!(h.state().backstage.is_none());
@@ -285,6 +295,73 @@ fn save_as_and_export_run_the_file_commands() {
     assert!(!h.state().session.active().unwrap().is_dirty());
     assert!(h.state().backstage.is_none());
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
+}
+
+/// A harness over a small deck whose one slide carries text, so a PDF export rasterizes it.
+fn pdf_harness(files: &Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
+    let mut session = Session::with_new();
+    session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("insert.textBox", &json!({"rect": [12, 12, 100, 22], "text": "Small text"})).unwrap();
+    harness(session, files.clone())
+}
+
+fn tick_smaller_pdf(h: &mut Harness<'_, SlideApp>) {
+    h.get_by_role_and_label(Role::Group, "File view").get_by_role_and_label(Role::CheckBox, "Smaller PDF (150 DPI)").click();
+    h.run_steps(2);
+}
+
+fn saved_pdf_width(files: &ScriptedFiles) -> u32 {
+    let bytes = files.file(&saved_path(files, "pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+    crate::test_harness::widest_pdf_image(&bytes).expect("the page is rasterized")
+}
+
+/// The 150 DPI raster is narrower than the 200 DPI default, in the ratio of the two resolutions.
+fn assert_smaller_raster(default: u32, smaller: u32) {
+    assert!(smaller < default, "the selected resolution is lower than the default");
+    assert_eq!(smaller * 4, default * 3, "150 DPI is three quarters of the default 200 DPI");
+}
+
+#[test]
+fn backstage_save_as_pdf_uses_the_selected_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = pdf_harness(&files);
+        h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Smaller PDF").is_none(), "the option is hidden for presentations");
+        select_option(&mut h, "Save as type", "PDF (*.pdf)");
+        if smaller {
+            tick_smaller_pdf(&mut h);
+        }
+        page_button(&h, "Save").click();
+        h.run_steps(3);
+        widths.push(saved_pdf_width(&files));
+        assert!(h.state().session.active().unwrap().path.is_none(), "export keeps the presentation's file association");
+    }
+    assert_smaller_raster(widths[0], widths[1]);
+}
+
+#[test]
+fn backstage_handouts_use_the_selected_pdf_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = pdf_harness(&files);
+        h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
+        h.run_steps(3);
+        page_choice(&h, "Create Handouts").click();
+        h.run_steps(3);
+        if smaller {
+            tick_smaller_pdf(&mut h);
+        }
+        page_button(&h, "Create Handouts").click();
+        h.run_steps(3);
+        widths.push(saved_pdf_width(&files));
+    }
+    assert_smaller_raster(widths[0], widths[1]);
 }
 
 /// The bug this prevents: Save of an opened .pptm (Open XML bytes, so it keeps its path) wrote
@@ -758,7 +835,9 @@ fn a_file_that_cant_be_opened_says_why() {
     h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
     h.run_steps(2);
     page_choice(&h, "Browse").click();
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the read-failure notice", |h| {
+        h.state().session.documents().is_empty() && h.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node))
+    });
     assert!(h.state().session.documents().is_empty());
     // The page stays, with the reason in the window's notice over it.
     assert!(h.query_by_role_and_label(Role::Group, "File view").is_some(), "the File view stays");
@@ -889,7 +968,9 @@ fn imported_powerpoint_offers_its_own_folder_for_the_first_native_save() {
 
     h.state_mut().run("app.openDialog", json!({})).unwrap();
     h.run_steps(3);
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the second import to open", |h| {
+        h.state().session.documents().len() == 2 && h.state().session.active().is_some_and(|doc| doc.uid != first_uid && doc.title() == "Other")
+    });
     let second = h.state().session.active().unwrap();
     assert_eq!(second.title(), "Other");
     assert!(second.path.is_none());
@@ -994,4 +1075,52 @@ fn byte_only_powerpoint_open_does_not_suggest_a_native_directory() {
     let request = files.requests().last().cloned().unwrap();
     assert!(request.directory.is_none(), "a byte-only browser open does not supply a local folder");
     assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+}
+
+#[test]
+fn print_preview_fits_vertically_at_desktop_sizes() {
+    for (width, height) in [(1440.0_f32, 900.0_f32), (1024.0_f32, 680.0_f32)] {
+        let mut session = Session::with_new();
+        for _ in 0..4 {
+            session.execute("slide.new", &json!({})).unwrap();
+        }
+        let mut h = crate::test_harness::harness_with(
+            session,
+            Services::default(),
+            Harness::builder().with_size(egui::vec2(width, height)).with_step_dt(1.0 / 60.0),
+            |platform| platform.host = platform.host.with_files(Arc::new(ScriptedFiles::new())),
+        );
+        h.state_mut().open_backstage(Page::Print);
+        h.state_mut().backstage.as_mut().unwrap().print_layout = "h4";
+        h.run_steps(3);
+        let preview = h.get_by_role_and_label(Role::Image, "Print preview").rect();
+        assert!(preview.height() >= 160.0, "at {width}x{height}: preview height {}", preview.height());
+        assert!(preview.bottom() <= height - 40.0, "at {width}x{height}: preview bottom {} leaves no room for the pager", preview.bottom());
+    }
+}
+
+#[test]
+fn document_qat_items_are_disabled_and_hidden_in_backstage() {
+    let mut h = new_app();
+    let in_title_bar = |node: Node<'_>| node.accesskit_node().bounding_box().is_some_and(|bounds| bounds.y1 <= 44.0);
+    let title_bar_has = |h: &Harness<'_, SlideApp>, label: &str| h.query_all_by(|node| node.label().as_deref() == Some(label)).any(in_title_bar);
+
+    assert!(crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(crate::qat::is_enabled(h.state(), "app.exportDialog"));
+    assert!(crate::qat::is_enabled(h.state(), "show.fromStart"));
+    assert!(title_bar_has(&h, "Save"));
+
+    h.state_mut().open_backstage(Page::Home);
+    h.run_steps(2);
+    assert!(crate::qat::is_enabled(h.state(), "app.home"));
+    assert!(!crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(!crate::qat::is_enabled(h.state(), "app.exportDialog"));
+    assert!(!crate::qat::is_enabled(h.state(), "show.fromStart"));
+    assert!(!title_bar_has(&h, "Save"), "document Save QAT button is hidden in Backstage");
+    assert!(!title_bar_has(&h, "Start from Beginning"), "Start from Beginning QAT button is hidden in Backstage");
+
+    h.state_mut().close_backstage();
+    h.run_steps(2);
+    assert!(crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(title_bar_has(&h, "Save"));
 }
