@@ -4,14 +4,17 @@
 //! with the same name, else the same kind); with `keepFormatting` the source master and its
 //! layouts come along. Pictures, media and sounds are copied under fresh ids, and shape ids are
 //! renumbered with animations, triggers and connector ends following them. Links to another
-//! reused slide follow its copy.
+//! reused slide follow its copy, and links to a slide that was not reused are removed, on the
+//! slides, their notes and any master and layouts that come along. Where removing one would show a
+//! link from an imported master or layout style, those styles give up their links and the text
+//! that inherited them keeps them in its own list style.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use deckcraft_model::table::TableStyleDef;
 use deckcraft_model::text::{Action, Hyperlink, ListStyle, RunProps, Spacing, TextBody};
-use deckcraft_model::{LayoutId, Master, MasterId, MediaId, Presentation, ShapeId, ShapeKind, Slide, SlideId};
+use deckcraft_model::{LayoutId, Master, MasterId, MediaId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId, resolve};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, has_doc, usize_param};
@@ -220,54 +223,339 @@ fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId
     }
 }
 
-/// Point a link to a reused slide at its copy (`map`: source → destination).
-fn relink(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>) {
-    let Some(h) = h else { return };
-    if let Action::Slide { slide } = &mut h.action {
-        *slide = map.get(slide).copied().unwrap_or(*slide);
+/// Point a link to a reused slide at its copy (`map`: source → destination). A link to a slide
+/// left behind is removed, and a zoom's return to one is cleared, since the source id may name an
+/// unrelated slide of the destination deck. Returns the link as it was when it lost its target or
+/// return, for counting. Web and relative links stay.
+fn relink(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>) -> Option<Hyperlink> {
+    let link = h.as_mut()?;
+    let before = link.clone();
+    if let Action::Slide { slide } = &mut link.action {
+        let Some(to) = map.get(slide) else {
+            *h = None;
+            return Some(before);
+        };
+        *slide = *to;
     }
-    if let Some(z) = &mut h.zoom_return {
-        *z = map.get(z).copied().unwrap_or(*z);
-    }
-}
-
-fn relink_run(r: &mut RunProps, map: &HashMap<SlideId, SlideId>) {
-    relink(&mut r.link, map);
-    relink(&mut r.hover, map);
-}
-
-fn relink_text(t: &mut TextBody, map: &HashMap<SlideId, SlideId>) {
-    for lv in t.list_style.levels.iter_mut().flatten() {
-        relink_run(&mut lv.run, map);
-    }
-    for p in &mut t.paragraphs {
-        relink_run(&mut p.def_props, map);
-        relink_run(&mut p.end_props, map);
-        for r in &mut p.runs {
-            relink_run(&mut r.props, map);
+    if let Some(z) = link.zoom_return {
+        link.zoom_return = map.get(&z).copied();
+        if link.zoom_return.is_none() {
+            return Some(before);
         }
     }
+    None
 }
 
-/// Point the slide links under `shapes` (click and hover actions, text links) at the copies.
-fn relink_shapes(shapes: &mut [deckcraft_model::Shape], map: &HashMap<SlideId, SlideId>, depth: usize) {
+/// `relink`, adding one to `lost` for each link that lost its target or return.
+fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+    if relink(h, map).is_some() {
+        *lost += 1;
+    }
+}
+
+/// Relink a text body's click and hover links. `shared` holds the imported styles it inherits
+/// from, nearest first, as they were before relinking. With `prompt`, a link the text has only
+/// from its own list style is relinked but not counted.
+fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+    let inherited = |of: fn(&RunProps) -> &Option<Hyperlink>| -> Vec<Option<Hyperlink>> {
+        (0..9).map(|level| shared.iter().filter_map(|l| l.level(level)).find_map(|l| of(&l.run).clone())).collect()
+    };
+    relink_text_links(t, &inherited(|r| &r.link), prompt, map, lost, |r| &mut r.link);
+    relink_text_links(t, &inherited(|r| &r.hover), prompt, map, lost, |r| &mut r.hover);
+}
+
+/// Relink one kind of link (`of`) in a text body. A run or end mark has its own link, else its
+/// paragraph's default, else its list level's, else the one `inherited` at that level, so `lost`
+/// counts a removed link once per range of adjacent runs and end marks that had it, wherever it was
+/// stored. A link that is only inherited needs text to show it: an empty placeholder counts none.
+/// If removing one would bring
+/// out a default link underneath, the body's links move onto the runs and its defaults are
+/// cleared, so the range is left without a link and the others keep theirs.
+fn relink_text_links(
+    t: &mut TextBody,
+    inherited: &[Option<Hyperlink>],
+    prompt: bool,
+    map: &HashMap<SlideId, SlideId>,
+    lost: &mut usize,
+    of: fn(&mut RunProps) -> &mut Option<Hyperlink>,
+) {
+    let level_links = |list: &mut ListStyle| -> Vec<Option<Hyperlink>> {
+        list.levels.iter_mut().map(|lv| lv.as_mut().and_then(|lv| of(&mut lv.run).clone())).collect()
+    };
+    let was_levels = level_links(&mut t.list_style);
+    for lv in t.list_style.levels.iter_mut().flatten() {
+        relink(of(&mut lv.run), map);
+    }
+    let levels = level_links(&mut t.list_style);
+    // What each run and end mark links to afterwards, in order.
+    let mut kept = vec![];
+    let mut prev = None;
+    let mut uncovered = false;
+    for p in &mut t.paragraphs {
+        let level = usize::from(p.level);
+        let was_own_default = of(&mut p.def_props).clone();
+        let was_default = was_own_default.clone().or_else(|| was_levels.get(level).cloned().flatten());
+        relink(of(&mut p.def_props), map);
+        let default = of(&mut p.def_props).clone().or_else(|| levels.get(level).cloned().flatten());
+        let shared = inherited.get(level).cloned().flatten();
+        let runs = p.runs.iter_mut().map(|r| (!r.text.is_empty(), &mut r.props));
+        for (has_text, props) in runs.chain(std::iter::once((false, &mut p.end_props))) {
+            let own = of(props);
+            let from_list = own.is_none() && was_own_default.is_none();
+            let mut link = own.clone().or_else(|| was_default.clone());
+            relink(own, map);
+            if link.is_none() && shared.is_some() && !has_text {
+                kept.push(None);
+                continue;
+            }
+            link = link.or_else(|| shared.clone());
+            let mut removed = relink(&mut link, map);
+            uncovered |= removed.is_some() && link.is_none() && default.is_some();
+            if prompt && from_list {
+                removed = None;
+            }
+            if removed.is_some() && removed != prev {
+                *lost += 1;
+            }
+            prev = removed;
+            kept.push(link);
+        }
+    }
+    if !uncovered {
+        return;
+    }
+    let mut kept = kept.into_iter();
+    for p in &mut t.paragraphs {
+        for props in p.runs.iter_mut().map(|r| &mut r.props).chain(std::iter::once(&mut p.end_props)) {
+            // A `defRPr` colour or underline beats the hyperlink look only while the run has no
+            // link of its own, so it moves to the run along with the link.
+            if props.link.is_none() {
+                if props.fill.is_none() {
+                    props.fill.clone_from(&p.def_props.fill);
+                }
+                if props.underline.is_none() {
+                    props.underline.clone_from(&p.def_props.underline);
+                }
+            }
+            *of(props) = kept.next().flatten();
+        }
+        *of(&mut p.def_props) = None;
+    }
+    for lv in t.list_style.levels.iter_mut().flatten() {
+        *of(&mut lv.run) = None;
+    }
+}
+
+/// Relink the links of a shared list style. They are not counted here but where text shows them.
+fn relink_styles(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
+    for lv in list.levels.iter_mut().flatten() {
+        relink(&mut lv.run.link, map);
+        relink(&mut lv.run.hover, map);
+    }
+}
+
+/// Relink an imported master (`doc.masters[index]`): its shapes, text styles and layouts. Call after
+/// relinking its slides, whose text inherits from it.
+fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+    let Some(original) = doc.masters.get(index).cloned() else { return };
+    let mut m = original.as_ref().clone();
+    relink_shapes(Some(&resolve::Ctx::for_master(doc, &original)), &mut m.shapes, map, lost, 0);
+    for list in [&mut m.title_style, &mut m.body_style, &mut m.other_style] {
+        relink_styles(list, map);
+    }
+    for (l, from) in m.layouts.iter_mut().zip(&original.layouts) {
+        relink_shapes(Some(&resolve::Ctx::for_layout(doc, &original, from)), &mut l.shapes, map, lost, 0);
+    }
+    if let Some(to) = doc.masters.get_mut(index) {
+        *to = Arc::new(m);
+    }
+}
+
+/// Point the slide links under `shapes` (click and hover actions, text links) at the copies. `ctx`
+/// is where they take inherited links from, `None` when that did not come along.
+fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
     if depth > 64 {
         return;
     }
     for sh in shapes {
-        relink(&mut sh.click, map);
-        relink(&mut sh.hover, map);
+        relink_counted(&mut sh.click, map, lost);
+        relink_counted(&mut sh.hover, map, lost);
+        // The prompt of a layout or master placeholder is not shown on a slide, so a link it has
+        // only from a list style, its own included, is counted on the slides' text alone.
+        let prompt = sh.ph.is_some() && ctx.is_some_and(|c| !matches!(c.owner, resolve::Owner::Slide)) && !matches!(sh.kind, ShapeKind::Table(_));
+        let shared = ctx.filter(|_| !prompt).map(|c| shared_styles(c, sh)).unwrap_or_default();
         if let Some(t) = &mut sh.text {
-            relink_text(t, map);
+            relink_text(t, &shared, prompt, map, lost);
         }
         if let ShapeKind::Table(t) = &mut sh.kind {
             for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                relink_text(&mut c.text, map);
+                relink_text(&mut c.text, &shared, false, map, lost);
             }
         }
         if let Some(ch) = sh.children_mut() {
-            relink_shapes(ch, map, depth + 1);
+            relink_shapes(ctx, ch, map, lost, depth + 1);
         }
+    }
+}
+
+/// The master's and layout's list styles that the text of `sh` inherits from, nearest first. As
+/// `resolve::level_style`: a table takes nothing from a placeholder it sits in, and a shape that is
+/// neither takes the presentation's default text style, which does not come along.
+fn shared_styles<'a>(ctx: &resolve::Ctx<'a>, sh: &Shape) -> Vec<&'a ListStyle> {
+    let table = matches!(sh.kind, ShapeKind::Table(_));
+    let (lp, mp) = if table { (None, None) } else { resolve::parents(ctx, sh) };
+    let style = (table || sh.ph.is_some()).then(|| resolve::master_list_style(ctx, sh));
+    [lp, mp].into_iter().flatten().filter_map(|s| s.text.as_ref()).map(|t| &t.list_style).chain(style).collect()
+}
+
+/// Is `h` a link to a slide left behind, which relinking removes?
+fn leads_left_behind(h: &Hyperlink, map: &HashMap<SlideId, SlideId>) -> bool {
+    matches!(h.action, Action::Slide { slide } if !map.contains_key(&slide))
+}
+
+/// Does relinking take a click or hover link away from `r`?
+fn loses_link(r: &RunProps, map: &HashMap<SlideId, SlideId>) -> bool {
+    [&r.link, &r.hover].into_iter().flatten().any(|h| leads_left_behind(h, map))
+}
+
+/// Does `r` have a click or hover link that stays after relinking?
+fn keeps_link(r: &RunProps, map: &HashMap<SlideId, SlideId>) -> bool {
+    [&r.link, &r.hover].into_iter().flatten().any(|h| !leads_left_behind(h, map))
+}
+
+/// Does relinking take a link away from any list level, paragraph, run or end mark under `shapes`?
+fn shapes_lose_text_links(shapes: &[Shape], map: &HashMap<SlideId, SlideId>) -> bool {
+    let body_loses = |t: &TextBody| {
+        t.list_style.levels.iter().flatten().any(|l| loses_link(&l.run, map))
+            || t.paragraphs.iter().any(|p| p.runs.iter().map(|r| &r.props).chain([&p.def_props, &p.end_props]).any(|r| loses_link(r, map)))
+    };
+    let mut loses = false;
+    deckcraft_model::walk(shapes, &mut |sh, _| {
+        loses |= sh.text.as_ref().is_some_and(body_loses);
+        if let ShapeKind::Table(t) = &sh.kind {
+            loses |= t.rows.iter().flat_map(|r| r.cells.iter()).any(|c| body_loses(&c.text));
+        }
+    });
+    loses
+}
+
+/// Write the links that the text under `shapes` inherits from its placeholders and the master's
+/// text style, and that stay after relinking, into each body's own list style. Ids are left as
+/// they are, for relinking to follow.
+fn keep_inherited_links(ctx: &resolve::Ctx, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    for sh in shapes {
+        let inherited = shared_styles(ctx, sh);
+        let cells = match &mut sh.kind {
+            ShapeKind::Table(t) => Some(t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).map(|c| &mut c.text)),
+            _ => None,
+        };
+        for t in sh.text.iter_mut().chain(cells.into_iter().flatten()) {
+            for level in 0..9 {
+                let runs = || inherited.iter().filter_map(|l| l.level(level)).map(|l| &l.run);
+                let link = runs().find_map(|r| r.link.as_ref()).filter(|h| !leads_left_behind(h, map));
+                let hover = runs().find_map(|r| r.hover.as_ref()).filter(|h| !leads_left_behind(h, map));
+                if link.is_none() && hover.is_none() {
+                    continue;
+                }
+                let mut own = t.list_style.level(level).cloned().unwrap_or_default();
+                own.run.link = own.run.link.or_else(|| link.cloned());
+                own.run.hover = own.run.hover.or_else(|| hover.cloned());
+                t.list_style.set(level, own);
+            }
+        }
+        if let Some(ch) = sh.children_mut() {
+            keep_inherited_links(ctx, ch, map, depth + 1);
+        }
+    }
+}
+
+/// Write the links that `t`'s own text has from its list style, and that stay after relinking, on
+/// its runs and end marks: the list style of a placeholder is shared, and gives them up.
+fn keep_own_links(t: &mut TextBody, map: &HashMap<SlideId, SlideId>) {
+    for p in &mut t.paragraphs {
+        let Some(level) = t.list_style.level(p.level).map(|l| &l.run) else { continue };
+        let stays = |h: &Option<Hyperlink>, default: &Option<Hyperlink>| h.clone().filter(|h| default.is_none() && !leads_left_behind(h, map));
+        let (link, hover) = (stays(&level.link, &p.def_props.link), stays(&level.hover, &p.def_props.hover));
+        for props in p.runs.iter_mut().map(|r| &mut r.props).chain(std::iter::once(&mut p.end_props)) {
+            if props.link.is_none() && link.is_some() {
+                props.link.clone_from(&link);
+                // As in `relink_text_links`: a `defRPr` look beats the hyperlink's only from there.
+                if props.fill.is_none() {
+                    props.fill.clone_from(&p.def_props.fill);
+                }
+                if props.underline.is_none() {
+                    props.underline.clone_from(&p.def_props.underline);
+                }
+            }
+            if props.hover.is_none() {
+                props.hover.clone_from(&hover);
+            }
+        }
+    }
+}
+
+/// Take the links that stay after relinking off a shared list style. The others are left for
+/// relinking to remove and count.
+fn drop_kept_links(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
+    for level in list.levels.iter_mut().flatten() {
+        for link in [&mut level.run.link, &mut level.run.hover] {
+            if link.as_ref().is_some_and(|h| !leads_left_behind(h, map)) {
+                *link = None;
+            }
+        }
+    }
+}
+
+/// A run can't be marked as having no link, so removing one would show a link from an imported
+/// layout or master placeholder, or from the master's text style, underneath. When the master
+/// (`doc.masters[index]`) has such a link and it or its slides lose a text link, the text that
+/// inherits from it takes the links into its own list style (the text of a layout or master
+/// placeholder, whose list style is shared too, onto its runs) and the shared styles give them up.
+/// Relinking each body then leaves only the removed ranges without a link. Call before relinking.
+fn localize_master_links(doc: &mut Presentation, index: usize, slides: &mut [Slide], map: &HashMap<SlideId, SlideId>) {
+    let Some(original) = doc.masters.get(index).cloned() else { return };
+    let uses_master = |sl: &Slide| original.layouts.iter().any(|l| l.id == sl.layout);
+    let shared = || {
+        let placeholders = original.shapes.iter().chain(original.layouts.iter().flat_map(|l| l.shapes.iter()));
+        let placeholders = placeholders.filter(|s| s.ph.is_some()).filter_map(|s| s.text.as_ref()).map(|t| &t.list_style);
+        [&original.title_style, &original.body_style, &original.other_style].into_iter().chain(placeholders)
+    };
+    let shows = shared().flat_map(|l| l.levels.iter().flatten()).any(|l| keeps_link(&l.run, map));
+    let loses = || {
+        shared().flat_map(|l| l.levels.iter().flatten()).any(|l| loses_link(&l.run, map))
+            || shapes_lose_text_links(&original.shapes, map)
+            || original.layouts.iter().any(|l| shapes_lose_text_links(&l.shapes, map))
+            || slides.iter().filter(|sl| uses_master(sl)).any(|sl| shapes_lose_text_links(&sl.shapes, map))
+    };
+    if !shows || !loses() {
+        return;
+    }
+    let mut master = original.as_ref().clone();
+    keep_inherited_links(&resolve::Ctx::for_master(doc, &original), &mut master.shapes, map, 0);
+    for (layout, from) in master.layouts.iter_mut().zip(&original.layouts) {
+        keep_inherited_links(&resolve::Ctx::for_layout(doc, &original, from), &mut layout.shapes, map, 0);
+    }
+    for sl in slides.iter_mut().filter(|sl| uses_master(sl)) {
+        if let Some(ctx) = resolve::Ctx::for_slide(doc, sl) {
+            keep_inherited_links(&ctx, &mut sl.shapes, map, 0);
+        }
+    }
+    for list in [&mut master.title_style, &mut master.body_style, &mut master.other_style] {
+        drop_kept_links(list, map);
+    }
+    for sh in master.shapes.iter_mut().chain(master.layouts.iter_mut().flat_map(|l| l.shapes.iter_mut())) {
+        if sh.ph.is_some()
+            && let Some(t) = &mut sh.text
+        {
+            keep_own_links(t, map);
+            drop_kept_links(&mut t.list_style, map);
+        }
+    }
+    if let Some(m) = doc.masters.get_mut(index) {
+        *m = Arc::new(master);
     }
 }
 
@@ -419,6 +707,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
         // Media: what the slides use is copied under fresh ids.
         let mut media_map: HashMap<MediaId, MediaId> = HashMap::new();
         // Keep Source Formatting: bring each source master used, once, with fresh ids.
+        let first_imported_master = doc.masters.len();
         let mut layout_map: HashMap<LayoutId, LayoutId> = HashMap::new();
         if keep {
             let mut masters_done: Vec<MasterId> = vec![];
@@ -449,6 +738,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
                 a.shape = map.get(&a.shape).copied().unwrap_or(a.shape);
                 a.trigger = a.trigger.map(|t| map.get(&t).copied().unwrap_or(t));
             }
+            super::edit::remap_comments(&mut sl.comments, &map);
             sl.layout = match layout_map.get(&sl.layout) {
                 Some(l) => *l,
                 None => {
@@ -461,17 +751,33 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             copies.push(sl);
         }
         let mut new_ids = vec![];
-        for (k, mut sl) in copies.into_iter().enumerate() {
-            relink_shapes(&mut sl.shapes, &slide_map, 0);
-            relink_text(&mut sl.notes, &slide_map);
+        let mut lost_links = 0;
+        for index in first_imported_master..doc.masters.len() {
+            localize_master_links(doc, index, &mut copies, &slide_map);
+        }
+        for sl in &mut copies {
+            // Only an imported master's links have the source's slide ids.
+            let imported = doc.masters.iter().skip(first_imported_master).any(|m| m.layouts.iter().any(|l| l.id == sl.layout));
+            let ctx = if imported { resolve::Ctx::for_slide(doc, sl) } else { None };
+            relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost_links, 0);
+            relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost_links);
+        }
+        for index in first_imported_master..doc.masters.len() {
+            relink_master(doc, index, &slide_map, &mut lost_links);
+        }
+        for (k, sl) in copies.into_iter().enumerate() {
             new_ids.push(sl.id);
             doc.slides.insert((at + k).min(doc.slides.len()), Arc::new(sl));
+        }
+        // After a slide in no section the copies stay in none, so the sections keep the slide order.
+        if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
+            super::slide::reassign_sections(doc, &new_ids, at);
         }
         sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
         sel.shapes.clear();
         sel.text = None;
-        Ok(json!({"slides": new_ids.len(), "ids": new_ids, "from": name, "keepFormatting": keep}))
+        Ok(json!({"slides": new_ids.len(), "ids": new_ids, "from": name, "keepFormatting": keep, "lostLinks": lost_links}))
     })
 }
 
@@ -903,7 +1209,46 @@ mod tests {
         text
     }
 
-    /// Links to a slide that is reused too follow the copy; links to a slide left behind stay.
+    /// Comments and replies on a reused slide follow the copies of their shapes, grouped ones
+    /// too; a comment on the slide stays on the slide and an anchor naming no shape is cleared.
+    #[test]
+    fn reused_slide_comments_stay_attached_to_the_copied_shapes() {
+        use deckcraft_model::Comment;
+        let mut src = defaults::new_presentation(None);
+        if let Some(sl) = src.slides.first_mut().map(Arc::make_mut) {
+            sl.shapes = vec![Shape {
+                id: ShapeId(9002),
+                kind: ShapeKind::Group { children: vec![Shape { id: ShapeId(9003), ..Default::default() }], child: Default::default() },
+                ..Default::default()
+            }];
+            let reply = Comment { shape: Some(ShapeId(9003)), ..Default::default() };
+            sl.comments = vec![
+                Comment { shape: Some(ShapeId(9003)), replies: vec![reply], ..Default::default() },
+                Comment::default(),
+                Comment { shape: Some(ShapeId(9999)), ..Default::default() },
+            ];
+        }
+        let bytes = deckcraft_format::save(&src).expect("save");
+        let mut s = Session::with_new();
+        let out =
+            s.execute("slide.reuse", &json!({"data": super::super::base64_encode(&bytes), "name": "src.deckcraft", "slides": [0]})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out.get("ids").cloned().unwrap_or_default()).expect("ids");
+        let doc = &s.doc().expect("doc").doc;
+        let copy = new.first().and_then(|id| doc.slide(*id)).expect("copied slide");
+        let child = match copy.shapes.first().map(|sh| &sh.kind) {
+            Some(ShapeKind::Group { children, .. }) => children.first().map(|c| c.id).expect("child"),
+            _ => panic!("the group is copied"),
+        };
+        assert_ne!(child, ShapeId(9003), "the copy's shapes have fresh ids");
+        let shape = |i: usize| copy.comments.get(i).and_then(|c| c.shape);
+        assert_eq!(shape(0), Some(child), "a comment on a grouped shape follows its copy");
+        assert_eq!(copy.comments.first().and_then(|c| c.replies.first()).and_then(|r| r.shape), Some(child), "a reply's anchor follows the copy");
+        assert_eq!(shape(1), None, "a comment on the slide stays on the slide");
+        assert_eq!(shape(2), None, "an anchor naming no copied shape is cleared");
+    }
+
+    /// Links to a slide that is reused too follow the copy; links to a slide left behind, and a
+    /// zoom's return to one, are removed and counted; web and relative links stay.
     #[test]
     fn reused_slides_link_to_each_others_copies() {
         let mut src = defaults::new_presentation(None);
@@ -920,15 +1265,19 @@ mod tests {
                 Shape { id: ShapeId(9001), click: Some(link_to(id(1))), ..Default::default() },
                 Shape { id: ShapeId(9002), text: Some(linked_text(id(1))), ..Default::default() },
                 Shape { id: ShapeId(9003), click: Some(link_to(id(2))), ..Default::default() },
+                Shape { id: ShapeId(9005), click: Some(Hyperlink { zoom_return: Some(id(2)), ..link_to(id(1)) }), ..Default::default() },
+                Shape { id: ShapeId(9006), click: Some(Hyperlink { action: Action::NextSlide, ..link_to(id(2)) }), ..Default::default() },
+                Shape {
+                    id: ShapeId(9007),
+                    click: Some(Hyperlink { action: Action::Url { url: "https://example.com/".into() }, ..link_to(id(2)) }),
+                    ..Default::default()
+                },
             ];
         }
         if let Some(sl) = src.slides.get_mut(1).map(Arc::make_mut) {
             sl.shapes = vec![Shape { id: ShapeId(9004), click: Some(link_to(id(0))), ..Default::default() }];
         }
         let bytes = deckcraft_format::save(&src).expect("save");
-        let reopened = crate::cmd::file::open_presentation("src.deckcraft", &bytes).expect("open");
-        let left_behind = reopened.slides.get(2).map(|s| s.id).expect("third slide");
-
         let mut s = Session::with_new();
         for _ in 0..3 {
             s.execute("slide.new", &json!({})).expect("new");
@@ -952,8 +1301,405 @@ mod tests {
             .and_then(|r| r.props.link.as_ref())
             .map(|h| h.action.clone());
         assert_eq!(run_link, to(1), "text link follows the copy");
-        assert_eq!(click(first.shapes.get(2)), Some(Action::Slide { slide: left_behind }), "a slide not reused keeps its link");
+        assert_eq!(click(first.shapes.get(2)), None, "a link to a slide not reused is removed");
+        let zoom = first.shapes.get(3).and_then(|sh| sh.click.as_ref());
+        assert_eq!(zoom.map(|h| h.action.clone()), to(1), "a zoom link to a reused slide stays");
+        assert_eq!(zoom.and_then(|h| h.zoom_return), None, "its return to a slide not reused is cleared");
+        assert_eq!(click(first.shapes.get(4)), Some(Action::NextSlide), "a relative link stays");
+        assert!(matches!(click(first.shapes.get(5)), Some(Action::Url { .. })), "a web link stays");
         assert_eq!(click(copy(1).shapes.first()), to(0), "a link back to an earlier copy follows too");
+        assert_eq!(out.get("lostLinks"), Some(&json!(2)), "the removed link and cleared return are reported: {out}");
+    }
+
+    /// Reusing one slide whose link points at a slide that was not reused must not turn the link into
+    /// a jump to an unrelated slide of the destination deck (slide ids repeat across decks).
+    #[test]
+    fn link_to_a_slide_not_reused_does_not_jump_to_a_destination_slide() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"title": "Source two"})).expect("new");
+        src.execute("slide.new", &json!({"title": "Source three"})).expect("new");
+        src.execute("slide.go", &json!({"index": 0})).expect("go");
+        let shape =
+            src.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 300.0, 160.0], "text": "Go to three"})).expect("insert")["id"]
+                .clone();
+        src.execute("insert.hyperlink", &json!({"id": shape, "slide": 2})).expect("link");
+        let data = src.execute("file.saveBytes", &json!({})).expect("save")["data"].clone();
+
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"title": "Mine two"})).expect("new");
+        s.execute("slide.new", &json!({"title": "Mine three"})).expect("new");
+        let mine: Vec<SlideId> = s.doc().expect("doc").doc.slides.iter().map(|x| x.id).collect();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0], "at": 3})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out.get("ids").cloned().unwrap_or_default()).expect("ids");
+        let doc = &s.doc().expect("doc").doc;
+        let copy = new.first().and_then(|id| doc.slide(*id)).expect("copied slide");
+        let target = copy.shapes.iter().find_map(|sh| match sh.click.as_ref().map(|h| &h.action) {
+            Some(Action::Slide { slide }) => Some(*slide),
+            _ => None,
+        });
+        if let Some(t) = target {
+            let hit = doc.slide_index(t).and_then(|i| doc.slides.get(i)).map(|x| x.title());
+            assert!(!mine.contains(&t), "the reused link now jumps to this deck's own slide {hit:?}, which the author never linked");
+        }
+        assert_eq!(target, None, "the link to the slide left behind is removed");
+        assert_eq!(out.get("lostLinks"), Some(&json!(1)), "and reported: {out}");
+    }
+
+    /// A linked paragraph stores its link on each run and on the paragraph's end mark; reusing it
+    /// without the target removes one link, however its formatting splits it, while a second linked
+    /// range counts on its own.
+    #[test]
+    fn a_linked_paragraph_counts_as_one_lost_link() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"title": "Source two"})).expect("new");
+        src.execute("slide.go", &json!({"index": 0})).expect("go");
+        let shape = src.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 300.0, 160.0], "text": "Go to two"})).expect("insert")
+            ["id"]
+            .clone();
+        src.execute("text.edit", &json!({"id": shape})).expect("edit");
+        src.execute("text.select", &json!({"anchor": [0, 3], "caret": [0, 5]})).expect("select");
+        src.execute("format.bold", &json!({"on": true})).expect("bold");
+        src.execute("text.selectAll", &json!({})).expect("select all");
+        src.execute("insert.hyperlink", &json!({"slide": 1})).expect("link");
+        let one = |src: &mut Session| {
+            let data = src.execute("file.saveBytes", &json!({})).expect("save")["data"].clone();
+            let mut s = Session::with_new();
+            let out = s.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0], "at": 1})).expect("reuse");
+            out.get("lostLinks").cloned()
+        };
+        assert_eq!(one(&mut src), Some(json!(1)), "one linked paragraph is one removed link");
+        src.execute("text.select", &json!({"anchor": [0, 5], "caret": [0, 6]})).expect("select");
+        src.execute("insert.hyperlink", &json!({"url": "https://example.org"})).expect("web link");
+        assert_eq!(one(&mut src), Some(json!(2)), "a web link between them leaves two separate slide links");
+    }
+
+    /// Keep Source Formatting brings the source master and layouts, whose links are shared by every
+    /// slide on them: they are relinked and counted like the slides' own.
+    #[test]
+    fn reused_master_and_layout_links_are_relinked_and_counted() {
+        let mut src = defaults::new_presentation(None);
+        let mut second = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+        second.id = SlideId(src.alloc_id().expect("id"));
+        src.slides.push(Arc::new(second));
+        let ids: Vec<SlideId> = src.slides.iter().map(|s| s.id).collect();
+        let (reused, left) = (ids.first().copied().unwrap_or_default(), ids.get(1).copied().unwrap_or_default());
+        let button = |to: SlideId| Shape { id: ShapeId(9100), click: Some(link_to(to)), ..Default::default() };
+        let master = src.masters.first_mut().map(Arc::make_mut).expect("master");
+        master.shapes = vec![button(left)];
+        let mut level = deckcraft_model::text::LevelStyle::default();
+        level.run.link = Some(link_to(left));
+        master.other_style.set(0, level);
+        master.layouts.first_mut().expect("layout").shapes = vec![button(reused)];
+        let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+        let mut s = Session::with_new();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0], "keepFormatting": true})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out.get("ids").cloned().unwrap_or_default()).expect("ids");
+        let master = s.doc().expect("doc").doc.masters.last().expect("imported master");
+        assert_eq!(master.shapes.first().and_then(|sh| sh.click.as_ref()), None, "the master's link is removed");
+        assert_eq!(master.other_style.level(0).and_then(|l| l.run.link.as_ref()), None, "so is its text style's");
+        let layout = master.layouts.first().and_then(|l| l.shapes.first()).and_then(|sh| sh.click.as_ref());
+        assert_eq!(layout.map(|h| h.action.clone()), new.first().map(|id| Action::Slide { slide: *id }), "a layout link follows the copy");
+        assert_eq!(out.get("lostLinks"), Some(&json!(1)), "the master shape's link; no text shows the style's: {out}");
+    }
+
+    /// A link in one shared style is lost by every placeholder text that shows it, so each such
+    /// range counts, and not the style, an empty placeholder or the layout's own prompt.
+    #[test]
+    fn a_lost_link_from_a_shared_style_counts_once_per_text_that_shows_it() {
+        for from in ["layout placeholder", "master placeholder", "master text style", "table"] {
+            let mut src = defaults::new_presentation(None);
+            let mut second = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+            second.id = SlideId(src.alloc_id().expect("id"));
+            let left = second.id;
+            src.slides.push(Arc::new(second));
+            let mut level = deckcraft_model::text::LevelStyle::default();
+            level.run.link = Some(link_to(left));
+            let slide = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+            let title = slide.shapes.iter().find(|s| s.ph_type().is_some_and(|k| k.is_title())).cloned().expect("title placeholder");
+            let sized = |id: u32, text: TextBody| {
+                if from == "table" {
+                    let mut table = Table::new(1, 1, 100.0, 24.0);
+                    table.rows[0].cells[0].text = text;
+                    Shape { id: ShapeId(id), kind: ShapeKind::Table(table), ..Default::default() }
+                } else {
+                    Shape { id: ShapeId(id), text: Some(text), ..title.clone() }
+                }
+            };
+            // The first run links to the slide itself, so the rest is one range that inherits; the
+            // last body has the lost link on its first run too, which joins the inherited range.
+            let mut split = TextBody::from_text("own");
+            let p = split.paragraphs.first_mut().expect("paragraph");
+            let plain = p.runs.first().cloned().expect("run");
+            p.runs.first_mut().expect("run").props.link = Some(link_to(slide.id));
+            p.runs.extend([plain.clone(), plain.clone()]);
+            let mut joined = linked_text(left);
+            joined.paragraphs.first_mut().expect("paragraph").runs.push(plain);
+            let shapes = vec![
+                sized(9001, TextBody::from_text("one")),
+                sized(9002, TextBody::from_text("two")),
+                sized(9003, split),
+                sized(9004, joined),
+                sized(9005, TextBody::from_text("")),
+            ];
+            Arc::make_mut(src.slides.first_mut().expect("slide")).shapes = shapes;
+            let master = src.masters.first_mut().map(Arc::make_mut).expect("master");
+            let at = master.layouts.iter().position(|l| l.id == slide.layout).expect("layout");
+            let prompt = |shapes: &mut Vec<Shape>, linked: bool| {
+                let sh = shapes.iter_mut().find(|s| s.ph_type().is_some_and(|k| k.is_title())).expect("title");
+                let mut text = TextBody::from_text("hint");
+                if linked {
+                    text.list_style.set(0, level.clone());
+                }
+                sh.text = Some(text);
+            };
+            prompt(&mut master.layouts[at].shapes, from == "layout placeholder");
+            prompt(&mut master.shapes, from == "master placeholder");
+            match from {
+                "master text style" => master.title_style.set(0, level.clone()),
+                "table" => master.other_style.set(0, level.clone()),
+                _ => {}
+            }
+            let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+            let mut s = Session::with_new();
+            let out =
+                s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0], "keepFormatting": true})).expect("reuse");
+            assert_eq!(out.get("lostLinks"), Some(&json!(4)), "{from}: {out}");
+            let doc = &s.doc().expect("doc").doc;
+            let master = doc.masters.last().expect("imported master");
+            let lists = master.shapes.iter().chain(&master.layouts[at].shapes).filter_map(|s| s.text.as_ref()).map(|t| &t.list_style);
+            let left = lists.chain([&master.title_style, &master.other_style]).flat_map(|l| l.levels.iter().flatten()).any(|l| l.run.link.is_some());
+            assert!(!left, "{from}: the shared style's link is removed");
+        }
+    }
+
+    /// A prompt's list-style link to a reused slide follows the copy once: relinked a second time,
+    /// the copy's id would read as a source id and the link would be removed or sent elsewhere.
+    #[test]
+    fn a_surviving_prompt_list_style_link_is_relinked_once() {
+        let mut src = defaults::new_presentation(None);
+        let slide = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+        let mut level = deckcraft_model::text::LevelStyle::default();
+        level.run.link = Some(link_to(slide.id));
+        let master = src.masters.first_mut().map(Arc::make_mut).expect("master");
+        let at = master.layouts.iter().position(|l| l.id == slide.layout).expect("layout");
+        let prompt = master.layouts[at].shapes.iter_mut().find(|s| s.ph_type().is_some_and(|k| k.is_title())).expect("title");
+        let mut text = TextBody::from_text("hint");
+        text.list_style.set(0, level);
+        prompt.text = Some(text);
+        let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+        let mut s = Session::with_new();
+        for _ in 0..3 {
+            s.execute("slide.new", &json!({})).expect("new");
+        }
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0], "keepFormatting": true})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out.get("ids").cloned().unwrap_or_default()).expect("ids");
+        let copy = new.first().copied().expect("copy");
+        assert_ne!(copy, slide.id, "the copy's id differs from its source's");
+        let master = s.doc().expect("doc").doc.masters.last().expect("imported master");
+        let prompt = master.layouts[at].shapes.iter().find(|s| s.ph_type().is_some_and(|k| k.is_title())).and_then(|s| s.text.as_ref());
+        let link = prompt.and_then(|t| t.list_style.level(0)).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
+        assert_eq!(link, Some(Action::Slide { slide: copy }), "the prompt's style link follows the copy");
+        assert_eq!(out.get("lostLinks"), Some(&json!(0)), "{out}");
+    }
+
+    /// Without the source formatting the copies take this deck's styles, whose links are its own.
+    #[test]
+    fn links_of_the_destination_styles_are_not_counted_as_lost() {
+        let mut s = Session::with_new();
+        s.edit(|doc, _| {
+            let own = doc.slides[0].id;
+            let mut level = deckcraft_model::text::LevelStyle::default();
+            level.run.link = Some(link_to(own));
+            Arc::make_mut(&mut doc.masters[0]).title_style.set(0, level);
+            Ok(())
+        })
+        .expect("edit");
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"title": "Source"})).expect("new");
+        let data = src.execute("file.saveBytes", &json!({})).expect("save")["data"].clone();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [1]})).expect("reuse");
+        assert_eq!(out.get("lostLinks"), Some(&json!(0)), "{out}");
+        assert!(s.doc().expect("doc").doc.masters[0].title_style.level(0).is_some_and(|l| l.run.link.is_some()), "the deck keeps its link");
+    }
+
+    /// A removed link must not leave its text with a default link underneath (the paragraph's or
+    /// the list level's); text that had the default keeps it.
+    #[test]
+    fn a_removed_text_link_does_not_bring_out_a_default_link() {
+        let web = |url: &str| Hyperlink { action: Action::Url { url: url.into() }, ..link_to(SlideId(0)) };
+        for in_list_style in [false, true] {
+            let mut src = defaults::new_presentation(None);
+            let mut second = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+            second.id = SlideId(src.alloc_id().expect("id"));
+            let left = second.id;
+            src.slides.push(Arc::new(second));
+            let mut text = TextBody::from_text("go");
+            let p = text.paragraphs.first_mut().expect("paragraph");
+            let mut linked = p.runs.first().cloned().expect("run");
+            linked.props.link = Some(link_to(left));
+            linked.props.hover = Some(link_to(left));
+            p.runs.push(linked);
+            let default = if in_list_style {
+                let mut level = deckcraft_model::text::LevelStyle::default();
+                level.run.link = Some(web("https://example.com/"));
+                level.run.hover = Some(web("https://example.com/"));
+                text.list_style.set(0, level);
+                None
+            } else {
+                Some(web("https://example.com/"))
+            };
+            let p = text.paragraphs.first_mut().expect("paragraph");
+            p.def_props.link.clone_from(&default);
+            p.def_props.hover = default;
+            let slide = Arc::make_mut(src.slides.first_mut().expect("slide"));
+            slide.shapes = vec![Shape { id: ShapeId(9001), text: Some(text), ..Default::default() }];
+            let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+            let mut s = Session::with_new();
+            let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0], "at": 1})).expect("reuse");
+            let doc = &s.doc().expect("doc").doc;
+            let body = doc.slides.get(1).and_then(|sl| sl.shapes.first()).and_then(|sh| sh.text.as_ref()).expect("text");
+            let p = body.paragraphs.first().expect("paragraph");
+            let level = body.list_style.level(p.level).map(|l| &l.run);
+            let got: Vec<[bool; 2]> = p
+                .runs
+                .iter()
+                .map(|r| {
+                    let mut props = r.props.clone();
+                    props.inherit(&p.def_props);
+                    if let Some(level) = level {
+                        props.inherit(level);
+                    }
+                    [props.link.is_some(), props.hover.is_some()]
+                })
+                .collect();
+            assert_eq!(got, [[true, true], [false, false]], "list style: {in_list_style}");
+            assert_eq!(out.get("lostLinks"), Some(&json!(2)), "one click and one hover link: {out}");
+        }
+    }
+
+    /// With Keep Source Formatting, a removed link must not show the link of an imported
+    /// placeholder or text style; the other text that inherited one keeps it.
+    #[test]
+    fn a_removed_text_link_does_not_bring_out_a_link_from_an_imported_style() {
+        let web = Hyperlink { action: Action::Url { url: "https://example.com/".into() }, ..link_to(SlideId(0)) };
+        let mut level = deckcraft_model::text::LevelStyle::default();
+        level.run.link = Some(web.clone());
+        level.run.hover = Some(web);
+        for from in ["layout placeholder", "master placeholder", "master text style", "table"] {
+            let mut src = defaults::new_presentation(None);
+            let mut second = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+            second.id = SlideId(src.alloc_id().expect("id"));
+            let left = second.id;
+            src.slides.push(Arc::new(second));
+            let slide = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+            let title = slide.shapes.iter().find(|s| s.ph.is_some()).cloned().expect("title placeholder");
+            let mut text = TextBody::from_text("go");
+            let p = text.paragraphs.first_mut().expect("paragraph");
+            let mut linked = p.runs.first().cloned().expect("run");
+            linked.props.link = Some(link_to(left));
+            linked.props.hover = Some(link_to(left));
+            p.runs.push(linked);
+            let shape = if from == "table" {
+                let mut table = Table::new(1, 1, 100.0, 24.0);
+                table.rows[0].cells[0].text = text;
+                Shape { id: ShapeId(9001), kind: ShapeKind::Table(table), ..Default::default() }
+            } else {
+                Shape { text: Some(text), ..title.clone() }
+            };
+            // A second placeholder of the same kind, with no link of its own, keeps the style's.
+            let plain = Shape { id: ShapeId(9002), text: Some(TextBody::from_text("stay")), ..title.clone() };
+            Arc::make_mut(src.slides.first_mut().expect("slide")).shapes = vec![shape, plain];
+            let master = src.masters.first_mut().map(Arc::make_mut).expect("master");
+            let layout = master.layouts.iter_mut().find(|l| l.id == slide.layout).expect("layout");
+            let ph = title.ph.as_ref().map(|p| p.kind);
+            let in_list = |shapes: &mut Vec<Shape>| {
+                let target = shapes.iter_mut().find(|s| s.ph.as_ref().is_some_and(|p| Some(p.kind) == ph || p.kind.is_title()));
+                target.expect("title").text.get_or_insert_with(|| TextBody::from_text("")).list_style.set(0, level.clone());
+            };
+            match from {
+                "layout placeholder" => in_list(&mut layout.shapes),
+                "master placeholder" => in_list(&mut master.shapes),
+                "master text style" => master.title_style.set(0, level.clone()),
+                _ => {
+                    master.other_style.set(0, level.clone());
+                    master.title_style.set(0, level.clone());
+                }
+            }
+            // The title placeholders of the master and the layout have text of their own.
+            let at = master.layouts.iter().position(|l| l.id == slide.layout).expect("layout");
+            for sh in master.shapes.iter_mut().chain(master.layouts[at].shapes.iter_mut()) {
+                if sh.ph.as_ref().is_some_and(|p| p.kind.is_title()) {
+                    let list_style = sh.text.take().map(|t| t.list_style).unwrap_or_default();
+                    sh.text = Some(TextBody { list_style, ..TextBody::from_text("hint") });
+                }
+            }
+            let hints = |doc: &Presentation| -> Vec<[bool; 2]> {
+                let master = doc.masters.last().expect("master");
+                let layout = &master.layouts[at];
+                let on = [(resolve::Ctx::for_master(doc, master), &master.shapes), (resolve::Ctx::for_layout(doc, master, layout), &layout.shapes)];
+                on.iter()
+                    .map(|(ctx, shapes)| {
+                        let sh = shapes.iter().find(|s| s.ph.as_ref().is_some_and(|p| p.kind.is_title())).expect("title");
+                        let p = sh.text.as_ref().and_then(|t| t.paragraphs.first()).expect("paragraph");
+                        let r = resolve::run(ctx, sh, p, &p.runs.first().expect("run").props);
+                        [r.link.is_some(), r.hover.is_some()]
+                    })
+                    .collect()
+            };
+            let had = hints(&src);
+            assert_eq!(had, [[from != "layout placeholder"; 2], [true; 2]], "{from}");
+            let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+            let mut s = Session::with_new();
+            let out =
+                s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0], "keepFormatting": true})).expect("reuse");
+            let doc = &s.doc().expect("doc").doc;
+            assert_eq!(hints(doc), had, "{from}: the placeholders' own text keeps its links");
+            let copy = doc.slides.get(1).expect("reused slide");
+            let ctx = resolve::Ctx::for_slide(doc, copy).expect("context");
+            let linked = |sh: &Shape| -> Vec<[bool; 2]> {
+                let cell;
+                let (sh, body) = match &sh.kind {
+                    ShapeKind::Table(t) => {
+                        cell = Shape::table_cell(t.rows[0].cells[0].text.clone());
+                        (&cell, cell.text.as_ref())
+                    }
+                    _ => (sh, sh.text.as_ref()),
+                };
+                let p = body.and_then(|t| t.paragraphs.first()).expect("paragraph");
+                let got = p.runs.iter().map(|r| resolve::run(&ctx, sh, p, &r.props));
+                got.map(|r| [r.link.is_some(), r.hover.is_some()]).collect()
+            };
+            assert_eq!(linked(&copy.shapes[0]), [[true, true], [false, false]], "{from}");
+            assert_eq!(linked(&copy.shapes[1]), [[true, true]], "{from}");
+            assert_eq!(out.get("lostLinks"), Some(&json!(2)), "{from}: {out}");
+        }
+    }
+
+    /// A link stored as a default is one link over the text that has it, not one more per place.
+    #[test]
+    fn a_link_stored_as_a_default_too_counts_once() {
+        let mut src = defaults::new_presentation(None);
+        let mut second = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+        second.id = SlideId(src.alloc_id().expect("id"));
+        let left = second.id;
+        src.slides.push(Arc::new(second));
+        let mut text = linked_text(left);
+        let mut level = deckcraft_model::text::LevelStyle::default();
+        level.run.link = Some(link_to(left));
+        text.list_style.set(0, level);
+        text.paragraphs.first_mut().expect("paragraph").def_props.link = Some(link_to(left));
+        let slide = Arc::make_mut(src.slides.first_mut().expect("slide"));
+        slide.shapes = vec![Shape { id: ShapeId(9001), text: Some(text), ..Default::default() }];
+        let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save"));
+
+        let mut s = Session::with_new();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0]})).expect("reuse");
+        assert_eq!(out.get("lostLinks"), Some(&json!(1)), "{out}");
     }
 
     /// The list that lets a dialog offer the slides of the other file; picking from it brings in
@@ -984,5 +1730,76 @@ mod tests {
         let titles: Vec<String> = s.doc().expect("doc").doc.slides.iter().map(|x| x.title()).collect();
         assert!(titles.iter().any(|t| t == "Alpha") && titles.iter().any(|t| t == "Gamma"));
         assert!(!titles.iter().any(|t| t == "Beta"), "a slide that was not picked stays out");
+    }
+
+    /// Reused slides join the section of the slide they follow (the first section at the start),
+    /// sections stay in slide order, and undo puts the sections back.
+    #[test]
+    fn reused_slides_join_the_section_of_the_slide_they_follow() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"title": "Reused"})).expect("new");
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let deck = || {
+            let mut s = Session::with_new();
+            for t in ["B", "C"] {
+                s.execute("slide.new", &json!({"title": t})).expect("new");
+            }
+            s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+            s.execute("section.add", &json!({"name": "Third", "at": 2})).expect("section");
+            s
+        };
+        for (at, joins) in [(0, "Default Section"), (2, "Second"), (3, "Third")] {
+            let mut s = deck();
+            let before = s.doc().expect("doc").doc.sections.clone();
+            let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": at})).expect("reuse");
+            let new: Vec<SlideId> = serde_json::from_value(out["ids"].clone()).expect("ids");
+            let doc = s.doc().expect("doc").doc.clone();
+            for id in &new {
+                let sec = doc.section_of(*id).and_then(|i| doc.sections.get(i)).map(|x| x.name.as_str());
+                assert_eq!(sec, Some(joins), "at {at}: sections {:?}", doc.sections);
+            }
+            let order: Vec<_> = doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect();
+            let slides: Vec<_> = doc.slides.iter().map(|x| x.id).collect();
+            assert_eq!(order, slides, "at {at}: sections follow the slide order");
+            s.execute("edit.undo", &json!({})).expect("undo");
+            assert_eq!(s.doc().expect("doc").doc.sections, before, "at {at}: undo restores the sections");
+        }
+    }
+
+    /// Slides reused after a slide that is in no section join none, so no section gains a slide
+    /// from further down the deck.
+    #[test]
+    fn slides_reused_after_a_slide_in_no_section_join_none() {
+        let src = Session::with_new();
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+        s.edit(|doc, _| {
+            let last = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != last);
+            }
+            Ok(json!({}))
+        })
+        .expect("edit");
+        let before = s.doc().expect("doc").doc.sections.clone();
+        let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": 3})).expect("reuse");
+        assert!(out["slides"].as_u64().expect("count") > 0);
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "no section gains the copies");
+    }
+
+    /// A deck without sections gets none from reusing slides.
+    #[test]
+    fn reusing_into_a_deck_without_sections_adds_none() {
+        let src = Session::with_new();
+        let data = super::super::base64_encode(&crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save"));
+        let mut s = Session::with_new();
+        s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "at": 1})).expect("reuse");
+        let doc = &s.doc().expect("doc").doc;
+        assert!(doc.slides.len() > 1);
+        assert!(doc.sections.is_empty(), "sections {:?}", doc.sections);
     }
 }

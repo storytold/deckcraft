@@ -36,3 +36,4 @@ mod transition_xml;
 mod trigger_steps;
 
 mod picture_backing;
+mod svg_blip;

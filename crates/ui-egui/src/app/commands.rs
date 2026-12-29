@@ -288,7 +288,7 @@ impl SlideApp {
             }
             "app.about" => self.open_dialog("about", p.clone()),
             "app.checkUpdates" => {
-                // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
+                // Managed installs explain their external update path instead of checking.
                 #[cfg(not(target_arch = "wasm32"))]
                 updates_ui::request_check(self)?;
                 #[cfg(target_arch = "wasm32")]
@@ -298,6 +298,8 @@ impl SlideApp {
                 if !self.palette_open {
                     self.palette_state = Default::default();
                 }
+                // The overlay opened last wins: the non-blocking icon sheet makes way for the palette.
+                self.icon_sheet = None;
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
