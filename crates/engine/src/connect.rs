@@ -4,8 +4,8 @@
 use deckcraft_geom::{Affine, Point, Rect, Xfrm};
 use deckcraft_model::{Geom, Presentation, Shape, ShapeId, ShapeKind};
 
-use crate::Selection;
 use crate::cmd::xfrm_of;
+use crate::{Selection, Target};
 
 /// Connection sites of a top-level shape `s` in slide coordinates (index = site index stored on
 /// connectors). For a shape inside a group use [`sites_of`] or [`sites_in`].
@@ -95,6 +95,37 @@ pub fn site_shape_at(doc: &Presentation, sel: &Selection, shapes: &[Shape], p: P
 pub fn endpoints(x: &Xfrm) -> (Point, Point) {
     let a = x.affine();
     (a * Point::new(0.0, 0.0), a * Point::new(x.w, x.h))
+}
+
+/// A line's selection geometry, including its ancestor groups.
+pub struct LineFrame {
+    pub xfrm: Xfrm,
+    pub parent: Affine,
+    pub grouped: bool,
+    pub ends_editable: bool,
+}
+
+impl LineFrame {
+    pub fn affine(&self) -> Affine {
+        self.parent * self.xfrm.affine()
+    }
+}
+
+pub fn line_frame(doc: &Presentation, sel: &Selection, id: ShapeId) -> Option<LineFrame> {
+    let shapes = crate::shapes_of(doc, sel);
+    let (sh, parent, grouped) = if let Some(sh) = shapes.iter().find(|sh| sh.id == id) {
+        (sh, Affine::IDENTITY, false)
+    } else {
+        let (sh, parent) = locate(doc, sel, shapes, id)?;
+        (sh, parent, true)
+    };
+    let inverse = parent.inverse();
+    if !sh.is_line() || !inverse.as_coeffs().iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Grouped lines can move in child space. The glue graph only edits top-level lines.
+    let has_glue = matches!(sh.kind, ShapeKind::Connector { start: Some(_), .. } | ShapeKind::Connector { end: Some(_), .. });
+    Some(LineFrame { xfrm: xfrm_of(doc, sel, sh), parent, grouped, ends_editable: !sh.locked && (!grouped || !has_glue) })
 }
 
 /// Movable bends shared by the canvas, pointer hit test and Format Shape. A collapsed
@@ -203,6 +234,55 @@ pub(crate) fn init_elbow(doc: &mut Presentation, sel: &Selection, id: ShapeId) {
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
+    reroute_with_previous(doc, sel, None);
+}
+
+pub(crate) fn reroute_after_edit(doc: &mut Presentation, sel: &Selection, before: &Presentation) {
+    let mut prior = Selection::default();
+    // Page indices may change on an unrelated insertion or reorder. Shape ids are page-local.
+    match sel.target {
+        Target::Slides => {
+            let slide = doc.slides.get(sel.slide).map(|s| s.id);
+            let Some(index) = before.slides.iter().position(|s| Some(s.id) == slide) else {
+                reroute(doc, sel);
+                return;
+            };
+            prior.slide = index;
+        }
+        Target::Master { master } | Target::Layout { master, .. } => {
+            let Some(current) = doc.masters.get(master) else { return };
+            let Some(index) = before.masters.iter().position(|m| m.id == current.id) else {
+                reroute(doc, sel);
+                return;
+            };
+            prior.target = if let Target::Layout { layout, .. } = sel.target {
+                let layout_id = current.layouts.get(layout).map(|l| l.id);
+                let Some(layout) = before.masters[index].layouts.iter().position(|l| Some(l.id) == layout_id) else {
+                    reroute(doc, sel);
+                    return;
+                };
+                Target::Layout { master: index, layout }
+            } else {
+                Target::Master { master: index }
+            };
+        }
+        target @ (Target::Handout | Target::NotesMaster) => {
+            if crate::page_master(doc, target).map(|m| m.id) != crate::page_master(before, target).map(|m| m.id) {
+                reroute(doc, sel);
+                return;
+            }
+            prior.target = target;
+        }
+    }
+    reroute_with_previous(doc, sel, Some((before, &prior)));
+}
+
+fn vertical_route(a: Option<Site>, b: Option<Site>) -> bool {
+    matches!((a, b), (Some((p, Some(Facing::Vertical(from)))), Some((q, Some(Facing::Vertical(to)))))
+        if (q.x - p.x).abs() > 1e-6 && (q.y - p.y) * from > 0.0 && (q.y - p.y) * to < 0.0)
+}
+
+fn reroute_with_previous(doc: &mut Presentation, sel: &Selection, before: Option<(&Presentation, &Selection)>) {
     let mut updates = vec![];
     for (i, s) in crate::shapes_of(doc, sel).iter().enumerate() {
         let ShapeKind::Connector { start, end } = &s.kind else { continue };
@@ -211,9 +291,6 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         }
         let x = xfrm_of(doc, sel, s);
         let (old_start, old_end) = endpoints(&x);
-        // The adjustment does not matter here: dragging an end first writes an unrotated frame,
-        // and the middle leg can be dragged past an end, so facing vertical sites always get
-        // the vertical frame.
         let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
         let a = start.and_then(|target| site(doc, sel, target, bent));
         let b = end.and_then(|target| site(doc, sel, target, bent));
@@ -221,26 +298,41 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         let p1 = b.map_or(old_end, |(point, _)| point);
         // A three-leg elbow can respect both directions when the sites face
         // each other vertically. Leave aligned endpoints on the existing route.
-        let vertical = matches!((a, b), (Some((_, Some(Facing::Vertical(from)))), Some((_, Some(Facing::Vertical(to)))))
-            if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
-        let nx = if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) };
+        let vertical = vertical_route(a, b);
         let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
         // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.
         let moved = (p0 - old_start).hypot() > MOVED_TOLERANCE || (p1 - old_end).hypot() > MOVED_TOLERANCE;
         let both_glued = a.is_some() && b.is_some();
+        // A stored percentage has meaning in the existing frame. With the same glued sites,
+        // keep that frame unless the sites moved or their directions require a different route.
+        let stationary = before.filter(|_| bent && both_glued && !moved).and_then(|(doc, sel)| {
+            let old =
+                crate::shapes_of(doc, sel).iter().find(|sh| sh.id == s.id && sh.kind == s.kind && sh.geom.preset_name() == Some("bentConnector3"))?;
+            let a = site(doc, sel, (*start)?, true)?;
+            let b = site(doc, sel, (*end)?, true)?;
+            let old_x = xfrm_of(doc, sel, old);
+            let (q0, q1) = endpoints(&old_x);
+            ((a.0 - p0).hypot() <= MOVED_TOLERANCE
+                && (b.0 - p1).hypot() <= MOVED_TOLERANCE
+                && (q0 - p0).hypot() <= MOVED_TOLERANCE
+                && (q1 - p1).hypot() <= MOVED_TOLERANCE
+                && vertical_route(Some(a), Some(b)) == vertical)
+                .then_some(old_x)
+        });
+        let nx = stationary.unwrap_or_else(|| if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) });
         let drop_a = start.is_some() && a.is_none();
         let drop_b = end.is_some() && b.is_none();
         // A stationary elbow keeps its bends when one or both targets disappear.
         let keep_frame = vertical_frame && !both_glued && !moved;
         // The ordinary frame can have the same box and flips as the vertical frame.
-        let restore_horizontal = vertical_frame && both_glued && moved;
+        let restore_horizontal = vertical_frame && both_glued && (moved || (before.is_some() && stationary.is_none()));
         let changed = (nx.x - x.x).abs() > 1e-6
             || (nx.y - x.y).abs() > 1e-6
             || (nx.w - x.w).abs() > 1e-6
             || (nx.h - x.h).abs() > 1e-6
             || nx.flip_h != x.flip_h
             || nx.flip_v != x.flip_v
-            || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
+            || ((vertical || restore_horizontal || stationary.is_some()) && (nx.rot - x.rot).abs() > 1e-6);
         if (changed && !keep_frame) || drop_a || drop_b {
             updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b));
         }

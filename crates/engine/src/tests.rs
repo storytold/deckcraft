@@ -2196,6 +2196,129 @@ fn gluing_an_existing_elbow_leaves_its_default_bend_alone() {
 }
 
 #[test]
+fn an_imported_stationary_elbow_keeps_its_manual_frame_until_a_glued_site_moves() {
+    use deckcraft_geom::Point;
+    use deckcraft_model::{Geom, ShapeKind};
+
+    let mut s = session();
+    let ellipse = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "ellipse", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = ellipse(&mut s, [100, 100, 100, 80]);
+    let b = ellipse(&mut s, [400, 300, 100, 80]);
+    let start = Point::new(150.0, 180.0);
+    let end = Point::new(450.0, 300.0);
+    let site = |id: u64, at: Point| {
+        let st = s.doc().unwrap();
+        let sh = st.shape(ShapeId(id as u32)).unwrap();
+        connect::sites(&st.doc, &st.selection, sh).iter().position(|p| (*p - at).hypot() < 1e-6).unwrap()
+    };
+    let (i, j) = (site(a, start), site(b, end));
+    let r = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": i, "toSite": j, "preset": "bentConnector3"})).unwrap();
+    let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+    s.execute("shape.adjust", &json!({"ids": [id.0], "value": 30_000})).unwrap();
+    // Author the horizontal frame in the fixture the same way an imported PPTX can.
+    let st = s.doc_mut().unwrap();
+    let list = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
+    deckcraft_model::find_shape_mut(list, id).unwrap().xfrm = Some(tools::line_xfrm(start, end, 0.0));
+    let bytes = cmd::file::save_bytes(&st.doc, "pptx").unwrap();
+    let mut s = session();
+    s.execute("file.openBytes", &json!({"name": "manual-elbow.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+    let sh = s.doc().unwrap().shapes().iter().find(|sh| sh.geom.preset_name() == Some("bentConnector3")).unwrap();
+    let ShapeKind::Connector { end: Some((b, _)), .. } = sh.kind else { panic!("lost glue") };
+    let (id, glue, original) = (sh.id, sh.kind.clone(), sh.xfrm.unwrap());
+    let check = |s: &Session, rot: f64, end: Point, bend: Point| {
+        let sh = s.doc().unwrap().shape(id).unwrap();
+        let x = sh.xfrm.unwrap();
+        let (p, q) = connect::endpoints(&x);
+        assert!((x.rot - rot).abs() < 1e-6);
+        assert!((p - start).hypot() < 1e-6 && (q - end).hypot() < 1e-6);
+        assert_eq!(sh.kind, glue);
+        assert!(matches!(&sh.geom, Geom::Preset { adj, .. } if adj.as_slice() == [30_000.0]));
+        let h = connect::bend_handles(sh, &x).into_iter().next().unwrap();
+        assert!((x.affine() * h.pos - bend).hypot() < 1e-6);
+    };
+    let bend = Point::new(240.0, 240.0);
+    check(&s, 0.0, end, bend);
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [600, 100, 40, 40]})).unwrap();
+    check(&s, 0.0, end, bend);
+    s.execute("shape.move", &json!({"ids": [b.0], "dx": 20, "dy": 40})).unwrap();
+    check(&s, 90.0, Point::new(470.0, 340.0), Point::new(310.0, 228.0));
+    s.execute("edit.undo", &json!({})).unwrap();
+    check(&s, 0.0, end, bend);
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().xfrm, Some(original));
+}
+
+#[test]
+fn a_selected_group_child_edits_its_elbow_in_the_rendered_frame() {
+    use deckcraft_geom::{Point, Rect};
+    use deckcraft_model::{Geom, ShapeKind};
+
+    let mut s = session();
+    let r = s.execute("shape.insert", &json!({"preset": "bentConnector3", "rect": [100, 100, 180, 100]})).unwrap();
+    let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+    let sibling = s.execute("shape.insert", &json!({"preset": "rect", "rect": [320, 200, 50, 40]})).unwrap()["id"].clone();
+    let r = s.execute("arrange.group", &json!({"ids": [id.0, sibling]})).unwrap();
+    let group = ShapeId(r["id"].as_u64().unwrap() as u32);
+    s.execute("shape.setBounds", &json!({"ids": [group.0], "x": 300, "y": 180, "w": 420, "h": 255})).unwrap();
+    s.execute("arrange.rotateRight", &json!({"ids": [group.0]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [id.0]})).unwrap();
+    let geometry = |s: &Session| {
+        let st = s.doc().unwrap();
+        let g = st.shape(group).unwrap();
+        let ShapeKind::Group { child, .. } = g.kind else { panic!("lost group") };
+        let a = deckcraft_geom::group_child_affine(&g.xfrm.unwrap(), Rect::new(child.x, child.y, child.x + child.w, child.y + child.h));
+        let x = st.shape(id).unwrap().xfrm.unwrap();
+        (x, a * x.affine())
+    };
+    let (x, a) = geometry(&s);
+    let pos = Point::new(x.w * 0.5, x.h * 0.5);
+    let (bend, end) = (a * pos, a * Point::new(x.w, x.h));
+    assert_eq!(s.hit_test(bend, 4.0), Some(tools::Hit::Adjust { id, index: 0 }));
+    assert_eq!(s.hit_test(end, 4.0), Some(tools::Hit::LineEnd { id, end: 1 }));
+    assert!(!matches!(s.hit_test(x.affine() * pos, 4.0), Some(tools::Hit::Adjust { id: hit, .. }) if hit == id));
+
+    let drag = |s: &mut Session, start: Point, end: Point| {
+        for (kind, p) in [(PointerKind::Down, start), (PointerKind::Drag, end), (PointerKind::Up, end)] {
+            s.pointer(PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 4.0, pressure: None }).unwrap();
+        }
+    };
+    let moved_bend = a * Point::new(x.w * 0.3, x.h * 0.5);
+    drag(&mut s, bend, moved_bend);
+    let sh = s.doc().unwrap().shape(id).unwrap();
+    assert!(matches!(&sh.geom, Geom::Preset { adj, .. } if matches!(adj.as_slice(), [value] if (value - 30_000.0).abs() < 1e-6)));
+    assert_eq!(s.hit_test(moved_bend, 4.0), Some(tools::Hit::Adjust { id, index: 0 }));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.hit_test(bend, 4.0), Some(tools::Hit::Adjust { id, index: 0 }));
+
+    let moved_end = a * Point::new(x.w + 96.0, x.h + 60.0);
+    drag(&mut s, end, moved_end);
+    let (after, to_slide) = geometry(&s);
+    assert!((to_slide * Point::ZERO - a * Point::ZERO).hypot() < 1e-6);
+    assert!((to_slide * Point::new(after.w, after.h) - moved_end).hypot() < 1e-6);
+    assert_eq!(s.hit_test(moved_end, 4.0), Some(tools::Hit::LineEnd { id, end: 1 }));
+}
+
+#[test]
+fn a_grouped_glued_elbow_exposes_its_bend_without_live_endpoint_grips() {
+    use deckcraft_geom::Point;
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [100, 100, 100, 80]);
+    let b = rect(&mut s, [400, 300, 100, 80]);
+    let c = rect(&mut s, [250, 250, 30, 50]);
+    let r = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 3, "toSite": 1, "preset": "bentConnector3"})).unwrap();
+    let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+    let group = s.execute("arrange.group", &json!({"ids": [id.0, c]})).unwrap()["id"].clone();
+    s.execute("arrange.rotateRight", &json!({"ids": [group]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [id.0]})).unwrap();
+    let st = s.doc().unwrap();
+    let frame = connect::line_frame(&st.doc, &st.selection, id).unwrap();
+    assert!(frame.grouped && !frame.ends_editable);
+    let (x, a) = (frame.xfrm, frame.affine());
+    assert!(!matches!(s.hit_test(a * Point::ZERO, 4.0), Some(tools::Hit::LineEnd { id: hit, .. }) if hit == id));
+    assert_eq!(s.hit_test(a * Point::new(x.w / 2.0, x.h / 2.0), 4.0), Some(tools::Hit::Adjust { id, index: 0 }));
+}
+
+#[test]
 fn elbow_handles_respect_locks_and_collapsed_axes() {
     use deckcraft_geom::Point;
     let mut s = session();
