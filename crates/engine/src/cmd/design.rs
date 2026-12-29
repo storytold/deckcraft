@@ -396,13 +396,21 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         } else if let Some(slot) = doc.masters.get_mut(mi) {
             *slot = Arc::new(m);
         }
-        // The source deck's slides do not come along, so its slide ids would name unrelated slides here.
-        let (none, mut lost) = (Default::default(), 0);
-        super::reuse::localize_master_links(doc, mi, &mut [], &none);
-        super::reuse::relink_master(doc, mi, &none, &mut lost);
         for (i, l) in &moves {
             super::slide::apply_layout(doc, *i, *l)?;
         }
+        // The source deck's slides do not come along, so its slide ids would name unrelated slides here.
+        // The links the shared styles keep (web pages, other decks) move into the slides that now use
+        // this master first, so removing the slide links from the styles does not take them along.
+        let (none, mut lost) = (Default::default(), 0);
+        let ours: Vec<_> = doc.masters.get(mi).map(|m| m.layouts.iter().map(|l| l.id).collect()).unwrap_or_default();
+        let users: Vec<usize> = (0..doc.slides.len()).filter(|&i| ours.contains(&doc.slides[i].layout)).collect();
+        let mut copies: Vec<deckcraft_model::Slide> = users.iter().map(|&i| doc.slides[i].as_ref().clone()).collect();
+        super::reuse::localize_master_links(doc, mi, &mut copies, &none);
+        for (i, sl) in users.into_iter().zip(copies) {
+            doc.slides[i] = Arc::new(sl);
+        }
+        super::reuse::relink_master(doc, mi, &none, &mut lost);
         if let Target::Layout { master, .. } = sel.target {
             sel.target = Target::Master { master };
         }

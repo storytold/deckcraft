@@ -325,3 +325,36 @@ fn a_template_brings_no_links_to_slides_of_its_own_deck() {
     assert_eq!(slide_links(&m.shapes), 0, "the master's link names a slide of the other deck");
     assert!(m.layouts.iter().all(|l| slide_links(&l.shapes) == 0), "so does a layout's");
 }
+
+#[test]
+fn a_template_keeps_its_web_links_when_it_drops_its_slide_links() {
+    use deckcraft_model::text::{Action, Hyperlink, LevelStyle};
+    let link = |action| Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+    let mut t = Session::with_new();
+    t.execute("slide.new", &json!({"layout": "titleAndContent", "title": "A", "body": "B"})).unwrap();
+    let target = t.doc().unwrap().doc.slides.last().unwrap().id;
+    let web = Action::Url { url: "https://example.com/brand".into() };
+    t.edit(|doc, _| {
+        let m = Arc::make_mut(doc.masters.get_mut(0).unwrap());
+        let mut kept = LevelStyle::default();
+        kept.run.link = Some(link(web.clone()));
+        m.title_style.set(0, kept);
+        let mut dropped = LevelStyle::default();
+        dropped.run.link = Some(link(Action::Slide { slide: target }));
+        m.title_style.set(1, dropped);
+        Ok(())
+    })
+    .unwrap();
+    let data = crate::cmd::base64_encode(&deckcraft_pptx::export_as(&t.doc().unwrap().doc, "pptx").unwrap());
+
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "Point one"})).unwrap();
+    s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let in_style = doc.masters[0].title_style.level(0).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
+    let slide = doc.slides.last().unwrap();
+    let title = slide.shapes.iter().find(|sh| sh.ph_type().is_some_and(|k| k.is_title())).and_then(|sh| sh.text.as_ref());
+    let on_slide = title.and_then(|t| t.list_style.level(0)).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
+    assert!(in_style == Some(web.clone()) || on_slide == Some(web.clone()), "the web link still shows: style {in_style:?}, slide {on_slide:?}");
+    assert!(doc.masters[0].title_style.level(1).and_then(|l| l.run.link.as_ref()).is_none(), "the slide link is gone");
+}
