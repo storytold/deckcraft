@@ -91,6 +91,8 @@ pub struct Show {
     last_control_hover: f64,
     control_hovered: bool,
     control_focused: bool,
+    /// The audience asked to focus the toolbar when it is drawn on the next pass.
+    focus_controls_pending: bool,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
     /// fractions of a line, so the delta accumulates here and each whole line is one slide.
     wheel_carry: f32,
@@ -251,6 +253,7 @@ impl Show {
             last_control_hover: 0.0,
             control_hovered: false,
             control_focused: false,
+            focus_controls_pending: false,
             wheel_carry: 0.0,
             wheel_taken: false,
             ended: false,

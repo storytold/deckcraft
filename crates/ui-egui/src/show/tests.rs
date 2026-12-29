@@ -213,6 +213,36 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, slide + 1, "arrows navigate the show after toolbar focus leaves");
 }
 
+/// The fullscreen toolbar stays keyboard-accessible after it times out with the pointer away.
+#[test]
+fn keyboard_reveals_the_hidden_fullscreen_controls() {
+    use egui_kittest::kittest::Queryable;
+
+    let session = deckcraft_engine::Session::with_new();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_none(), "the toolbar has timed out");
+
+    harness.key_press(egui::Key::F8);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Previous").is_some_and(|button| button.is_focused()), "the shortcut focuses the first toolbar button");
+
+    for _ in 0..2 {
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(2);
+    }
+    assert!(harness.query_by_label("Pen").is_some_and(|button| button.is_focused()), "the arrow keys reach Pen in the revealed toolbar");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().show.as_ref().unwrap().pen, "Enter activates Pen through its focused button");
+}
+
 /// Browsed shows keep the windowed pointer-movement behavior.
 #[test]
 fn windowed_controls_still_reveal_on_pointer_movement() {
@@ -227,6 +257,9 @@ fn windowed_controls_still_reveal_on_pointer_movement() {
     harness.run_steps(2);
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
     harness.run_steps(2);
+    harness.key_press(egui::Key::F8);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Slide show controls").is_none(), "the fullscreen shortcut does not reveal windowed controls");
     harness.hover_at(pos2(500.0, 350.0));
     harness.run_steps(2);
     assert!(harness.query_by_label("Slide show controls").is_some(), "moving within a windowed show reveals the bar");

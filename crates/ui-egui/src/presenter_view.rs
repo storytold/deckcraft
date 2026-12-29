@@ -88,6 +88,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {
+            cx.publish(ShowCommands::FocusControls, CommandState::new().enabled(false));
             for (command, checked, title) in [
                 (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
                 (ShowCommands::White, model.blank == Some(Blank::White), "White"),

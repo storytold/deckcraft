@@ -20,7 +20,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::texture_side;
-use craft::ui::runtime::commands::{CommandState, Commands as _, FireSource};
+use craft::ui::runtime::commands::{CommandState, Commands as _, FirePhase, FireSource};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
@@ -36,6 +36,7 @@ struct PagePass<'a> {
     now: f64,
     room: Rect,
     fullscreen: bool,
+    focus_controls: bool,
     zoom: ShowZoomInputs<'a>,
 }
 
@@ -86,9 +87,22 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let mut out = Out { keep: true, actions: vec![] };
     let fullscreen = matches!(show.page_kind(&doc, app.services.presenter.is_some()), craft::ui::shell::PageKind::Presentation);
-    let pass = PagePass { doc: &doc, doc_uid, now, room, fullscreen, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let can_focus_controls = fullscreen && !show.reading && !show.grid;
+    bcx.publish(ShowCommands::FocusControls, CommandState::new().enabled(can_focus_controls));
+    let pass = PagePass {
+        doc: &doc,
+        doc_uid,
+        now,
+        room,
+        fullscreen,
+        focus_controls: std::mem::take(&mut show.focus_controls_pending) && can_focus_controls,
+        zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme },
+    };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
+    if out.keep && show.focus_controls_pending {
+        frame::request_repaint(&ctx);
+    }
     if out.keep && show.presenter && !show.reading {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
     }
@@ -115,7 +129,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
     let ctx = ui.ctx().clone();
     publish(bcx, show);
-    bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen);
+    bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, false);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
     let picked =
@@ -126,7 +140,7 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, show, p, out);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
     let room = bars::slide_room(p.room, show.reading);
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
@@ -143,7 +157,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     navigation.trackpad_rotate = false;
     navigation.touch_gestures = false;
     if show.reading {
-        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen);
+        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, false);
     }
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
@@ -182,10 +196,10 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     publish(bcx, show);
                     if !show.reading {
-                        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen);
+                        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, p.focus_controls);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, show, p, out);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
@@ -399,13 +413,19 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, pass: &PagePass<'_>, out: &mut Out) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, fired)) = bcx.take_command::<ShowCommands>() {
+        if command == ShowCommands::FocusControls {
+            if fired.phase == FirePhase::Press && pass.fullscreen && !show.reading && !show.grid && !show.control_focused {
+                show.focus_controls_pending = true;
+            }
+            continue;
+        }
         if show.control_focused && fired.source == FireSource::Key && matches!(&command, ShowCommands::Next | ShowCommands::Previous) {
             continue;
         }
-        out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
+        out.keep &= run_command(show, pass.doc, pass.now, command, ShowWindow::Audience, &pass.zoom);
     }
 }
 

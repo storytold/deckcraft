@@ -22,7 +22,7 @@ pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
 }
 
 /// Shows command-bound audience controls and the document's Reading View slide count; `now` is the show's clock.
-pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect, now: f64, fullscreen: bool) {
+pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect, now: f64, fullscreen: bool, take_focus: bool) {
     if !fullscreen || show.reading || show.grid {
         show.control_hovered = false;
         show.control_focused = false;
@@ -67,7 +67,7 @@ pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect,
             show.control_hovered = hovered;
         }
         let awake = if fullscreen { show.controls_awake(now) } else { show.pointer_awake(now) };
-        if !awake && !show.zoom_arm {
+        if !awake && !show.zoom_arm && !take_focus {
             return;
         }
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.floating.bar").max_rect(rect));
@@ -78,7 +78,9 @@ pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect,
         Bar::new(Word::plain("Slide show controls"), BarKind::Tool).over_picture().background_press(BarBackgroundPress::Absorb).show(
             &mut child,
             |ui, _| {
-                focused |= held(IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui).response().id);
+                let previous = IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous);
+                let previous = if take_focus { previous.request_focus(focus::FocusRequest::Take) } else { previous };
+                focused |= held(previous.show(ui).response().id);
                 focused |= held(IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui).response().id);
                 focused |= held(ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui).response().id);
                 focused |= held(ToggleButton::command(ShowCommands::Laser).icon(IconId::new("target")).icon_only().show(ui).response().id);
