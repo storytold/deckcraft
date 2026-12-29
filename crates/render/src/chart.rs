@@ -654,7 +654,11 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
     let (origin, plot_area) = legend_layout(pos, size, area, base, c.legend_overlay);
     area = plot_area;
     let (mut x, mut y) = (origin.x, origin.y);
-    for ((name, paint, outline), (sz, bold, col)) in legend_items.iter().zip(&styles) {
+    let mut entries: Vec<_> = legend_items.iter().zip(&styles).collect();
+    if vertical && listed_backwards(c) {
+        entries.reverse();
+    }
+    for ((name, paint, outline), (sz, bold, col)) in entries {
         let (sz, bold, col) = (*sz, *bold, *col);
         let key = Rect::new(x, y + sz * 0.3, x + sz * 0.7, y + sz);
         fill_with(ctx, paint, key, m);
@@ -680,6 +684,16 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
         }
     }
     area
+}
+
+/// Whether a legend beside the chart lists its series from the last to the first, which is how
+/// they are seen from top to bottom.
+fn listed_backwards(c: &Chart) -> bool {
+    match c.kind {
+        ChartType::StackedColumn | ChartType::PercentColumn => true,
+        ChartType::Bar => !c.cat_reversed,
+        _ => false,
+    }
 }
 
 fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<(String, Paint, Option<(Rgba, f64)>)> {
@@ -1109,6 +1123,9 @@ fn draw_bars(ctx: &mut RenderContext, draw: &BarDrawing<'_, '_>) -> Vec<(f64, f6
         let bar = band / (n - (n - 1.0) * ov + gap);
         let step = bar * (1.0 - ov);
         let group = bar + step * (n - 1.0);
+        // Series follow one another the way the categories do: from the bottom up on a horizontal
+        // bar chart.
+        let place = |bi: usize| if horiz == c.cat_reversed { bi } else { ns - 1 - bi };
         // Error bars need each series' mean and spread: worked out once, not per point.
         let stats: Vec<deckcraft_model::chart::SeriesStats> = bars.iter().map(|(_, s)| deckcraft_model::chart::SeriesStats::of(&s.values)).collect();
         // Each series' per-point fills by point (the first for a point wins), not searched per bar.
@@ -1135,7 +1152,7 @@ fn draw_bars(ctx: &mut RenderContext, draw: &BarDrawing<'_, '_>) -> Vec<(f64, f6
             for (bi, (si, s)) in bars.iter().enumerate() {
                 let sec = c.on_secondary(s);
                 let v = s.values.get(i).copied().flatten().unwrap_or(0.0) / total;
-                let start = band * slot(i) + (band - group) / 2.0 + if stacked { 0.0 } else { step * bi as f64 };
+                let start = band * slot(i) + (band - group) / 2.0 + if stacked { 0.0 } else { step * place(bi) as f64 };
                 let (a, b) = if waterfall {
                     waterfall_bars.get(i).copied().unwrap_or_default()
                 } else if stacked {

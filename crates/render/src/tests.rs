@@ -3630,6 +3630,46 @@ fn pie_data_labels_take_the_chart_text_colour_when_it_has_one() {
     assert!(count(&plain, &white) > count(&coloured, &white), "the labels were white before");
 }
 
+/// The first series of a horizontal bar chart is the lowest of each group, as the first category
+/// is the lowest of all, and a legend beside the chart lists the series as they are seen.
+#[test]
+fn series_follow_the_direction_of_the_category_axis() {
+    // Where the red and the blue ink are, on average, in columns `from..to`.
+    let height = |kind: ChartType, reversed: bool, legend: Option<&str>, (from, to): (u32, u32)| {
+        let ink = |r, g, b| Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(r, g, b))));
+        let one = |fill| deckcraft_model::chart::Series { name: "s".into(), values: [Some(1.0)].into(), fill, ..Default::default() };
+        let c = Chart {
+            kind,
+            title: None,
+            legend: legend.map(str::to_string),
+            cat_reversed: reversed,
+            categories: vec!["a".into()],
+            series: vec![one(ink(255, 0, 0)), one(ink(0, 0, 255))],
+            ..Default::default()
+        };
+        let sh = Shape { id: ShapeId(634), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        [[255, 0, 0, 255], [0, 0, 255, 255]].map(|ink| {
+            let rows: Vec<u32> =
+                (from..to).flat_map(|x| (0..300u32).map(move |y| (x, y))).filter(|(x, y)| img.pixel(*x, *y) == ink).map(|p| p.1).collect();
+            assert!(!rows.is_empty(), "{kind:?}: no ink");
+            f64::from(rows.iter().sum::<u32>()) / rows.len() as f64
+        })
+    };
+    let [first, second] = height(ChartType::Bar, false, None, (0, 400));
+    assert!(first > second + 20.0, "from the bottom up: {first} {second}");
+    let [first, second] = height(ChartType::Bar, true, None, (0, 400));
+    assert!(second > first + 20.0, "a reversed axis: {first} {second}");
+    // The legend's keys, right of the plot.
+    let keys = (345, 400);
+    for (kind, reversed, up) in
+        [(ChartType::Bar, false, true), (ChartType::Bar, true, false), (ChartType::StackedColumn, false, true), (ChartType::Column, false, false)]
+    {
+        let [first, second] = height(kind, reversed, Some("r"), keys);
+        assert_eq!(first > second, up, "{kind:?} {reversed}: {first} {second}");
+    }
+}
+
 /// #2066: a line series that asks for value labels (`c:dLbls/c:showVal`, chart-wide or its own)
 /// shows each point's value above it; with the chart's text red, the labels add red ink there.
 /// Area series still draw none (their labels belong inside the area, not on a point).
