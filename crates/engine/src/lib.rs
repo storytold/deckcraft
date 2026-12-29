@@ -172,6 +172,19 @@ pub struct HistoryEntry {
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryMark {
+    pub(crate) id: u64,
+    /// `dropped + undo.len()` when the mark was recorded.
+    pub(crate) at: u64,
+    pub(crate) doc: Arc<Presentation>,
+    pub(crate) selection: Selection,
+    pub(crate) vertex_kind: Option<(ShapeId, usize, usize, String)>,
+    /// Label of the first step after the mark if that step was evicted before squashing.
+    pub(crate) first_label: Option<String>,
+    pub(crate) stale: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct History {
     pub undo: Vec<HistoryEntry>,
@@ -183,6 +196,42 @@ pub struct History {
     /// Estimated bytes each undo step keeps that the document after it doesn't share, by the
     /// step's document address.
     pub costs: std::collections::HashMap<usize, usize>,
+    /// Undo steps evicted from the front of `undo` (or rebased by `history.squash`).
+    pub(crate) dropped: u64,
+    next_mark: u64,
+    marks: Vec<HistoryMark>,
+}
+
+impl History {
+    pub(crate) fn cursor(&self) -> u64 {
+        self.dropped.saturating_add(self.undo.len() as u64)
+    }
+
+    pub(crate) fn drop_front(&mut self, count: usize) {
+        let count = count.min(self.undo.len());
+        if count == 0 {
+            return;
+        }
+        for m in &mut self.marks {
+            if !m.stale && m.first_label.is_none() && m.at >= self.dropped {
+                let offset = m.at - self.dropped;
+                if let Some(entry) = usize::try_from(offset).ok().filter(|&i| i < count).and_then(|i| self.undo.get(i)) {
+                    m.first_label = Some(entry.label.clone());
+                }
+            }
+        }
+        self.undo.drain(..count);
+        self.dropped = self.dropped.saturating_add(count as u64);
+    }
+
+    pub(crate) fn mark_stale_after_undo(&mut self) {
+        let at = self.cursor();
+        for m in &mut self.marks {
+            if at < m.at {
+                m.stale = true;
+            }
+        }
+    }
 }
 
 /// A live pointer interaction: the document before it began (one undo step at the end).
@@ -1014,7 +1063,7 @@ pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {
     h.undo.push(e);
     h.redo.clear();
     if h.undo.len() > h.limit.max(1) {
-        h.undo.remove(0);
+        h.drop_front(1);
     }
     // Memory too: drop the oldest steps while the kept ones pass the budget (the newest always
     // stays, however big). A deck-wide edit keeps a copy of every slide, so 500 of them on a big
@@ -1028,7 +1077,7 @@ pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {
         drop += 1;
     }
     if drop > 0 {
-        h.undo.drain(..drop);
+        h.drop_front(drop);
     }
     // Costs of steps that are gone (dropped, or redo steps cleared above).
     if h.costs.len() > h.undo.len() + 16 {

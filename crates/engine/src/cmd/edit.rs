@@ -52,6 +52,9 @@ fn restore(s: &mut Session, redo: bool) -> Result<Value> {
     let (from, to) = if redo { (&mut st.history.redo, &mut st.history.undo) } else { (&mut st.history.undo, &mut st.history.redo) };
     let Some(e) = from.pop() else { return ok() };
     to.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone(), vertex_kind });
+    if !redo {
+        st.history.mark_stale_after_undo();
+    }
     st.doc = e.doc;
     st.selection = e.selection;
     st.interaction = None;

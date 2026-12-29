@@ -1,0 +1,331 @@
+//! Undo history marks for folding a script's commands into one undo step (#3141).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use super::{CommandSpec, bad, cmd, has_doc, opt_usize_param};
+use crate::{HistoryEntry, HistoryMark, Result, Session, undo_cost};
+
+/// Maximum live marks retained per presentation.
+pub(crate) const MAX_HISTORY_MARKS: usize = 16;
+
+pub fn specs() -> Vec<CommandSpec> {
+    vec![
+        cmd!(query "history.mark", "Mark History", [], None, "{} → {mark}", has_doc, mark),
+        cmd!(query "history.squash", "Squash History", [], None, "{mark, label?, min?: integer (default 2)} → {squashed, steps}", has_doc, squash),
+    ]
+}
+
+fn mark(s: &mut Session, _p: &Value) -> Result<Value> {
+    let vertex_kind = s.tool.vertex_kind.clone();
+    let st = s.doc_mut()?;
+    let h = &mut st.history;
+    if h.marks.len() >= MAX_HISTORY_MARKS {
+        let drop = h.marks.iter().position(|m| m.stale).unwrap_or(0);
+        h.marks.remove(drop);
+    }
+    h.next_mark = h.next_mark.wrapping_add(1);
+    if h.next_mark == 0 {
+        h.next_mark = 1;
+    }
+    let id = h.next_mark;
+    h.marks.push(HistoryMark {
+        id,
+        at: h.cursor(),
+        doc: st.doc.clone(),
+        selection: st.selection.clone(),
+        vertex_kind,
+        first_label: None,
+        stale: false,
+    });
+    Ok(json!({ "mark": id }))
+}
+
+fn squash_label(p: &Value) -> Result<Option<String>> {
+    match p.get("label") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(bad("history.squash", "`label` must not be empty"));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(other) => Err(bad("history.squash", format!("`label` must be a string: {other}"))),
+    }
+}
+
+fn squash(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = p.get("mark").and_then(Value::as_u64).ok_or_else(|| bad("history.squash", "missing or invalid `mark` id"))?;
+    let min = opt_usize_param(p, "min", "history.squash")?.unwrap_or(2);
+    let label = squash_label(p)?;
+    let st = s.doc_mut()?;
+    let h = &mut st.history;
+    let Some(pos) = h.marks.iter().position(|m| m.id == id) else {
+        return Err(bad("history.squash", format!("unknown history mark `{id}`")));
+    };
+    let m = h.marks.remove(pos);
+    let cursor = h.cursor();
+    if m.stale || cursor < m.at {
+        return Err(bad("history.squash", format!("history mark `{id}` is stale")));
+    }
+    let steps = cursor - m.at;
+    let min_u64 = u64::try_from(min).unwrap_or(u64::MAX);
+    if steps == 0 || steps < min_u64 {
+        return Ok(json!({ "squashed": false, "steps": steps }));
+    }
+    let first_kept_label =
+        if m.at >= h.dropped { usize::try_from(m.at - h.dropped).ok().and_then(|start| h.undo.get(start)).map(|e| e.label.clone()) } else { None };
+    let entry_label = label.or(m.first_label).or(first_kept_label).unwrap_or_else(|| "Edit".into());
+    if m.at >= h.dropped {
+        let start = usize::try_from(m.at - h.dropped).unwrap_or(0).min(h.undo.len());
+        h.undo.truncate(start);
+    } else {
+        h.undo.clear();
+        h.dropped = m.at;
+    }
+    let cost_key = Arc::as_ptr(&m.doc) as usize;
+    let cost = undo_cost(&m.doc, &st.doc);
+    h.undo.push(HistoryEntry { label: entry_label, doc: m.doc, selection: m.selection, vertex_kind: m.vertex_kind });
+    h.costs.insert(cost_key, cost);
+    let live: HashSet<usize> = h.undo.iter().chain(h.redo.iter()).map(|e| Arc::as_ptr(&e.doc) as usize).collect();
+    h.costs.retain(|k, _| live.contains(k));
+    for other in &mut h.marks {
+        if other.at > m.at {
+            other.stale = true;
+        }
+    }
+    st.notes_run = None;
+    st.notes_before = None;
+    Ok(json!({ "squashed": true, "steps": steps }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::MAX_HISTORY_MARKS;
+    use crate::{History, Session};
+
+    #[test]
+    fn squash_folds_multiple_steps_and_restores_mark_doc_and_selection() {
+        let mut s = Session::with_new();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+        assert_eq!(s.doc().unwrap().selection.slide, 0);
+
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.duplicate", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 4);
+        assert_eq!(s.doc().unwrap().history.undo.len(), 3);
+
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 3}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        assert_eq!(s.doc().unwrap().history.undo[0].label, "New Slide");
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+        assert_eq!(s.doc().unwrap().selection.slide, 0);
+
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 4);
+    }
+
+    #[test]
+    fn squash_uses_custom_label_and_rejects_empty_label() {
+        let mut s = Session::with_new();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+
+        let err = s.execute("history.squash", &json!({"mark": mark, "label": "   "})).unwrap_err();
+        assert!(err.to_string().contains("label"), "{err}");
+
+        let res = s.execute("history.squash", &json!({"mark": mark, "label": "Restyle Slides"})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+        assert_eq!(s.doc().unwrap().history.undo[0].label, "Restyle Slides");
+    }
+
+    #[test]
+    fn squash_respects_min_and_releases_mark() {
+        let mut s = Session::with_new();
+        let m1 = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": m1})).unwrap();
+        assert_eq!(res, json!({"squashed": false, "steps": 1}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+
+        let err = s.execute("history.squash", &json!({"mark": m1})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "{err}");
+
+        let m2 = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        let res = s.execute("history.squash", &json!({"mark": m2, "min": 0})).unwrap();
+        assert_eq!(res, json!({"squashed": false, "steps": 0}));
+    }
+
+    #[test]
+    fn squash_allows_undo_and_redo_above_mark_and_preserves_redo_stack() {
+        let mut s = Session::with_new();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 3);
+        assert_eq!(s.doc().unwrap().history.redo.len(), 1);
+
+        let res = s.execute("history.squash", &json!({"mark": mark, "label": "Batch"})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        assert_eq!(s.doc().unwrap().history.redo.len(), 1);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 3);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 4);
+    }
+
+    #[test]
+    fn undo_past_mark_makes_it_stale_even_after_redo() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).unwrap();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.redo", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), 3);
+
+        let err = s.execute("history.squash", &json!({"mark": mark})).unwrap_err();
+        assert!(err.to_string().contains("stale"), "{err}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), 3);
+
+        let err = s.execute("history.squash", &json!({"mark": mark})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "{err}");
+    }
+
+    #[test]
+    fn squash_works_after_undo_limit_drops_oldest_steps() {
+        let mut s = Session::with_new();
+        s.doc_mut().unwrap().history = History { limit: 3, ..Default::default() };
+
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        for _ in 0..5 {
+            s.execute("slide.new", &json!({})).unwrap();
+        }
+        assert_eq!(s.doc().unwrap().history.undo.len(), 3);
+        assert_eq!(s.doc().unwrap().history.dropped, 2);
+
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 5}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        assert_eq!(s.doc().unwrap().history.undo[0].label, "New Slide");
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+    }
+
+    #[test]
+    fn squash_works_after_byte_budget_drops_steps() {
+        let mut s = Session::with_new();
+        let notes = "n".repeat(1 << 20);
+        s.edit(|doc, _| {
+            Arc::make_mut(&mut doc.slides[0]).notes = deckcraft_model::text::TextBody::from_text(&notes);
+            Ok(())
+        })
+        .unwrap();
+        let original_name = s.doc().unwrap().doc.slides[0].name.clone();
+        s.doc_mut().unwrap().history = History { limit: 500, byte_limit: 2 << 20, ..Default::default() };
+
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        for i in 0..6 {
+            s.execute("slide.rename", &json!({"index": 0, "name": format!("v{i}")})).unwrap();
+        }
+        assert!(s.doc().unwrap().history.dropped > 0);
+        assert_eq!(s.doc().unwrap().doc.slides[0].name, "v5");
+
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 6}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        assert_eq!(s.doc().unwrap().history.undo[0].label, "Rename Slide");
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides[0].name, original_name);
+    }
+
+    #[test]
+    fn marks_belong_to_their_presentation_and_are_capped() {
+        let mut s = Session::with_new();
+        let first = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        let err = s.execute("history.squash", &json!({"mark": first})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "{err}");
+
+        s.set_active(0);
+        let mut last = first;
+        for _ in 0..MAX_HISTORY_MARKS {
+            last = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        }
+        let err = s.execute("history.squash", &json!({"mark": first})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "{err}");
+        let res = s.execute("history.squash", &json!({"mark": last})).unwrap();
+        assert_eq!(res, json!({"squashed": false, "steps": 0}));
+    }
+
+    #[test]
+    fn nested_marks_inner_first_works_and_outer_first_stales_inner() {
+        let mut s = Session::with_new();
+        let outer = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        let inner = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": inner})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 2);
+
+        let res = s.execute("history.squash", &json!({"mark": outer})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+
+        let outer = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        let inner = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": outer})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 3}));
+        let err = s.execute("history.squash", &json!({"mark": inner})).unwrap_err();
+        assert!(err.to_string().contains("stale"), "{err}");
+    }
+
+    #[test]
+    fn squash_updates_costs_and_prunes_dropped_entries() {
+        let mut s = Session::with_new();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+
+        s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        let h = &s.doc().unwrap().history;
+        assert_eq!(h.undo.len(), 1);
+        let key = Arc::as_ptr(&h.undo[0].doc) as usize;
+        assert_eq!(h.costs.len(), 1);
+        assert!(h.costs.contains_key(&key));
+    }
+}

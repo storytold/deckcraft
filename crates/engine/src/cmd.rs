@@ -10,6 +10,7 @@ pub mod edit;
 pub mod file;
 pub mod find;
 pub mod format;
+pub mod history;
 pub mod ideas;
 pub mod insert;
 pub mod inspect;
@@ -164,6 +165,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         let mut v = Vec::new();
         v.extend(file::specs());
         v.extend(edit::specs());
+        v.extend(history::specs());
         v.extend(slide::specs());
         v.extend(reuse::specs());
         v.extend(insert::specs());
