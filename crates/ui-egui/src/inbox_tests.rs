@@ -352,6 +352,61 @@ fn reuse_slides_reports_links_removed_to_slides_left_behind() {
     }
 }
 
+/// #3343: zooms whose link still works are not among the removed links; the status says that the
+/// show no longer comes back from them, beside a link that was removed.
+#[test]
+fn reuse_slides_tells_a_removed_link_from_a_zoom_that_no_longer_returns() {
+    let mut source = Session::with_new();
+    for _ in 0..4 {
+        source.execute("slide.new", &json!({})).unwrap();
+    }
+    // Two parts of two slides, zoomed to from slide 0, which also links to the last slide.
+    source.execute("section.add", &json!({"name": "First", "at": 1})).unwrap();
+    source.execute("section.add", &json!({"name": "Second", "at": 3})).unwrap();
+    source.execute("slide.go", &json!({"index": 0})).unwrap();
+    source.execute("insert.zoom", &json!({"kind": "section", "sections": [1, 2]})).unwrap();
+    let zooms = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "deckcraft").unwrap();
+    let shape = source.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 100, 80]})).unwrap()["id"].clone();
+    source.execute("insert.hyperlink", &json!({"id": shape, "slide": 4})).unwrap();
+    let zooms_and_link = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "deckcraft").unwrap();
+    for (bytes, picked, expected) in [
+        (&zooms, &[0usize, 1, 3][..], "2 zooms no longer return to their slides"),
+        (&zooms, &[0, 1, 2, 3], "1 zoom no longer returns to its slide"),
+        (&zooms, &[0, 1, 2, 3, 4], "Inserted 5 slides"),
+        (&zooms_and_link, &[0, 1, 2, 3], "Removed 1 link to a slide that was not reused · 1 zoom no longer returns to its slide"),
+    ] {
+        let (mut h, _) = setup();
+        let app = h.state_mut();
+        let params = json!({"name": "source.deckcraft", "data": deckcraft_engine::cmd::base64_encode(bytes)});
+        app.reuse_slides(&params, false, picked).unwrap();
+        assert_eq!(app.status_message.clone().unwrap().english(), expected, "picked {picked:?}");
+    }
+}
+
+/// #3342: pasting into another presentation says which links were removed; inside one nothing is.
+#[test]
+fn paste_reports_links_removed_in_another_presentation() {
+    let (mut h, _) = setup();
+    let app = h.state_mut();
+    app.run("slide.new", json!({})).unwrap();
+    app.run("slide.go", json!({"index": 0})).unwrap();
+    let shape = app.run("shape.insert", json!({"preset": "rect", "rect": [20, 20, 100, 80]})).unwrap()["id"].clone();
+    app.run("insert.hyperlink", json!({"id": shape, "slide": 1})).unwrap();
+    app.run("edit.select", json!({"ids": [shape]})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    for (id, params) in [("edit.paste", json!({})), ("edit.pasteSpecial", json!({"as": "keepSource"}))] {
+        app.set_status(String::new());
+        app.run_paste(id, params.clone()).unwrap();
+        assert!(app.status_message.is_none(), "{id}, same presentation");
+    }
+    app.run("file.new", json!({})).unwrap();
+    for (id, params) in [("edit.paste", json!({})), ("edit.pasteSpecial", json!({"as": "keepSource"}))] {
+        app.set_status(String::new());
+        app.run_paste(id, params).unwrap();
+        assert_eq!(app.status_message.clone().unwrap().english(), "Removed 1 link to a slide that was not pasted", "{id}");
+    }
+}
+
 #[test]
 fn an_immediate_dialog_cancel_changes_nothing_and_releases_the_slot() {
     let (mut h, files) = setup();

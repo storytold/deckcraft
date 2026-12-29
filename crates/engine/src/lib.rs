@@ -500,6 +500,8 @@ pub struct Clipboard {
     pub media: Vec<deckcraft_model::MediaItem>,
     pub text: Option<deckcraft_model::TextBody>,
     pub plain: String,
+    /// The `uid` of the document it was copied from. Its slide ids mean nothing in another.
+    pub from: Option<u64>,
     /// The theme the shapes were copied under, for Paste Special › Keep Source Formatting.
     pub source_theme: Option<SourceTheme>,
     /// How many times the shapes were pasted (each paste offsets further).

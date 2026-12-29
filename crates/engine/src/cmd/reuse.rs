@@ -174,7 +174,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reuse Slides…",
             ["Home", "Slides", "New Slide"],
             None,
-            "{path? | data: base64, name?, slides?: [index] (0-based, default all), keepFormatting?: bool (default false: use the destination theme), at?: index (default after the current slide)}",
+            "{path? | data: base64, name?, slides?: [index] (0-based, default all), keepFormatting?: bool (default false: use the destination theme), at?: index (default after the current slide)} → {slides, ids, from, keepFormatting, lostLinks: links removed because their slide was not reused, lostReturns: zooms that no longer return}",
             has_doc,
             reuse
         ),
@@ -223,6 +223,30 @@ fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId
     }
 }
 
+/// What copied content lost because the slides it leads to did not come along.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Lost {
+    links: usize,
+    /// Zooms whose link stays but that no longer come back to their slide.
+    returns: usize,
+}
+
+impl Lost {
+    /// Count a link that `relink` changed to `now`.
+    fn add(&mut self, now: &Option<Hyperlink>) {
+        *(if now.is_none() { &mut self.links } else { &mut self.returns }) += 1;
+    }
+
+    /// Say so in a command's reply, which leaves out what did not happen.
+    pub(crate) fn report(self, reply: &mut Value) {
+        for (key, n) in [("lostLinks", self.links), ("lostReturns", self.returns)] {
+            if n > 0 {
+                reply[key] = json!(n);
+            }
+        }
+    }
+}
+
 /// Point a link to a reused slide at its copy (`map`: source → destination). A link to a slide
 /// left behind is removed, and a zoom's return to one is cleared, since the source id may name an
 /// unrelated slide of the destination deck. Returns the link as it was when it lost its target or
@@ -246,17 +270,17 @@ fn relink(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>) -> Option<
     None
 }
 
-/// `relink`, adding one to `lost` for each link that lost its target or return.
-fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+/// `relink`, counting in `lost` a link that lost its target or return.
+fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lost: &mut Lost) {
     if relink(h, map).is_some() {
-        *lost += 1;
+        lost.add(h);
     }
 }
 
 /// Relink a text body's click and hover links. `shared` holds the imported styles it inherits
 /// from, nearest first, as they were before relinking. With `prompt`, a link the text has only
 /// from its own list style is relinked but not counted.
-fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+pub(crate) fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut Lost) {
     let inherited = |of: fn(&RunProps) -> &Option<Hyperlink>| -> Vec<Option<Hyperlink>> {
         (0..9).map(|level| shared.iter().filter_map(|l| l.level(level)).find_map(|l| of(&l.run).clone())).collect()
     };
@@ -276,7 +300,7 @@ fn relink_text_links(
     inherited: &[Option<Hyperlink>],
     prompt: bool,
     map: &HashMap<SlideId, SlideId>,
-    lost: &mut usize,
+    lost: &mut Lost,
     of: fn(&mut RunProps) -> &mut Option<Hyperlink>,
 ) {
     let level_links = |list: &mut ListStyle| -> Vec<Option<Hyperlink>> {
@@ -315,7 +339,7 @@ fn relink_text_links(
                 removed = None;
             }
             if removed.is_some() && removed != prev {
-                *lost += 1;
+                lost.add(&link);
             }
             prev = removed;
             kept.push(link);
@@ -356,7 +380,7 @@ fn relink_styles(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
 
 /// Relink an imported master (`doc.masters[index]`): its shapes, text styles and layouts. Call after
 /// relinking its slides, whose text inherits from it.
-fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut Lost) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let mut m = original.as_ref().clone();
     relink_shapes(Some(&resolve::Ctx::for_master(doc, &original)), &mut m.shapes, map, lost, 0);
@@ -373,7 +397,7 @@ fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, Sl
 
 /// Point the slide links under `shapes` (click and hover actions, text links) at the copies. `ctx`
 /// is where they take inherited links from, `None` when that did not come along.
-fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
+pub(crate) fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut Lost, depth: usize) {
     if depth > 64 {
         return;
     }
@@ -751,7 +775,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             copies.push(sl);
         }
         let mut new_ids = vec![];
-        let mut lost_links = 0;
+        let mut lost = Lost::default();
         for index in first_imported_master..doc.masters.len() {
             localize_master_links(doc, index, &mut copies, &slide_map);
         }
@@ -759,11 +783,11 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             // Only an imported master's links have the source's slide ids.
             let imported = doc.masters.iter().skip(first_imported_master).any(|m| m.layouts.iter().any(|l| l.id == sl.layout));
             let ctx = if imported { resolve::Ctx::for_slide(doc, sl) } else { None };
-            relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost_links, 0);
-            relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost_links);
+            relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost, 0);
+            relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost);
         }
         for index in first_imported_master..doc.masters.len() {
-            relink_master(doc, index, &slide_map, &mut lost_links);
+            relink_master(doc, index, &slide_map, &mut lost);
         }
         for (k, sl) in copies.into_iter().enumerate() {
             new_ids.push(sl.id);
@@ -777,7 +801,14 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
         sel.slides = new_ids.clone();
         sel.shapes.clear();
         sel.text = None;
-        Ok(json!({"slides": new_ids.len(), "ids": new_ids, "from": name, "keepFormatting": keep, "lostLinks": lost_links}))
+        Ok(json!({
+            "slides": new_ids.len(),
+            "ids": new_ids,
+            "from": name,
+            "keepFormatting": keep,
+            "lostLinks": lost.links,
+            "lostReturns": lost.returns,
+        }))
     })
 }
 
@@ -1308,7 +1339,7 @@ mod tests {
         assert_eq!(click(first.shapes.get(4)), Some(Action::NextSlide), "a relative link stays");
         assert!(matches!(click(first.shapes.get(5)), Some(Action::Url { .. })), "a web link stays");
         assert_eq!(click(copy(1).shapes.first()), to(0), "a link back to an earlier copy follows too");
-        assert_eq!(out.get("lostLinks"), Some(&json!(2)), "the removed link and cleared return are reported: {out}");
+        assert_eq!((&out["lostLinks"], &out["lostReturns"]), (&json!(1), &json!(1)), "the removed link and the cleared return: {out}");
     }
 
     /// Reusing one slide whose link points at a slide that was not reused must not turn the link into

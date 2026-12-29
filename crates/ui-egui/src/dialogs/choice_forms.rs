@@ -106,6 +106,6 @@ pub(crate) mod paste_special {
 
     /// Pastes the clipboard using the accepted representation.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
-        app.run("edit.pasteSpecial", json!({"as": result.fields.text("as")})).map(|_| ())
+        app.run_paste("edit.pasteSpecial", json!({"as": result.fields.text("as")}))
     }
 }

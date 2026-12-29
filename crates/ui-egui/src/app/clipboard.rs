@@ -118,11 +118,21 @@ impl SlideApp {
             if let Some(html) = html {
                 params["html"] = json!(html);
             }
-            self.run("edit.paste", params).map(|_| ())
+            self.run_paste("edit.paste", params)
         })();
         if let Err(error) = result {
             self.set_status(error);
         }
+    }
+
+    /// Runs a paste command and says which links to slides did not come along.
+    pub(crate) fn run_paste(&mut self, id: &str, params: Value) -> Result<(), String> {
+        let reply = self.run(id, params)?;
+        let removed = ("Removed {n} link to a slide that was not pasted", "Removed {n} links to slides that were not pasted");
+        if let Some(message) = super::files::lost_links(&reply, removed) {
+            self.set_status_message(message);
+        }
+        Ok(())
     }
 
     /// Read the clipboard for this command only: no pending request can change a later Ctrl+V.

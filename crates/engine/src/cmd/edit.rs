@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     CommandSpec, NO_ID_SPACE, bad, base64_encode, bool_or, can_redo, can_undo, cmd, has_doc, has_selection, has_slide, id_param, ids_param, ok,
-    richclip, str_param, targets, xfrm_of,
+    reuse, richclip, str_param, targets, xfrm_of,
 };
 use crate::{HistoryEntry, Result, Session};
 
@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Home", "Clipboard"],
             Some("Cmd+V"),
-            "{text?: plain text to paste, html?: rich text from another app, scope?: slides}",
+            "{text?: plain text to paste, html?: rich text from another app, scope?: slides} → {ids | slides | caret, lostLinks?: links removed because their slide is in the presentation copied from, lostReturns?: zooms that no longer return}",
             has_doc,
             paste
         ),
@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Special",
             ["Home", "Clipboard"],
             None,
-            "{as: destinationTheme|keepSource|picture|text} — Use Destination Theme, Keep Source Formatting, Picture (PNG), Keep Text Only",
+            "{as: destinationTheme|keepSource|picture|text} — Use Destination Theme, Keep Source Formatting, Picture (PNG), Keep Text Only. → as edit.paste",
             has_doc,
             paste_special
         ),
@@ -84,7 +84,7 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
             let (a, b) = t.ordered();
             let plain = deckcraft_model::edit::text_range(&body, a, b);
             let sliced = deckcraft_model::edit::slice(&body, a, b);
-            s.clipboard = crate::Clipboard { text: Some(sliced), plain: plain.clone(), ..Default::default() };
+            s.clipboard = crate::Clipboard { text: Some(sliced), plain: plain.clone(), from: Some(st.uid), ..Default::default() };
             return Ok(plain);
         }
         return Ok(String::new());
@@ -99,12 +99,12 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         }
         let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
         let plain = slides.iter().map(|x| x.title()).collect::<Vec<_>>().join("\n");
-        s.clipboard = crate::Clipboard { slides, media, plain: plain.clone(), ..Default::default() };
+        s.clipboard = crate::Clipboard { slides, media, plain: plain.clone(), from: Some(st.uid), ..Default::default() };
         return Ok(plain);
     }
     // Selected table cells copy as their text: a tab between cells and a paragraph per row.
     if let Some(plain) = super::table::selected_cells_text(st).filter(|_| p.get("id").is_none() && p.get("ids").is_none()) {
-        s.clipboard = crate::Clipboard { text: Some(TextBody::from_text(&plain)), plain: plain.clone(), ..Default::default() };
+        s.clipboard = crate::Clipboard { text: Some(TextBody::from_text(&plain)), plain: plain.clone(), from: Some(st.uid), ..Default::default() };
         return Ok(plain);
     }
     let mut shapes: Vec<Shape> = st
@@ -139,7 +139,7 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         color_map: ctx.color_map.clone(),
         fonts: ctx.master.theme.fonts.clone(),
     });
-    s.clipboard = crate::Clipboard { shapes, placeholders, media, plain: plain.clone(), source_theme, ..Default::default() };
+    s.clipboard = crate::Clipboard { shapes, placeholders, media, plain: plain.clone(), source_theme, from: Some(st.uid), ..Default::default() };
     Ok(plain)
 }
 
@@ -350,11 +350,24 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return paste_plain(s, t);
     }
+    // Slide ids repeat across presentations, so a link from another one is kept only when its
+    // slide is pasted too.
+    let foreign = s.clipboard.from != Some(s.doc()?.uid);
     let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
     // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
     if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
-        if let Some(body) = s.clipboard.text.clone() {
-            return super::text::paste_body(s, &body);
+        if let Some(mut body) = s.clipboard.text.clone() {
+            let mut lost = reuse::Lost::default();
+            if foreign {
+                // An end mark isn't pasted, so its link is not one to report.
+                for p in &mut body.paragraphs {
+                    (p.end_props.link, p.end_props.hover) = (None, None);
+                }
+                reuse::relink_text(&mut body, &[], false, &HashMap::new(), &mut lost);
+            }
+            let mut reply = super::text::paste_body(s, &body)?;
+            lost.report(&mut reply);
+            return Ok(reply);
         }
         let plain = s.clipboard.plain.clone();
         return paste_plain(s, &plain);
@@ -365,9 +378,10 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         return s.edit(|doc, sel| {
             let at = at.min(doc.slides.len());
             let media = bring_media("edit.paste", doc, &clip.media)?;
-            let mut new_ids = vec![];
-            for (k, sl) in clip.slides.iter().enumerate() {
-                let mut sl = sl.clone();
+            let mut copies = vec![];
+            let mut slide_map = HashMap::new();
+            for from in &clip.slides {
+                let mut sl = from.clone();
                 sl.id = SlideId(doc.alloc_id().ok_or_else(|| bad("edit.paste", NO_ID_SPACE))?);
                 let map = reid("edit.paste", doc, &mut sl.shapes)?;
                 remap_animations(&mut sl.animations, &map);
@@ -376,9 +390,19 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 if doc.layout(sl.layout).is_none() {
                     sl.layout = doc.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
                 }
-                new_ids.push(sl.id);
-                let i = (at + k).min(doc.slides.len());
-                doc.slides.insert(i, Arc::new(sl));
+                slide_map.insert(from.id, sl.id);
+                copies.push(sl);
+            }
+            let mut lost = reuse::Lost::default();
+            if foreign {
+                for sl in &mut copies {
+                    reuse::relink_shapes(None, &mut sl.shapes, &slide_map, &mut lost, 0);
+                    reuse::relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost);
+                }
+            }
+            let new_ids: Vec<SlideId> = copies.iter().map(|sl| sl.id).collect();
+            for (k, sl) in copies.into_iter().enumerate() {
+                doc.slides.insert((at + k).min(doc.slides.len()), Arc::new(sl));
             }
             // After a slide in no section the copies stay in none, so the sections keep the slide order.
             if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
@@ -387,7 +411,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
             sel.slides = new_ids.clone();
             sel.shapes.clear();
-            Ok(json!({"slides": new_ids.len()}))
+            let mut reply = json!({"slides": new_ids.len()});
+            lost.report(&mut reply);
+            Ok(reply)
         });
     }
     if !clip.shapes.is_empty() {
@@ -405,6 +431,10 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                         sh.clone_from(original);
                     }
                 }
+            }
+            let mut lost = reuse::Lost::default();
+            if foreign {
+                reuse::relink_shapes(None, &mut shapes, &HashMap::new(), &mut lost, 0);
             }
             reid("edit.paste", doc, &mut shapes)?;
             crate::media_refs::visit_mut::shapes(&mut shapes, &mut remap_media(&media));
@@ -438,7 +468,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             list.extend(shapes);
             sel.shapes = ids.clone();
             sel.text = None;
-            Ok(json!({"ids": ids}))
+            let mut reply = json!({"ids": ids});
+            lost.report(&mut reply);
+            Ok(reply)
         });
     }
     if !clip.plain.is_empty() {
@@ -955,5 +987,120 @@ mod tests {
         let pasted = st.doc.slides[3].id;
         assert_eq!(st.doc.section_of(pasted), None, "sections {:?}", st.doc.sections);
         assert_eq!(st.doc.sections, before, "no section gains the copy");
+    }
+
+    /// #3342: a link in a pasted slide, shape or text leads to its slide's copy or nowhere, never to
+    /// the slide that has the same id in the presentation pasted into. Inside one presentation it
+    /// leads where it did.
+    #[test]
+    fn a_link_pasted_into_another_presentation_never_jumps_to_an_unrelated_slide() {
+        let deck = || {
+            let mut s = Session::with_new();
+            for title in ["Two", "Three"] {
+                s.execute("slide.new", &json!({"title": title})).unwrap();
+            }
+            s
+        };
+        let links = |s: &Session, slides: &[usize]| -> Vec<SlideId> {
+            let doc = &s.doc().unwrap().doc;
+            let mut found = vec![];
+            for sl in slides.iter().map(|i| &doc.slides[*i]) {
+                deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                    let runs = sh.text.iter().flat_map(|t| &t.paragraphs).flat_map(|p| &p.runs).map(|r| &r.props.link);
+                    found.extend(runs.chain([&sh.click]).flatten().filter_map(|h| match h.action {
+                        deckcraft_model::text::Action::Slide { slide } => Some(slide),
+                        _ => None,
+                    }));
+                });
+            }
+            found
+        };
+        // Slide 0 has a shape linked to slide 1 and text linked to slide 2.
+        let mut s = deck();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80]})).unwrap()["id"].clone();
+        s.execute("insert.hyperlink", &json!({"id": shape, "slide": 1})).unwrap();
+        let text = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 200, 200, 80], "text": "Go"})).unwrap()["id"].clone();
+        s.execute("text.edit", &json!({"id": text})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("insert.hyperlink", &json!({"slide": 2})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let copied_text = s.clipboard.clone();
+        s.execute("edit.deselect", &json!({})).unwrap();
+        s.execute("edit.select", &json!({"ids": [shape, text]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let copied_shapes = s.clipboard.clone();
+        let ids: Vec<SlideId> = s.doc().unwrap().doc.slides.iter().map(|sl| sl.id).collect();
+        let mut copied_slides = |picked: &[usize]| {
+            s.doc_mut().unwrap().selection = crate::Selection { slides: picked.iter().map(|i| ids[*i]).collect(), ..Default::default() };
+            s.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+            s.clipboard.clone()
+        };
+        let (one, two, all) = (copied_slides(&[0]), copied_slides(&[0, 1]), copied_slides(&[0, 1, 2]));
+
+        // (what was copied, slides pasted, places among them that the kept links lead to, links lost)
+        let cases =
+            [("shapes", copied_shapes, 0, vec![], 2), ("one slide", one, 1, vec![], 2), ("two", two, 2, vec![1], 1), ("all", all, 3, vec![1, 2], 0)];
+        for (name, clip, pasted, kept, lost) in cases {
+            let mut other = deck();
+            other.execute("slide.go", &json!({"index": 0})).unwrap();
+            let own: Vec<SlideId> = other.doc().unwrap().doc.slides.iter().map(|sl| sl.id).collect();
+            assert_eq!(own, ids, "slide ids repeat across presentations");
+            other.clipboard = clip.clone();
+            let out = other.execute("edit.paste", &json!({})).unwrap();
+            assert_eq!(out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0), lost, "{name}: {out}");
+            let slides: Vec<usize> = if pasted == 0 { vec![0] } else { (1..=pasted).collect() };
+            let expected: Vec<SlideId> = kept.iter().map(|i| other.doc().unwrap().doc.slides[1 + i].id).collect();
+            assert_eq!(links(&other, &slides), expected, "{name}");
+
+            s.execute("slide.go", &json!({"index": 0})).unwrap();
+            s.clipboard = clip;
+            let out = s.execute("edit.paste", &json!({})).unwrap();
+            let same = if pasted == 0 { vec![ids[1], ids[2], ids[1], ids[2]] } else { vec![ids[1], ids[2]] };
+            assert_eq!((links(&s, if pasted == 0 { &[0] } else { &[1] }), out.get("lostLinks")), (same, None), "{name}, same presentation");
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
+
+        let mut other = deck();
+        let into = other.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80], "text": "To: "})).unwrap()["id"].clone();
+        other.execute("text.edit", &json!({"id": into})).unwrap();
+        let mut only_end_mark_linked = copied_text.clone();
+        for run in &mut only_end_mark_linked.text.as_mut().unwrap().paragraphs[0].runs {
+            run.props.link = None;
+        }
+        for (clip, lost) in [(copied_text, 1), (only_end_mark_linked, 0)] {
+            other.clipboard = clip;
+            let out = other.execute("edit.paste", &json!({})).unwrap();
+            assert_eq!((out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0), links(&other, &[2])), (lost, vec![]), "text: {out}");
+        }
+    }
+
+    /// #3342: the same for a link in the notes, and for the slide a zoom comes back from.
+    #[test]
+    fn notes_and_zooms_pasted_into_another_presentation_keep_only_slides_pasted_with_them() {
+        use deckcraft_model::text::{Action, Hyperlink};
+        let link = |slide, zoom_return| {
+            let action = Action::Slide { slide };
+            Some(Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return })
+        };
+        let ids = [SlideId(901), SlideId(902), SlideId(903)];
+        let mut slides = ids.map(|id| Slide { id, ..Default::default() });
+        slides[0].shapes = vec![Shape { id: ShapeId(9), click: link(ids[1], Some(ids[2])), ..Default::default() }];
+        slides[0].notes = TextBody::from_text("Go");
+        slides[0].notes.paragraphs[0].runs[0].props.link = link(ids[2], None);
+        // (slides pasted, links lost, returns lost)
+        for (count, lost, returns) in [(1, 2, 0), (2, 1, 1), (3, 0, 0)] {
+            let mut s = Session::with_new();
+            s.clipboard = crate::Clipboard { slides: slides[..count].to_vec(), from: Some(u64::MAX), ..Default::default() };
+            let out = s.execute("edit.paste", &json!({})).unwrap();
+            let doc = &s.doc().unwrap().doc;
+            let copy = |k: usize| (k < count).then(|| doc.slides[1 + k].id);
+            let pasted = &doc.slides[1];
+            let expected = copy(1).and_then(|slide| link(slide, copy(2)));
+            assert_eq!(pasted.shapes[0].click, expected, "zoom, {count} slides");
+            assert_eq!(pasted.notes.paragraphs[0].runs[0].props.link, copy(2).and_then(|slide| link(slide, None)), "notes, {count} slides");
+            let n = |key: &str| out.get(key).and_then(Value::as_u64).unwrap_or(0);
+            assert_eq!((n("lostLinks"), n("lostReturns")), (lost, returns), "{count} slides: {out}");
+        }
     }
 }
