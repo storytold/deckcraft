@@ -393,10 +393,10 @@ mod tests {
         let captions = base64_encode(b"1\n00:00:00,000 --> 00:00:01,000\nA cue\n");
         let mut s = Session::with_new();
         let id = s.execute("insert.audio", &json!({"name": "tone.wav", "data": base64_encode(&wav())})).unwrap()["id"].clone();
-        let other = s.execute("insert.audio", &json!({"name": "unplayable.wav", "data": captions})).unwrap()["id"].clone();
+        let other = s.execute("insert.audio", &json!({"name": "unplayable.aac", "data": captions})).unwrap()["id"].clone();
         let track = s.execute("media.captions.attach", &json!({"id": id, "name": "cue.srt", "data": captions})).unwrap()["track"].clone();
         assert_eq!(s.execute("media.captions.at", &json!({"id": id, "ms": 0})).unwrap()["text"], json!(["A cue"]));
-        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.wav");
+        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.aac");
         assert_eq!(s.execute("media.captions.attach", &json!({"id": id, "name": "same.SRT", "data": captions})).unwrap()["track"], track);
     }
 
@@ -411,14 +411,14 @@ mod tests {
         s.execute("file.new", &json!({})).unwrap();
         s.execute("insert.audio", &audio).unwrap();
         if !same_id {
-            s.execute("insert.audio", &json!({"name": "different.wav", "data": base64_encode(b"other bytes")})).unwrap();
+            s.execute("insert.audio", &json!({"name": "different.aac", "data": base64_encode(b"other bytes")})).unwrap();
         }
-        let other = s.execute("insert.audio", &json!({"name": "unplayable.wav", "data": captions})).unwrap()["id"].clone();
+        let other = s.execute("insert.audio", &json!({"name": "unplayable.aac", "data": captions})).unwrap()["id"].clone();
         let (_, clip) = super::target(&s, &json!({"id": other}), "media.info").unwrap();
         assert_eq!(json!(clip.media) == track, same_id);
         s.execute("edit.paste", &json!({})).unwrap();
         assert_eq!(s.execute("media.captions.at", &json!({"ms": 0})).unwrap()["text"], json!(["A pasted cue"]));
-        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.wav");
+        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.aac");
     }
 
     #[test]
@@ -440,12 +440,12 @@ mod tests {
         s.execute("media.captions.attach", &json!({"name": "cue.vtt", "data": captions})).unwrap();
         let saved = s.execute("file.saveBytes", &json!({"format": "deckcraft"})).unwrap();
         s.execute("file.new", &json!({})).unwrap();
-        let other = s.execute("insert.audio", &json!({"name": "unplayable.wav", "data": captions})).unwrap()["id"].clone();
+        let other = s.execute("insert.audio", &json!({"name": "unplayable.aac", "data": captions})).unwrap()["id"].clone();
         s.execute("slide.reuse", &json!({"name": "source.deckcraft", "data": saved["data"], "slides": [0]})).unwrap();
         s.execute("slide.go", &json!({"index": 1})).unwrap();
         assert_eq!(s.execute("media.captions.at", &json!({"ms": 0})).unwrap()["text"], json!(["A reused cue"]));
         s.execute("slide.go", &json!({"index": 0})).unwrap();
-        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.wav");
+        assert_eq!(s.execute("media.info", &json!({"id": other})).unwrap()["name"], "unplayable.aac");
     }
 
     #[test]
