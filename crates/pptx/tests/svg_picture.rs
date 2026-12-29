@@ -135,26 +135,38 @@ fn into_blip(xml: &str, ext: &str) -> String {
     format!("{}>{ext}</a:blip>{}", xml.get(..end).unwrap_or_default(), xml.get(end + 2..).unwrap_or_default())
 }
 
-fn picture_media(p: &Presentation) -> (String, Vec<u8>) {
+fn picture_fill(p: &Presentation) -> &PictureFill {
     let slide = p.slides.first().expect("slide");
-    let fill = slide
+    slide
         .shapes
         .iter()
         .find_map(|s| match &s.kind {
             ShapeKind::Picture { fill } => Some(fill),
             _ => None,
         })
-        .expect("picture");
-    let m = p.media.iter().find(|m| m.id == fill.media).expect("media");
+        .expect("picture")
+}
+
+fn media_bytes(p: &Presentation, id: deckcraft_model::MediaId) -> (String, Vec<u8>) {
+    let m = p.media.iter().find(|m| m.id == id).expect("media");
     (m.content_type.clone(), m.data.as_ref().clone())
+}
+
+fn picture_media(p: &Presentation) -> (String, Vec<u8>) {
+    media_bytes(p, picture_fill(p).media)
+}
+
+fn picture_svg(p: &Presentation) -> Option<(String, Vec<u8>)> {
+    picture_fill(p).svg.map(|id| media_bytes(p, id))
 }
 
 #[test]
 fn the_vector_original_wins_over_the_raster_fallback() {
     let p = deckcraft_pptx::import(&patched(Vector::Embedded)).expect("import");
-    let (ct, data) = picture_media(&p);
+    let (ct, data) = picture_svg(&p).expect("the vector is kept in svg");
     assert_eq!(ct, "image/svg+xml");
     assert_eq!(data, SVG);
+    assert_eq!(picture_media(&p).0, "image/png", "the raster fallback stays the media");
 }
 
 #[test]
@@ -162,9 +174,10 @@ fn a_picture_that_needs_svg_compositing_still_uses_its_vector() {
     // Filters, masks, clip paths and patterns are rasterized by the shared renderer at display
     // time, so the vector is the picture to keep even when the file also carries a raster copy.
     let p = deckcraft_pptx::import(&patched(Vector::Filtered)).expect("import");
-    let (ct, data) = picture_media(&p);
+    let (ct, data) = picture_svg(&p).expect("the vector is kept in svg");
     assert_eq!(ct, "image/svg+xml");
     assert_eq!(data, FILTERED.as_bytes());
+    assert_eq!(picture_media(&p).0, "image/png");
 }
 
 #[test]
@@ -173,6 +186,7 @@ fn unreadable_svg_bytes_leave_the_raster_fallback_in_place() {
     let (ct, data) = picture_media(&p);
     assert_eq!(ct, "image/png");
     assert_eq!(data, PNG);
+    assert!(picture_svg(&p).is_none(), "an unreadable vector is dropped");
 }
 
 #[test]
@@ -263,11 +277,12 @@ fn an_svg_picture_is_saved_with_a_png_fallback_beside_it() {
     assert!(types.contains("image/png"), "the PNG content type is declared");
     assert!(types.contains("image/svg+xml"), "the SVG content type is declared");
 
-    // And the package reopens with the vector, not the fallback.
+    // And the package reopens with the vector beside the raster fallback.
     let back = deckcraft_pptx::import(&bytes).expect("import");
-    let (ct, data) = picture_media(&back);
+    let (ct, data) = picture_svg(&back).expect("the vector is kept");
     assert_eq!(ct, "image/svg+xml");
     assert_eq!(data, SVG);
+    assert_eq!(picture_media(&back).0, "image/png");
 }
 
 #[test]

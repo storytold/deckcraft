@@ -188,6 +188,8 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
                 && let ShapeKind::Picture { fill } = &mut sh.kind
             {
                 fill.media = media;
+                // The rewritten bitmap no longer matches the retained vector.
+                fill.svg = None;
             }
         }
         Ok(())
