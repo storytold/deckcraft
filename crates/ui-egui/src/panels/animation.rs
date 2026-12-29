@@ -90,9 +90,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         ),
         None => {
             let selected: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| sel_shapes.contains(&a.shape)).map(|(i, _)| i).collect();
-            let lead = selected.last().copied();
             let anchor = selected.first().copied();
-            (selected, lead, anchor)
+            (selected, None, anchor)
         }
     };
     // Triggered effects have no position on the click sequence.
