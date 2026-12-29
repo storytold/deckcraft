@@ -21,7 +21,7 @@ fn norm(s: &str) -> String {
 fn synthesized_family(base: &str, style: &str) -> Option<String> {
     let weight: Vec<&str> = style.split_whitespace().filter(|w| !matches!(norm(w).as_str(), "italic" | "oblique")).collect();
     let weight = weight.join(" ");
-    if matches!(norm(&weight).as_str(), "" | "regular" | "normal" | "bold") {
+    if matches!(norm(&weight).as_str(), "" | "regular" | "normal" | "bold" | "book" | "roman") {
         return None;
     }
     Some(format!("{base} {weight}"))
@@ -38,12 +38,21 @@ pub(crate) fn picked_font(family: &str, style: Option<&str>) -> PickedFont {
         return PickedFont { family: family.to_owned(), bold: None, italic: None };
     };
     let (bold, italic) = match norm(style).as_str() {
-        "regular" | "normal" => (false, false),
+        // Book/Roman are the regular face under those names (a variable font's default instance
+        // is often "Book"), not a weight to synthesize into the family name.
+        "regular" | "normal" | "book" | "roman" => (false, false),
         "bold" => (true, false),
         "italic" | "oblique" => (false, true),
         "bolditalic" | "boldoblique" => (true, true),
+        "bookitalic" | "bookoblique" | "romanitalic" | "romanoblique" => (false, true),
         _ => {
-            let face = catalog().resolve(family, style).map(|(face, _)| face);
+            // Only a face that actually carries this style may lend its legacy name: `resolve`
+            // otherwise falls back to the nearest weight, and applying that face's legacy
+            // family would silently pick a different weight than the row the user chose.
+            let face = catalog().resolve(family, style).map(|(face, _)| face).filter(|f| {
+                let wanted = norm(style);
+                wanted == norm(&f.style) || f.legacy_style.as_deref().is_some_and(|ls| norm(ls) == wanted)
+            });
             let legacy_style = face.as_ref().and_then(|f| f.legacy_style.as_deref());
             let italic = face.as_ref().is_some_and(|f| f.italic) || ["italic", "oblique"].iter().any(|w| norm(style).contains(*w));
             // The legacy style is the one the renderer asks for under the legacy family, so a
@@ -91,7 +100,14 @@ mod tests {
     fn the_standard_styles_map_to_the_base_family_and_its_flags() {
         // Regular/Bold/Italic/Bold Italic are the only styles a run can name beside its family,
         // so each resets both flags rather than leaving the previous weight's behind.
-        for (style, want) in [("Regular", (false, false)), ("Bold", (true, false)), ("Italic", (false, true)), ("Bold Italic", (true, true))] {
+        for (style, want) in [
+            ("Regular", (false, false)),
+            ("Book", (false, false)),
+            ("Bold", (true, false)),
+            ("Italic", (false, true)),
+            ("Bold Italic", (true, true)),
+            ("Book Italic", (false, true)),
+        ] {
             let pick = picked_font("Vazirmatn", Some(style));
             assert_eq!(pick.family, "Vazirmatn", "{style}");
             assert_eq!(flags(&pick), (Some(want.0), Some(want.1)), "{style}");
