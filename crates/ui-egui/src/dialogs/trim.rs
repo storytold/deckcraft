@@ -82,13 +82,13 @@ fn trim_ms(fields: &DialogFields, key: &str) -> u32 {
 
 fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFields) -> Result<(), String> {
     if app.show.is_some() {
-        return Err("Stop the slide show before previewing a clip.".into());
+        return Err(tl!("Stop the slide show before previewing a clip.").into());
     }
-    let st = app.session.active().ok_or("No presentation is open.")?;
-    let shape = st.shape(target.shape).ok_or("The clip is no longer selected.")?;
-    let ShapeKind::Media(clip) = &shape.kind else { return Err("The selected object is no longer a media clip.".into()) };
+    let st = app.session.active().ok_or_else(|| tl!("No presentation is open."))?;
+    let shape = st.shape(target.shape).ok_or_else(|| tl!("The clip is no longer selected."))?;
+    let ShapeKind::Media(clip) = &shape.kind else { return Err(tl!("The selected object is no longer a media clip.").into()) };
     if !target.matches(st.uid, FilePlace::capture(st), shape.id, clip, &st.doc) {
-        return Err("The selected media changed while Trim Media was open.".into());
+        return Err(tl!("The selected media changed while Trim Media was open.").into());
     }
     let trim = ClipParams::from_ms(trim_ms(fields, "start"), trim_ms(fields, "end"), trim_ms(fields, "fin"), trim_ms(fields, "fout"), clip.volume);
     app.media.start_trim_preview(target, &st.doc, clip, trim, app.clock.now())
@@ -127,7 +127,7 @@ pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: 
         }
     }
     if let Some(warning) = app.media.trim_preview_warning() {
-        dialog.set_notes(vec![Label::from(warning.to_owned())]);
+        dialog.set_notes(vec![Label::from(warning)]);
     }
 }
 
@@ -285,6 +285,39 @@ mod trim_media_tests {
         assert!(harness.state().show.is_some());
         assert!(!harness.state().media.has_trim_preview_voice(), "the hosted action cannot start the preview voice during a show");
         assert!(harness.query_by_label("Stop the slide show before previewing a clip.").is_some(), "the dialog reports why preview did not start");
+    }
+
+    #[test]
+    fn hosted_trim_preview_shows_the_translated_decode_error() {
+        const ERROR: &str = "DeckCraft couldn't decode audio for preview.";
+        const TRANSLATED: &str = "Die Audiovorschau konnte nicht dekodiert werden.";
+        crate::i18n::use_fixture(
+            "de",
+            "@id\tlanguage.name\tDeutsch\n\tDeckCraft couldn't decode audio for preview.\tDie Audiovorschau konnte nicht dekodiert werden.\n",
+        );
+        let (mut session, first, _) = session_with_two_clips();
+        let state = session.active_mut().unwrap();
+        let doc = Arc::make_mut(&mut state.doc);
+        let slide = Arc::make_mut(&mut doc.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|shape| shape.id == first).unwrap();
+        let ShapeKind::Media(clip) = &mut shape.kind else { panic!("selected shape is media") };
+        clip.duration_ms = 1000;
+        clip.volume = 1.0;
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        harness.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+        harness.run_steps(3);
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim"}));
+        harness.run_steps(2);
+
+        for (language, expected, other) in [("de", TRANSLATED, ERROR), ("en", ERROR, TRANSLATED)] {
+            harness.state_mut().run("app.language", json!({"language": language})).unwrap();
+            harness.run_steps(3);
+            harness.get_by_label("Play Preview").click();
+            harness.run_steps(3);
+            assert!(harness.query_by_label(expected).is_some());
+            assert!(harness.query_by_label(other).is_none());
+            assert!(!harness.state().media.has_trim_preview_voice());
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use egui::load::SizedTexture;
 
 use super::{MAX_VIDEO_FEEDS, MediaHost};
 use crate::FilePlace;
+use crate::i18n::fmt;
 
 // Ordinary voices use keys derived from u32 shape IDs.
 const PREVIEW_KEY: u64 = u64::MAX;
@@ -59,13 +60,39 @@ pub(super) struct TrimPreview {
     target: TrimTarget,
     video: Option<PreviewVideo>,
     audio_output: Option<u64>,
-    warning: Option<String>,
+    warning: Option<PreviewMessage>,
 }
 
 /// Feedback can outlive the completed voice and decoder until Trim Media draws again.
 pub(super) struct FinishedPreviewFailure {
     target: TrimTarget,
-    error: String,
+    error: PreviewMessage,
+}
+
+/// Keep deferred feedback in source form until the dialog reads it in the current language.
+struct PreviewMessage {
+    key: &'static str,
+    detail: Option<String>,
+}
+
+impl PreviewMessage {
+    fn with_detail(key: &'static str, detail: String) -> Self {
+        Self { key, detail: Some(detail) }
+    }
+
+    fn localized(&self) -> String {
+        let text = tl!(self.key);
+        match &self.detail {
+            Some(error) => fmt(text, &[("error", error)]),
+            None => text.to_owned(),
+        }
+    }
+}
+
+impl From<&'static str> for PreviewMessage {
+    fn from(key: &'static str) -> Self {
+        Self { key, detail: None }
+    }
 }
 
 enum PreviewFailure {
@@ -74,12 +101,14 @@ enum PreviewFailure {
 }
 
 impl PreviewFailure {
-    fn message(self, video_continues: bool) -> String {
+    fn message(self, video_continues: bool) -> PreviewMessage {
         match self {
-            Self::OutputInterrupted if video_continues => tl!("Audio output stopped during the preview. Video can continue.").to_owned(),
-            Self::OutputInterrupted => tl!("Audio output stopped during the preview.").to_owned(),
-            Self::AudioDecode(error) if video_continues => format!("Video preview continues without audio because the track failed: {error}"),
-            Self::AudioDecode(error) => error,
+            Self::OutputInterrupted if video_continues => "Audio output stopped during the preview. Video can continue.".into(),
+            Self::OutputInterrupted => "Audio output stopped during the preview.".into(),
+            Self::AudioDecode(error) if video_continues => {
+                PreviewMessage::with_detail("Video preview continues without audio because the track failed: {error}", error)
+            }
+            Self::AudioDecode(error) => PreviewMessage::with_detail("Audio preview failed: {error}", error),
         }
     }
 }
@@ -116,16 +145,15 @@ impl MediaHost {
         now: f64,
     ) -> Result<(), String> {
         self.stop_trim_preview();
-        let item =
-            doc.media(clip.media).filter(|item| !item.data.is_empty()).ok_or_else(|| "The clip has no media available to preview.".to_owned())?;
+        let item = doc.media(clip.media).filter(|item| !item.data.is_empty()).ok_or_else(|| tl!("The clip has no media available to preview."))?;
         let bytes = &item.data;
         let duration = if clip.duration_ms > 0 { f64::from(clip.duration_ms) / 1000.0 } else { self.duration_of(bytes) };
         if !duration.is_finite() || duration <= 0.0 {
-            return Err("DeckCraft couldn't determine the clip's duration.".into());
+            return Err(tl!("DeckCraft couldn't determine the clip's duration.").into());
         }
         let (played_start, played_end) = trim.range(duration);
         if (trim.trim_start > 0.0 || trim.trim_end > 0.0) && played_start == 0.0 && played_end == duration {
-            return Err("The trim must leave at least 0.01 seconds to play.".into());
+            return Err(tl!("The trim must leave at least 0.01 seconds to play.").into());
         }
         let info = deckcraft_media::probe(bytes).ok();
         let audio_decodable = info.as_ref().and_then(|info| info.audio.as_ref()).is_some_and(|audio| audio.decodable);
@@ -137,39 +165,42 @@ impl MediaHost {
                     feed.seek(played_start);
                     if trim.volume > 0.0 {
                         if !audio_decodable {
-                            warning = Some("Video preview is available, but this clip has no decodable audio track.".to_owned());
+                            warning = Some("Video preview is available, but this clip has no decodable audio track.".into());
                         } else if !self.player.has_output() {
-                            warning = Some("Video preview is silent because audio output is unavailable.".to_owned());
+                            warning = Some("Video preview is silent because audio output is unavailable.".into());
                         }
                     }
                     Some(PreviewVideo { feed, frame: None, texture: None })
                 }
                 Ok(None) => {
                     if trim.volume > 0.0 && audio_decodable && self.player.has_output() {
-                        warning = Some("Video preview is unavailable at the decoder limit. Playing audio only.".to_owned());
+                        warning = Some("Video preview is unavailable at the decoder limit. Playing audio only.".into());
                         None
                     } else {
-                        return Err("Stop another video before previewing this one.".into());
+                        return Err(tl!("Stop another video before previewing this one.").into());
                     }
                 }
                 Err(error) => {
                     if trim.volume > 0.0 && audio_decodable && self.player.has_output() {
-                        warning = Some(format!("Video preview is unavailable ({error}). Playing audio only."));
+                        warning = Some(PreviewMessage::with_detail("Video preview is unavailable ({error}). Playing audio only.", error.to_string()));
                         None
                     } else if trim.volume > 0.0 && audio_decodable {
-                        return Err(format!("Video preview is unavailable ({error}), and audio output is unavailable."));
+                        return Err(fmt(
+                            tl!("Video preview is unavailable ({error}), and audio output is unavailable."),
+                            &[("error", &error.to_string())],
+                        ));
                     } else {
-                        return Err(error.to_string());
+                        return Err(fmt(tl!("Video preview is unavailable ({error})."), &[("error", &error.to_string())]));
                     }
                 }
             }
         } else {
             if trim.volume > 0.0 {
                 if !audio_decodable {
-                    return Err("DeckCraft couldn't decode audio for preview.".into());
+                    return Err(tl!("DeckCraft couldn't decode audio for preview.").into());
                 }
                 if !self.player.has_output() {
-                    return Err("Audio output is unavailable.".into());
+                    return Err(tl!("Audio output is unavailable.").into());
                 }
             }
             None
@@ -181,9 +212,9 @@ impl MediaHost {
         if audio && !self.player.is_streaming() {
             if video.is_none() {
                 self.player.stop(PREVIEW_KEY);
-                return Err("Audio output failed to start, so the preview could not play.".into());
+                return Err(tl!("Audio output failed to start, so the preview could not play.").into());
             }
-            warning = Some("Video preview is running, but audio output failed to start.".to_owned());
+            warning = Some("Video preview is running, but audio output failed to start.".into());
         }
         let audio_output = (audio && self.player.is_streaming()).then(|| self.player.output_failure_count());
         self.trim_preview = Some(TrimPreview { target, video, audio_output, warning });
@@ -220,17 +251,17 @@ impl MediaHost {
     pub(super) fn release_trim_preview_video(&mut self) -> Option<VideoFeed> {
         let preview = self.trim_preview.as_mut()?;
         let video = preview.video.take()?;
-        preview.warning = Some("Video preview yielded its decoder to ordinary video playback.".to_owned());
+        preview.warning = Some("Video preview yielded its decoder to ordinary video playback.".into());
         Some(video.feed)
     }
 
-    pub(crate) fn trim_preview_warning(&self) -> Option<&str> {
-        self.trim_preview.as_ref().and_then(|preview| preview.warning.as_deref())
+    pub(crate) fn trim_preview_warning(&self) -> Option<String> {
+        self.trim_preview.as_ref()?.warning.as_ref().map(PreviewMessage::localized)
     }
 
     pub(crate) fn trim_preview_frame(&mut self, ctx: &egui::Context, target: Option<&TrimTarget>) -> Result<TrimPreviewFrame, String> {
         if let Some(failure) = self.trim_preview_failure.take().filter(|failure| target == Some(&failure.target)) {
-            return Err(failure.error);
+            return Err(failure.error.localized());
         }
         let Some(preview) = self.trim_preview.as_mut().filter(|preview| target == Some(&preview.target)) else {
             self.stop_trim_preview();
@@ -242,12 +273,12 @@ impl MediaHost {
         };
         if status.state == PlayState::Ended {
             self.finish_trim_preview(status.error);
-            return self.trim_preview_failure.take().map_or(Ok(TrimPreviewFrame::Inactive), |failure| Err(failure.error));
+            return self.trim_preview_failure.take().map_or(Ok(TrimPreviewFrame::Inactive), |failure| Err(failure.error.localized()));
         }
         if let Some(failure) = preview.take_failure(self.player.output_failure_count(), status.error) {
             if preview.video.is_none() {
                 self.stop_trim_preview();
-                return Err(failure.message(false));
+                return Err(failure.message(false).localized());
             }
             preview.warning = Some(failure.message(true));
         }
@@ -534,6 +565,18 @@ mod tests {
         assert!(!host.trim_preview_has_video_feed());
         assert!(host.trim_preview_warning().is_some_and(|warning| warning.contains("Playing audio only")));
         assert!(host.player.status(PREVIEW_KEY).is_some());
+
+        let warning = host.trim_preview_warning().unwrap();
+        let detail = warning.strip_prefix("Video preview is unavailable (").unwrap().strip_suffix("). Playing audio only.").unwrap();
+        let previous = crate::i18n::current();
+        let de = crate::i18n::fixture_lang(
+            "de",
+            "@id\tlanguage.name\tDeutsch\n\tVideo preview is unavailable ({error}). Playing audio only.\tNur Audio. Videovorschau nicht verfügbar: {error}\n",
+        );
+        crate::i18n::set_current(de);
+        let translated = host.trim_preview_warning();
+        crate::i18n::set_current(previous);
+        assert_eq!(translated, Some(format!("Nur Audio. Videovorschau nicht verfügbar: {detail}")));
     }
 
     struct DisconnectOutput(Arc<AtomicBool>);
