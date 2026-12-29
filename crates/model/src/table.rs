@@ -562,6 +562,11 @@ pub fn table_styles() -> Vec<(String, String)> {
     v
 }
 
+/// The id a save gives a table style: a built-in one has a name here and an id in a .pptx.
+pub fn file_style_id(style: &str) -> String {
+    craft_drawingml::table::styles::guid_for_style(style).0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

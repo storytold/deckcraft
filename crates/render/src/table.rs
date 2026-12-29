@@ -138,8 +138,11 @@ fn border_look(ctx: &Ctx, b: &TableBorder) -> (Rgba, f64) {
     }
 }
 
+/// The definition of a table's style in the presentation. A built-in style is known by its name here
+/// and by its id in a .pptx, whose own definition of it is the one to follow.
 pub fn resolve_style<'a>(ctx: &'a Ctx, t: &Table) -> Option<&'a TableStyleDef> {
-    ctx.pres.table_styles.iter().find(|d| d.id.eq_ignore_ascii_case(&t.style))
+    let find = |id: &str| ctx.pres.table_styles.iter().find(|d| d.id.eq_ignore_ascii_case(id));
+    find(&t.style).or_else(|| find(&deckcraft_model::table::file_style_id(&t.style)))
 }
 
 #[allow(dead_code)]
