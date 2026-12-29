@@ -235,14 +235,26 @@ pub fn lock_folder(folder: &str, name: &str) -> Result<FolderLock, String> {
         return Err(format!("{path} is a link: delete it and export again"));
     }
     let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path).map_err(|e| format!("{path}: {e}"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(FolderLock(file)),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            Err(format!("another export to this folder is running ({path} is locked): wait for it and export again; nothing was written"))
+    // A child process started by another thread inherits the lock file of an export that has just
+    // ended and holds its lock until it execs, a few milliseconds. So a held lock is asked for
+    // again for a short while before the export is refused.
+    for attempt in 0..LOCK_ATTEMPTS {
+        match file.try_lock() {
+            Ok(()) => return Ok(FolderLock(file)),
+            Err(std::fs::TryLockError::WouldBlock) if attempt + 1 < LOCK_ATTEMPTS => std::thread::sleep(LOCK_WAIT),
+            Err(std::fs::TryLockError::WouldBlock) => break,
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{path}: {e}")),
         }
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("{path}: {e}")),
     }
+    Err(format!("another export to this folder is running ({path} is locked): wait for it and export again; nothing was written"))
 }
+
+/// How often, and how far apart, [`lock_folder`] asks for a held lock before it refuses: a quarter
+/// of a second in all.
+#[cfg(not(target_arch = "wasm32"))]
+const LOCK_ATTEMPTS: u32 = 26;
+#[cfg(not(target_arch = "wasm32"))]
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[cfg(target_arch = "wasm32")]
 pub fn lock_folder(_folder: &str, _name: &str) -> Result<FolderLock, String> {
