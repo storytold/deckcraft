@@ -2,14 +2,14 @@ use std::cell::RefCell;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Mixed, Selection, SelectionChange};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon as DisplayIcon, Shade, Text};
 use craft::ui::list::{List, ListRow};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::value_drag::{RangeSlider, RangeSliderForm};
-use deckcraft_model::{AnimClass, AnimStart};
+use deckcraft_model::{AnimClass, AnimStart, ShapeId};
 use egui::Ui;
 use serde_json::json;
 
@@ -21,10 +21,26 @@ const NAME: ColumnKey = ColumnKey::new("name");
 const TIMING: ColumnKey = ColumnKey::new("timing");
 const REPEAT: ColumnKey = ColumnKey::new("repeat");
 
-/// The effect picked for Play From, scoped to its document and slide.
+/// The effects selected in the animation pane, scoped to their document, slide, and shape selection.
 #[derive(Default)]
 pub struct AnimPaneState {
-    picked: Option<(u64, usize, usize)>,
+    picked: Option<PickedAnims>,
+}
+
+struct PickedAnims {
+    uid: u64,
+    slide: usize,
+    selected: Vec<usize>,
+    lead: Option<usize>,
+    anchor: Option<usize>,
+    /// Shape selection written when these rows were picked; a different canvas selection resets this.
+    shapes: Vec<ShapeId>,
+    /// Per-row shape ids when picked; catches external animation add/remove/reorder.
+    anim_shapes: Vec<ShapeId>,
+}
+
+fn same_shapes(a: &[ShapeId], b: &[ShapeId]) -> bool {
+    a.len() == b.len() && a.iter().all(|id| b.contains(id))
 }
 
 struct Rows {
@@ -56,17 +72,36 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let uid = st.uid;
     let slide_index = st.selection.slide;
     let anims = slide.animations.clone();
+    let anim_shapes: Vec<ShapeId> = anims.iter().map(|a| a.shape).collect();
+    let anim_shapes_exist: Vec<bool> = anims.iter().map(|a| st.shape(a.shape).is_some()).collect();
+    let sel_shapes = st.selection.shapes.clone();
     let tl = deckcraft_anim::Timeline::new(slide, st.doc.slide_size.width, st.doc.slide_size.height);
     let bars = animtimeline::bars(anims.len(), &tl.effects());
-    let selected: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| st.selection.shapes.contains(&a.shape)).map(|(i, _)| i).collect();
-    // Triggered effects have no position on the click sequence.
-    let eligible = |i| selected.contains(&i) && tl.start_of(i).is_some();
-    let from = app
+    let (selected, lead, anchor) = match app
         .anim_pane
         .picked
-        .filter(|&(doc, slide, i)| doc == uid && slide == slide_index && eligible(i))
-        .map(|(_, _, i)| i)
-        .or_else(|| (0..anims.len()).find(|&i| eligible(i)));
+        .as_ref()
+        .filter(|p| p.uid == uid && p.slide == slide_index && p.anim_shapes == anim_shapes && same_shapes(&p.shapes, &sel_shapes))
+    {
+        Some(p) => (
+            p.selected.iter().copied().filter(|&i| i < anims.len()).collect::<Vec<_>>(),
+            p.lead.filter(|&i| i < anims.len()),
+            p.anchor.filter(|&i| i < anims.len()),
+        ),
+        None => {
+            let selected: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| sel_shapes.contains(&a.shape)).map(|(i, _)| i).collect();
+            let lead = selected.last().copied();
+            let anchor = selected.first().copied();
+            (selected, lead, anchor)
+        }
+    };
+    // Triggered effects have no position on the click sequence.
+    let eligible_sel = |i| selected.contains(&i) && tl.start_of(i).is_some();
+    let eligible_shape = |i| anims.get(i).is_some_and(|a| sel_shapes.contains(&a.shape)) && tl.start_of(i).is_some();
+    let from = lead
+        .filter(|&i| eligible_sel(i))
+        .or_else(|| (0..anims.len()).find(|&i| eligible_sel(i)))
+        .or_else(|| (0..anims.len()).find(|&i| eligible_shape(i)));
     let names = anims
         .iter()
         .map(|a| {
@@ -120,11 +155,11 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         craft::ui::contract::ColumnSpec::new(TIMING, Label::Empty, ColumnWidth::fill(3.0)).at_least(Env::of(ui).tokens.size.length.track),
         craft::ui::contract::ColumnSpec::new(REPEAT, Label::Empty, ColumnWidth::Controls(1.0)),
     ];
+    let mut selection = Selection::new(selected.clone(), lead, anchor);
     let commits = RefCell::new(Vec::new());
     let out = List::<usize>::new("Animations")
         .id_salt(("animations", uid, slide_index))
-        .select(SelectMode::Single)
-        .selection(Bind::given(Selection::new(selected.clone(), None, None)))
+        .selection(Bind::given(selection.clone()))
         .current(from)
         .header(false)
         .natural_height(true)
@@ -180,24 +215,43 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             None => {}
         }
     }
+    let mut selection_changed = false;
     for event in out.events {
-        let pick = match event {
-            CollectionEvent::Selection { change, .. } => match change {
-                SelectionChange::Set(keys) => Some(keys.last().copied()),
-                SelectionChange::Toggle(key) => Some((!selected.contains(&key)).then_some(key)),
-                SelectionChange::Clear => Some(None),
-                _ => None,
-            },
-            CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(Some(key)),
-            _ => None,
-        };
-        if let Some(pick) = pick {
-            if let Some(i) = pick.filter(|&i| i < anims.len()) {
-                app.anim_pane.picked = Some((uid, slide_index, i));
-                run(app, "edit.select", json!({"ids": [anims[i].shape.0]}));
-            } else {
-                app.anim_pane.picked = None;
+        match event {
+            CollectionEvent::Selection { change, .. } => {
+                selection.apply(change);
+                selection_changed = true;
+            }
+            CollectionEvent::Picked { key, mods, .. } if selection_changed || mods.cmd || mods.shift || key >= anims.len() => {}
+            CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) if key < anims.len() => {
+                selection.apply(SelectionChange::Set(vec![key]));
+                selection_changed = true;
+            }
+            _ => {}
+        }
+    }
+    if selection_changed {
+        let new_selected: Vec<usize> = (0..anims.len()).filter(|i| selection.contains(i)).collect();
+        let new_lead = selection.lead.filter(|&i| i < anims.len());
+        let new_anchor = selection.anchor.filter(|&i| i < anims.len());
+        if new_selected.is_empty() {
+            app.anim_pane.picked = None;
+            run(app, "edit.deselect", json!({}));
+        } else {
+            let mut shapes = Vec::new();
+            for &i in &new_selected {
+                let id = anims[i].shape;
+                if anim_shapes_exist[i] && !shapes.contains(&id) {
+                    shapes.push(id);
+                }
+            }
+            let ids: Vec<u32> = shapes.iter().map(|id| id.0).collect();
+            app.anim_pane.picked =
+                Some(PickedAnims { uid, slide: slide_index, selected: new_selected, lead: new_lead, anchor: new_anchor, shapes, anim_shapes });
+            if ids.is_empty() {
                 run(app, "edit.deselect", json!({}));
+            } else {
+                run(app, "edit.select", json!({"ids": ids}));
             }
         }
     }
