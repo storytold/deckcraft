@@ -137,6 +137,7 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
     // A selected chart has no runs: Font Color colours its text (title, axes, legend, labels),
     // which used to answer and change nothing.
     let st = s.doc()?;
+    let dropped = std::cell::Cell::new(0usize);
     if st.selection.text.is_none() {
         let charts: Vec<ShapeId> =
             st.selection.shapes.iter().copied().filter(|id| matches!(st.shape(*id).map(|sh| &sh.kind), Some(ShapeKind::Chart(_)))).collect();
@@ -147,17 +148,36 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
                 if let ShapeKind::Chart(ch) = &mut sh.kind {
                     ch.text_color = Some(tc.clone());
                     ch.legend_entries.iter_mut().for_each(|e| e.color = None);
-                    ch.raw = None;
-                    ch.kept = Default::default();
+                    dropped.set(dropped.get() + crate::cmd::insert::chart::clear_chart_raw(ch));
                 }
                 Ok(())
             })?;
             if only_charts {
-                return ok();
+                if dropped.get() == 0 {
+                    return ok();
+                }
+                return Ok(json!({
+                    "ok": true,
+                    "droppedChartParts": dropped.get(),
+                    "warning": crate::cmd::insert::chart::CHART_PARTS_WARNING,
+                }));
             }
         }
     }
-    format_run(s, &move |r| r.fill = Some(Fill::solid(c.clone())))
+    let res = format_run(s, &move |r| r.fill = Some(Fill::solid(c.clone())))?;
+    if dropped.get() == 0 {
+        return Ok(res);
+    }
+    if let Value::Object(mut map) = res {
+        map.insert("droppedChartParts".into(), json!(dropped.get()));
+        map.insert("warning".into(), json!(crate::cmd::insert::chart::CHART_PARTS_WARNING));
+        return Ok(Value::Object(map));
+    }
+    Ok(json!({
+        "edited": res,
+        "droppedChartParts": dropped.get(),
+        "warning": crate::cmd::insert::chart::CHART_PARTS_WARNING,
+    }))
 }
 
 /// `a:alpha` for `transparency` (0–1) on `c`, replacing any alpha it had; fully opaque drops it.
