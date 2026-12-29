@@ -4,11 +4,25 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
-use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
+use deckcraft_engine::cmd::file::{
+    WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format, save_bytes,
+};
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+
+pub(crate) fn smaller_pdf_label() -> &'static str {
+    tl!("Smaller PDF (150 DPI)")
+}
+
+/// Keep the exporter default unless the user opted into a smaller raster.
+pub(crate) fn pdf_resolution(mut params: Value, smaller: bool) -> Value {
+    if smaller {
+        params["dpi"] = json!(150);
+    }
+    params
+}
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -65,6 +79,9 @@ struct SaveBatch {
     uid: u64,
     remaining: usize,
     outcome: SaveOutcome,
+    /// The status message of the failure `outcome` holds, so it still shows in the interface
+    /// language after the batch's later files set theirs.
+    failure: Option<crate::i18n::Message>,
     instance: Option<Arc<()>>,
     deferred: bool,
 }
@@ -252,7 +269,12 @@ impl SlideApp {
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
             "gif" => ("gif", "gif", false),
-            other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
+            other => {
+                let message = crate::i18n::Message::Fmt("DeckCraft can't export “{format}”", vec![("format", other.to_string())]);
+                let reason = message.english();
+                self.set_status_message(message);
+                return SaveOutcome::Failed(reason);
+            }
         };
         let suggested = self.suggested_name(ext);
         let files = match format {
@@ -301,7 +323,10 @@ impl SlideApp {
         let preview_path = match self.print_previews.create("deckcraft-print", &format!("{title} (print).pdf")) {
             Ok(path) => path,
             Err(e) => {
-                self.set_status(format!("Couldn't create a private print preview: {e}"));
+                self.set_status_message(crate::i18n::Message::Fmt(
+                    "Couldn't create a private print preview: {error}",
+                    vec![("error", e.to_string())],
+                ));
                 return false;
             }
         };
@@ -421,12 +446,21 @@ impl SlideApp {
         args["slides"] = json!(picked);
         let result = match self.reuse_target {
             Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[]),
-            _ => self.session.execute("slide.reuse", &args).map(|_| ()).map_err(|e| e.to_string()),
+            _ => self.session.execute("slide.reuse", &args).map_err(|e| e.to_string()),
         };
         match result {
-            Ok(()) => {
+            Ok(out) => {
                 self.reuse_target = None;
-                self.set_status(format!("Inserted {} slides", picked.len()));
+                let lost = out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0);
+                self.set_status_message(if lost > 0 {
+                    crate::i18n::Message::Count(
+                        lost,
+                        "Removed {n} link to a slide that was not reused",
+                        "Removed {n} links to slides that were not reused",
+                    )
+                } else {
+                    crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides")
+                });
                 Ok(())
             }
             Err(e) => {
@@ -464,14 +498,25 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
-        let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
+        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
+        let suggested = self.suggested_name(ext);
+        self.save_as_outcome_for(uid, ext, &suggested, instance)
+    }
+
+    /// Ask for a new file for the named document, even if another document is now active.
+    pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, suggested: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid) else {
+            return SaveOutcome::Failed("the presentation is no longer open".into());
+        };
+        let snapshot = doc.doc.clone();
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
-        let name = self.suggested_name(ext);
+        let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
+        let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
@@ -561,11 +606,16 @@ impl SlideApp {
                         self.save_as_dialog("deckcraft");
                     }
                 }
-                UiRequest::Media { action, shape, ms } => {
+                UiRequest::Media { action, shape, ms, selection } => {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
-                    // The command resolved `shape` on the editor's slide, also while a show runs.
-                    if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
-                        self.media.request(uid, &doc, slide, &action, (shape, ms), owner);
+                    // The command resolved `shape` on the editor's slide when it ran, also while a
+                    // show runs; a slide or selection change after it in the same batch doesn't
+                    // move it.
+                    if let Some((uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) {
+                        self.media.request(uid, &doc, selection.slide, &action, (shape, ms), owner);
+                        if owner == media::Owner::Editor {
+                            self.note_editor_media(shape, &selection);
+                        }
                     }
                 }
             }
@@ -666,7 +716,7 @@ impl SlideApp {
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params, &slides)
+            self.execute_on_target(&target, name, &cmd, &params, &slides).map(|_| ())
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
@@ -677,7 +727,7 @@ impl SlideApp {
     }
 
     /// Run on the captured place and slide selection, restoring the user's current view afterward.
-    /// A missing document or slide cancels the file.
+    /// A missing document or slide cancels the file. Returns the command's result.
     fn execute_on_target(
         &mut self,
         target: &FileTarget,
@@ -685,10 +735,10 @@ impl SlideApp {
         cmd: &str,
         params: &Value,
         slides: &[deckcraft_model::SlideId],
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
-            return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
+            return self.session.execute(cmd, params).map_err(|e| e.to_string());
         };
         let Some(idx) = self.session.documents().iter().position(|d| d.uid == *doc) else {
             return Err(format!("{name} was not applied: the presentation it was chosen for is closed"));
@@ -714,7 +764,7 @@ impl SlideApp {
             st.selection.text = None;
             st.selection.cells = None;
         }
-        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
+        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
         if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
             // Restore A before reactivating B; insertion can have shifted A's viewed slide.
             if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
@@ -870,7 +920,10 @@ impl SlideApp {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
             let ext = Path::new(&name).extension().unwrap_or_default().to_string_lossy();
-            self.set_status(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
+            self.set_status_message(crate::i18n::Message::Fmt(
+                "DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}",
+                vec![("original", original.to_string()), ("ext", ext.to_string())],
+            ));
             own = None;
         }
         let bytes = match save_bytes(&snapshot, format) {
@@ -884,7 +937,8 @@ impl SlideApp {
         if !self.host.files().browser_saves()
             && let Some(path) = own.as_ref()
         {
-            let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
+            let batch =
+                Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, failure: None, instance: None, deferred: false }));
             let transfer = SaveTransfer {
                 source: SaveSource::Document(snapshot),
                 files: vec![(name, bytes)],
@@ -917,7 +971,7 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
-    fn document_save_pending(&self, uid: u64) -> bool {
+    pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
         self.pending_files
             .iter()
             .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
@@ -925,6 +979,15 @@ impl SlideApp {
 
     fn file_failure(&mut self, reason: String) -> SaveOutcome {
         self.set_status(reason.clone());
+        SaveOutcome::Failed(reason)
+    }
+
+    /// A save of `name` that failed with `error`: the status bar shows the message in the interface
+    /// language, and the outcome and the control channel keep the English text (#2110).
+    fn save_failure(&mut self, name: &str, error: String) -> SaveOutcome {
+        let message = crate::i18n::Message::Fmt("Couldn't save {name}: {error}", vec![("name", name.to_owned()), ("error", error)]);
+        let reason = message.english();
+        self.set_status_message(message);
         SaveOutcome::Failed(reason)
     }
 
@@ -945,6 +1008,7 @@ impl SlideApp {
             uid,
             remaining: if browser { files.len() } else { 1 },
             outcome: SaveOutcome::Saved,
+            failure: None,
             instance,
             deferred: false,
         }));
@@ -1025,31 +1089,44 @@ impl SlideApp {
                 });
                 match result {
                     Ok(()) => {
-                        self.set_status(format!("Saved {}", path.display()));
+                        self.set_status_message(crate::i18n::Message::Fmt("Saved {name}", vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
                     }
-                    Err(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+                    Err(e) => self.save_failure(name, e.to_string()),
                 }
             }
             Picked::Downloaded(name) => {
-                self.set_status(format!("Downloaded {name}"));
+                self.set_status_message(crate::i18n::Message::Fmt("Downloaded {name}", vec![("name", name.to_string())]));
                 SaveOutcome::Downloaded
             }
-            Picked::Failed(e) | Picked::Unavailable(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+            Picked::Failed(e) | Picked::Unavailable(e) => self.save_failure(name, e.to_string()),
             Picked::Cancelled => SaveOutcome::Cancelled,
-            _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
+            _ => self.save_failure(name, "the picker did not return a save result".into()),
         };
         if transfer.source.document_snapshot().is_some() {
             self.save_settled(uid, outcome.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            match &outcome {
+                SaveOutcome::Failed(reason) => super::super::dialogs::save_failure::record(self, uid, reason.clone()),
+                SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
+                SaveOutcome::Cancelled | SaveOutcome::Pending => {}
+            }
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
+        if matches!(outcome, SaveOutcome::Failed(_)) && !matches!(batch.outcome, SaveOutcome::Failed(_)) {
+            batch.failure = self.status_message.clone();
+        }
         batch.outcome = match (&batch.outcome, &outcome) {
             (SaveOutcome::Failed(_), _) | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::Downloaded) => batch.outcome.clone(),
             (_, SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => outcome,
             (SaveOutcome::Downloaded, _) => SaveOutcome::Downloaded,
             _ => outcome,
         };
+        // The status names the failure the outcome does, not the last file's result.
+        if let Some(failure) = batch.failure.clone() {
+            self.set_status_message(failure);
+        }
         if batch.remaining == 0
             && batch.deferred
             && succeeded(&batch.outcome)
@@ -1104,14 +1181,6 @@ impl SlideApp {
         }
         Ok(())
     }
-}
-
-fn is_presentation_save_format(format: &str) -> bool {
-    matches!(format, "deckcraft" | "pptx" | "potx" | "ppsx")
-}
-
-fn presentation_save_format(path: &str) -> Option<&'static str> {
-    writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
 }
 
 /// The name and format for Save, plus the original filename when it needs a separate destination.

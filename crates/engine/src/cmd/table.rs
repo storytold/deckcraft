@@ -1,7 +1,7 @@
 //! Table Design and Table Layout tabs.
 
 use deckcraft_geom::{Affine, Point, Rect};
-use deckcraft_model::{Cell, Shape, ShapeKind, Table};
+use deckcraft_model::{Cell, Shape, ShapeId, ShapeKind, Table};
 use serde_json::{Value, json};
 
 use super::{
@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Left",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false, as in PowerPoint: the table grows by the new column and the other widths stay; true: the other columns shrink in proportion so the table keeps its width), id?} the new column takes the width and cell formatting (fill, margins, anchor, text properties) of the column it is inserted beside",
+            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colLeft", "table.insertColumnLeft")
         ),
@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Right",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false, as in PowerPoint: the table grows by the new column and the other widths stay; true: the other columns shrink in proportion so the table keeps its width), id?} the new column takes the width and cell formatting (fill, margins, anchor, text properties) of the column it is inserted beside",
+            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colRight", "table.insertColumnRight")
         ),
@@ -284,9 +284,9 @@ impl TableIndex {
 
 /// Resolve each axis from its parameter, the edited or selected cell, then index zero.
 /// Invalid parameters are rejected before any fallback.
-fn at(s: &Session, p: &Value, cmd: &str) -> Result<(TableIndex, TableIndex)> {
-    let st = s.active();
-    let cell = st.and_then(|d| d.selection.text.as_ref().and_then(|t| t.cell)).or_else(|| st.and_then(|d| d.selection.cells.map(|c| c.1)));
+fn at(s: &Session, p: &Value, id: ShapeId, cmd: &str) -> Result<(TableIndex, TableIndex)> {
+    let sel = &s.doc()?.selection;
+    let cell = sel.text.as_ref().filter(|t| t.shape == id && !t.notes).and_then(|t| t.cell).or_else(|| sel.cells.filter(|c| c.0 == id).map(|c| c.1));
     let resolve = |key, selected: Option<usize>| -> Result<TableIndex> {
         let explicit = opt_usize_param(p, key, cmd)?;
         Ok(explicit.map(TableIndex::Explicit).or(selected.map(TableIndex::Selected)).unwrap_or(TableIndex::Default))
@@ -294,21 +294,23 @@ fn at(s: &Session, p: &Value, cmd: &str) -> Result<(TableIndex, TableIndex)> {
     Ok((resolve("row", cell.map(|c| c.0))?, resolve("col", cell.map(|c| c.1))?))
 }
 
-fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> Result<()>) -> Result<Value> {
-    let id = match id_param(p, "id", cmd)? {
-        Some(i) => i,
+/// Resolve the command's table before reading any implicit cell indices or ranges.
+fn table_id(s: &Session, p: &Value, cmd: &str) -> Result<ShapeId> {
+    match id_param(p, "id", cmd)? {
+        Some(id) => Ok(id),
         None => {
-            let st = s.doc()?;
-            st.selection
-                .text
+            let sel = &s.doc()?.selection;
+            sel.text
                 .as_ref()
-                .filter(|t| t.cell.is_some())
+                .filter(|t| t.cell.is_some() && !t.notes)
                 .map(|t| t.shape)
-                .or(st.selection.cells.map(|c| c.0))
-                .or_else(|| st.selection.shapes.first().copied())
-                .ok_or_else(|| bad(cmd, "select a table"))?
+                .or_else(|| sel.shapes.first().copied())
+                .ok_or_else(|| bad(cmd, "select a table"))
         }
-    };
+    }
+}
+
+fn with_table(s: &mut Session, id: ShapeId, cmd: &str, f: impl Fn(&mut Table) -> Result<()>) -> Result<Value> {
     let r = edit_shapes(s, &json!({"id": id}), cmd, |sh| match &mut sh.kind {
         ShapeKind::Table(t) => {
             // Edits walk the grid: bound it first (a loaded table need not be normalized yet).
@@ -328,12 +330,18 @@ fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> R
         }
         _ => Err(bad(cmd, "not a table")),
     })?;
+    // A named edit must leave another table's caret (including its line-end affinity) alone.
+    if s.doc()?.selection.text.as_ref().is_none_or(|t| t.shape != id || t.notes || t.cell.is_none()) {
+        return Ok(r);
+    }
     // The edited cell may have moved out of range.
     s.select(|doc, sel| {
         let dims = super::current_shapes(doc, sel)
             .and_then(|v| deckcraft_model::find_shape(v, id))
             .and_then(|x| if let ShapeKind::Table(t) = &x.kind { Some((t.n_rows(), t.n_cols())) } else { None });
         if let (Some(t), Some((nr, nc))) = (sel.text.as_mut(), dims)
+            && t.shape == id
+            && !t.notes
             && let Some((r, c)) = t.cell
             && (r >= nr || c >= nc)
         {
@@ -346,10 +354,12 @@ fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> R
 }
 
 fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result<Value> {
-    let (r, c) = at(s, p, name)?;
+    let id = table_id(s, p, name)?;
+    let (r, c) = at(s, p, id, name)?;
     let (r, c) = (r.value(), c.value());
-    // Absent: the table grows, as in PowerPoint; present, it must be a bool, so a mistyped value is refused
-    // rather than silently taken as the default.
+    // Absent or null: keepWidth is false, so an inserted column widens the table; the column
+    // inserts refuse any other non-bool value rather than silently take it as the default (the
+    // row inserts ignore keepWidth).
     let keep_width = match (op, p.get("keepWidth")) {
         (_, None) | (_, Some(Value::Null)) => false,
         (_, Some(Value::Bool(b))) => *b,
@@ -358,7 +368,7 @@ fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result
         _ => false,
     };
     let op = op.to_string();
-    with_table(s, p, name, move |t| {
+    with_table(s, id, name, move |t| {
         match op.as_str() {
             "rowAbove" | "rowBelow" | "colLeft" | "colRight" => {
                 let ok = match op.as_str() {
@@ -389,7 +399,7 @@ fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result
 /// Insert a column before `at` that looks like column `neighbour` (the one it is inserted beside):
 /// its width, and in every row the neighbour cell's explicit formatting with no text. With
 /// `keep_width` the columns then shrink in proportion so the table keeps its total width;
-/// otherwise (PowerPoint's behaviour) the table grows by the new column and the widths stay.
+/// otherwise the table grows by the new column and the widths stay.
 /// Returns false, leaving the table as it was, when the column would take it past the cell limit.
 fn insert_col_like(t: &mut Table, at: usize, neighbour: usize, keep_width: bool) -> bool {
     let total = t.width();
@@ -471,38 +481,42 @@ fn copy_cell_format(dst: &mut Cell, src: &Cell) {
 }
 
 fn merge(s: &mut Session, p: &Value) -> Result<Value> {
-    let sel = s.doc()?.selection.cells;
+    let id = table_id(s, p, "table.merge")?;
+    let sel = s.doc()?.selection.cells.filter(|c| c.0 == id);
     let from = cell_param(p, "from", "table.merge")?.or(sel.map(|c| c.1)).ok_or_else(|| bad("table.merge", "missing `from`"))?;
     let to = cell_param(p, "to", "table.merge")?.or(sel.map(|c| c.2)).ok_or_else(|| bad("table.merge", "missing `to`"))?;
     with_table(
         s,
-        p,
+        id,
         "table.merge",
         move |t| if t.merge(from.0, from.1, to.0, to.1) { Ok(()) } else { Err(bad("table.merge", "can't merge those cells")) },
     )
 }
 
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = table_id(s, p, "table.split")?;
     let cell = match cell_param(p, "cell", "table.split")? {
         Some(c) => c,
         None => {
-            let (r, c) = at(s, p, "table.split")?;
+            let (r, c) = at(s, p, id, "table.split")?;
             (r.value(), c.value())
         }
     };
-    with_table(s, p, "table.split", move |t| if t.split(cell.0, cell.1) { Ok(()) } else { Err(bad("table.split", "that cell isn't merged")) })
+    with_table(s, id, "table.split", move |t| if t.split(cell.0, cell.1) { Ok(()) } else { Err(bad("table.split", "that cell isn't merged")) })
 }
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = table_id(s, p, "table.style")?;
     let st = str_param(p, "style").ok_or_else(|| bad("table.style", "missing `style`"))?.to_string();
-    with_table(s, p, "table.style", move |t| {
+    with_table(s, id, "table.style", move |t| {
         t.style = st.clone();
         Ok(())
     })
 }
 
 fn options(s: &mut Session, p: &Value) -> Result<Value> {
-    with_table(s, p, "table.options", |t| {
+    let id = table_id(s, p, "table.options")?;
+    with_table(s, id, "table.options", |t| {
         if let Some(v) = bool_param(p, "headerRow") {
             t.first_row = v;
         }
@@ -530,7 +544,7 @@ const MAX_CELLS: usize = 100_000;
 
 /// The cells a command acts on: `cells`, else the selected cell range, else the cell holding the
 /// caret, else every cell.
-fn target_cells(s: &Session, p: &Value, cmd: &str) -> Result<impl Fn(&Table) -> Result<Vec<(usize, usize)>> + use<>> {
+fn target_cells(s: &Session, p: &Value, id: ShapeId, cmd: &str) -> Result<impl Fn(&Table) -> Result<Vec<(usize, usize)>> + use<>> {
     // `cells` is a list of [row, col]: anything else, or an entry that is not one, is refused, never
     // dropped or read as absent (which would act on the selection or the whole table).
     let cells: Option<Vec<(usize, usize)>> = match p.get("cells") {
@@ -549,7 +563,12 @@ fn target_cells(s: &Session, p: &Value, cmd: &str) -> Result<impl Fn(&Table) -> 
     };
     let st = s.doc()?;
     // A selected range grows over the merged cells it touches; with only a caret, the caret's cell is used.
-    let sel = st.selection.cells.map(|(_, a, b)| (a, b, true)).or_else(|| st.selection.text.as_ref().and_then(|t| t.cell).map(|c| (c, c, false)));
+    let sel = st
+        .selection
+        .cells
+        .filter(|c| c.0 == id)
+        .map(|(_, a, b)| (a, b, true))
+        .or_else(|| st.selection.text.as_ref().filter(|t| t.shape == id && !t.notes).and_then(|t| t.cell).map(|c| (c, c, false)));
     let cmd = cmd.to_string();
     Ok(move |t: &Table| match (&cells, sel) {
         // Each listed cell must be in the table, so a command never reports success for a cell
@@ -569,9 +588,10 @@ fn target_cells(s: &Session, p: &Value, cmd: &str) -> Result<impl Fn(&Table) -> 
 }
 
 fn cell_fill(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = table_id(s, p, "table.cellFill")?;
     let fill = if bool_or(p, "none", false) { Some(deckcraft_model::Fill::None) } else { color_param(p, "color").map(deckcraft_model::Fill::solid) };
-    let targets = target_cells(s, p, "table.cellFill")?;
-    with_table(s, p, "table.cellFill", move |t| {
+    let targets = target_cells(s, p, id, "table.cellFill")?;
+    with_table(s, id, "table.cellFill", move |t| {
         for (r, c) in targets(t)? {
             if let Some(cell) = t.cell_mut(r, c) {
                 cell.fill.clone_from(&fill);
@@ -587,6 +607,7 @@ const TOP: usize = 2;
 const BOTTOM: usize = 3;
 
 fn borders(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = table_id(s, p, "table.borders")?;
     use deckcraft_model::Line;
     let which = str_param(p, "which").unwrap_or("all").to_string();
     const WHICH: [&str; 12] = ["all", "outside", "inside", "insideH", "insideV", "top", "bottom", "left", "right", "diagDown", "diagUp", "none"];
@@ -604,8 +625,8 @@ fn borders(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // "none" clears to no line, so the table style's own lines don't show through either.
     let line = if which == "none" { Line::none() } else { line };
-    let targets = target_cells(s, p, "table.borders")?;
-    with_table(s, p, "table.borders", move |t| {
+    let targets = target_cells(s, p, id, "table.borders")?;
+    with_table(s, id, "table.borders", move |t| {
         let list = targets(t)?;
         let (Some(r0), Some(r1), Some(c0), Some(c1)) =
             (list.iter().map(|x| x.0).min(), list.iter().map(|x| x.0).max(), list.iter().map(|x| x.1).min(), list.iter().map(|x| x.1).max())
@@ -670,6 +691,7 @@ fn borders(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn cell_margins(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = table_id(s, p, "table.cellMargins")?;
     // PowerPoint's presets (left/right, top/bottom).
     let base = match str_param(p, "preset") {
         Some("none") => [0.0; 4],
@@ -680,8 +702,8 @@ fn cell_margins(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let side = |k: &str, i: usize| f64_param(p, k).filter(|v| v.is_finite()).map_or(base[i], |v| v.clamp(0.0, 400.0));
     let m = [side("left", 0), side("right", 1), side("top", 2), side("bottom", 3)];
-    let targets = target_cells(s, p, "table.cellMargins")?;
-    with_table(s, p, "table.cellMargins", move |t| {
+    let targets = target_cells(s, p, id, "table.cellMargins")?;
+    with_table(s, id, "table.cellMargins", move |t| {
         for (r, c) in targets(t)? {
             if let Some(cell) = t.cell_mut(r, c) {
                 cell.margins = Some(m);
@@ -693,6 +715,7 @@ fn cell_margins(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn cell_align(s: &mut Session, p: &Value) -> Result<Value> {
     use deckcraft_model::text::{Align, Anchor};
+    let id = table_id(s, p, "table.cellAlign")?;
     // A value that is not a string is refused, not taken as absent.
     for k in ["align", "anchor"] {
         if p.get(k).is_some_and(|v| !v.is_null() && !v.is_string()) {
@@ -717,8 +740,8 @@ fn cell_align(s: &mut Session, p: &Value) -> Result<Value> {
             o => return Err(bad("table.cellAlign", format!("unknown anchor {o:?}; one of top, middle, bottom"))),
         }),
     };
-    let targets = target_cells(s, p, "table.cellAlign")?;
-    with_table(s, p, "table.cellAlign", move |t| {
+    let targets = target_cells(s, p, id, "table.cellAlign")?;
+    with_table(s, id, "table.cellAlign", move |t| {
         for (r, c) in targets(t)? {
             if let Some(cell) = t.cell_mut(r, c) {
                 if anchor.is_some() {
@@ -736,7 +759,8 @@ fn cell_align(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn distribute(s: &mut Session, p: &Value, rows: bool) -> Result<Value> {
-    with_table(s, p, "table.distribute", move |t| {
+    let id = table_id(s, p, "table.distribute")?;
+    with_table(s, id, "table.distribute", move |t| {
         if rows {
             let h = t.height() / t.n_rows().max(1) as f64;
             t.rows.iter_mut().for_each(|r| r.height = h);
@@ -764,10 +788,11 @@ fn index_in_table(cmd: &str, key: &str, index: &TableIndex, n: usize, axis: &str
 }
 
 fn column_width(s: &mut Session, p: &Value) -> Result<Value> {
-    let (_, c) = at(s, p, "table.columnWidth")?;
+    let id = table_id(s, p, "table.columnWidth")?;
+    let (_, c) = at(s, p, id, "table.columnWidth")?;
     let w = f64_param(p, "width").ok_or_else(|| bad("table.columnWidth", "missing `width`"))?.clamp(4.0, 4000.0);
     let keep_total = bool_or(p, "keepTotal", false);
-    with_table(s, p, "table.columnWidth", move |t| {
+    with_table(s, id, "table.columnWidth", move |t| {
         let c = index_in_table("table.columnWidth", "col", &c, t.n_cols(), "column")?;
         // Keeping the table's width, the column to the right gives or takes the difference (dragging
         // an inner border). The last column has none: the table gets wider or narrower.
@@ -794,9 +819,10 @@ fn column_width(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn row_height(s: &mut Session, p: &Value) -> Result<Value> {
-    let (r, _) = at(s, p, "table.rowHeight")?;
+    let id = table_id(s, p, "table.rowHeight")?;
+    let (r, _) = at(s, p, id, "table.rowHeight")?;
     let h = f64_param(p, "height").ok_or_else(|| bad("table.rowHeight", "missing `height`"))?.clamp(4.0, 4000.0);
-    with_table(s, p, "table.rowHeight", move |t| {
+    with_table(s, id, "table.rowHeight", move |t| {
         let r = index_in_table("table.rowHeight", "row", &r, t.n_rows(), "row")?;
         if let Some(x) = t.rows.get_mut(r) {
             x.height = h;
@@ -911,7 +937,7 @@ pub(crate) fn selected_cells_text(st: &DocState) -> Option<String> {
 pub(crate) fn clear_selected_cells(s: &mut Session) -> Result<Value> {
     let Some((id, ..)) = s.doc()?.selection.cells else { return ok() };
     let cells = s.doc()?.selection.cells;
-    with_table(s, &json!({"id": id}), "edit.delete", move |t| {
+    with_table(s, id, "edit.delete", move |t| {
         let range = selected_range(cells, id, t);
         for (r, row) in t.rows.iter_mut().enumerate() {
             for (c, cell) in row.cells.iter_mut().enumerate() {
@@ -948,7 +974,7 @@ fn draw_line(s: &mut Session, p: &Value) -> Result<Value> {
     let to = point_param(p, "to").ok_or_else(|| bad("table.drawLine", "missing `to`"))?;
     let (id, o) = table_at(s, p, from).ok_or_else(|| bad("table.drawLine", "no table there"))?;
     let (a, b) = ((from.0 - o.0, from.1 - o.1), (to.0 - o.0, to.1 - o.1));
-    with_table(s, &json!({"id": id.0}), "table.drawLine", move |t| {
+    with_table(s, id, "table.drawLine", move |t| {
         if crate::drawtable::draw_line(t, a, b) { Ok(()) } else { Err(bad("table.drawLine", "the line doesn't divide any cell")) }
     })
 }
@@ -958,7 +984,7 @@ fn erase_line(s: &mut Session, p: &Value) -> Result<Value> {
     let tol = p.get("tol").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(6.0).clamp(0.5, 50.0);
     let (id, o) = table_at(s, p, at).ok_or_else(|| bad("table.eraseLine", "no table there"))?;
     let q = (at.0 - o.0, at.1 - o.1);
-    with_table(s, &json!({"id": id.0}), "table.eraseLine", move |t| {
+    with_table(s, id, "table.eraseLine", move |t| {
         if crate::drawtable::erase_at(t, q, tol) { Ok(()) } else { Err(bad("table.eraseLine", "no border to erase there")) }
     })
 }
