@@ -100,6 +100,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
+    // An enabled slide shortcut takes the arrows before Craft can move focus within the toolbar.
+    let toolbar_focused = fullscreen && !show.reading && !show.grid && show.control_focused;
+    let navigation_shortcuts = CommandState::new().enabled(!toolbar_focused);
+    bcx.publish(ShowCommands::Next, navigation_shortcuts.clone());
+    bcx.publish(ShowCommands::Previous, navigation_shortcuts);
     if out.keep && show.focus_controls_pending {
         frame::request_repaint(&ctx);
     }
@@ -129,7 +134,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
     let ctx = ui.ctx().clone();
     publish(bcx, show);
-    bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, false);
+    let _ = bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, false);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
     let picked =
@@ -157,7 +162,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     navigation.trackpad_rotate = false;
     navigation.touch_gestures = false;
     if show.reading {
-        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, false);
+        let _ = bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, false);
     }
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
@@ -166,6 +171,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
+    let mut drew_controls = false;
     with_env(
         ui,
         |env| {
@@ -195,10 +201,16 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     }
                     show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     publish(bcx, show);
-                    if !show.reading {
-                        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, p.focus_controls);
-                    }
+                    let navigation = if show.reading {
+                        None
+                    } else {
+                        drew_controls = true;
+                        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen, p.focus_controls)
+                    };
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
+                    if let Some(command) = navigation {
+                        out.keep &= run_command(show, p.doc, p.now, command, ShowWindow::Audience, &p.zoom);
+                    }
                     commands(bcx, show, p, out);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
@@ -239,6 +251,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                 });
         },
     );
+    show.control_focused &= drew_controls;
     media_wake
 }
 

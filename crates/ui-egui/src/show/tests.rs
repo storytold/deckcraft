@@ -218,7 +218,8 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
 fn keyboard_reveals_the_hidden_fullscreen_controls() {
     use egui_kittest::kittest::Queryable;
 
-    let session = deckcraft_engine::Session::with_new();
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
     let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.run_steps(3);
@@ -233,14 +234,24 @@ fn keyboard_reveals_the_hidden_fullscreen_controls() {
     harness.run_steps(3);
     assert!(harness.query_by_label("Previous").is_some_and(|button| button.is_focused()), "the shortcut focuses the first toolbar button");
 
-    for _ in 0..2 {
-        harness.key_press(egui::Key::ArrowRight);
-        harness.run_steps(2);
-    }
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Next").is_some_and(|button| button.is_focused()), "Right moves focus to Next");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "moving focus does not change slides");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "Enter activates the focused Next button");
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
     assert!(harness.query_by_label("Pen").is_some_and(|button| button.is_focused()), "the arrow keys reach Pen in the revealed toolbar");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
     assert!(harness.state().show.as_ref().unwrap().pen, "Enter activates Pen through its focused button");
+
+    harness.get_by_label("Previous").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "clicking Previous still navigates while the toolbar has focus");
 }
 
 /// Browsed shows keep the windowed pointer-movement behavior.

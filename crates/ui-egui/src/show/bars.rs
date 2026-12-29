@@ -16,13 +16,28 @@ use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 const STRIP_HEIGHT: f32 = 34.0;
 
+fn navigation_button(icon: &'static str, label: &'static str, command: ShowCommands, fullscreen: bool) -> IconButton<'static> {
+    let icon = IconId::new(icon);
+    if fullscreen { IconButton::new(icon).label(Word::plain(label)) } else { IconButton::command(icon, command) }
+}
+
 /// The slide's room, reserving the Reading View strip along its bottom edge.
 pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
     if reading { Rect::from_min_max(room.min, pos2(room.max.x, (room.max.y - STRIP_HEIGHT).max(room.min.y))) } else { room }
 }
 
-/// Shows command-bound audience controls and the document's Reading View slide count; `now` is the show's clock.
-pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect, now: f64, fullscreen: bool, take_focus: bool) {
+/// Shows the audience controls and Reading View slide count; `now` is the show's clock.
+/// Returns a fullscreen Previous or Next activation independently of the slide navigation shortcuts.
+pub(crate) fn show(
+    ui: &mut Ui,
+    show: &mut Show,
+    doc: &Presentation,
+    room: Rect,
+    now: f64,
+    fullscreen: bool,
+    take_focus: bool,
+) -> Option<ShowCommands> {
+    let mut navigation = None;
     if !fullscreen || show.reading || show.grid {
         show.control_hovered = false;
         show.control_focused = false;
@@ -68,7 +83,7 @@ pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect,
         }
         let awake = if fullscreen { show.controls_awake(now) } else { show.pointer_awake(now) };
         if !awake && !show.zoom_arm && !take_focus {
-            return;
+            return None;
         }
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.floating.bar").max_rect(rect));
         let mut focused = false;
@@ -78,10 +93,20 @@ pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect,
         Bar::new(Word::plain("Slide show controls"), BarKind::Tool).over_picture().background_press(BarBackgroundPress::Absorb).show(
             &mut child,
             |ui, _| {
-                let previous = IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous);
+                let previous = navigation_button("chevron_left", tl!("Previous"), ShowCommands::Previous, fullscreen);
                 let previous = if take_focus { previous.request_focus(focus::FocusRequest::Take) } else { previous };
-                focused |= held(previous.show(ui).response().id);
-                focused |= held(IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui).response().id);
+                let previous = previous.show(ui);
+                let next = navigation_button("chevron_right", tl!("Next"), ShowCommands::Next, fullscreen).show(ui);
+                focused |= held(previous.response().id) || held(next.response().id);
+                if fullscreen {
+                    navigation = if previous.clicks > 0 {
+                        Some(ShowCommands::Previous)
+                    } else if next.clicks > 0 {
+                        Some(ShowCommands::Next)
+                    } else {
+                        None
+                    };
+                }
                 focused |= held(ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui).response().id);
                 focused |= held(ToggleButton::command(ShowCommands::Laser).icon(IconId::new("target")).icon_only().show(ui).response().id);
                 focused |= held(ToggleButton::command(ShowCommands::Black).label(Word::plain("Black")).show(ui).response().id);
@@ -96,4 +121,5 @@ pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect,
             ui.ctx().request_repaint();
         }
     }
+    navigation
 }
