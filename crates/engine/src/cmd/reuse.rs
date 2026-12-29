@@ -356,6 +356,18 @@ fn relink_styles(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
 
 /// Relink an imported master (`doc.masters[index]`): its shapes, text styles and layouts. Call after
 /// relinking its slides, whose text inherits from it.
+/// Links to slides in a master's shared text styles (`doc.masters[index]`), which relinking it with
+/// an empty map removes.
+pub(crate) fn style_slide_links(doc: &Presentation, index: usize) -> usize {
+    let Some(m) = doc.masters.get(index) else { return 0 };
+    let slide = |h: &Option<Hyperlink>| h.as_ref().is_some_and(|h| matches!(h.action, Action::Slide { .. }));
+    [&m.title_style, &m.body_style, &m.other_style]
+        .into_iter()
+        .flat_map(|l| l.levels.iter().flatten())
+        .map(|lv| usize::from(slide(&lv.run.link)) + usize::from(slide(&lv.run.hover)))
+        .sum()
+}
+
 pub(crate) fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let mut m = original.as_ref().clone();
@@ -515,7 +527,7 @@ fn drop_kept_links(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
 /// inherits from it takes the links into its own list style (the text of a layout or master
 /// placeholder, whose list style is shared too, onto its runs) and the shared styles give them up.
 /// Relinking each body then leaves only the removed ranges without a link. Call before relinking.
-pub(crate) fn localize_master_links(doc: &mut Presentation, index: usize, slides: &mut [Slide], map: &HashMap<SlideId, SlideId>) {
+fn localize_master_links(doc: &mut Presentation, index: usize, slides: &mut [Slide], map: &HashMap<SlideId, SlideId>) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let uses_master = |sl: &Slide| original.layouts.iter().any(|l| l.id == sl.layout);
     let shared = || {

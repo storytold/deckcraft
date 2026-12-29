@@ -349,12 +349,12 @@ fn a_template_keeps_its_web_links_when_it_drops_its_slide_links() {
 
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "Point one"})).unwrap();
-    s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+    let out = s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Added later"})).unwrap();
     let doc = &s.doc().unwrap().doc;
-    let in_style = doc.masters[0].title_style.level(0).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
-    let slide = doc.slides.last().unwrap();
-    let title = slide.shapes.iter().find(|sh| sh.ph_type().is_some_and(|k| k.is_title())).and_then(|sh| sh.text.as_ref());
-    let on_slide = title.and_then(|t| t.list_style.level(0)).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
-    assert!(in_style == Some(web.clone()) || on_slide == Some(web.clone()), "the web link still shows: style {in_style:?}, slide {on_slide:?}");
-    assert!(doc.masters[0].title_style.level(1).and_then(|l| l.run.link.as_ref()).is_none(), "the slide link is gone");
+    let style = &doc.masters[0].title_style;
+    let in_style = style.level(0).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
+    assert_eq!(in_style, Some(web), "the shared style keeps the web link, for the slides added later too");
+    assert!(style.level(1).and_then(|l| l.run.link.as_ref()).is_none(), "the slide link is gone");
+    assert_eq!(out.get("lostLinks"), Some(&json!(1)), "the removed style link is reported: {out}");
 }
