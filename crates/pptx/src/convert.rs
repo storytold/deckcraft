@@ -1425,6 +1425,12 @@ fn apply_trendline_lines(raw: &str, series: &mut [dm_chart::Series]) {
     }
 }
 
+fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let ln = root.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
+    Some(line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln)))
+}
+
 fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     let mut out = dm_chart::Chart {
         kind: chart_type_from(c.kind),
@@ -1448,6 +1454,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         palette: c.palette,
         plot_fill: c.plot_fill.map(fill_from),
         chart_fill: c.chart_fill.map(fill_from),
+        chart_line: None,
         text_color: c.text_color.map(color_ref_from),
         hole_size: c.hole_size,
         gap_width: c.gap_width,
@@ -1479,6 +1486,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
         apply_trendline_lines(raw, &mut out.series);
+        out.chart_line = read_chart_line(raw);
     }
     out
 }
