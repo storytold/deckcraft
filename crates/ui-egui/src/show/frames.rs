@@ -501,6 +501,10 @@ fn prepare_transition(
     let Some(p) = show.trans.as_mut().map(|tr| tr.progress(now)) else { return };
     if p >= 1.0 {
         show.trans = None;
+        // The preview's exit check ran before preparation cleared its transition.
+        if show.preview_only && !show.autoplay {
+            ctx.request_repaint();
+        }
         return;
     }
     let Some(tr) = &show.trans else { return };

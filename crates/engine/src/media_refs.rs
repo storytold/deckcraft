@@ -140,6 +140,7 @@ macro_rules! walkers {
             opt_line(&$($m)? c.gridlines_line, f);
             opt_fill(&$($m)? c.plot_fill, f);
             opt_fill(&$($m)? c.chart_fill, f);
+            opt_line(&$($m)? c.chart_line, f);
         }
 
         fn shape_at(s: &$($m)? Shape, f: &mut F, depth: usize) {
