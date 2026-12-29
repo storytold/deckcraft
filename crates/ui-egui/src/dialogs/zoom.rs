@@ -43,7 +43,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
     }
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "zoom", fields, move |fields| {
-        let mut options = vec![("fit".into(), "Fit".into())];
+        let mut options = vec![("fit".into(), tl!("Fit").into())];
         options.extend(
             ZOOM_PRESETS
                 .iter()

@@ -35,7 +35,7 @@ impl SlideApp {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if let Some(error) = failure {
-            self.set_status(format!("Couldn't save AutoRecover information: {error}"));
+            self.set_status_message(crate::i18n::Message::Fmt("Couldn't save AutoRecover information: {error}", vec![("error", error.to_string())]));
         }
     }
 
