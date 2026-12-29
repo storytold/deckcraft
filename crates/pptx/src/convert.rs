@@ -1350,6 +1350,17 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         for (dst, src) in out.series.iter_mut().zip(&parsed.series) {
             dst.refs = src.refs.clone();
         }
+        // Some of what the shared model holds has no place in ours (or changes on the way there and
+        // back), so an unchanged chart is recognised in our terms and written back as it was.
+        // (The writer does this itself for an Office 2016 chart.)
+        if !raw.contains(cd_chart::write::NS_CX) {
+            let mut back = chart_from(parsed.clone());
+            back.kept = c.kept.clone();
+            if back == *c {
+                out.verbatim = true;
+                return out;
+            }
+        }
         // The adapter understands series-level label deletion, but the shared reader does
         // not. Compare using the same interpretation as import before letting its writer
         // discard the original chart and its workbook/style/colour relationships.
