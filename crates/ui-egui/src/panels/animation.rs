@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Mixed, Selection, SelectionChange};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Mixed, Selection, SelectionChange, SelectionModel as _};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon as DisplayIcon, Shade, Text};
@@ -97,7 +97,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     };
     // Triggered effects have no position on the click sequence.
     let eligible_sel = |i| selected.contains(&i) && tl.start_of(i).is_some();
-    let eligible_shape = |i| anims.get(i).is_some_and(|a| sel_shapes.contains(&a.shape)) && tl.start_of(i).is_some();
+    let eligible_shape = |i: usize| anims.get(i).is_some_and(|a| sel_shapes.contains(&a.shape)) && tl.start_of(i).is_some();
     let from = lead
         .filter(|&i| eligible_sel(i))
         .or_else(|| (0..anims.len()).find(|&i| eligible_sel(i)))
