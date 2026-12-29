@@ -359,9 +359,10 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(mut body) = s.clipboard.text.clone() {
             let mut lost = reuse::Lost::default();
             if foreign {
-                // An end mark isn't pasted, so its link is not one to report.
+                // Only the runs are pasted, so a link of a default or an end mark is not one to report.
+                body.list_style = Default::default();
                 for p in &mut body.paragraphs {
-                    (p.end_props.link, p.end_props.hover) = (None, None);
+                    (p.def_props, p.end_props) = Default::default();
                 }
                 reuse::relink_text(&mut body, &[], false, &HashMap::new(), &mut lost);
             }
@@ -1064,11 +1065,11 @@ mod tests {
         let mut other = deck();
         let into = other.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80], "text": "To: "})).unwrap()["id"].clone();
         other.execute("text.edit", &json!({"id": into})).unwrap();
-        let mut only_end_mark_linked = copied_text.clone();
-        for run in &mut only_end_mark_linked.text.as_mut().unwrap().paragraphs[0].runs {
-            run.props.link = None;
-        }
-        for (clip, lost) in [(copied_text, 1), (only_end_mark_linked, 0)] {
+        let mut only_unpasted_links = copied_text.clone();
+        let paragraph = &mut only_unpasted_links.text.as_mut().unwrap().paragraphs[0];
+        paragraph.def_props.link = paragraph.runs[0].props.link.take();
+        paragraph.end_props.link.clone_from(&paragraph.def_props.link);
+        for (clip, lost) in [(copied_text, 1), (only_unpasted_links, 0)] {
             other.clipboard = clip;
             let out = other.execute("edit.paste", &json!({})).unwrap();
             assert_eq!((out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0), links(&other, &[2])), (lost, vec![]), "text: {out}");
