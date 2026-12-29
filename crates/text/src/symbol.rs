@@ -6,6 +6,21 @@ pub(crate) fn is_symbol_font(family: &str) -> bool {
     f.starts_with("wingdings") || f == "symbol" || f.starts_with("webdings") || f.starts_with("marlett") || f.starts_with("monotype sorts")
 }
 
+/// The symbol-font code of `ch` (as U+F000 + code) and the symbol font it belongs to, in text whose
+/// Latin font is `latin` and whose `a:sym` font is `sym`. A private-use character is a code of the
+/// `a:sym` font, or of the Latin font when that is a symbol font. A plain character up to U+00FF is
+/// a code only in a symbol font of its own: "m" in Symbol is μ. `None` for any other character.
+pub(crate) fn symbol_code<'a>(ch: char, latin: &'a str, sym: Option<&'a str>) -> Option<(char, &'a str)> {
+    let latin = Some(latin).filter(|f| is_symbol_font(f));
+    match ch as u32 {
+        0xF000..=0xF0FF => sym.filter(|f| is_symbol_font(f)).or(latin).map(|f| (ch, f)),
+        // Not the no-break space and the soft hyphen.
+        0xA0 | 0xAD => None,
+        c @ (0x21..=0x7E | 0x80..=0xFF) => Some((char::from_u32(0xF000 | c)?, latin?)),
+        _ => None,
+    }
+}
+
 /// Does `face` draw the symbol-font character `c` (a U+F0xx private-use code)? Either directly at
 /// the PUA, or, when the face has no private-use mapping (Apple's "Symbol" maps its glyphs to real
 /// Unicode), at the Adobe Symbol encoding's real character, or at the ASCII character itself when
@@ -48,11 +63,17 @@ pub(crate) fn symbol_fallback_char(ch: char, sym: Option<&str>) -> Option<char> 
         return Some(' ');
     }
     if sym.eq_ignore_ascii_case("symbol") {
-        // 0x60, the radical-extender fragment, is the one CUS fragment code inside the ASCII
-        // range: it has no look-alike, so it stays unmapped instead of drawing as '`'.
-        return symbol_unicode(low).or_else(|| ((0x21..=0x7E).contains(&low) && low != 0x60).then_some(low)).and_then(char::from_u32);
+        return symbol_look_alike(low);
     }
     map_symbol_bullet(&ch.to_string(), Some(sym)).chars().next()
+}
+
+/// The Unicode character for the Symbol font's `code`: its standard one, or the ASCII character
+/// itself. `None` for the fragment glyphs, which have none.
+fn symbol_look_alike(code: u32) -> Option<char> {
+    // 0x60, the radical-extender fragment, is the one CUS fragment code inside the ASCII
+    // range: it has no look-alike, so it stays unmapped instead of drawing as '`'.
+    symbol_unicode(code).or_else(|| ((0x21..=0x7E).contains(&code) && code != 0x60).then_some(code)).and_then(char::from_u32)
 }
 
 /// The real-Unicode character the Symbol font's code `code` (0x00–0xFF) maps to, in the Adobe
@@ -282,6 +303,92 @@ pub fn symbol_char(face: &FontFace, font: &str, c: char) -> Option<char> {
     Some(symbol_font_char(face, &s, Some(font)).unwrap_or_else(|| map_symbol_bullet(&s, Some(font)).chars().next().unwrap_or('•')))
 }
 
+/// The Unicode character closest to a code of Wingdings, for the codes that aren't bullets: those
+/// are in [`map_symbol_bullet`]. Unicode has the exact shape of nearly all of them (L2/12-368), but
+/// few fonts have its newer arrows and boxes, so those take an older character.
+fn wingdings_look_alike(code: u32) -> Option<char> {
+    let nth = |first: char, k: u32| char::from_u32(first as u32 + k);
+    Some(match code {
+        0x22 => '✂',
+        0x23 => '✁',
+        0x28 => '☎',
+        0x29 => '✆',
+        0x2a => '✉',
+        0x36 => '⌛',
+        0x37 => '⌨',
+        0x3e => '✇',
+        0x3f => '✍',
+        0x41 => '✌',
+        0x45 => '☜',
+        0x46 => '☞',
+        0x47 => '☝',
+        0x48 => '☟',
+        0x4a => '☺',
+        0x4b => '😐',
+        0x4c => '☹',
+        0x4e => '☠',
+        0x4f => '⚐',
+        0x51 => '✈',
+        0x52 => '☼',
+        0x54 => '❄',
+        0x55..=0x57 => '✞',
+        0x58 => '✠',
+        0x59 => '✡',
+        0x5a => '☪',
+        0x5b => '☯',
+        0x5d => '☸',
+        // The signs of the zodiac.
+        0x5e..=0x69 => nth('♈', code - 0x5e)?,
+        0x6a | 0x6b => '&',
+        0x6d => '❍',
+        0x70 | 0xa8 => '□',
+        0x72 => '❒',
+        0x78 => '⌧',
+        0x7a => '⌘',
+        0x7b => '❀',
+        0x7c => '✿',
+        0x7d => '❝',
+        0x7e => '❞',
+        // Digits in a circle, white and black.
+        0x80 => '⓪',
+        0x81..=0x8a => nth('①', code - 0x81)?,
+        0x8b => '⓿',
+        0x8c..=0x95 => nth('❶', code - 0x8c)?,
+        0x9e => '·',
+        0xa1..=0xa3 => '○',
+        0xa4 => '◉',
+        0xa5 => '◎',
+        0xaa => '✦',
+        0xab => '★',
+        0xac => '✶',
+        0xad => '✴',
+        0xae => '✹',
+        0xaf => '✵',
+        0xb5 => '✪',
+        0xb6 => '✰',
+        0xd5 => '⌫',
+        0xd6 => '⌦',
+        0xdc => '➲',
+        0xdf | 0xe7 => '←',
+        0xe0 => '→',
+        0xe1 | 0xe9 => '↑',
+        0xe2 | 0xea => '↓',
+        0xe3 | 0xeb => '↖',
+        0xe4 | 0xec => '↗',
+        0xe5 | 0xed => '↙',
+        0xe6 | 0xee => '↘',
+        0xef => '⇦',
+        0xf1 => '⇧',
+        0xf2 => '⇩',
+        0xf3 => '⇔',
+        0xf4 => '⇳',
+        0xfb => '✗',
+        0xfd => '☒',
+        0xfe => '☑',
+        _ => return None,
+    })
+}
+
 /// The Unicode bullet for a symbol-font bullet character (Wingdings, Symbol), or the character.
 pub fn map_symbol_bullet(c: &str, font: Option<&str>) -> String {
     let f = font.unwrap_or("").to_ascii_lowercase();
@@ -308,6 +415,14 @@ pub fn map_symbol_bullet(c: &str, font: Option<&str>) -> String {
         || (font.is_none() && ('\u{f000}'..='\u{f0ff}').contains(&first))
     {
         let code = (first as u32) & 0xff;
+        if f == "symbol" {
+            // A character that isn't a code of the font ("•") is drawn as it is.
+            let is_code = (first as u32) < 0x100 || ('\u{f000}'..='\u{f0ff}').contains(&first);
+            return if is_code { symbol_look_alike(code).unwrap_or('•') } else { first }.to_string();
+        }
+        if let Some(c) = wingdings_look_alike(code).filter(|_| f == "wingdings") {
+            return c.to_string();
+        }
         // Wingdings 2 and 3 put different shapes at the same codes.
         if f.starts_with("wingdings 2") {
             let m = match code {
@@ -315,8 +430,17 @@ pub fn map_symbol_bullet(c: &str, font: Option<&str>) -> String {
                 0x9e..=0xa1 => '■',
                 0xa2..=0xa5 => '◆',
                 0xea..=0xf3 => '★',
-                0xb7..=0xbf => '○',
+                0xae | 0xbf => '◆',
+                0xbe => '■',
+                0xb7..=0xbd => '○',
+                0xc6..=0xcc => '✚',
+                0xcd..=0xd3 => '✖',
+                0xd4..=0xe4 => '✱',
+                0x43 => '☞',
+                0x4f => '✗',
                 0x50 => '✓',
+                0x52 => '☑',
+                0x54 => '☒',
                 _ => '•',
             };
             return m.to_string();
@@ -327,6 +451,10 @@ pub fn map_symbol_bullet(c: &str, font: Option<&str>) -> String {
                 0x7c | 0x74 => '◄',
                 0x70 => '▲',
                 0x71 => '▼',
+                0x21 | 0x9d => '←',
+                0x22 | 0x9e => '→',
+                0x23 | 0x9f => '↑',
+                0x24 | 0xa0 => '↓',
                 0xc6 | 0xc7 => '➔',
                 _ => '▶',
             };

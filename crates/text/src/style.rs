@@ -1,5 +1,6 @@
 use super::run::{RunEffects, Underline};
 use super::shape::run_effects;
+use super::symbol::is_symbol_font;
 use super::{Arc, Caps, Ctx, Fill, FontDb, FontFace, FontSlot, ParaProps, Rect, Rgba, RunProps, ScriptTag, Spacing, Strike, resolve};
 
 /// Values for fields (`slidenum`, `datetime…`, `footer`). `None` keeps the field's saved text.
@@ -58,6 +59,8 @@ pub(crate) struct Style {
     /// The `a:sym` family: private-use characters (U+F000–U+F0FF, as PowerPoint stores symbol-font
     /// characters) are drawn in it.
     pub(crate) sym: Option<String>,
+    /// The Latin family when it is a symbol font: its characters are codes of that font. Else empty.
+    pub(crate) own_symbols: String,
     /// Heading font (`+mj-…`): the theme's major font set applies.
     major: bool,
     /// Pair kerning on: `a:rPr/@kern` is set and the size reaches it.
@@ -180,6 +183,7 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
         ea,
         cs,
         sym: r.font_sym.as_deref().map(|f| ctx.master.theme.font(f)).filter(|f| !f.trim().is_empty()),
+        own_symbols: if is_symbol_font(&family) { family } else { String::new() },
         major,
         kern: r.kern.is_some_and(|k| k > 0.0 && size + 1e-6 >= k * scale),
     }

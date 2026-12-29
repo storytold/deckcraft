@@ -1,7 +1,7 @@
 use super::autonum;
 use super::run::{RunEffects, TextShadow};
 use super::style::{Cell, Opts, ParaShaped, Style, face_chain, make_style};
-use super::symbol::{covers_symbol, is_symbol_font, map_symbol_bullet, symbol_fallback_char, symbol_font_char, symbol_map_char};
+use super::symbol::{covers_symbol, is_symbol_font, map_symbol_bullet, symbol_code, symbol_fallback_char, symbol_font_char, symbol_map_char};
 use super::{
     Arc, Bullet, Caps, Ctx, Fill, FontDb, FontFace, FontSlot, HashMap, ParaProps, RunKind, RunProps, ScriptTag, Shape, ShapeParams, TextBody,
     UnicodeSegmentation, bidi, resolve, script,
@@ -191,19 +191,16 @@ fn shape_cells(
         // Emoji, and pictographs asked to look like text (U+FE0E), pick their own face.
         let neutral =
             cluster.iter().all(|c| script::script_of(*c).is_none()) && !deckcraft_fonts::is_emoji_cluster(cluster) && !cluster.contains(&'\u{FE0E}');
-        // A symbol-font character (U+F0xx) with an `a:sym` font draws in that font when it's there.
+        // A symbol-font character draws in that font when it's there: a U+F0xx code of the `a:sym`
+        // font, or any character of text that is itself in Symbol or Wingdings.
         // Some installed Symbol faces (Apple's on macOS) have no private-use mapping: they map the
         // glyphs to real Unicode, so the PUA code is remapped to that character when shaping.
-        let sym_face = st
-            .sym
-            .as_deref()
-            .filter(|_| cluster.first().is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(c)))
-            .filter(|f| db.has_family(f))
-            .map(|f| db.face(f, st.style_name))
-            .filter(|f| covers_symbol(f, cluster.first().copied().unwrap_or(' ')));
+        let code = cluster.first().and_then(|c| symbol_code(*c, &st.own_symbols, st.sym.as_deref()));
+        let sym_face =
+            code.filter(|(_, f)| db.has_family(f)).map(|(c, f)| (c, db.face(f, st.style_name))).filter(|(c, f)| covers_symbol(f, *c)).map(|(_, f)| f);
         // Without that font, the code draws as the Unicode look-alike (not a missing-glyph box).
         let mapped: Vec<char>;
-        let cluster = match cluster.first().and_then(|c| symbol_fallback_char(*c, st.sym.as_deref())).filter(|_| sym_face.is_none()) {
+        let cluster = match code.and_then(|(c, f)| symbol_fallback_char(c, Some(f))).filter(|_| sym_face.is_none()) {
             Some(m) => {
                 mapped = std::iter::once(m).chain(cluster.iter().skip(1).copied()).collect();
                 mapped.as_slice()
@@ -223,7 +220,11 @@ fn shape_cells(
             }
             (None, _) => {
                 let chain = chains.entry((si, slot, sc)).or_insert_with(|| face_chain(ctx, st, slot, sc));
-                db.cascade(cluster, chain, st.style_name)
+                match code.filter(|(_, f)| f.eq_ignore_ascii_case("symbol")) {
+                    // The letters of a missing Symbol font are drawn in its stand-in.
+                    Some((_, f)) => db.cascade(cluster, &[&[db.document_face(f, st.style_name)], chain.as_slice()].concat(), st.style_name),
+                    None => db.cascade(cluster, chain, st.style_name),
+                }
             }
         };
         let fi = face_index(faces, &face);
@@ -260,7 +261,7 @@ fn shape_cells(
     let lang = |i: usize| styles.get(char_style.get(i).copied().unwrap_or(0)).and_then(|st| st.lang.as_deref());
     let kern = |i: usize| styles.get(char_style.get(i).copied().unwrap_or(0)).is_some_and(|st| st.kern);
     let up = |i: usize| cells.get(i).is_some_and(|c| c.upright);
-    let sym = |i: usize| styles.get(char_style.get(i).copied().unwrap_or(0)).and_then(|st| st.sym.as_deref());
+    let sym = |i: usize| styles.get(char_style.get(i).copied().unwrap_or(0)).map(|st| (st.sym.as_deref(), st.own_symbols.as_str()));
     let key = |i: usize| (levels.get(i).copied(), char_face.get(i).copied(), scripts.get(i).map(|s| s.0), upper(i), lang(i), kern(i), up(i), sym(i));
     let mut items: Vec<(usize, usize)> = Vec::new();
     let mut a = 0;
@@ -398,11 +399,13 @@ fn shape_item(
     let (Some(&b0), Some(&b1)) = (byte_of.get(range.start), byte_of.get(range.end)) else { return };
     let features = shaping_features(cells.get(range.clone()).unwrap_or(&[]), styles, script);
     let params = ShapeParams { features: &features, rtl, script, language: lang };
-    let sym = styles.get(first.style).and_then(|st| st.sym.as_deref());
+    let (own_symbols, sym) = styles.get(first.style).map_or(("", None), |st| (st.own_symbols.as_str(), st.sym.as_deref()));
     let glyphs = deckcraft_fonts::shape_range(face, text, b0..b1, &params, |ch| {
-        let ch = if upper { caps_char(ch) } else { ch };
-        let own_font = sym.is_some_and(|s| face.family.eq_ignore_ascii_case(s));
-        symbol_map_char(face, ch, sym).or_else(|| symbol_fallback_char(ch, sym).filter(|_| !own_font)).unwrap_or(ch)
+        let Some((code, font)) = symbol_code(ch, own_symbols, sym) else {
+            return if upper { caps_char(ch) } else { ch };
+        };
+        let own_font = face.family.eq_ignore_ascii_case(font);
+        symbol_map_char(face, code, Some(font)).or_else(|| symbol_fallback_char(code, Some(font)).filter(|_| !own_font)).unwrap_or(ch)
     });
     let upem = face.upem.max(1.0);
     let scale_of = |cell: &Cell| {

@@ -137,7 +137,8 @@ fn office_twin(family: &str) -> Option<&'static str> {
     let f = family.to_ascii_lowercase();
     Some(match f.as_str() {
         "liberation sans" | "helvetica" | "helv" => "Arial",
-        "liberation serif" | "times" | "tms rmn" => "Times New Roman",
+        // Symbol's letters and digits are those of a Times.
+        "liberation serif" | "times" | "tms rmn" | "symbol" => "Times New Roman",
         _ => {
             let base = f
                 .strip_suffix(" baltic")

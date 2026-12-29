@@ -2234,3 +2234,41 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
 }
+
+/// The character each glyph of `text` is drawn as, in a run set in `font` with the `a:sym` font `sym`.
+fn drawn_as(text: &str, font: &str, sym: Option<&str>) -> String {
+    let (p, mut sh) = setup(text, 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    para.runs[0].props.font = Some(font.into());
+    para.runs[0].props.font_sym = sym.map(Into::into);
+    let l = lay(&p, &sh, 900.0, 300.0);
+    let gid = |f: &FontFace, c: char| deckcraft_fonts::first_glyph(f, &[c]);
+    let drawn = |f: &FontFace, g: u32| ('\u{20}'..'\u{3000}').find(|c| f.covers(*c) && gid(f, *c) == g).unwrap_or('?');
+    l.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| drawn(&r.face, g.0)).collect::<Vec<_>>()).collect()
+}
+
+#[test]
+fn text_in_a_missing_symbol_font_draws_its_symbols() {
+    let missing = |f: &str| !FontDb::global().has_family(f);
+    if missing("Symbol") {
+        // "m" in Symbol is μ, kept as it is typed or in the private-use form.
+        assert_eq!(drawn_as("abm \u{F06D}S5\u{B6}", "Symbol", None), "αβμ μΣ5∂");
+        assert_eq!(drawn_as("m\u{F06D}", "Arial", Some("Symbol")), "mμ", "only the codes are symbols");
+        assert_eq!(drawn_as("α•", "Symbol", None), "α•", "a character that is no code");
+    }
+    if missing("Wingdings") {
+        assert_eq!(drawn_as("\u{F0E0}\u{F0E8}J", "Wingdings", None), "→➔☺");
+        assert_eq!(drawn_as("J\u{F0E0}", "Arial", Some("Wingdings")), "J→");
+    }
+}
+
+#[test]
+fn symbol_codes_have_their_own_look_alikes() {
+    let face = FontDb::global().face("Inter", "Regular");
+    for (font, code, c) in [("Symbol", '\u{B6}', '∂'), ("Symbol", 'D', 'Δ'), ("Symbol", '-', '−'), ("Symbol", '\u{A7}', '♣'), ("Wingdings", '\u{A8}', '□')] {
+        assert_eq!(symbol_char(&face, font, code), Some(c), "{font} {code:?}");
+        assert_eq!(map_symbol_bullet(&code.to_string(), Some(font)), c.to_string(), "{font} {code:?}");
+    }
+    assert_eq!(map_symbol_bullet("•", Some("Symbol")), "•");
+}
