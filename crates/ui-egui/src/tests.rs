@@ -2083,6 +2083,23 @@ fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_i
     assert!(!started, "the status bar does not start a window drag");
 }
 
+#[test]
+fn title_bar_appearance_button_names_current_state_and_switches() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    h.get_by_role_and_label(Role::Button, "Light appearance, switch to dark").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Dark);
+    assert!(h.query_by_role_and_label(Role::Button, "Light appearance, switch to dark").is_none());
+    h.get_by_role_and_label(Role::Button, "Dark appearance, switch to light").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+}
+
 /// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
 /// window keeps its place.
 #[test]
@@ -2107,4 +2124,18 @@ fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
     }
     assert!(!started, "a drag on the zoom slider does not move the window");
     assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
+}
+
+#[test]
+fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
+    // #1305: the install-location hint was a status message, which opening the file Finder
+    // launched the app with clears.
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    let app = harness.state_mut();
+    app.set_standing_status("move me to Applications");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
+    app.set_status("Recovered 1 unsaved presentation");
+    assert_eq!(app.shown_status().as_deref(), Some("Recovered 1 unsaved presentation"));
+    app.note_recent("/tmp/talk.pptx");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
 }
