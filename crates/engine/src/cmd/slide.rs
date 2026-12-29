@@ -535,6 +535,13 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
             Some(sl.shapes.iter().filter(|o| o.ph.is_some() && o.xfrm.is_none()).map(|o| (o.id, deckcraft_model::resolve::xfrm(&ctx, o))).collect())
         })
         .unwrap_or_default();
+    // The outlines the slide's placeholders have from the old layout: those follow the new one.
+    let old_geoms: Vec<_> = doc
+        .slides
+        .get(index)
+        .and_then(|sl| doc.layout(sl.layout))
+        .map(|(_, l)| l.shapes.iter().filter_map(|s| Some((s.ph.as_ref()?.clone(), s.geom.clone()))).collect())
+        .unwrap_or_default();
     let mut fresh = vec![];
     for ls in lay_shapes.iter().filter(|x| x.ph.as_ref().is_some_and(|p| !p.kind.is_footer_kind())) {
         let id = deckcraft_model::ShapeId(doc.alloc_id().ok_or_else(|| bad("slide.layout", NO_ID_SPACE))?);
@@ -558,15 +565,23 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
             Some(k) => {
                 let mut o = old.remove(k);
                 if let Some(p) = o.ph.as_mut() {
+                    if old_geoms.iter().any(|(q, g)| q.kind == p.kind && q.idx == p.idx && *g == o.geom) {
+                        o.geom = ls.geom.clone();
+                    }
                     p.kind = lph.kind;
                     p.idx = lph.idx;
                 }
                 o.xfrm = None;
                 out.push(o);
             }
-            None => {
-                out.push(deckcraft_model::Shape { id, name: ls.name.clone(), ph: Some(lph), text: Some(TextBody::default()), ..Default::default() })
-            }
+            None => out.push(deckcraft_model::Shape {
+                id,
+                name: ls.name.clone(),
+                geom: ls.geom.clone(),
+                ph: Some(lph),
+                text: Some(TextBody::default()),
+                ..Default::default()
+            }),
         }
     }
     // Leftover placeholders with content stay as they were (positioned); empty ones go.
@@ -1429,6 +1444,31 @@ mod tests {
         let texts = texts_by_kind(&s);
         assert!(texts.contains(&(deckcraft_model::PhType::Body, "One\nTwo".into())), "{texts:?}");
         assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
+    }
+
+    /// A round picture placeholder is round on a new slide, as it is on one read from the file, and
+    /// an object that had its outline from the old layout gets it from the new one.
+    #[test]
+    fn placeholders_take_the_outline_of_their_layout() {
+        use deckcraft_model::Geom;
+        let mut s = Session::with_new();
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().expect("doc").doc);
+        for l in doc.masters.iter_mut().flat_map(|m| &mut std::sync::Arc::make_mut(m).layouts) {
+            for x in l.shapes.iter_mut().filter(|x| x.ph.as_ref().is_some_and(|p| p.kind == deckcraft_model::PhType::Picture)) {
+                x.geom = Geom::preset("ellipse");
+            }
+        }
+        let round = |s: &Session| {
+            let st = s.doc().expect("doc");
+            let slide = st.doc.slides.get(st.selection.slide).expect("slide");
+            slide.shapes.iter().filter(|x| x.geom == Geom::preset("ellipse")).count()
+        };
+        s.execute("slide.new", &json!({"layout": "pictureWithCaption"})).expect("new slide");
+        assert_eq!(round(&s), 1, "a new slide");
+        s.execute("slide.layout", &json!({"layout": "titleAndContent"})).expect("layout");
+        assert_eq!(round(&s), 0, "back to a plain one");
+        s.execute("slide.layout", &json!({"layout": "pictureWithCaption"})).expect("layout");
+        assert_eq!(round(&s), 1, "a layout applied");
     }
 
     #[test]
