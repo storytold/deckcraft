@@ -475,7 +475,8 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
                     | deckcraft_model::ShapeKind::Media(_)
                     | deckcraft_model::ShapeKind::Group { .. }
             );
-            if sh.descr.trim().is_empty() && !sh.decorative && (needs_alt || crate::icons::is_inserted_icon(sh)) {
+            let picture_filled_shape = matches!((&sh.kind, &sh.fill), (ShapeKind::Shape, Some(deckcraft_model::Fill::Picture(_))));
+            if sh.descr.trim().is_empty() && !sh.decorative && (needs_alt || picture_filled_shape || crate::icons::is_inserted_icon(sh)) {
                 out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Missing alternative text"}));
             } else if needs_alt && !sh.decorative && alt_is_file_name(&st.doc, sh) {
                 // Insert Picture and Insert Video/Audio name a shape after its file, which is all
@@ -1353,6 +1354,47 @@ mod accessibility_contrast_tests {
     fn pptx_round_trip(s: &mut Session) {
         let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
         s.execute("file.openBytes", &json!({"name": "deck.pptx", "data": saved["data"]})).unwrap();
+    }
+
+    #[test]
+    fn picture_filled_shapes_need_alt_text_after_a_pptx_round_trip() {
+        let mut s = Session::with_new();
+        let picture = crate::cmd::base64_encode(&test_png());
+        let mut insert_shape = |x, picture_fill| {
+            let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 70, 75, 45]})).unwrap()["id"].as_u64().unwrap();
+            if picture_fill {
+                s.execute("shape.fill", &json!({"id": id, "picture": picture})).unwrap();
+            }
+            id
+        };
+        let missing = insert_shape(50, true);
+        let described = insert_shape(150, true);
+        let decorative = insert_shape(250, true);
+        insert_shape(350, false);
+        s.execute("shape.altText", &json!({"ids": [described], "text": "A pattern of colored squares"})).unwrap();
+        s.execute("shape.altText", &json!({"ids": [decorative], "decorative": true})).unwrap();
+        let standalone =
+            s.execute("insert.picture", &json!({"data": picture, "name": "palette.png", "rect": [450, 70, 75, 45]})).unwrap()["id"].as_u64().unwrap();
+
+        let alt_text_findings = |s: &mut Session| {
+            let issues = s.execute("review.accessibility", &json!({})).unwrap();
+            issues
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|issue| match issue["issue"].as_str() {
+                    Some("Missing alternative text" | "Alternative text is a file name") => {
+                        Some((issue["shape"].as_u64().unwrap(), issue["issue"].as_str().unwrap().to_owned()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = alt_text_findings(&mut s);
+        pptx_round_trip(&mut s);
+        let reopened = alt_text_findings(&mut s);
+        let expected = [(missing, "Missing alternative text".to_owned()), (standalone, "Alternative text is a file name".to_owned())];
+        assert_eq!([before.as_slice(), reopened.as_slice()], [&expected[..], &expected[..]]);
     }
 
     #[test]
