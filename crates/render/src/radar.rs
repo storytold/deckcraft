@@ -10,6 +10,7 @@ use vello_cpu::RenderContext;
 
 use crate::chart::{label, series_fill, series_line};
 use crate::color;
+use crate::stroke::series_stroke;
 
 /// The point at `frac` of the radius along spoke `i` of `n` (the first spoke points up).
 fn spoke(cen: Point, r: f64, i: usize, n: usize, frac: f64) -> Point {
@@ -115,7 +116,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
             let col = series_line(rctx, c, si, s);
             let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
             ctx.set_paint(color(col, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(lw).with_join(kurbo::Join::Round));
+            ctx.set_stroke(series_stroke(s.line.as_ref(), &p, lw));
             ctx.stroke_path(&p);
             if s.marker.is_some() {
                 for q in &pts {

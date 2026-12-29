@@ -34,17 +34,12 @@ pub(crate) fn stroke(
     // Square caps on a dashed line square off only the line's own two ends (where a dash is
     // drawn): each dash itself ends flat, as PowerPoint draws them.
     let mut square_ends = None;
-    if let Some(d) = &line.dash {
-        let pat: Vec<f64> = d.pattern().iter().map(|v| v * lw.max(0.75)).collect();
-        let pat = dash_with_caps(pat, cap, sw);
-        let pat = limit_dash_count(path, pat);
-        if !pat.is_empty() && pat.iter().all(|v| *v > 0.0) {
-            if cap == kurbo::Cap::Square {
-                sk = sk.with_caps(kurbo::Cap::Butt);
-                square_ends = Some(square_dash_ends(path, &pat, sw));
-            }
-            sk = sk.with_dashes(0.0, pat);
+    if let Some(pat) = dash_lengths(line, path, cap, lw, sw) {
+        if cap == kurbo::Cap::Square {
+            sk = sk.with_caps(kurbo::Cap::Butt);
+            square_ends = Some(square_dash_ends(path, &pat, sw));
         }
+        sk = sk.with_dashes(0.0, pat);
     }
     ctx.set_transform(m);
     match &line.fill {
@@ -71,6 +66,27 @@ pub(crate) fn stroke(
     ctx.stroke_path(path);
     if let Some(ends) = square_ends {
         ctx.fill_path(&ends);
+    }
+}
+
+/// The dash and gap lengths of `line` along `path`, for a line `lw` wide drawn `drawn_width` wide;
+/// `None` for a solid line.
+fn dash_lengths(line: &Line, path: &BezPath, cap: kurbo::Cap, lw: f64, drawn_width: f64) -> Option<Vec<f64>> {
+    let pat = line.dash.as_ref()?.pattern().iter().map(|v| v * lw.max(0.75)).collect();
+    let pat = limit_dash_count(path, dash_with_caps(pat, cap, drawn_width));
+    (!pat.is_empty() && pat.iter().all(|v| *v > 0.0)).then_some(pat)
+}
+
+/// The stroke of a chart series' line, `lw` wide along `path`: round joins and ends, or the file's
+/// dashes and their caps.
+pub(crate) fn series_stroke(line: Option<&Line>, path: &BezPath, lw: f64) -> kurbo::Stroke {
+    use deckcraft_model::style::LineCap;
+    let solid = kurbo::Stroke::new(lw).with_join(kurbo::Join::Round).with_caps(kurbo::Cap::Round);
+    let Some(line) = line else { return solid };
+    let cap = if line.cap == Some(LineCap::Round) { kurbo::Cap::Round } else { kurbo::Cap::Butt };
+    match dash_lengths(line, path, cap, lw, lw) {
+        Some(pat) => solid.with_caps(cap).with_dashes(0.0, pat),
+        None => solid,
     }
 }
 

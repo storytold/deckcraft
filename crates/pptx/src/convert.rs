@@ -1163,7 +1163,7 @@ fn series_to(s: &dm_chart::Series) -> cd_chart::Series {
         x_values: s.x_values.clone(),
         sizes: s.sizes.clone(),
         fill: s.fill.as_ref().map(fill_to),
-        line: s.line.as_ref().map(line_to),
+        line: s.line.as_ref().map(series_line_to),
         point_fills: s.point_fills.iter().map(|(i, f)| (*i, fill_to(f))).collect(),
         data_labels: s.data_labels,
         smooth: s.smooth,
@@ -1196,6 +1196,12 @@ fn series_to(s: &dm_chart::Series) -> cd_chart::Series {
         }),
         refs: cd_chart::SeriesRefs::default(),
     }
+}
+
+/// A series' line as the shared chart reader sees it, without the dash and cap that
+/// `apply_series_dashes` adds: an unchanged chart then still matches its original part.
+fn series_line_to(l: &dm_style::Line) -> cd_style::Line {
+    cd_style::Line { dash: None, cap: None, ..line_to(l) }
 }
 
 fn series_from(s: cd_chart::Series) -> dm_chart::Series {
@@ -1371,12 +1377,8 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     let Ok(root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
         return false;
     };
-    let Some(pa) = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")]) else {
-        return false;
-    };
     let mut changed = false;
-    let sers = pa.elements().flat_map(|g| g.children(craft_xml::Local("ser")));
-    for (ser_el, dst) in sers.zip(series) {
+    for (ser_el, dst) in series_elements(&root).zip(series) {
         let deleted = ser_el
             .path(&[craft_xml::Local("dLbls"), craft_xml::Local("delete")])
             .map(|v| v.attr_local("val").and_then(craft_xml::value::to_bool).unwrap_or(true));
@@ -1386,6 +1388,26 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
         }
     }
     changed
+}
+
+/// The `c:ser` elements of a chart part, in the order the shared reader lists the series.
+fn series_elements(root: &craft_xml::El) -> impl Iterator<Item = &craft_xml::El> {
+    let plot_area = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")]);
+    plot_area.into_iter().flat_map(|pa| pa.elements()).flat_map(|group| group.children(craft_xml::Local("ser")))
+}
+
+/// Adds the dash and cap of each series' line (`c:ser/c:spPr/a:ln`), which the shared reader skips.
+fn apply_series_dashes(raw: &str, series: &mut [dm_chart::Series]) {
+    let Ok(mut root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else { return };
+    craft_drawingml::xmlx::resolve_mc(&mut root);
+    for (ser_el, s) in series_elements(&root).zip(series) {
+        let ln = ser_el.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")]);
+        if let (Some(ln), Some(line)) = (ln, &mut s.line) {
+            let read = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
+            line.dash = read.dash;
+            line.cap = read.cap;
+        }
+    }
 }
 
 fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
@@ -1448,6 +1470,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     };
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
+        apply_series_dashes(raw, &mut out.series);
         out.chart_line = read_chart_line(raw);
     }
     out

@@ -6,12 +6,13 @@ use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_model::Shape;
 use deckcraft_model::chart::{Chart, ChartType, TrendlineType, axis_scale};
 use deckcraft_model::resolve::Ctx;
-use deckcraft_model::style::{ColorRef, Fill};
+use deckcraft_model::style::{ColorRef, Fill, Line};
 use deckcraft_model::text::{Align, Anchor, Bullet, TextBody};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::RenderContext;
 
 use crate::color;
+use crate::stroke::series_stroke;
 
 const SLOTS: [SchemeSlot; 6] =
     [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6];
@@ -73,8 +74,9 @@ enum Paint {
     Pattern(String, Rgba, Rgba),
     /// `a:noFill`: only the outline, if any, shows.
     Nothing,
-    /// A line series' legend key: its colour and width, and whether it carries a marker.
-    Line(Rgba, f64, bool),
+    /// A line series' legend key: its colour and width, whether it carries a marker, and its line
+    /// when that is dashed.
+    Line(Rgba, f64, bool, Option<Line>),
 }
 
 /// The paint of fill `f` as a bar or legend key draws it; the palette's `fallback` when the file
@@ -98,7 +100,7 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
         }
         Paint::Pattern(name, fg, bg) => crate::pattern::fill(ctx, name, *fg, *bg, 1.0, &r.to_path(0.1), m),
         Paint::Nothing => {}
-        Paint::Line(c, width, marker) => {
+        Paint::Line(c, width, marker, dashed) => {
             // A short stretch of the series' line through the key's middle, with the marker on it.
             let mid = (r.y0 + r.y1) / 2.0;
             let mut p = BezPath::new();
@@ -106,7 +108,7 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
             p.line_to((r.x1, mid));
             ctx.set_transform(m);
             ctx.set_paint(color(*c, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(width.min(r.height() * 0.4)));
+            ctx.set_stroke(series_stroke(dashed.as_ref(), &p, width.min(r.height() * 0.4)));
             ctx.stroke_path(&p);
             if *marker {
                 ctx.fill_path(&kurbo::Circle::new(((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3).to_path(0.1));
@@ -614,6 +616,15 @@ fn title_advance(area: Rect, content_height: f64, size: f64, base: f64) -> f64 {
     (content_height + size * 0.4).min((area.height() - base * 3.7 - 1.0).max(0.0))
 }
 
+/// The width of a legend key, in text sizes.
+const KEY_WIDTH: f64 = 0.7;
+/// The width of the lines' keys in a legend with dashed lines, long enough to show the dashes.
+const DASHED_KEY_WIDTH: f64 = 2.4;
+
+fn is_dashed(line: &Line) -> bool {
+    line.dash.as_ref().is_some_and(|d| !d.pattern().is_empty())
+}
+
 struct LegendDraw<'a, 'ctx> {
     rctx: &'a Ctx<'ctx>,
     chart: &'a Chart,
@@ -644,19 +655,24 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
             (size, e.and_then(|e| e.bold).unwrap_or(false), col)
         })
         .collect();
-    let item_ws: Vec<f64> = legend_items.iter().zip(&styles).map(|((n, _, _), (sz, _, _))| n.chars().count() as f64 * sz * 0.55 + sz * 1.6).collect();
-    let tallest = styles.iter().map(|s| s.0).fold(base, f64::max);
-    let size = if vertical {
-        (item_ws.iter().copied().fold(0.0, f64::max).min(width * 0.4), styles.iter().map(|s| s.0 * 1.5).sum::<f64>())
-    } else {
-        (item_ws.iter().sum::<f64>().min(width * 0.9), tallest * 1.4)
+    let legend_width = |key: f64| {
+        let items = legend_items.iter().zip(&styles).map(|((n, _, _), (sz, _, _))| n.chars().count() as f64 * sz * 0.55 + sz * (key + 0.9));
+        if vertical { items.fold(0.0, f64::max) } else { items.sum::<f64>() }
     };
+    let max_width = width * if vertical { 0.4 } else { 0.9 };
+    let has_dashes = legend_items.iter().any(|(_, paint, _)| matches!(paint, Paint::Line(_, _, _, Some(_))));
+    let key_width = if has_dashes && legend_width(DASHED_KEY_WIDTH) <= max_width { DASHED_KEY_WIDTH } else { KEY_WIDTH };
+    let tallest = styles.iter().map(|s| s.0).fold(base, f64::max);
+    let height = if vertical { styles.iter().map(|s| s.0 * 1.5).sum::<f64>() } else { tallest * 1.4 };
+    let size = (legend_width(key_width).min(max_width), height);
     let (origin, plot_area) = legend_layout(pos, size, area, base, c.legend_overlay);
     area = plot_area;
     let (mut x, mut y) = (origin.x, origin.y);
     for ((name, paint, outline), (sz, bold, col)) in legend_items.iter().zip(&styles) {
         let (sz, bold, col) = (*sz, *bold, *col);
-        let key = Rect::new(x, y + sz * 0.3, x + sz * 0.7, y + sz);
+        let own_width = if matches!(paint, Paint::Line(..)) { key_width } else { KEY_WIDTH };
+        let key = Rect::new(x, y + sz * 0.3, x + sz * own_width, y + sz);
+        let text_x = x + sz * (key_width + 0.3);
         fill_with(ctx, paint, key, m);
         if let Some((oc, ow)) = outline.filter(|o| o.1 > 0.0) {
             ctx.set_transform(m);
@@ -670,13 +686,13 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
             rctx,
             m,
             name,
-            Rect::new(x + sz, y, x + sz + tw, y + sz * 1.3),
+            Rect::new(text_x, y, text_x + tw, y + sz * 1.3),
             LabelStyle { size: sz, align: Align::Left, anchor: Anchor::Middle, col, bold },
         );
         if vertical {
             y += sz * 1.5;
         } else {
-            x += tw + sz * 0.6;
+            x = text_x + tw - sz * 0.4;
         }
     }
     area
@@ -702,11 +718,8 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
                 let line = !k.is_bar_like() && !matches!(k, ChartType::Area | ChartType::StackedArea | ChartType::FilledRadar);
                 if matches!(k, ChartType::Line | ChartType::LineMarkers | ChartType::StackedLine | ChartType::Radar) {
                     let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
-                    (
-                        s.name.clone(),
-                        Paint::Line(series_line(rctx, c, i, s), lw, k == ChartType::LineMarkers || (k == ChartType::Radar && s.marker.is_some())),
-                        None,
-                    )
+                    let marker = k == ChartType::LineMarkers || (k == ChartType::Radar && s.marker.is_some());
+                    (s.name.clone(), Paint::Line(series_line(rctx, c, i, s), lw, marker, s.line.clone().filter(is_dashed)), None)
                 } else if line {
                     (s.name.clone(), Paint::Color(series_line(rctx, c, i, s)), None)
                 } else if k.is_bar_like() {
@@ -1052,7 +1065,7 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         } else if kind != ChartType::Scatter {
             let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
             ctx.set_paint(color(col, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(lw).with_join(kurbo::Join::Round).with_caps(kurbo::Cap::Round));
+            ctx.set_stroke(series_stroke(s.line.as_ref(), &p, lw));
             ctx.stroke_path(&p);
         }
         if matches!(kind, ChartType::LineMarkers | ChartType::Scatter | ChartType::Bubble) {
