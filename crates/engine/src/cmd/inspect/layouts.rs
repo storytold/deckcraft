@@ -78,6 +78,21 @@ mod tests {
     }
 
     #[test]
+    fn layout_inventory_assigns_a_shared_layout_id_only_to_the_first_master() {
+        let mut s = Session::with_new();
+        let p = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let mut second = (*p.masters[0]).clone();
+        second.id = MasterId(p.alloc_id().unwrap());
+        second.layouts.retain(|layout| layout.id == p.slides[0].layout);
+        p.masters.push(Arc::new(second));
+
+        let inventory = s.execute("document.layouts", &json!({})).unwrap();
+        let masters = &inventory["masters"];
+        assert_eq!(masters[0]["layouts"][0]["slides"], json!([0]));
+        assert_eq!(masters[1]["layouts"][0]["slides"], json!([]));
+    }
+
+    #[test]
     fn layout_inventory_does_not_assign_a_missing_layout_to_the_first_master() {
         let mut s = Session::with_new();
         let p = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
