@@ -170,7 +170,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "inspect_slide",
             "Inspect slide",
             "One slide's shapes with ids, kinds, boxes [x,y,w,h], placeholder types, text, fills, tables, charts; plus background, transition, animations, notes.",
-            obj(json!({"index": int("Slide index (default: current)")}), &[]),
+            obj(
+                json!({
+                    "index": int("Slide index (default: current)"),
+                    "chartPoints": boolean("Include per-series xValues and bubble sizes when present (default: false)"),
+                }),
+                &[],
+            ),
             true,
         ),
         tool(
