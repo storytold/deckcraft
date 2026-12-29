@@ -446,12 +446,21 @@ impl SlideApp {
         args["slides"] = json!(picked);
         let result = match self.reuse_target {
             Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[]),
-            _ => self.session.execute("slide.reuse", &args).map(|_| ()).map_err(|e| e.to_string()),
+            _ => self.session.execute("slide.reuse", &args).map_err(|e| e.to_string()),
         };
         match result {
-            Ok(()) => {
+            Ok(out) => {
                 self.reuse_target = None;
-                self.set_status_message(crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides"));
+                let lost = out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0);
+                self.set_status_message(if lost > 0 {
+                    crate::i18n::Message::Count(
+                        lost,
+                        "Removed {n} link to a slide that was not reused",
+                        "Removed {n} links to slides that were not reused",
+                    )
+                } else {
+                    crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides")
+                });
                 Ok(())
             }
             Err(e) => {
@@ -707,7 +716,7 @@ impl SlideApp {
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params, &slides)
+            self.execute_on_target(&target, name, &cmd, &params, &slides).map(|_| ())
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
@@ -718,7 +727,7 @@ impl SlideApp {
     }
 
     /// Run on the captured place and slide selection, restoring the user's current view afterward.
-    /// A missing document or slide cancels the file.
+    /// A missing document or slide cancels the file. Returns the command's result.
     fn execute_on_target(
         &mut self,
         target: &FileTarget,
@@ -726,10 +735,10 @@ impl SlideApp {
         cmd: &str,
         params: &Value,
         slides: &[deckcraft_model::SlideId],
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
-            return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
+            return self.session.execute(cmd, params).map_err(|e| e.to_string());
         };
         let Some(idx) = self.session.documents().iter().position(|d| d.uid == *doc) else {
             return Err(format!("{name} was not applied: the presentation it was chosen for is closed"));
@@ -755,7 +764,7 @@ impl SlideApp {
             st.selection.text = None;
             st.selection.cells = None;
         }
-        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
+        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
         if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
             // Restore A before reactivating B; insertion can have shifted A's viewed slide.
             if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {

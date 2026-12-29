@@ -414,6 +414,45 @@ fn editing_shrink_text_stores_the_layout_scale() {
     assert!(font_scale.is_some_and(|v| v < 1.0), "redo brings the stored fit back: {font_scale:?}");
 }
 
+/// A text box whose file sets no autofit keeps its size when typed in, and the save adds no
+/// setting; one with "resize shape to fit text", which a new text box has, still fits (#3349).
+#[test]
+fn typing_resizes_only_text_boxes_set_to_fit_their_text() {
+    let reopen = |s: &mut Session| {
+        let data = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap()["data"].clone();
+        s.execute("file.openBytes", &json!({"name": "boxes.pptx", "data": data})).unwrap();
+    };
+    for unset in [true, false] {
+        let mut s = session();
+        let id = s.execute("insert.textBox", &json!({"rect": [100, 100, 240, 200], "text": "Hi"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("shape.setBounds", &json!({"id": id, "h": 200})).unwrap();
+        if unset {
+            s.edit(|doc, sel| {
+                let shapes = crate::shapes_mut(doc, sel).unwrap();
+                deckcraft_model::find_shape_mut(shapes, ShapeId(id as u32)).unwrap().text.as_mut().unwrap().body.autofit = None;
+                Ok(())
+            })
+            .unwrap();
+        }
+        reopen(&mut s);
+        let before = s.doc().unwrap().shapes().last().unwrap().clone();
+        s.execute("text.edit", &json!({"id": before.id.0})).unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+        reopen(&mut s);
+        let after = s.doc().unwrap().shapes().last().unwrap().clone();
+        let (old, new) = (before.xfrm.unwrap(), after.xfrm.unwrap());
+        let text = after.text.unwrap();
+        assert!(text.text().contains('!'), "the edit was saved");
+        assert_eq!(text.body.autofit, before.text.unwrap().body.autofit, "the save keeps the setting as it was");
+        if unset {
+            assert_eq!(text.body.autofit, None);
+            assert_eq!(new, old, "a box with no autofit setting keeps its size");
+        } else {
+            assert!(new.h < old.h, "a tall box set to fit its text shrinks to it: {} -> {}", old.h, new.h);
+        }
+    }
+}
+
 #[test]
 fn smart_quotes_and_autocorrect() {
     let mut s = session();
