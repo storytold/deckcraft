@@ -167,6 +167,7 @@ fn fullscreen_controls_reveal_at_the_corner_and_stay_while_hovered() {
 /// Keyboard focus keeps the actual toolbar mounted until Tab moves it elsewhere.
 #[test]
 fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
@@ -183,17 +184,17 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
         harness.key_press(egui::Key::Tab);
         harness.run_steps(2);
     }
-    assert!(harness.query_by_label("Previous").is_some_and(|button| button.is_focused()), "Tab focuses the Previous command");
+    assert!(harness.query_by_role_and_label(Role::Button, "Previous").is_some_and(|button| button.is_focused()), "Tab focuses the Previous command");
     assert!(harness.state().show.as_ref().unwrap().control_focused, "the toolbar owns roving focus");
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
     harness.hover_at(pos2(500.0, 350.0));
     harness.run_steps(2);
     assert!(harness.state().show.as_ref().unwrap().control_focused, "roving focus survives the corner timeout and slide-area movement");
     assert!(
-        harness.query_by_label("Previous").is_some_and(|button| button.is_focused()),
+        harness.query_by_role_and_label(Role::Button, "Previous").is_some_and(|button| button.is_focused()),
         "pointer movement does not move keyboard focus from Previous"
     );
-    assert!(harness.query_by_label("Slide show controls").is_some(), "the toolbar stays open while a command has focus");
+    assert!(harness.query_by_role_and_label(Role::Toolbar, "Slide show controls").is_some(), "the toolbar stays open while a command has focus");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the focused Previous command remains operable");
@@ -206,7 +207,10 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     }
     assert!(!harness.state().show.as_ref().unwrap().control_focused, "Tab moves focus outside the toolbar");
     harness.run_steps(2);
-    assert!(harness.query_by_label("Slide show controls").is_none(), "the toolbar hides after focus leaves and the timer has expired");
+    assert!(
+        harness.query_by_role_and_label(Role::Toolbar, "Slide show controls").is_none(),
+        "the toolbar hides after focus leaves and the timer has expired"
+    );
     let slide = harness.state().show.as_ref().unwrap().state.slide;
     harness.key_press(egui::Key::ArrowRight);
     harness.run_steps(2);
@@ -216,6 +220,7 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
 /// The fullscreen toolbar stays keyboard-accessible after it times out with the pointer away.
 #[test]
 fn keyboard_reveals_the_hidden_fullscreen_controls() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
 
     let mut session = deckcraft_engine::Session::with_new();
@@ -228,15 +233,18 @@ fn keyboard_reveals_the_hidden_fullscreen_controls() {
     harness.hover_at(pos2(500.0, 350.0));
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
     harness.run_steps(2);
-    assert!(harness.query_by_label("Slide show controls").is_none(), "the toolbar has timed out");
+    assert!(harness.query_by_role_and_label(Role::Toolbar, "Slide show controls").is_none(), "the toolbar has timed out");
 
     harness.key_press(egui::Key::F8);
     harness.run_steps(3);
-    assert!(harness.query_by_label("Previous").is_some_and(|button| button.is_focused()), "the shortcut focuses the first toolbar button");
+    assert!(
+        harness.query_by_role_and_label(Role::Button, "Previous").is_some_and(|button| button.is_focused()),
+        "the shortcut focuses the first toolbar button"
+    );
 
     harness.key_press(egui::Key::ArrowRight);
     harness.run_steps(2);
-    assert!(harness.query_by_label("Next").is_some_and(|button| button.is_focused()), "Right moves focus to Next");
+    assert!(harness.query_by_role_and_label(Role::Button, "Next").is_some_and(|button| button.is_focused()), "Right moves focus to Next");
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "moving focus does not change slides");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
@@ -244,12 +252,15 @@ fn keyboard_reveals_the_hidden_fullscreen_controls() {
 
     harness.key_press(egui::Key::ArrowRight);
     harness.run_steps(2);
-    assert!(harness.query_by_label("Pen").is_some_and(|button| button.is_focused()), "the arrow keys reach Pen in the revealed toolbar");
+    assert!(
+        harness.query_by_role_and_label(Role::Button, "Pen").is_some_and(|button| button.is_focused()),
+        "the arrow keys reach Pen in the revealed toolbar"
+    );
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
     assert!(harness.state().show.as_ref().unwrap().pen, "Enter activates Pen through its focused button");
 
-    harness.get_by_label("Previous").click();
+    harness.get_by_role_and_label(Role::Button, "Previous").click();
     harness.run_steps(2);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "clicking Previous still navigates while the toolbar has focus");
 }
