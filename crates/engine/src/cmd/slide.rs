@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use super::{CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, has_doc, has_slide, ok, opt_usize_param, str_param, usize_param};
 use crate::{Result, Session, Target};
 
+mod off_canvas;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -51,6 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_slide,
             notes
         ),
+        cmd!(query "slide.offCanvas", "Inspect Off-Slide Shapes", [], None, "{index?} → visible shape frames past the slide edges, with ids, slide-space boxes and overhangs in points", has_doc, off_canvas::inspect),
         cmd!("slide.rename", "Rename Slide", [], None, "{name, index?}", has_slide, rename),
         cmd!("section.add", "Add Section", ["Home", "Slides", "Section"], None, "{name?, at?: slide index}", has_slide, section_add),
         cmd!("section.rename", "Rename Section", ["Home", "Slides", "Section"], None, "{index, name}", has_slide, section_rename),

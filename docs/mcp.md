@@ -150,3 +150,14 @@ command's parameters.
 `add_slide` and `slide.new` reject nonempty text when the layout has no matching placeholder.
 For example, Blank accepts neither title nor body text, and Title Only accepts just a title.
 The error identifies the unsupported field and no slide is added. Empty strings are allowed.
+
+## Check shape frames against the slide edges
+
+Call `run_command` with `{"command":"slide.offCanvas","params":{"index":0}}`. Omit
+`index` for the current slide. Each entry in `shapes` gives the shape id, the
+axis-aligned `box` in slide points after rotation and group transforms, and how
+far the frame extends beyond the `left`, `top`, `right` and `bottom` edges.
+A zero means no overhang on that side. The query checks visible slide shapes,
+including children instead of group frames. It skips master and layout graphics.
+This measures frames only. Text, shadows and strokes can extend farther, and
+some designs deliberately bleed off the slide.
