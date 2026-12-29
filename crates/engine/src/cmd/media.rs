@@ -329,6 +329,15 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_new_clip_plays_it() {
+        let mut s = Session::with_new();
+        s.execute("insert.audio", &json!({"name": "tone.wav", "data": base64_encode(&wav())})).expect("insert");
+        let slide = &s.doc().expect("doc").doc.slides[0];
+        let click = slide.shapes.last().expect("clip").click.as_ref().map(|c| &c.action);
+        assert_eq!(click, Some(&deckcraft_model::text::Action::PlayMedia));
+    }
+
+    #[test]
     fn insert_video_still_rejects_an_audio_only_file() {
         let mut s = Session::with_new();
         let bytes = include_bytes!("../../../media/tests/fixtures/tone.wma");
