@@ -575,6 +575,27 @@ fn placeholder_prompts_only_in_edit_view() {
     assert_eq!(ink(&show), 0);
 }
 
+/// The editor passes its interface language's lookup: the prompts are drawn as it returns them,
+/// and without one (exports, the CLI) they stay English.
+#[test]
+fn placeholder_prompts_are_drawn_through_the_prompt_translator() {
+    let p = Presentation::default();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let short = |s: &str| {
+        asked.borrow_mut().push(s.to_string());
+        "·".to_string()
+    };
+    let same = |s: &str| s.to_string();
+    let english = render_slide(&p, 0, &RenderOpts { scale: 0.5, edit: true, ..Default::default() });
+    let translated = render_slide(&p, 0, &RenderOpts { scale: 0.5, edit: true, prompt: Some(&short), ..Default::default() });
+    let unchanged = render_slide(&p, 0, &RenderOpts { scale: 0.5, edit: true, prompt: Some(&same), ..Default::default() });
+    let ink = |i: &Image| i.pixels.as_chunks::<4>().0.iter().filter(|px| px[0] < 200).count();
+    assert!(ink(&translated) * 4 < ink(&english), "the translated prompts are drawn instead");
+    assert_eq!(unchanged.pixels, english.pixels, "the English prompt, looked up unchanged, draws the same");
+    let asked = asked.borrow();
+    assert!(asked.iter().any(|s| s == "Click to add title") && asked.iter().any(|s| s == "Click to add subtitle"), "{asked:?}");
+}
+
 #[test]
 fn png_encodes() {
     let p = Presentation::default();
@@ -3789,6 +3810,67 @@ fn a_shape_whose_outline_is_not_finite_is_not_drawable() {
     assert!(!crate::geometry::drawable(&quad, m, 100.0, 50.0));
 }
 
+/// An audio clip with its own picture shows only that picture: the built-in speaker is not drawn
+/// over it (an imported .pptx stores a picture with every audio clip).
+#[test]
+fn an_audio_clips_own_picture_is_drawn_without_the_speaker_glyph() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    // As large as the box, as a real icon is (a tiny picture hid the glyph drawn over it).
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(200, 200, image::Rgb([0, 160, 0])))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let clip = |poster| Shape {
+        id: ShapeId(600),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 200.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip { video: false, poster, ..Default::default() }),
+        ..Default::default()
+    };
+    let mut p = deck_with(vec![]);
+    let media = p.add_media("icon.png", "image/png", png.into_inner()).expect("media");
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![clip(Some(media))];
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    // Every pixel inside the box is the picture's green: nothing drawn over it.
+    let off = (100..300).step_by(4).flat_map(|y| (100..300).step_by(4).map(move |x| (x, y))).filter(|&(x, y)| {
+        let [r, g, b, _] = img.pixel(x + 1, y + 1);
+        !(r < 20 && (140..=180).contains(&g) && b < 20)
+    });
+    assert_eq!(off.count(), 0, "only the clip's own picture inside its box");
+    // Without a picture, the built-in speaker is still drawn.
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![clip(None)];
+    let blank = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let drawn = (100..300)
+        .step_by(4)
+        .flat_map(|y| (100..300).step_by(4).map(move |x| (x, y)))
+        .filter(|&(x, y)| blank.pixel(x, y) != [255, 255, 255, 255])
+        .count();
+    assert!(drawn > 0, "a clip without a picture shows the speaker");
+}
+
+/// An audio clip whose own picture can't be decoded keeps its speaker: the clip still plays, and
+/// without the speaker it would show only the missing-picture box.
+#[test]
+fn an_audio_clip_whose_picture_cannot_be_drawn_keeps_the_speaker_glyph() {
+    let mut p = deck_with(vec![]);
+    let media = p.add_media("icon.png", "image/png", b"not a picture".to_vec()).expect("media");
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![Shape {
+        id: ShapeId(601),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 200.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip { video: false, poster: Some(media), ..Default::default() }),
+        ..Default::default()
+    }];
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    // The speaker is blue; the missing-picture box is grey.
+    let blue = (100..300)
+        .step_by(2)
+        .flat_map(|y| (100..300).step_by(2).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let [r, _, b, _] = img.pixel(x, y);
+            b as i32 > r as i32 + 60
+        })
+        .count();
+    assert!(blue > 0, "the speaker is drawn when the clip's picture can't be");
+}
+
 /// A WMF without a placeable header (the frame comes from its window records) holding `records`
 /// (function, parameter bytes).
 fn wmf_bare(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
@@ -3849,4 +3931,31 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(red(img.get_pixel(50, 50)), "red circle in the left half: {:?}", img.get_pixel(50, 50));
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
+}
+
+#[test]
+fn chart_outer_border_strokes_inside_frame_and_respects_no_fill() {
+    use deckcraft_model::style::Line;
+    let mut c = Chart::sample(ChartType::Column);
+    c.chart_fill = Some(Fill::solid(ColorRef::rgb(Rgba::WHITE)));
+    c.chart_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 4.0));
+    let sh = Shape { id: ShapeId(901), xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    for (x, y) in [(42, 140), (338, 140), (190, 42), (190, 238)] {
+        let px = img.pixel(x, y);
+        assert!(px[0] > 200 && px[1] < 50 && px[2] < 50, "expected red border at ({x}, {y}), got {px:?}");
+    }
+    assert_eq!(img.pixel(38, 140), [255, 255, 255, 255], "border must stay inset inside frame");
+
+    let mut no_border = Chart::sample(ChartType::Column);
+    no_border.chart_fill = Some(Fill::solid(ColorRef::rgb(Rgba::WHITE)));
+    no_border.chart_line = Some(Line::none());
+    let sh = Shape {
+        id: ShapeId(902),
+        xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)),
+        kind: ShapeKind::Chart(Box::new(no_border)),
+        ..Default::default()
+    };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(42, 140), [255, 255, 255, 255], "noFill border must not draw");
 }
