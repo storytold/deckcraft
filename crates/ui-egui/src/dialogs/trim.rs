@@ -136,6 +136,9 @@ pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mu
     if !matching_targets(app.session.active(), &app.dialogs.trim_targets) {
         return Err(tl!("The selected media changed while Trim Media was open. Reopen Trim Media before applying.").into());
     }
+    if app.dialogs.trim_targets.is_empty() {
+        return Err(tl!("Select a media clip before applying a trim.").into());
+    }
     let ms = |key| trim_ms(&result.fields, key);
     app.run("media.options", json!({"trimStart": ms("start"), "trimEnd": ms("end"), "fadeIn": ms("fin"), "fadeOut": ms("fout")})).map(|_| ())
 }
@@ -378,6 +381,22 @@ mod trim_media_tests {
         let current = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
 
         assert!(opened != current);
+    }
+
+    #[test]
+    fn applying_trim_without_a_clip_reports_a_translated_status() {
+        crate::i18n::use_fixture(
+            "de",
+            "@id\tlanguage.name\tDeutsch\n\tSelect a media clip before applying a trim.\tWählen Sie einen Medienclip aus, bevor Sie ihn kürzen.\n",
+        );
+        let mut harness = crate::test_harness::harness(Session::with_new(), crate::Services::default());
+        harness.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+        harness.run_steps(3);
+        let history = harness.state().session.active().unwrap().history.undo.len();
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim"}));
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+        assert_eq!(harness.state().fresh_status(), Some("Wählen Sie einen Medienclip aus, bevor Sie ihn kürzen."));
+        assert_eq!(harness.state().session.active().unwrap().history.undo.len(), history);
     }
 
     #[test]
