@@ -58,11 +58,11 @@ expect '<-V>' -V
 # The Launcher's own protocol is passed through untouched, never wrapped a second time.
 expect "$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$work/launcher" -- 'deck.pptx')" \
   --launch-profile nightly-v1 --profile-root "$work/launcher" -- 'deck.pptx'
-test ! -e "$profile"
+[[ ! -e "$profile" ]]
 # A profile needs a data folder: the launcher refuses instead of writing into /.
 status=0
 env -u XDG_DATA_HOME -u HOME PATH="$bin:$PATH" deckcraft-nightly deck.pptx >/dev/null 2>&1 || status=$?
 [[ "$status" -eq 2 ]] || { printf 'expected exit 2 without XDG_DATA_HOME/HOME, got %s\n' "$status" >&2; exit 1; }
-test ! -e "$work/home/.local/share/deckcraft-nightly"
+[[ ! -e "$work/home/.local/share/deckcraft-nightly" ]]
 
 echo "PASS: Arch Nightly handoff stages the hidden GUI, the shared launcher and the launch arguments"

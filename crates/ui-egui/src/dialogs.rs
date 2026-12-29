@@ -37,6 +37,7 @@ pub(crate) mod preferences;
 mod protocol_fields;
 mod replace_fonts;
 mod reuse_slides;
+pub(crate) mod save_failure;
 mod size_position;
 mod slide_size;
 mod spelling;
@@ -93,6 +94,8 @@ pub(crate) struct DialogState {
     pub find: find::FindProgress,
     /// The document closing transaction.
     pub closing: Option<closing::Closing>,
+    /// A native save failure awaiting an explicit retry or dismissal.
+    pub save_failures: std::collections::BTreeMap<u64, String>,
     /// Settings restored when Preferences closes with Cancel.
     pub preferences_opening: Option<preferences::PrefDraft>,
     /// The agent settings restored when Preferences closes with Cancel.
@@ -111,6 +114,7 @@ pub(crate) struct DialogRequest {
 impl SlideApp {
     /// Queues an open for the main window's dialog pump.
     pub(crate) fn open_dialog(&mut self, id: &str, params: Value) {
+        self.palette_open = false;
         self.dialogs.requests.push(DialogRequest { id: id.into(), params });
     }
 }
@@ -288,6 +292,7 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
     accessibility::pump(app, ctx, host);
     find::pump(app, ctx, host);
     closing::pump(app, ctx, host);
+    save_failure::pump(app, ctx, host);
     about::pump(app, ctx, host);
 }
 

@@ -8,15 +8,18 @@ use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
+use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
 use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// #1005: shapes stacked above a playing video must be drawn over its frame; the video, what
 /// is below it and other videos stay out of that overlay.
@@ -1833,64 +1836,97 @@ fn step_until(h: &mut egui_kittest::Harness<'static, SlideApp>, done: impl Fn() 
     }
 }
 
+#[derive(Default)]
+struct PresenterBridge {
+    opens: usize,
+    closes: usize,
+    commands: Vec<Command>,
+    last: Option<Snapshot>,
+    posts: Vec<(bool, bool, bool, bool, bool)>,
+    gone: bool,
+    ready: bool,
+}
+struct MockPresenterWindow(Rc<RefCell<PresenterBridge>>);
+impl WindowLink for MockPresenterWindow {
+    fn open(&mut self) -> Result<(), LinkError> {
+        let mut bridge = self.0.borrow_mut();
+        bridge.opens += 1;
+        bridge.gone = false;
+        bridge.ready = true;
+        Ok(())
+    }
+    fn state(&self) -> LinkState {
+        if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
+    }
+    fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
+    }
+    fn take_ready(&mut self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().ready)
+    }
+    fn post(&mut self, payload: &str) -> Result<(), LinkError> {
+        let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
+        let mut bridge = self.0.borrow_mut();
+        bridge.posts.push((
+            delta.snapshot.grid,
+            delta.current_changed,
+            delta.next_changed,
+            delta.snapshot.current.is_some(),
+            delta.snapshot.next.is_some(),
+        ));
+        bridge.last = Some(merge(bridge.last.take(), delta));
+        Ok(())
+    }
+    fn close(&mut self) {
+        let mut bridge = self.0.borrow_mut();
+        bridge.closes += 1;
+        bridge.gone = true;
+    }
+}
+
+#[test]
+fn disabling_presenter_view_keeps_the_audience_show_available() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut embedded = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    embedded.state_mut().services.presenter = Some(Box::new(MockPresenterWindow(bridge.clone())));
+    embedded.state_mut().ui.presenter_view = true;
+    embedded.state_mut().disable_presenter_view();
+    embedded.state_mut().ui.tab = "Slide Show".into();
+    embedded.run_steps(3);
+    assert!(embedded.query_by_label("Play from Start").is_some());
+    assert!(embedded.query_by_label("Presenter View").is_none());
+    let result = embedded.state_mut().run("show.presenter", json!({"on": true})).unwrap();
+    assert_eq!(result, json!({"on": false, "window": false}));
+
+    for forced in [false, true] {
+        if forced {
+            embedded.state_mut().start_show_with(0, false, super::PresenterStart::Forced);
+        } else {
+            embedded.state_mut().start_show(0, false);
+        }
+        embedded.run_steps(2);
+        let show = embedded.state().show.as_ref().unwrap();
+        assert!(!show.presenter && show.presenter_viewport.is_none());
+        assert_eq!(bridge.borrow().opens, 0);
+        assert!(embedded.query_by_label("Open presenter window").is_none());
+        embedded.key_press(egui::Key::ArrowRight);
+        embedded.run_steps(2);
+        assert_eq!(embedded.state().show.as_ref().unwrap().state.slide, 1);
+    }
+}
+
 #[test]
 fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
-    use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
     use craft::ui::runtime::commands::CommandSet;
-    use craft::web_host::link::{LinkError, LinkState, WindowLink};
-    use std::{cell::RefCell, rc::Rc};
-    #[derive(Default)]
-    struct Bridge {
-        opens: usize,
-        closes: usize,
-        commands: Vec<Command>,
-        last: Option<Snapshot>,
-        posts: Vec<(bool, bool, bool, bool, bool)>,
-        gone: bool,
-        ready: bool,
-    }
-    struct Mock(Rc<RefCell<Bridge>>);
-    impl WindowLink for Mock {
-        fn open(&mut self) -> Result<(), LinkError> {
-            let mut bridge = self.0.borrow_mut();
-            bridge.opens += 1;
-            bridge.gone = false;
-            bridge.ready = true;
-            Ok(())
-        }
-        fn state(&self) -> LinkState {
-            if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
-        }
-        fn take(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
-        }
-        fn take_ready(&mut self) -> bool {
-            std::mem::take(&mut self.0.borrow_mut().ready)
-        }
-        fn post(&mut self, payload: &str) -> Result<(), LinkError> {
-            let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
-            let mut bridge = self.0.borrow_mut();
-            bridge.posts.push((
-                delta.snapshot.grid,
-                delta.current_changed,
-                delta.next_changed,
-                delta.snapshot.current.is_some(),
-                delta.snapshot.next.is_some(),
-            ));
-            bridge.last = Some(merge(bridge.last.as_ref(), delta));
-            Ok(())
-        }
-        fn close(&mut self) {
-            let mut bridge = self.0.borrow_mut();
-            bridge.closes += 1;
-            bridge.gone = true;
-        }
-    }
-    let bridge = Rc::new(RefCell::new(Bridge::default()));
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))) };
+    let services = Services { presenter: Some(Box::new(MockPresenterWindow(bridge.clone()))) };
     let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     h.state_mut().ui.presenter_view = true;
     h.run_steps(3);
@@ -2073,6 +2109,227 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.kind, "fade");
     assert_eq!(tr.from, None, "slide 0 transitions from black (None)");
     assert_eq!(tr.dur, 0.5);
+}
+
+/// #1655: both transition galleries start a transition-only preview.
+#[test]
+fn selecting_transition_in_gallery_auto_previews_when_enabled() {
+    use egui::accesskit::Role;
+
+    for expanded in [false, true] {
+        let mut s = deckcraft_engine::Session::with_new();
+        s.execute("slide.new", &json!({})).unwrap();
+        let mut h = harness(s, Services::default());
+        h.state_mut().ui.tab = "Transitions".into();
+        h.run_steps(3);
+        if expanded {
+            let tile = h.get_by_role_and_label(Role::RadioButton, "Push").rect();
+            h.query_all_by_role_and_label(Role::Button, "More")
+                .min_by(|a, b| {
+                    let distance = |n: &egui_kittest::Node<'_>| (n.rect().center().y - tile.center().y).abs();
+                    distance(a).total_cmp(&distance(b))
+                })
+                .expect("the transition gallery has a More button")
+                .click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::ListItem, "Push").click();
+        } else {
+            h.get_by_role_and_label(Role::RadioButton, "Push").click();
+        }
+        h.run_steps(2);
+        let show = h.state().show.as_ref().expect("auto-preview started show");
+        assert!(show.preview_only);
+        assert_eq!(show.trans.as_ref().expect("transition preview is playing").kind, "push");
+    }
+}
+
+/// #1655 review: an automatic preview leaves the editor as it was. With slides 1 and 2 selected,
+/// picking a transition (applied to both) previews it and, once the preview has played out, the
+/// two slides are still selected, so the next Effect Options change still reaches both. And a
+/// preview never auto-advances, whatever "After" timing the slide carries.
+#[test]
+fn auto_preview_keeps_the_slide_selection_and_never_auto_advances() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.go", &json!({"index": 0})).unwrap();
+    s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).unwrap();
+    // A 50 ms "After" timing on both: a real show would advance almost at once.
+    s.execute("transition.timing", &json!({"after": 50})).unwrap();
+    let id = s.active().unwrap().doc.slides[0].shapes[0].id;
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "onClick", "duration": 500})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.tab = "Transitions".into();
+    h.run_steps(3);
+    let start = h.state().session.active().unwrap().selection.slide;
+    h.get_by_label("Push").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("auto-preview started");
+    assert!(show.preview_only, "a preview, not a show");
+    assert_eq!(show.state.slide, start, "previewed on the current slide");
+    // Let the preview run well past the transition and the 50 ms timing.
+    let mut advanced = false;
+    for _ in 0..240 {
+        h.step();
+        if let Some(show) = h.state().show.as_ref() {
+            advanced |= show.state.slide != start;
+        } else {
+            break;
+        }
+    }
+    assert!(!advanced, "a preview never auto-advances");
+    assert!(h.state().show.is_none(), "the preview exited on its own");
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.selection.slide, start, "the current slide is unchanged");
+    assert_eq!(st.selection.slides.len(), 2, "both slides are still selected: {:?}", st.selection.slides);
+    // The real Effect Options popup must preview again without reducing the selection.
+    h.run_steps(2);
+    h.get_by_label("Effect Options").click();
+    h.run_steps(3);
+    h.get_by_label("From Right").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("effect option starts another preview");
+    assert!(show.preview_only);
+    assert_eq!(show.state.slide, start);
+    assert_eq!(show.trans.as_ref().expect("the option preview is playing").option, "l");
+    let st = h.state().session.active().unwrap();
+    assert!(
+        st.doc.slides[..2].iter().all(|sl| sl.transition.as_ref().is_some_and(|t| t.kind == "push" && t.option == "l")),
+        "both slides took the option"
+    );
+}
+
+/// #1655: when auto_preview_transitions is disabled, selecting a transition does not play preview.
+#[test]
+fn selecting_transition_does_not_auto_preview_when_disabled() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.tab = "Transitions".into();
+    h.state_mut().open_dialog("preferences", json!({}));
+    h.run_steps(3);
+    h.get_by_label("Automatically preview transitions when selecting them").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.auto_preview_transitions);
+
+    // Click "Push" in the transitions gallery.
+    h.get_by_label("Push").click();
+    h.run_steps(2);
+
+    // Transition is set on the slide, but show is NOT started.
+    assert!(h.state().show.is_none());
+    let doc = h.state().session.active().unwrap().current_slide().unwrap();
+    assert_eq!(doc.transition.as_ref().unwrap().kind, "push");
+    h.get_by_label("Effect Options").click();
+    h.run_steps(3);
+    h.get_by_label("From Right").click();
+    h.run_steps(2);
+    assert!(h.state().show.is_none(), "effect options respect the disabled preference too");
+    assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().transition.as_ref().unwrap().option, "l");
+}
+
+/// #1655: a transition preview ends when the transition does, even if the slide has an animation
+/// waiting for a click or still playing; a normal show keeps the slide's click sequence.
+#[test]
+fn transition_preview_closes_with_pending_or_playing_animation_steps() {
+    for start in ["onClick", "withPrevious"] {
+        let mut s = deckcraft_engine::Session::with_new();
+        let id = s.active().unwrap().doc.slides[0].shapes[0].id;
+        s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": start, "duration": 10000})).unwrap();
+        s.execute("transition.set", &json!({"kind": "push", "duration": 1000})).unwrap();
+        let doc = s.active().unwrap().doc.clone();
+        let mut show = Show::new(&doc, 0, true, false);
+        show.start_transition_preview(&doc, 10.0);
+        let media = crate::media::MediaHost::default();
+        assert!(show.advance_hidden(&doc, &media, 10.5), "the transition is still playing");
+        assert!(!show.advance_hidden(&doc, &media, 11.1), "pending or long-running animations must not hold the preview");
+        assert_eq!(show.state.slide, 0);
+
+        let mut normal = Show::new(&doc, 0, true, false);
+        assert!(normal.advance_hidden(&doc, &media, 1.1), "normal shows retain their click sequence");
+        assert_eq!(normal.state.slide, 0);
+    }
+}
+
+/// Reading previews must request the next frame themselves when drawing clears the transition.
+#[test]
+fn reading_transition_completion_schedules_its_exit_frame() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("transition.set", &json!({"kind": "push", "duration": 1000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut h = harness(s, Services::default());
+    let ctx = h.ctx.clone();
+    let host = h.state().host.clone();
+    let mut show = Show::new(&doc, 0, true, false);
+    show.start_transition_preview(&doc, 0.0);
+    initialize_inline_frames(&mut show, &ctx, &host);
+    h.state_mut().show = Some(show);
+    let mut frame = |time| {
+        let output = ctx.run_ui(
+            egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() },
+            |ui| h.state_mut().ui(ui),
+        );
+        if let Some(show) = h.state_mut().show.as_mut() {
+            show.frames.run_inline(16);
+        }
+        output
+    };
+    for time in [0.0, 0.1, 0.2, 0.3] {
+        frame(time).textures_delta.clear();
+    }
+    let completed = frame(1.1);
+    assert_eq!(completed.viewport_output[&egui::ViewportId::ROOT].repaint_delay, std::time::Duration::ZERO);
+    assert!(h.state().show.as_ref().is_some_and(|show| show.trans.is_none()), "drawing cleared the transition");
+    ctx.run_ui(egui::RawInput { time: Some(1.2), ..Default::default() }, |ui| h.state_mut().ui(ui)).textures_delta.clear();
+    assert!(h.state().show.is_none(), "the requested next frame closes the preview without input");
+}
+
+/// Transition-only previews play their sound, never slide autoplay or queued animation media effects.
+#[test]
+fn transition_preview_suppresses_slide_media_but_keeps_transition_sound() {
+    use super::media::TRANSITION_SOUND;
+    use deckcraft_model::{MediaClip, Shape, ShapeKind};
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("transition.set", &json!({"kind": "push", "duration": 1000})).unwrap();
+    let autoplay = ShapeId(4000);
+    let cued = ShapeId(4001);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("preview.wav", "audio/wav", silent_wav(2)).unwrap();
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.transition.as_mut().unwrap().sound = Some(media);
+            for (id, auto) in [(autoplay, true), (cued, false)] {
+                slide.shapes.push(Shape {
+                    id,
+                    xfrm: Some(deckcraft_geom::Xfrm::new(20.0, 20.0, 100.0, 100.0)),
+                    kind: ShapeKind::Media(MediaClip { media, autoplay: auto, volume: 1.0, duration_ms: 2000, ..Default::default() }),
+                    ..Default::default()
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut h = harness(session, Services::default());
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let uid = h.state().session.active().unwrap().uid;
+    for (preview, autoplay_steps) in [(true, false), (false, false), (true, true)] {
+        let mut show = Show::new(&doc, 0, true, false);
+        if preview {
+            show.start_transition_preview(&doc, 0.0);
+        }
+        show.autoplay = autoplay_steps;
+        show.media_cues.push((cued, "play".into()));
+        show.sync_media(&mut h.state_mut().media, uid, &doc);
+        assert!(h.state().media.clip(TRANSITION_SOUND).is_some(), "transition sound stays available");
+        assert!(show.media_cues.is_empty(), "cues are consumed, not deferred until after preview");
+        let slide_media_expected = !preview || autoplay_steps;
+        assert_eq!(h.state().media.clip(autoplay).is_some(), slide_media_expected);
+        assert_eq!(h.state().media.clip(cued).is_some(), slide_media_expected);
+        h.state_mut().media.stop_owned(crate::media::Owner::Show);
+    }
 }
 
 /// #1659: an audio clip with "Hide during show" is hidden during the presentation,
