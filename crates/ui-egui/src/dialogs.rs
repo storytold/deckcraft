@@ -114,6 +114,7 @@ pub(crate) struct DialogRequest {
 impl SlideApp {
     /// Queues an open for the main window's dialog pump.
     pub(crate) fn open_dialog(&mut self, id: &str, params: Value) {
+        self.palette_open = false;
         self.dialogs.requests.push(DialogRequest { id: id.into(), params });
     }
 }

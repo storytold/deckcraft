@@ -18,6 +18,11 @@ fn line<'a>(h: &'a Harness<'_, SlideApp>, v: &'a str) -> egui_kittest::Node<'a> 
     h.get_all_by_value(v).find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput).unwrap()
 }
 
+/// A key press and its release, queued as one input batch.
+fn press_and_release(key: egui::Key, modifiers: egui::Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers })
+}
+
 #[test]
 fn text_pane_types_adds_and_demotes() {
     let mut s = Session::with_new();
@@ -46,20 +51,20 @@ fn text_pane_types_adds_and_demotes() {
     let typed = "Test";
     h.event(egui::Event::Text(typed.into()));
     h.run_steps(2);
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(4);
     let demoted = levels(&h);
     assert_eq!(&demoted[..2], &added[..2]);
     assert_eq!(demoted.len(), added.len());
-    assert_eq!(demoted[2].0, typed, "the added line takes focus and Tab commits its draft");
+    assert_eq!(demoted[2].0, typed, "the added line takes focus and Alt+Shift+Right commits its draft");
     assert!(demoted[2].1 > added[2].1);
 
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     h.run_steps(4);
     let promoted = levels(&h);
     assert_eq!(&promoted[..2], &demoted[..2]);
     assert_eq!(promoted[2].0, demoted[2].0);
-    assert_eq!(promoted[2].1, added[2].1, "Tab keeps focus so Shift+Tab promotes the same node");
+    assert_eq!(promoted[2].1, added[2].1, "Alt+Shift+Right keeps focus so Alt+Shift+Left promotes the same node");
 
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
@@ -67,11 +72,11 @@ fn text_pane_types_adds_and_demotes() {
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
     assert_eq!(levels(&h), promoted, "an empty draft cannot remove a node whose engine text is still nonempty");
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(3);
     let emptied = levels(&h);
     assert_eq!(emptied.len(), promoted.len());
-    assert!(emptied[2].0.is_empty(), "Tab commits the empty draft before changing the outline");
+    assert!(emptied[2].0.is_empty(), "Alt+Shift+Right commits the empty draft before changing the outline");
     h.key_press(egui::Key::Backspace);
     h.run_steps(4);
     assert_eq!(levels(&h), added[..2], "empty Backspace removes one node and preserves its neighbours");
@@ -79,14 +84,14 @@ fn text_pane_types_adds_and_demotes() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(3);
     h.key_press(egui::Key::Backspace);
     h.run_steps(4);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(3);
     let singleton = levels(&h);
     assert_eq!(singleton.len() + 1, initial.len());
@@ -96,6 +101,291 @@ fn text_pane_types_adds_and_demotes() {
     h.key_press(egui::Key::Backspace);
     h.run_steps(3);
     assert_eq!(levels(&h), singleton, "empty Backspace keeps the last node");
+}
+
+#[test]
+fn tab_moves_focus_out_of_text_pane_field_and_buttons_promote_demote() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Plan").click();
+    h.run_steps(2);
+    assert!(line(&h, "Plan").is_focused(), "clicking the first line focuses it");
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(!line(&h, "Plan").is_focused(), "Shift+Tab leaves the first diagram text field");
+    assert_eq!(levels(&h), before, "Shift+Tab out of the first line does not promote the node");
+
+    line(&h, "Plan").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(!line(&h, "Plan").is_focused(), "Tab leaves the first diagram text field");
+    assert!(line(&h, "Build").is_focused(), "Tab moves focus to the next diagram text field");
+    assert_eq!(levels(&h), before, "Tab does not demote the node");
+
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(!line(&h, "Build").is_focused(), "Tab leaves the last diagram text field");
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(),
+        "Tab from the last line moves focus to the next control, the + Add button"
+    );
+    assert_eq!(levels(&h), before, "Tab does not demote the last node");
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(line(&h, "Build").is_focused(), "Shift+Tab moves focus back into the last diagram text field");
+    assert_eq!(levels(&h), before, "Shift+Tab does not promote the node");
+
+    h.key_press(egui::Key::End);
+    line(&h, "Build").type_text(" x");
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].0, "Build x", "the changed draft commits when focus leaves the line");
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab after the draft moves focus to + Add");
+    let before = levels(&h);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Demote").click();
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 1, "Demote button demotes the active diagram node");
+    assert!(!line(&h, "Build x").is_focused(), "Demote button does not reclaim focus into the text field");
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Promote").click();
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 0, "Promote button promotes the active diagram node");
+
+    // Keyboard reaches the buttons too (macOS relies on them). Promote is disabled at level 0, so
+    // from the line, Tab goes + Add, Remove, Demote.
+    line(&h, "Build x").click();
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+    }
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Demote").is_focused(), "Tab reaches the Demote button");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, before[1].1 + 1, "Enter on the focused Demote button demotes the active node");
+
+    // Build is now at the deepest level, so Demote is disabled. Focus moves to the enabled Promote button rather
+    // than being dropped.
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Promote").is_focused(),
+        "Demote disabled itself at its deepest level, so focus moves to Promote (focused: +Add={}, Remove={}, Demote={}, line={})",
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(),
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Remove").is_focused(),
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Demote").is_focused(),
+        line(&h, "Build x").is_focused()
+    );
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Remove").is_focused(), "Shift+Tab from Promote reaches Remove");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Promote").is_focused(), "Tab returns from Remove to Promote");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 0, "Enter on the focused Promote button promotes the active node");
+}
+
+#[test]
+fn outline_shortcuts_run_every_chord_in_order_and_keep_mac_option_shift() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build", "Test"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    // Demote Build to level 1 first so Test can legally reach level 2.
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 1);
+
+    line(&h, "Test").click();
+    h.run_steps(2);
+    for key in [egui::Key::ArrowRight, egui::Key::ArrowLeft] {
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: mods });
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: mods });
+    }
+    h.run_steps(3);
+    assert_eq!(levels(&h)[2].1, 0, "Alt+Shift+Right then Alt+Shift+Left in one batch returns Test to level 0");
+
+    // Two demotes in one batch confirm extra matching chords are not discarded.
+    for _ in 0..2 {
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: Some(egui::Key::ArrowRight),
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        });
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: Some(egui::Key::ArrowRight),
+            pressed: false,
+            repeat: false,
+            modifiers: mods,
+        });
+    }
+    h.run_steps(3);
+    assert_eq!(levels(&h)[2].1, 2, "two Alt+Shift+Right presses in one batch both apply");
+
+    // On macOS, Option+Shift+Arrow stays with the text field for word selection.
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    h.run_steps(1);
+    h.key_press_modifiers(mods, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[2].1, 2, "macOS leaves Option+Shift+Left to word selection");
+}
+
+/// Enter and an outline chord for the same focused row in one input batch both apply: the chord
+/// demotes the row, and Enter still adds the line after it.
+#[test]
+fn enter_and_outline_chord_in_one_batch_both_apply() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build", "Test"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.input_mut().events.extend(press_and_release(egui::Key::Enter, egui::Modifiers::NONE));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, mods));
+    h.run_steps(4);
+
+    let after = levels(&h);
+    assert_eq!(after.len(), before.len() + 1, "Enter adds one line");
+    assert_eq!(after[1].1, before[1].1 + 1, "the Alt+Shift+Right chord in the same batch demotes the row");
+    assert!(after[2].0.is_empty(), "the added line follows the row Enter submitted");
+    assert_eq!(after[3], before[2], "the rest of the outline is unchanged");
+}
+
+/// The same batch in reverse order (chord first, then Enter) gives the same outcome: the draft is
+/// committed once on the row it was typed in, that row is demoted, one line is added, and focus
+/// lands on the new line.
+#[test]
+fn chord_then_enter_in_one_batch_commits_once_and_focuses_new_row() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build", "Test"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    line(&h, "Build").type_text(" it");
+    h.run_steps(2);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, mods));
+    h.input_mut().events.extend(press_and_release(egui::Key::Enter, egui::Modifiers::NONE));
+    h.run_steps(4);
+
+    let after = levels(&h);
+    assert_eq!(after.len(), before.len() + 1, "exactly one node is added");
+    assert_eq!(after[1].0, "Build it", "the draft is committed once, on the row it was typed in");
+    assert_eq!(after[1].1, before[1].1 + 1, "the chord demotes the existing row");
+    assert!(after[2].0.is_empty(), "the added line follows the row Enter submitted");
+    assert_eq!(after[3], before[2], "the rest of the outline is unchanged");
+    assert!(line(&h, "").is_focused(), "focus lands on the new line");
+}
+
+/// Shift+Tab moves focus from `+ Add` back into a row and an Alt+Shift+Right chord arrives in the same
+/// input batch. The row gains focus in that frame, so the chord must still demote the row.
+#[test]
+fn shift_tab_into_row_and_outline_chord_in_one_batch_demotes_the_row() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    // Build is the last row, so one Tab from it lands on + Add.
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab moves focus to + Add");
+
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.input_mut().events.extend(press_and_release(egui::Key::Tab, egui::Modifiers::SHIFT));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, mods));
+    h.run_steps(4);
+
+    assert!(line(&h, "Build").is_focused(), "Shift+Tab moves focus back into the Build row");
+    assert_eq!(levels(&h)[1].1, before[1].1 + 1, "the chord in the same batch demotes the row that just gained focus");
+    assert_eq!(levels(&h).len(), before.len(), "no line is added or removed");
+}
+
+/// The promote direction of the same batch: Build is demoted first, Tab lands on `+ Add`, then Shift+Tab
+/// returns focus to Build and an Alt+Shift+Left chord in that batch promotes the row it just reached.
+#[test]
+fn shift_tab_into_row_and_promote_chord_in_one_batch_promotes_the_row() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 1, "Build starts one level down, so the promote has something to undo");
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab moves focus to + Add");
+    let before = levels(&h);
+
+    h.input_mut().events.extend(press_and_release(egui::Key::Tab, egui::Modifiers::SHIFT));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowLeft, mods));
+    h.run_steps(4);
+
+    assert!(line(&h, "Build").is_focused(), "Shift+Tab moves focus back into the Build row");
+    assert_eq!(levels(&h)[1].1, before[1].1 - 1, "the chord in the same batch promotes the row that just gained focus");
+    assert_eq!(levels(&h).len(), before.len(), "no line is added or removed");
+}
+
+/// Documents the non-macOS disposition: Alt+Shift+Arrow is the outline chord here, and Ctrl+Shift+Arrow
+/// is left to the text field for word selection.
+#[test]
+fn ctrl_shift_arrow_is_left_to_the_text_field_on_non_mac() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, egui::Modifiers::CTRL | egui::Modifiers::SHIFT));
+    h.run_steps(3);
+    assert_eq!(levels(&h), before, "Ctrl+Shift+Right is not an outline chord, so the node keeps its level");
 }
 
 #[test]
@@ -223,4 +513,27 @@ fn diagram_chooser_selects_a_layout_by_key_and_inserts_only_on_confirmation() {
     let (_, diagram) = deckcraft_engine::cmd::smartart::selected(st).expect("Insert creates the chosen diagram");
     assert_eq!(diagram.kind, "chevron");
     assert_eq!(diagram.nodes.iter().map(|node| node.text.as_str()).collect::<Vec<_>>(), ["Survey", "Build"]);
+}
+
+/// Tab from the last row moves focus to `+ Add` and an Alt+Shift+Right chord arrives in the same batch.
+/// Focus ends outside the text pane, so the chord must not demote the row it left.
+#[test]
+fn tab_to_add_and_outline_chord_in_one_batch_leaves_the_row_alone() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Build").click();
+    h.run_steps(2);
+    let mods = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.input_mut().events.extend(press_and_release(egui::Key::Tab, egui::Modifiers::NONE));
+    h.input_mut().events.extend(press_and_release(egui::Key::ArrowRight, mods));
+    h.run_steps(4);
+
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "+ Add").is_focused(), "Tab moves focus to + Add");
+    assert_eq!(levels(&h), before, "the chord does not demote the row focus left");
 }

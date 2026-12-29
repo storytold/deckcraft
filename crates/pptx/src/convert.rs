@@ -181,7 +181,7 @@ fn picture_adjust_from(a: cd_style::PictureAdjust) -> dm_style::PictureAdjust {
 fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
     cd_style::PictureFill {
         media: media_id_to(p.media),
-        svg: None,
+        svg: p.svg.map(media_id_to),
         crop: p.crop,
         mode: picture_mode_to(&p.mode),
         alpha: p.alpha,
@@ -194,6 +194,7 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
 fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
     dm_style::PictureFill {
         media: media_id_from(p.media),
+        svg: p.svg.map(media_id_from),
         crop: p.crop,
         mode: picture_mode_from(p.mode),
         alpha: p.alpha,
@@ -1387,6 +1388,12 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
+fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let ln = root.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
+    Some(line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln)))
+}
+
 fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     let mut out = dm_chart::Chart {
         kind: chart_type_from(c.kind),
@@ -1410,6 +1417,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         palette: c.palette,
         plot_fill: c.plot_fill.map(fill_from),
         chart_fill: c.chart_fill.map(fill_from),
+        chart_line: None,
         text_color: c.text_color.map(color_ref_from),
         hole_size: c.hole_size,
         gap_width: c.gap_width,
@@ -1440,6 +1448,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     };
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
+        out.chart_line = read_chart_line(raw);
     }
     out
 }

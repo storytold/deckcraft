@@ -165,6 +165,7 @@ impl SlideApp {
             comments_pane: Default::default(),
             pane_menu: None,
             smartart_focus: None,
+            smartart_button_focus: None,
             slide_reveal: None,
             insert_zoom: Default::default(),
             smooth_corners: Default::default(),
