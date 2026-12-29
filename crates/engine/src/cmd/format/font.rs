@@ -63,6 +63,16 @@ fn typeface_param(p: &Value, key: &str) -> Result<Option<String>> {
     Ok(Some(t.to_string()))
 }
 
+/// A `format.font` flag: absent leaves the run's flag, present but not a bool is refused rather
+/// than read as absent, as `typeface_param` refuses a non-string typeface.
+fn font_flag(p: &Value, key: &str) -> Result<Option<bool>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(v) => Err(bad("format.font", format!("`{key}` must be a bool: {v}"))),
+    }
+}
+
 pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
     let f = typeface_param(p, "family")?.ok_or_else(|| bad("format.font", "missing `family`"))?;
     // A run carries a typeface per script (ECMA-376 §21.1.2.3): `a:latin`, `a:ea` and `a:cs`.
@@ -71,8 +81,18 @@ pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
     // what `format.font` has always done.
     let ea = typeface_param(p, "eastAsia")?;
     let cs = typeface_param(p, "complexScript")?;
+    // The bold/italic of the face a font pick named, set with the family so a style pick is one
+    // edit (#3367); left out, they keep their value, as `format.font` has always left them.
+    let bold = font_flag(p, "bold")?;
+    let italic = font_flag(p, "italic")?;
     format_run(s, &move |r| {
         r.font = Some(f.clone());
+        if let Some(v) = bold {
+            r.bold = Some(v);
+        }
+        if let Some(v) = italic {
+            r.italic = Some(v);
+        }
         if let Some(v) = &ea {
             r.font_ea = Some(v.clone());
         }

@@ -54,6 +54,19 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 if let Some(picked) = output.host_picked {
                     family = picked;
                 }
+                if let Some(style) = &output.picked_style {
+                    // The style row's weight is not in the family the picker commits (#3367): a
+                    // standard style sets the Bold/Italic fields, another weight names its
+                    // legacy family instead.
+                    let font = crate::ribbon::fonts::picked_font(&family, Some(style));
+                    family = font.family;
+                    if let Some(bold) = font.bold {
+                        fields.set("bold", bold);
+                    }
+                    if let Some(italic) = font.italic {
+                        fields.set("italic", italic);
+                    }
+                }
                 custom.gesture(&output.edit.events);
                 custom.unparsed(output.edit.unparsed);
                 if fields.text("family") != Some(family.as_str()) {
