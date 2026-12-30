@@ -29,9 +29,23 @@ impl SlideApp {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let document_switch = matches!(
             id,
-            "window.next" | "window.select" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert"
+            "window.next"
+                | "window.select"
+                | "file.new"
+                | "file.open"
+                | "file.openBytes"
+                | "file.adopt"
+                | "file.recovery.open"
+                | "file.revert"
+                | "file.close"
         );
-        if document_switch && let Err(msg) = self.take_guard("switching presentations") {
+        if id == "file.close" {
+            // A close drops the presentation like a switch does: an unsaved take is refused so
+            // the capture is not discarded with the deck it was made in.
+            if let Err(msg) = self.take_close_guard() {
+                return Err(msg);
+            }
+        } else if document_switch && let Err(msg) = self.take_guard("switching presentations") {
             return Err(msg);
         }
         if document_switch && self.show.is_some() {
@@ -75,10 +89,13 @@ impl SlideApp {
             && let Some(show) = show.as_mut()
             && self.session.active().is_some_and(|d| d.uid == show.doc_uid)
         {
-            let new_ids: Vec<_> = self.session.active().map(|d| d.doc.slides.iter().map(|s| s.id).collect()).unwrap_or_default();
+            let doc = self.session.active().map(|d| d.doc.clone());
+            let new_ids: Vec<_> = doc.as_ref().map(|d| d.slides.iter().map(|s| s.id).collect()).unwrap_or_default();
             let now = show.last_now;
             show.finalize_deleted_capture(&old_ids, &new_ids, &mut self.services.mic, now);
-            show.remap_slide_order(&old_ids, &new_ids, now);
+            if let Some(doc) = doc.as_deref() {
+                show.remap_slide_order(&old_ids, &new_ids, doc, now);
+            }
         }
         if show.is_some() {
             self.show = show;
@@ -288,7 +305,11 @@ impl SlideApp {
                     let slide = show.state.slide;
                     crate::show::flush_record_notes(self, &mut show, slide);
                     let now = show.close_time();
-                    crate::show::complete_show(self, show, now);
+                    if !crate::show::complete_show(self, show, now) {
+                        // The take could not be stored: the show stays open with it, and the
+                        // caller learns that the close was refused.
+                        return Err(crate::show::HELD_CLOSE.into());
+                    }
                 }
             }
             "animation.preview" => {

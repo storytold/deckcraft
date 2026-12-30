@@ -1981,7 +1981,7 @@ fn a_slide_move_remaps_captured_take_content_by_identity() {
     show.media_clock = Some((0, 1.5));
     show.timings.push((0, 2.0));
     show.narration.push((0, 48_000, vec![0.1]));
-    show.remap_slide_order(&[a, b], &[b, a], 0.0);
+    show.remap_slide_order(&[a, b], &[b, a], &Presentation::default(), 0.0);
     assert_eq!(show.timings[0].0, 1, "timing follows the moved slide");
     assert_eq!(show.narration[0].0, 1, "narration follows the moved slide");
     assert_eq!(show.take_slide_ids, vec![b, a], "snapshot tracks the new order");
@@ -2016,13 +2016,18 @@ fn deleting_the_captured_slide_keeps_pending_content_unresolved() {
     // The pending capture is finalized before the ownership moves.
     let mut mic: super::MicSlot = None;
     show.finalize_deleted_capture(&ids, &[b], &mut mic, 3.0);
-    show.remap_slide_order(&ids, &[b], 3.0);
+    show.remap_slide_order(&ids, &[b], &after, 3.0);
     assert_eq!(show.take_slide_ids, vec![b, a], "the deleted slide keeps its take identity in the unresolved slot");
     assert_eq!(show.state.slide, 0, "the display moves to the surviving slide");
     assert_eq!(show.narration_slide, 0, "the narration owner follows the slide on screen");
     assert_eq!(show.timing_slide, 0, "the timing owner follows the slide on screen");
     assert_eq!(show.mic_first_samples, None, "the deleted slide's startup silence was recorded with it");
-    assert_eq!(show.narration_muted.map(|(s, _)| s), Some(1), "the pending mute stays with the deleted slide");
+    assert_eq!(show.narration_muted, Some((0, 0.0)), "the mute interval moves to the surviving slide, whose visit starts at zero");
+    assert_eq!(
+        show.narration.iter().find(|(i, _, _)| *i == 0).map(|(_, _, s)| s.len()),
+        Some(2 * 48_000),
+        "the deleted slide's muted seconds are kept as silence on the survivor"
+    );
     let narration = show.narration.first().expect("the deleted slide's narration");
     assert_eq!(narration.0, 1, "the deleted slide's narration keeps its take identity");
     assert_eq!(show.timings.last().map(|(i, secs)| (*i, *secs)), Some((1, 3.0)), "pending timing is stored against the deleted slide");
@@ -2072,7 +2077,7 @@ fn a_deleted_slide_keeps_its_audio_and_the_survivor_gets_the_rest() {
     let mut slot: super::MicSlot = Some(Box::new(mic));
     // The captured slide is deleted while the take runs.
     show.finalize_deleted_capture(&[a, b], &[b], &mut slot, 6.0);
-    show.remap_slide_order(&[a, b], &[b], 6.0);
+    show.remap_slide_order(&[a, b], &[b], &Presentation::default(), 6.0);
     let deleted = show.narration.iter().find(|(i, _, _)| *i == 1).expect("the deleted slide's narration");
     assert_eq!(deleted.2.len(), 6 * 48_000, "the deleted slide keeps its speech and the silence before it");
     assert!(deleted.2[..5 * 48_000].iter().all(|v| *v == 0.0), "the startup silence comes first");
@@ -2167,7 +2172,7 @@ fn a_stopped_take_does_not_collect_deleted_slide_timing() {
     show.slide_start = 1.0;
     let mut mic: super::MicSlot = None;
     show.finalize_deleted_capture(&[a, b], &[a], &mut mic, 6.0);
-    show.remap_slide_order(&[a, b], &[a], 6.0);
+    show.remap_slide_order(&[a, b], &[a], &Presentation::default(), 6.0);
     assert!(show.timings.is_empty(), "a stopped take records no timing for the deleted slide");
 }
 
@@ -2187,7 +2192,7 @@ fn reordering_the_timed_slide_preserves_its_paused_visit() {
     show.begin_recording(0.0);
     show.pause_recording(2.0);
     show.end_take_timing(2.0);
-    show.remap_slide_order(&[a, b], &[b, a], 10.0);
+    show.remap_slide_order(&[a, b], &[b, a], &Presentation::default(), 10.0);
     assert_eq!(show.timing_slide, 1, "the moved slide still owns the timing");
     assert!((show.timing_base - 2.0).abs() < 1e-9, "a reorder preserves the stored visit prefix");
     show.resume_recording(12.0);
@@ -2213,9 +2218,87 @@ fn deleting_the_timed_slide_starts_the_survivors_visit_at_zero() {
     show.timing_base = 0.0;
     let mut mic: super::MicSlot = None;
     show.finalize_deleted_capture(&[a, b], &[a], &mut mic, 6.0);
-    show.remap_slide_order(&[a, b], &[a], 6.0);
+    show.remap_slide_order(&[a, b], &[a], &Presentation::default(), 6.0);
     show.end_take_timing(7.0);
     assert_eq!(show.timings, vec![(1, 6.0), (0, 1.0)], "the deleted slide keeps its 6 s and the survivor gets only the 1 s after it");
+}
+
+/// A muted slide that is deleted hands its muted seconds to the survivor: the deleted slide's
+/// silence would never be heard, and the microphone is still off when the show moves on.
+#[test]
+fn deleting_the_muted_slide_keeps_its_silence_on_the_survivor() {
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.take_slide_ids = vec![a, b];
+    show.state.slide = 0;
+    show.narration_slide = 0;
+    show.timing_slide = 0;
+    show.slide_start = 0.0;
+    show.timing_base = 0.0;
+    // The survivor already holds three seconds of narration from an earlier visit.
+    show.narration.push((1, 48_000, vec![0.5; 3 * 48_000]));
+    // The microphone is muted on the first slide, two seconds into its visit.
+    show.narration_muted = Some((0, 0.0));
+    show.remap_slide_order(&[a, b], &[b], &Presentation::default(), 2.0);
+    assert_eq!(show.narration_muted, Some((0, 0.0)), "the interval follows the slide on screen");
+    let survivor = show.narration.iter().find(|(i, _, _)| *i == 0).expect("the survivor's narration");
+    assert_eq!(survivor.2.len(), 5 * 48_000, "the survivor keeps its three seconds and gains the muted two");
+    // Unmuting on the survivor pads the seconds it stayed muted there.
+    show.unmute_narration(0, 1.0);
+    let survivor = show.narration.iter().find(|(i, _, _)| *i == 0).expect("the survivor's narration");
+    assert_eq!(survivor.2.len(), 6 * 48_000, "the second muted on the survivor is padded as well");
+    assert_eq!(show.narration_muted, None, "the interval is closed");
+}
+
+/// A take that cannot be stored keeps the show open, and the command says so: a generic caller
+/// must not read success while the show is still running with its take.
+#[test]
+fn the_show_end_command_reports_a_take_that_cannot_be_stored() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    // A recovery folder that cannot be written: the take has nowhere to be kept.
+    let blocked = std::env::temp_dir().join(format!("deckcraft-blocked-recovery-{}", std::process::id()));
+    let _ = std::fs::remove_file(&blocked);
+    std::fs::write(&blocked, b"this is a file, not a folder").unwrap();
+    session.recovery_dir = Some(blocked.join("recovery"));
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.slide_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    // The slide the visit was recorded on is deleted: its timing cannot be written into the deck.
+    let first = harness.state().session.active().unwrap().doc.slides[0].id;
+    harness.state_mut().run("slide.delete", json!({"ids": [first]})).unwrap();
+    harness.run_steps(2);
+    let err = harness.state_mut().run("show.end", json!({})).expect_err("the end is refused");
+    assert!(err.contains("close is held"), "{err}");
+    assert!(harness.state().show.is_some(), "the show stays open with its take");
+    let _ = std::fs::remove_file(&blocked);
+}
+
+/// The show that shows a deleted slide starts the survivor over: the deleted slide's animation
+/// state does not apply to it.
+#[test]
+fn deleting_the_shown_slide_starts_the_survivor_over() {
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.state.slide = 0;
+    show.state.step = 2;
+    show.state.playing = false;
+    show.remap_slide_order(&[a, b], &[b], &Presentation::default(), 0.0);
+    assert_eq!(show.state.slide, 0, "the show shows the surviving slide");
+    assert_eq!(show.state.step, 0, "the deleted slide's step does not apply to the survivor");
+    assert!(!show.state.playing, "the survivor does not inherit a running animation");
 }
 
 /// A take narrates the slide on screen: starting a take resets the owner even when a direct command

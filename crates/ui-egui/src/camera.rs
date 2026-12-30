@@ -474,6 +474,26 @@ fn cameo_state_at(cameo: &CameoBox<'_>, tl: &deckcraft_anim::Timeline, t: f64) -
     (state.visible && state.opacity > 0.0).then_some(state)
 }
 
+/// Whether a Cameo is drawn as a live camera frame: its box must have a drawable area, and it
+/// must not be hidden, faded away or clipped empty by the animation preview. The live layer list
+/// and the painting must agree: a shape the base render skips must also be painted, or it
+/// disappears from the canvas.
+fn cameo_is_live(cameo: &CameoBox<'_>, frame: Option<(&deckcraft_anim::Timeline, f64)>) -> bool {
+    if live_alpha(cameo.shape) <= 0.0 {
+        return false;
+    }
+    if !drawable_size(cameo.xfrm.w, cameo.xfrm.h) {
+        return false;
+    }
+    if let Some((tl, t)) = frame {
+        let Some(st) = cameo_state_at(cameo, tl, t) else { return false };
+        if st.clip.is_some_and(clip_is_empty) {
+            return false;
+        }
+    }
+    true
+}
+
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
@@ -491,22 +511,7 @@ pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
         return Vec::new();
     }
     let Some(slide) = d.doc.slides.get(d.selection.slide) else { return Vec::new() };
-    cameo_boxes(&slide.shapes)
-        .into_iter()
-        .filter(|b| {
-            if live_alpha(b.shape) <= 0.0 {
-                return false;
-            }
-            if let Some((tl, t)) = frame.as_ref() {
-                let Some(st) = cameo_state_at(b, tl, *t) else { return false };
-                if st.clip.is_some_and(clip_is_empty) {
-                    return false;
-                }
-            }
-            true
-        })
-        .map(|c| c.shape.id)
-        .collect()
+    cameo_boxes(&slide.shapes).into_iter().filter(|b| cameo_is_live(b, frame.as_ref().map(|(tl, t)| (tl, *t)))).map(|c| c.shape.id).collect()
 }
 
 pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
@@ -1040,10 +1045,16 @@ pub(crate) fn live_alpha(shape: &Shape) -> f64 {
     }
 }
 
+/// Whether a Cameo's box has a drawable area: a zero or malformed size paints no frame, so such
+/// a Cameo is not a live layer either.
+fn drawable_size(w: f64, h: f64) -> bool {
+    w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+}
+
 /// The Camera Shape's filled outline, flattened and grouped by fill rule, so a curved or holed
 /// preset masks the frame instead of showing its box's corners or filling its opening.
 pub(crate) fn cameo_fills(shape: &Shape, w: f64, h: f64) -> Vec<CameoFill> {
-    if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+    if !drawable_size(w, h) {
         return vec![];
     }
     let mut out: Vec<CameoFill> = vec![];
@@ -1868,6 +1879,25 @@ mod tests {
         let st = cameo_state_at(&boxes[0], &tl, 1.0).expect("the group is still visible at the delay boundary");
         assert!(st.visible && st.opacity > 0.0, "a delayed wipe starts visible");
         assert!(st.clip.is_some_and(clip_is_empty), "its progress-zero reveal is empty: {:?}", st.clip);
+    }
+
+    /// A Cameo with no drawable area paints no frame, so it is not a live layer either: the base
+    /// render must keep its placeholder and the shapes above it, or they disappear.
+    #[test]
+    fn a_zero_size_cameo_is_not_counted_as_live() {
+        let mut session = deckcraft_engine::Session::with_new();
+        let cameo =
+            session.execute("insert.cameo", &serde_json::json!({"rect": [10.0, 10.0, 40.0, 40.0]})).expect("cameo")["id"].as_u64().expect("id");
+        let slide = session.active().expect("doc").doc.slides[0].clone();
+        let boxes = cameo_boxes(&slide.shapes);
+        assert_eq!(boxes.len(), 1, "the cameo is on the slide");
+        assert!(cameo_is_live(&boxes[0], None), "a Cameo with a size is a live layer");
+        session.execute("shape.resize", &serde_json::json!({"ids": [cameo], "w": 0.0})).expect("resize");
+        let slide = session.active().expect("doc").doc.slides[0].clone();
+        let boxes = cameo_boxes(&slide.shapes);
+        assert_eq!(boxes.len(), 1, "the cameo is still on the slide");
+        assert!(!cameo_is_live(&boxes[0], None), "a zero-size Cameo paints no frame, so it is not a live layer");
+        assert!(cameo_fills(boxes[0].shape, boxes[0].xfrm.w, boxes[0].xfrm.h).is_empty(), "and it has no geometry to paint");
     }
 
     /// Overlapping video rectangles mask the band once: the union is split into disjoint cells.

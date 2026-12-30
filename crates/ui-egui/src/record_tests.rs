@@ -213,6 +213,26 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     assert_eq!(app.toast.as_ref().map(|t| t.text.clone()), Some("Saved".to_string()));
 }
 
+/// A close drops the presentation the take was made in, so a direct close command is refused
+/// while that take is unsaved: the capture must not be discarded with the deck.
+#[test]
+fn a_direct_close_is_refused_while_a_take_is_unsaved() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("the show is running");
+        show.record = true;
+        show.record_view.captured = true;
+        show.take_saved = false;
+    }
+    let err = app.run("file.close", json!({})).expect_err("the close is refused");
+    assert!(err.contains("End the recording take"), "{err}");
+    assert!(app.session.active().is_some(), "the presentation stays open");
+    assert!(app.show.is_some(), "the show stays attached to its take");
+}
+
 /// The take outlives the slide it started on: closing that presentation while recording stops the
 /// microphone and inserts the audio on the slide in view instead of losing it.
 #[test]

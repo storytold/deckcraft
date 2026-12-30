@@ -904,7 +904,7 @@ impl Show {
 
     /// Remap captured take content and live show indices after slide mutations, keying captured
     /// entries by their identity snapshot and live indices by the displayed deck order.
-    pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId], now: f64) {
+    pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId], doc: &Presentation, now: f64) {
         if old_ids == new_ids {
             return;
         }
@@ -940,8 +940,18 @@ impl Show {
         for stroke in &mut self.ink_display {
             stroke.slide = dm(stroke.slide);
         }
-        self.state.slide = dm(self.state.slide);
+        // The slide on screen follows its identity: a deleted slide hands the show to the
+        // surviving one, whose own animation state applies, not the deleted slide's.
+        let old_slide = old_ids.get(self.state.slide).copied();
+        let slide = dm(self.state.slide);
+        self.state.slide = slide;
         self.state.remap_runs(&dmap);
+        if old_slide != new_ids.get(slide).copied() {
+            // The slide that was shown is gone: its animation state does not apply to the
+            // survivor, which is entered as a fresh slide.
+            self.state.enter_replacement(doc, slide);
+            self.timeline = None;
+        }
         self.media_slide = self.media_slide.and_then(|i| dmap.get(i).copied().flatten());
         self.last_viewed = self.last_viewed.and_then(|i| dmap.get(i).copied().flatten());
         self.links = self.links.take().map(|(slide, a, b)| (dm(slide), a, b));
@@ -953,15 +963,26 @@ impl Show {
         // Visit timing is keyed by slide identity, not index: a reordered slide keeps its visit
         // clock and its stored prefix, while a deletion that moves the visit to another slide
         // starts the survivor's visit (and its leading-silence clock) at the deletion moment.
+        // A muted slide that is deleted hands its muted seconds to the survivor: the deleted
+        // slide's silence would never be heard, and the microphone is still off. The interval is
+        // rebound to the survivor at 0 s, so the time it stays muted there is padded when the
+        // microphone is opened again.
+        if let Some((muted_slide, start)) = self.narration_muted
+            && old_ids.get(muted_slide).is_some_and(|id| !new_ids.contains(id))
+        {
+            let elapsed = (now - self.slide_start).max(0.0);
+            let survivor = dm(muted_slide);
+            self.pad_narration(survivor, (elapsed - start).max(0.0));
+            self.narration_muted = Some((survivor, 0.0));
+        } else if let Some((slide, _)) = &mut self.narration_muted {
+            *slide = cm(*slide);
+        }
         let old_timing = old_ids.get(self.timing_slide).copied();
         let timing_slide = dm(self.timing_slide);
         self.timing_slide = timing_slide;
         if old_timing != new_ids.get(timing_slide).copied() {
             self.timing_base = 0.0;
             self.slide_start = self.record_paused_at.unwrap_or(now);
-        }
-        if let Some((slide, _)) = &mut self.narration_muted {
-            *slide = cm(*slide);
         }
         if let Some((slide, _)) = &mut self.mic_first_samples {
             *slide = cm(*slide);
@@ -1718,6 +1739,17 @@ pub(crate) fn flush_record_notes(app: &mut SlideApp, show: &mut Show, slide: usi
     record::flush_notes(app, &mut show.record_view, slide);
 }
 
+/// Where a take that cannot be written into the deck may be kept: the session's recovery folder,
+/// where the app finds recovery files, or the system's temporary directory when the app has none.
+/// A file outside the app's recovery folder cannot be listed again, so the folder is the one
+/// durable place a take is kept.
+fn recovery_roots(app: &SlideApp) -> Vec<std::path::PathBuf> {
+    match app.session.recovery_dir.clone() {
+        Some(dir) => vec![dir],
+        None => vec![std::env::temp_dir()],
+    }
+}
+
 pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64) -> String {
     if let Some((commands, kept)) = show.detached_recovery.take() {
         if !kept.contains("no recovery file was written") {
@@ -1726,8 +1758,7 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         }
         // Retry only the durable write of the already-built payload; never rebuild or append a
         // second in-memory copy.
-        let recovery_dir = app.session.recovery_dir.clone();
-        for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+        for dir in recovery_roots(app) {
             if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
                 let msg = format!("; the take was kept at {}", path.display());
                 clear_pending_slot(&mut show.detached_pending);
@@ -1790,8 +1821,7 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     if commands.is_empty() {
         return String::new();
     }
-    let recovery_dir = app.session.recovery_dir.clone();
-    for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+    for dir in recovery_roots(app) {
         if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
             clear_pending_slot(&mut show.detached_pending);
             return format!("; the take was kept at {}", path.display());
@@ -1836,6 +1866,10 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
     show.mic_first_samples = Some((slide, (elapsed - retained_secs - pending_secs).max(0.0)));
 }
 
+/// The notice a refused show close carries: the take could not be stored, so the close is held
+/// until recovery storage is available.
+pub(crate) const HELD_CLOSE: &str = "Could not save the take to disk; close is held until recovery storage is available.";
+
 /// Complete an open show through the normal close path: save its captured take into its deck (or
 /// stage it as a recovery file), close the presenter view and stop show-owned media. Returns
 /// `false` and puts the show back on the app when recovery storage is unavailable, so the take is
@@ -1857,8 +1891,8 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
                 show.capturing = false;
                 app.stop_mic();
                 show.hold_after_failed_close(now);
-                let msg = "Could not save the take to disk; close is held until recovery storage is available.";
-                show.set_record_notice(msg);
+                let msg = HELD_CLOSE.to_string();
+                show.set_record_notice(&msg);
                 app.show = Some(show);
                 app.set_status(msg);
                 return false;
@@ -1876,8 +1910,8 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
             show.capturing = false;
             app.stop_mic();
             show.hold_after_failed_close(now);
-            let msg = "Could not save the take to disk; close is held until recovery storage is available.";
-            show.set_record_notice(msg);
+            let msg = HELD_CLOSE.to_string();
+            show.set_record_notice(&msg);
             app.show = Some(show);
             app.set_status(msg);
             return false;
@@ -1899,8 +1933,7 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
 /// Keep a take that could not be written: as a recovery file in the session or temp directory if
 /// possible, otherwise in the in-memory pending list. Returns the clause appended to the status.
 fn preserve_take(app: &mut SlideApp, show: &mut Show, commands: &[serde_json::Value], memory_note: impl FnOnce(usize) -> String) -> String {
-    let recovery_dir = app.session.recovery_dir.clone();
-    for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+    for dir in recovery_roots(app) {
         if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, commands) {
             clear_pending_slot(&mut show.detached_pending);
             return format!("; the take was kept at {}", path.display());

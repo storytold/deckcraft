@@ -234,10 +234,10 @@ impl SlideApp {
                             self.media.stop_owned(crate::media::Owner::Show);
                             show.held_media = true;
                             show.hold_after_failed_close(show.close_time());
-                            let msg = "Could not save the take to disk; close is held until recovery storage is available.";
-                            show.set_record_notice(msg);
+                            let msg = crate::show::HELD_CLOSE.to_string();
+                            show.set_record_notice(&msg);
                             self.show = Some(show);
-                            self.notify(msg);
+                            self.notify(msg.clone());
                             self.set_status(msg);
                             return;
                         }
@@ -274,10 +274,10 @@ impl SlideApp {
                             self.media.stop_owned(crate::media::Owner::Show);
                             show.held_media = true;
                             show.hold_after_failed_close(show.close_time());
-                            let msg = "Could not save the take to disk; close is held until recovery storage is available.";
-                            show.set_record_notice(msg);
+                            let msg = crate::show::HELD_CLOSE.to_string();
+                            show.set_record_notice(&msg);
                             self.show = Some(show);
-                            self.notify(msg);
+                            self.notify(msg.clone());
                             self.set_status(msg);
                             return;
                         }
@@ -398,12 +398,27 @@ impl SlideApp {
     /// and as a notice, and returns its message.
     pub(crate) fn take_guard(&mut self, action: &str) -> Result<(), String> {
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
-            let msg = format!("End the recording take before {action}");
-            self.set_status(msg.clone());
-            self.notify(msg.clone());
-            return Err(msg);
+            return Err(self.take_refusal(action));
         }
         Ok(())
+    }
+
+    /// The guard for closing a presentation: only a take made in the presentation being closed
+    /// is refused, so a show of another deck does not block closing this one.
+    pub(crate) fn take_close_guard(&mut self) -> Result<(), String> {
+        let closing = self.session.active().map(|d| d.uid);
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && Some(show.doc_uid) == closing) {
+            return Err(self.take_refusal("closing a presentation"));
+        }
+        Ok(())
+    }
+
+    /// The refusal a take guard shows in the status bar and as a notice.
+    fn take_refusal(&mut self, action: &str) -> String {
+        let msg = format!("End the recording take before {action}");
+        self.set_status(msg.clone());
+        self.notify(msg.clone());
+        msg
     }
 
     /// Pick a document or outline without borrowing a platform picker closure.

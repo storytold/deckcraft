@@ -259,6 +259,15 @@ impl ShowState {
         self.enter(pres, i);
     }
 
+    /// Enter slide `i` after the slide that was shown was deleted: the deleted slide's run and
+    /// its animation state are gone with it, so the survivor is entered as a fresh slide (a
+    /// slide the show has been to before keeps the step it was left at).
+    pub fn enter_replacement(&mut self, pres: &Presentation, i: usize) {
+        // The deleted slide must not be stored again when the show leaves it.
+        self.active = false;
+        self.enter(pres, i);
+    }
+
     fn next_index(&self, pres: &Presentation) -> Option<usize> {
         self.visible_step(pres, self.slide, true, 1)
     }
