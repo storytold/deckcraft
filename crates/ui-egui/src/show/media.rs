@@ -7,6 +7,7 @@ use craft::ui::contract::ShowContainer as _;
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::{Env, Word};
 use deckcraft_anim::AnimState;
+use deckcraft_model::text::Action;
 
 /// The media-host voice for slide transition sounds (no shape has this id).
 pub(crate) const TRANSITION_SOUND: ShapeId = ShapeId(u32::MAX);
@@ -62,8 +63,9 @@ fn show_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presen
     }
 }
 
-/// Carry out the media effects the show's steps set off: Play starts from the beginning unless
-/// the clip is already playing, Pause toggles, Stop stops.
+/// Carry out the media effects set off: Play starts from the beginning unless the clip is
+/// already playing, Pause toggles, Stop stops; Restart comes from a click on a shape whose
+/// action is "play the shape's media" and always starts from the beginning.
 fn run_media_cues(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation) {
     if show.preview_only && !show.autoplay {
         show.media_cues.clear();
@@ -74,6 +76,8 @@ fn run_media_cues(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Pr
         match effect.as_str() {
             "pause" => media.toggle(doc_uid, doc, id, &clip, Owner::Show),
             "stop" => media.stop(id),
+            // A clicked "play the shape's media" action restarts, even while playing.
+            "restart" => media.play(doc_uid, doc, id, &clip, Some(0.0), Owner::Show),
             // Already playing (it also starts automatically): leave it running.
             _ if media.is_playing(id) => {}
             _ => media.play(doc_uid, doc, id, &clip, Some(0.0), Owner::Show),
@@ -194,6 +198,11 @@ fn inverse_transform_point(p: (f64, f64), center: (f64, f64), state: AnimState) 
 impl Under {
     pub(super) fn visible(&self, id: ShapeId) -> bool {
         self.shapes.iter().zip(&self.visible).find(|(h, _)| h.id == id).is_none_or(|(_, v)| *v)
+    }
+
+    /// The action the placed shape `id` carries, when it is placed and carries one.
+    pub(super) fn link_action(&self, id: ShapeId) -> Option<&Action> {
+        self.shapes.iter().find(|h| h.id == id).and_then(|h| h.link.as_ref())
     }
 }
 

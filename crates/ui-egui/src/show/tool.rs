@@ -9,6 +9,7 @@ use craft::ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape
 use craft::ui::style::{DataColor, Ink, StateSet, TypeRole};
 use deckcraft_anim::ShowAction;
 use deckcraft_model::Presentation;
+use deckcraft_model::text::Action;
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use std::sync::Arc;
 
@@ -202,7 +203,10 @@ impl CanvasTool for ShowTool<'_> {
         if self.on_slide()
             && let Some((id, _)) = media_hit(self.doc, self.show, at)
         {
-            self.show.media_cues.push((id, "pause".into()));
+            // A shape whose action is "play the shape's media" plays it again from the
+            // start; any other media shape toggles, like its playback controls do.
+            let plays = self.under.as_ref().is_some_and(|u| u.link_action(id) == Some(&Action::PlayMedia));
+            self.show.media_cues.push((id, if plays { "restart".into() } else { "pause".into() }));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
             match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
                 LinkJump::Show(action) => self.out.actions.push(action),
@@ -247,6 +251,13 @@ impl CanvasTool for ShowTool<'_> {
                 Click::Show(action) => self.out.actions.push(action),
                 Click::Open(url) => cx.open_url(url),
                 Click::Exit => self.out.keep = false,
+                Click::PlayMedia(id) => {
+                    // Only the current slide's shapes: ids repeat across slides, and
+                    // `find_clip` would fall back to the whole deck.
+                    if crate::media::clip_on(self.doc, self.show.state.slide, id).is_some() {
+                        self.show.media_cues.push((id, "restart".into()));
+                    }
+                }
                 Click::Animated | Click::None => {}
             }
         }

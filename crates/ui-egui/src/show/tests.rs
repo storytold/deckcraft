@@ -2577,3 +2577,59 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(show.queue_clock_actions(&doc, &media, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
+
+/// A shape whose action is "Play the shape's media" plays its clip again from the start when
+/// clicked, even while the clip plays; an action-less media shape keeps toggling, like its
+/// playback controls do.
+#[test]
+fn clicking_a_play_media_shape_restarts_its_clip() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let audio = deckcraft_engine::cmd::base64_encode(&silent_wav(3));
+    let ding = session.execute("insert.audio", &json!({"name": "ding.wav", "data": audio, "rect": [40.0, 40.0, 48.0, 48.0]})).unwrap();
+    let ding_id = ShapeId(ding["id"].as_u64().unwrap() as u32);
+    session.execute("shape.action", &json!({"action": "playMedia", "ids": [ding_id.0]})).unwrap();
+    // Control: the same clip without the action, placed clear of the first icon.
+    let tock = session.execute("insert.audio", &json!({"name": "tock.wav", "data": audio, "rect": [200.0, 40.0, 48.0, 48.0]})).unwrap();
+    let tock_id = ShapeId(tock["id"].as_u64().unwrap() as u32);
+
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    // The two icons' centres on screen, from their slide boxes through the show's view.
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let view = harness.state().show.as_ref().unwrap().view;
+    let shapes = doc.slides[0].shapes.clone();
+    let centre = |id: ShapeId| -> Pos2 {
+        let s = shapes.iter().find(|s| s.id == id).expect("the inserted shape is on the slide");
+        let x = s.xfrm.expect("xfrm");
+        view.to_screen(Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0))
+    };
+    let ding_at = centre(ding_id);
+    let tock_at = centre(tock_id);
+
+    // The first click plays the actioned icon's clip and never moves the slide.
+    click_at(&mut harness, ding_at);
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(ding_id), "the click plays the shape's media");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "it does not advance the slide");
+
+    // Somewhere into the clip, a second click restarts it near the start; it does not pause.
+    harness.run_steps(8);
+    click_at(&mut harness, ding_at);
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(ding_id), "a second click restarts, it does not pause");
+    let status = harness.state().media.status(ding_id).expect("the clip has a voice");
+    assert!(status.position < 1.0, "restarted near the start, not resumed, at {}", status.position);
+
+    // The control keeps toggling: its first click plays it, its second pauses it.
+    click_at(&mut harness, tock_at);
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(tock_id), "the action-less shape still plays on click");
+    click_at(&mut harness, tock_at);
+    harness.run_steps(2);
+    assert!(!harness.state().media.is_playing(tock_id), "the action-less shape's second click still pauses");
+}

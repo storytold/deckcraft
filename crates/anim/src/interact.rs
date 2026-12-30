@@ -75,6 +75,8 @@ pub enum Click {
     Open(String),
     /// End the show.
     Exit,
+    /// Play the media of shape `id` from the start (a `PlayMedia` action on the clicked shape).
+    PlayMedia(ShapeId),
 }
 
 impl From<LinkJump> for Click {
@@ -250,6 +252,9 @@ impl ShowState {
             }
         }
         match t.link {
+            // A media action plays the clicked shape's own media; `follow` cannot carry the
+            // shape, and programs stay unfollowed there.
+            Some(Action::PlayMedia) => Click::PlayMedia(t.shape),
             // The link is followed at once, whatever the animation still has to play.
             Some(a) => self.follow(pres, &a, last_viewed).into(),
             None if animated => Click::Animated,
