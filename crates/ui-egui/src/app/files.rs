@@ -973,7 +973,7 @@ impl SlideApp {
                         continue;
                     }
                     if matches!(pending.operation, FileOperation::Apply(FilePurpose::Open)) && open_command(&name) == Some("file.openBytes") {
-                        self.open_path_in_background(&name);
+                        let _ = self.open_path_in_background(&name);
                     } else {
                         match self.host.files().read(&path) {
                             Ok(bytes) => self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes),

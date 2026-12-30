@@ -44,31 +44,36 @@ fn same_file_key(path: &str) -> std::path::PathBuf {
 
 impl SlideApp {
     /// Open `path` through the host's queue while showing progress.
-    /// The browser opens through its host bytes immediately.
-    pub fn open_path_in_background(&mut self, path: &str) {
-        if self.take_guard("opening a presentation").is_err() {
-            return;
-        }
+    /// The browser opens through its host bytes immediately. Returns the guard or submit refusal
+    /// so the caller (including the control route) does not report success for a refused open.
+    pub fn open_path_in_background(&mut self, path: &str) -> Result<(), String> {
+        self.take_guard("opening a presentation")?;
         if self.show_if_open(path) {
-            return;
+            return Ok(());
         }
         if let Some(o) = &self.opening {
             let name = o.name();
             self.set_status(format!("Still opening {name}"));
-            return;
+            return Ok(());
         }
         #[cfg(target_arch = "wasm32")]
         {
             if let Err(e) = self.open_path(path) {
-                self.notify(e);
+                self.notify(e.clone());
+                return Err(e);
             }
+            Ok(())
         }
         #[cfg(not(target_arch = "wasm32"))]
         match self.opening_jobs.submit(path, &self.host) {
             Ok(key) => {
                 self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key });
+                Ok(())
             }
-            Err(error) => self.notify(error),
+            Err(error) => {
+                self.notify(error.clone());
+                Err(error)
+            }
         }
     }
 
@@ -223,7 +228,7 @@ mod tests {
         inline_jobs(&mut h);
         let before = h.state().session.documents().len();
         let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         assert!(h.state().opening.is_some());
         h.ctx.on_begin_pass(
             "opening result replay",
@@ -251,7 +256,7 @@ mod tests {
         inline_jobs(&mut h);
         let before = h.state().session.documents().len();
         let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         assert!(h.state().opening.is_some());
         h.state_mut().start_show(0, false);
         {
@@ -274,12 +279,12 @@ mod tests {
         let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
         let mut h = scripted(Session::new(), files);
         inline_jobs(&mut h);
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         finish(&mut h);
         h.state_mut().run("slide.new", serde_json::json!({})).unwrap();
         h.state_mut().run("file.new", serde_json::json!({})).unwrap();
         assert_eq!(h.state().session.active_index(), Some(1));
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         assert!(h.state().opening.is_none(), "nothing is read from disk");
         assert_eq!(h.state().session.documents().len(), 2, "no second copy");
         assert_eq!(h.state().session.active_index(), Some(0), "the open copy comes forward");
@@ -301,10 +306,10 @@ mod tests {
         inline_jobs(&mut h);
         let before = h.state().session.documents().len();
         let uid = h.state().session.active().unwrap().uid;
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         let first_key = h.state().opening.as_ref().unwrap().key;
         let name = h.state().opening.as_ref().unwrap().name();
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         let waiting = h.state().fresh_status().unwrap().to_owned();
         h.state().opening_jobs.queue.run_inline(1);
         h.state_mut().cancel_opening();
@@ -315,7 +320,7 @@ mod tests {
         let stopped = h.state().fresh_status().unwrap();
         assert_ne!(stopped, waiting);
         assert!(stopped.contains(&name));
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         assert!(h.state().opening.as_ref().unwrap().key > first_key);
         finish(&mut h);
         assert_eq!(h.state().session.documents().len(), before + 1);
@@ -327,9 +332,9 @@ mod tests {
         inline_jobs(&mut h);
         let first = "missing.pptx";
         let second = "other.pptx";
-        h.state_mut().open_path_in_background(first);
+        h.state_mut().open_path_in_background(first).unwrap();
         let key = h.state().opening.as_ref().unwrap().key;
-        h.state_mut().open_path_in_background(second);
+        h.state_mut().open_path_in_background(second).unwrap();
         assert_eq!(h.state().opening.as_ref().unwrap().key, key);
         let waiting = h.state().fresh_status().unwrap();
         assert!(waiting.contains(first));
@@ -404,7 +409,7 @@ mod tests {
         let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
         let mut h = scripted(Session::new(), files);
         inline_jobs(&mut h);
-        h.state_mut().open_path_in_background(&path);
+        h.state_mut().open_path_in_background(&path).unwrap();
         finish(&mut h);
         assert_eq!(h.state().session.active().unwrap().doc.slides.len(), 2);
         assert!(h.state().show.is_none());

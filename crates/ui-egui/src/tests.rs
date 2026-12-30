@@ -1455,7 +1455,7 @@ fn input_target_changes_retract_a_queued_click() {
             h.run_steps(2);
         }
         if case == "reopening" {
-            h.state_mut().open_path_in_background("/tmp/quarterly.pptx");
+            h.state_mut().open_path_in_background("/tmp/quarterly.pptx").unwrap();
         }
         let target = h.state().input_target(&ctx);
         let slide = h.state().slide_rect().unwrap();
@@ -1483,10 +1483,10 @@ fn input_target_changes_retract_a_queued_click() {
             "show reading" => h.state_mut().show.as_mut().unwrap().reading = false,
             "show grid" => h.state_mut().show.as_mut().unwrap().grid = true,
             "show ended" => h.state_mut().show.as_mut().unwrap().ended = true,
-            "opening" => h.state_mut().open_path_in_background("/tmp/quarterly.pptx"),
+            "opening" => h.state_mut().open_path_in_background("/tmp/quarterly.pptx").unwrap(),
             "reopening" => {
                 h.state_mut().cancel_opening();
-                h.state_mut().open_path_in_background("/tmp/quarterly.pptx");
+                h.state_mut().open_path_in_background("/tmp/quarterly.pptx").unwrap();
             }
             "palette" => {
                 h.state_mut().run("app.palette", json!({})).unwrap();

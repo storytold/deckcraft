@@ -2460,3 +2460,129 @@ fn the_show_end_command_saves_the_take_before_closing() {
     let doc = harness.state().session.active().unwrap().doc.clone();
     assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the 2.5 s visit was saved into the deck");
 }
+
+/// A generic `show.end` while the window is hidden includes the quiet interval since the last
+/// visible tick, instead of holding the stale `last_now` as the close time.
+#[test]
+fn the_show_end_command_saves_hidden_time_since_the_last_tick() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.slide_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.0;
+        show.observe_visible_frame(2.0, web_time::Instant::now() - std::time::Duration::from_secs(3));
+    }
+    harness.state_mut().run("show.end", json!({})).unwrap();
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let after = doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).unwrap_or(0);
+    assert!(after >= 5000, "the hidden interval from 2 s to the 5 s close is saved, got {after} ms");
+    assert!(after < 6000, "no extra time beyond the close, got {after} ms");
+}
+
+/// Detached recovery commands aggregate timing segments per slide, matching normal saving.
+#[test]
+fn a_detached_take_aggregates_timing_segments_per_slide() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-detached-timing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = crate::test_harness::test_app(crate::Session::new(), Services::default());
+    app.session.recovery_dir = Some(dir.clone());
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.take_saved = false;
+    show.capturing = false;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 2.0), (0, 1.0), (1, 4.0)];
+    let kept = super::stage_detached_take(&mut app, &mut show, 3.0);
+    let path = kept.rsplit_once("the take was kept at ").map(|(_, path)| path.trim().to_string()).expect("the recovery path is reported");
+    let body = std::fs::read_to_string(&path).expect("recovery file");
+    let json: serde_json::Value = serde_json::from_str(&body).expect("recovery json");
+    let timings: Vec<(u64, u64)> = json["commands"]
+        .as_array()
+        .expect("commands")
+        .iter()
+        .filter(|c| c["id"] == "transition.timing")
+        .map(|c| (c["params"]["index"].as_u64().expect("index"), c["params"]["after"].as_u64().expect("after")))
+        .collect();
+    assert_eq!(
+        timings.iter().filter(|(i, _)| *i == 0).map(|(_, ms)| *ms).collect::<Vec<_>>(),
+        vec![3000],
+        "paused segments sum to one timing command"
+    );
+    assert_eq!(timings.iter().filter(|(i, _)| *i == 1).map(|(_, ms)| *ms).collect::<Vec<_>>(), vec![4000]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stroke on a revisited slide is offset by the earlier visits' active durations, while a
+/// pause inside one visit never becomes an offset for that same visit.
+#[test]
+fn ink_on_a_later_visit_is_offset_by_earlier_visits() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    let leave = show.state.goto(&doc, 1);
+    assert!(show.apply(leave, &doc, 2.0), "leave slide 1 after 2 s");
+    let back = show.state.goto(&doc, 0);
+    assert!(show.apply(back, &doc, 2.5), "return to slide 1 after a visit to slide 2");
+    show.ink_strokes.push(super::InkStroke {
+        slide: 0,
+        points: vec![pos2(0.1, 0.1), pos2(0.5, 0.5)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(255, 0, 0),
+        width: 2.25,
+        at_ms: Some(500),
+        in_take: true,
+    });
+    show.stash_ink(&doc, 0, true, 3.0);
+    let entry = show.recorded.last().expect("the stroke was saved");
+    assert_eq!(entry.0, 0);
+    assert_eq!(entry.5, 2500, "the second visit's stroke is offset by the first visit's 2 s");
+
+    let mut paused = Show::new(&doc, 0, false, false);
+    paused.record = true;
+    paused.begin_recording(0.0);
+    paused.pause_recording(2.0);
+    paused.end_take_timing(2.0);
+    paused.resume_recording(12.0);
+    paused.ink_strokes.push(super::InkStroke {
+        slide: 0,
+        points: vec![pos2(0.2, 0.2), pos2(0.6, 0.6)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(255, 0, 0),
+        width: 2.25,
+        at_ms: Some(2500),
+        in_take: true,
+    });
+    paused.stash_ink(&doc, 0, true, 12.5);
+    assert_eq!(paused.recorded.last().expect("the resumed stroke").5, 2500, "a pause segment is not an earlier visit");
+}
+
+/// A recording preview schedules a repaint at the next recorded-ink timestamp, even on a static
+/// slide with no media, animation or pointer input.
+#[test]
+fn a_recording_preview_schedules_a_repaint_at_the_next_ink_stamp() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("ink.stroke", &json!({"index": 0, "points": [[10.0, 10.0], [50.0, 50.0]], "at": 8000})).unwrap();
+    s.execute("ink.stroke", &json!({"index": 0, "points": [[20.0, 20.0], [60.0, 60.0]], "at": 12000})).unwrap();
+    s.execute("transition.timing", &json!({"index": 0, "after": 30000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.state.set_force_timings(true);
+    show.slide_start = 0.0;
+    show.step_start = 0.0;
+    show.step_end = 0.0;
+    assert_eq!(show.next_wake(&doc, 7.0), Some(8.0), "the next stroke schedules a repaint before the slide advances");
+    assert_eq!(show.next_wake(&doc, 9.0), Some(12.0), "and later strokes are scheduled in order");
+    assert_eq!(show.next_wake(&doc, 12.5), Some(30.0), "with every stroke shown only the slide's after timing remains");
+}

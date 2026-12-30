@@ -302,7 +302,7 @@ impl SlideApp {
                 if let Some(mut show) = self.show.take() {
                     let slide = show.state.slide;
                     crate::show::flush_record_notes(self, &mut show, slide);
-                    let now = show.close_time();
+                    let now = show.close_time_at(web_time::Instant::now());
                     if !crate::show::complete_show(self, show, now) {
                         // The take could not be stored: the show stays open with it, and the
                         // caller learns that the close was refused.

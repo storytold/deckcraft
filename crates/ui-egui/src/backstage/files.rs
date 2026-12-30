@@ -169,7 +169,9 @@ fn recent_empty(query: &str) -> String {
 fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) {
     for action in actions {
         match action {
-            StartAction::OpenRecent(path) => app.open_path_in_background(&path.to_string_lossy()),
+            StartAction::OpenRecent(path) => {
+                let _ = app.open_path_in_background(&path.to_string_lossy());
+            }
             StartAction::RemoveRecent(path) => {
                 let _ = app.run("app.forgetRecent", json!({"path": path.to_string_lossy()}));
             }

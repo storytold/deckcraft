@@ -485,13 +485,27 @@ fn cameo_is_live(cameo: &CameoBox<'_>, frame: Option<(&deckcraft_anim::Timeline,
     if !drawable_size(cameo.xfrm.w, cameo.xfrm.h) {
         return false;
     }
+    let mut reveal = None;
     if let Some((tl, t)) = frame {
         let Some(st) = cameo_state_at(cameo, tl, t) else { return false };
         if st.clip.is_some_and(clip_is_empty) {
             return false;
         }
+        reveal = st.clip;
     }
-    true
+    // Painting must agree with eligibility: a crop that leaves the Camera Shape with no picture
+    // produces an empty mesh, so the Cameo is not a live layer and must not suppress shapes
+    // above it. Compute the same mesh geometry the painter would.
+    let fills = cameo_fills(cameo.shape, cameo.xfrm.w, cameo.xfrm.h);
+    if fills.iter().all(|fill| fill.contours.is_empty()) {
+        return false;
+    }
+    let crop = match &cameo.shape.kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
+        _ => [0.0; 4],
+    };
+    let mesh = cameo_mesh(&fills, cameo.xfrm, crop, egui::TextureId::User(0), [1, 1], Color32::WHITE, reveal, &|p| pos2(p.x as f32, p.y as f32));
+    !mesh.is_empty()
 }
 
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
@@ -1473,6 +1487,11 @@ impl SlideApp {
 pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)>) {
     let doc = app.session.active().map(|d| d.doc.clone());
     app.camera.set_show(current, doc.as_deref());
+    // Closing the last presentation leaves the start screen: release the editor's preview too,
+    // while `set_preview(false)` keeps the remembered device in `request` for the next open.
+    if doc.is_none() {
+        app.camera.set_preview(false);
+    }
 }
 
 #[cfg(test)]
@@ -2310,5 +2329,43 @@ mod tests {
         app.apply_camera_request(None, Some("cam-4".into()));
         assert!(app.camera.preview_on(), "toggle from off starts the preview");
         assert_eq!(app.camera.device().map(String::as_str), Some("cam-4"), "turning it on applies the requested device");
+    }
+
+    /// Closing the last presentation leaves the start screen: the editor's camera preview stops
+    /// with the document it belonged to, while the remembered device choice stays for the next one.
+    #[test]
+    fn closing_the_last_presentation_stops_the_preview_and_keeps_the_device() {
+        let fake = FakeCamera::default();
+        let services = crate::Services { camera_in: Some(Box::new(fake.clone())), ..crate::Services::default() };
+        let mut app = crate::test_harness::test_app(crate::Session::with_new(), services);
+        app.camera.set_device(Some("cam-2".into()));
+        app.camera.set_preview(true);
+        assert!(app.camera.preview_on());
+        assert_eq!(fake.starts(), 1);
+        app.session.close_document(0);
+        assert!(app.session.active().is_none(), "the last presentation closed");
+        wants_show_camera(&mut app, None);
+        assert!(!app.camera.preview_on(), "the editor preview stops on the start screen");
+        assert_eq!(app.camera.device().map(String::as_str), Some("cam-2"), "the remembered device choice stays");
+        assert_eq!(fake.stops(), 1);
+    }
+
+    /// A crop that moves the picture wholly outside the Camera Shape paints an empty mesh: the
+    /// Cameo is not a live layer, so shapes above it are not suppressed.
+    #[test]
+    fn a_crop_that_empties_the_camera_mesh_is_not_a_live_cameo() {
+        let mut session = deckcraft_engine::Session::with_new();
+        let cameo = session.execute("insert.cameo", &serde_json::json!({})).expect("cameo")["id"].as_u64().expect("id");
+        session
+            .execute("picture.crop", &serde_json::json!({"ids": [cameo], "left": -1.0, "top": -1.0, "right": 0.95, "bottom": 0.95}))
+            .expect("crop");
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
+        let view = craft::behavior::CanvasView::new(h.ctx.content_rect(), Point::ZERO, 1.0);
+        assert!(live_cameo_ids(h.state_mut()).is_empty(), "an empty camera mesh is not eligible to suppress shapes");
+        assert!(preview_layers(h.state_mut(), &view).is_empty(), "and it paints no live frame");
     }
 }

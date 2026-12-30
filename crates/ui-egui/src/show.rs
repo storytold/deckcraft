@@ -229,6 +229,10 @@ pub struct Show {
     /// slide visit. Pause stores a prefix while Resume keeps `slide_start` (the ink timestamp
     /// clock), so later segments record only the new time instead of overlapping it.
     timing_base: f64,
+    /// Completed visit durations per slide index: saved ink adds the total of earlier visits so
+    /// a stroke on a revisited slide keeps its place after those visits during replay. A pause
+    /// does not end a visit, so its segments never become an offset for the same visit.
+    ink_visits: Vec<(usize, f64)>,
     /// When the Microphone switch was turned Off during a take; unmuting inserts the muted
     /// interval as silence so later speech keeps its place on the recording clock.
     /// `(slide, active recording seconds)` when the microphone was switched off mid-take.
@@ -350,6 +354,7 @@ impl Show {
             laser_color: doc.show.laser_color,
             timing_slide: from,
             timing_base: 0.0,
+            ink_visits: vec![],
             reading,
             presenter,
             preview_only: false,
@@ -797,6 +802,7 @@ impl Show {
         self.timings.clear();
         self.timing_slide = self.state.slide;
         self.timing_base = 0.0;
+        self.ink_visits.clear();
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
@@ -923,6 +929,9 @@ impl Show {
         }
         let cm = |i: usize| cmap.get(i).copied().unwrap_or_else(|| dm(i));
         for (slide, _) in &mut self.timings {
+            *slide = cm(*slide);
+        }
+        for (slide, _) in &mut self.ink_visits {
             *slide = cm(*slide);
         }
         for (slide, ..) in &mut self.recorded {
@@ -1109,7 +1118,10 @@ impl Show {
                     .collect();
             }
             if pts.len() >= 2 {
-                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));
+                let offset_ms = self.ink_visits.iter().filter(|(i, _)| *i == slide).map(|(_, secs)| *secs).sum::<f64>().max(0.0);
+                let offset_ms = (offset_ms * 1000.0).round().min(f64::from(u32::MAX)) as u32;
+                let saved_at = stroke.at_ms.unwrap_or(at_ms).saturating_add(offset_ms);
+                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, saved_at));
             }
         }
     }
@@ -1183,6 +1195,7 @@ impl Show {
             ShowAction::Slide(i) => {
                 self.invalidate_detached_recovery();
                 self.ended = false;
+                let departing = self.timing_slide;
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
@@ -1232,6 +1245,21 @@ impl Show {
                 // index changes, or it would be painted and saved on the new slide.
                 if self.keeps_recording() {
                     self.stash_ink(doc, self.state.slide, true, now);
+                }
+                // Close the departing visit after stashing its ink: a later visit to the same
+                // slide offsets its strokes by this visit's active duration.
+                if !self.recording_preview && (self.rehearse || (self.record && (self.capturing || self.record_paused_at.is_some()))) {
+                    let elapsed = match self.record_paused_at {
+                        Some(paused_at) => (paused_at - self.slide_start).max(0.0),
+                        None => (now - self.slide_start).max(0.0),
+                    };
+                    if elapsed > 0.0 {
+                        if let Some((_, total)) = self.ink_visits.iter_mut().find(|(slide, _)| *slide == departing) {
+                            *total += elapsed;
+                        } else {
+                            self.ink_visits.push((departing, elapsed));
+                        }
+                    }
                 }
                 self.slide_start = now;
                 self.step_start = now;
@@ -1378,6 +1406,31 @@ impl Show {
 }
 
 impl Show {
+    /// The next recorded-ink timestamp on the current slide that a recording preview has not
+    /// revealed yet, as a show wake time. `None` outside a recording preview or when every
+    /// stroke is already due.
+    pub(crate) fn next_ink_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
+        if !self.recording_preview {
+            return None;
+        }
+        let slide = doc.slides.get(self.state.slide)?;
+        let until = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
+        let mut next: Option<u32> = None;
+        deckcraft_model::walk(&slide.shapes, &mut |shape, _| {
+            if let deckcraft_model::ShapeKind::Ink { strokes } = &shape.kind {
+                for stroke in strokes {
+                    if let Some(at) = stroke.at_ms
+                        && at > until
+                        && next.is_none_or(|n| at < n)
+                    {
+                        next = Some(at);
+                    }
+                }
+            }
+        });
+        next.map(|ms| self.slide_start + f64::from(ms) / 1000.0)
+    }
+
     /// The next show wake deadline.
     pub(crate) fn next_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
         if self.hold.is_some() || !now.is_finite() {
@@ -1431,6 +1484,9 @@ impl Show {
         if self.rehearse && !self.ended {
             consider(now + 0.1);
         }
+        if let Some(ink) = self.next_ink_wake(doc, now) {
+            consider(ink);
+        }
         if self.pointer_awake(now) {
             consider(self.last_move + POINTER_IDLE);
         }
@@ -1474,6 +1530,15 @@ impl Show {
     /// A time anchor for closing the show outside a paint pass.
     pub(crate) fn close_time(&self) -> f64 {
         if self.last_now > self.slide_start { self.last_now } else { self.slide_start }
+    }
+
+    /// Close time for a command that runs before the next visible paint (for example the generic
+    /// `show.end` in the input pass): a hidden show advances from its last visible anchor to
+    /// `instant`, and the saved take includes the hidden interval up to the close.
+    pub(crate) fn close_time_at(&self, instant: web_time::Instant) -> f64 {
+        let hidden = self.hidden_anchor.map(|(base, at)| base + instant.saturating_duration_since(at).as_secs_f64());
+        let now = hidden.map_or(self.last_now, |hidden| hidden.max(self.last_now));
+        if now > self.slide_start { now } else { self.slide_start }
     }
 
     /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.
@@ -1813,9 +1878,17 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         // incomplete take after a failed close retry restored Show.
         show.record_timing_segment(now);
     }
-    let timings = show.timings.clone();
-    for (orig, secs) in timings {
-        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+    let mut totals: Vec<(usize, f64)> = Vec::new();
+    for (orig, secs) in show.timings.clone() {
+        let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+        if let Some((_, total)) = totals.iter_mut().find(|(i, _)| *i == orig) {
+            *total += secs;
+        } else {
+            totals.push((orig, secs));
+        }
+    }
+    for (orig, secs) in totals {
+        let ms = (secs * 1000.0).round() as u64;
         commands.push(json!({"id": "transition.timing", "params": {"index": orig, "after": ms}}));
     }
     if show.record {

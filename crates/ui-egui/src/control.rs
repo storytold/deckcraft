@@ -610,7 +610,7 @@ fn open_request(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
         Some(value) => value.as_bool().ok_or("`background` must be true or false")?,
     };
     if background {
-        app.open_path_in_background(path);
+        app.open_path_in_background(path)?;
         Ok(json!({"opening": app.opening.as_ref().map(|opening| &opening.path)}))
     } else {
         app.open_path(path).map(|()| Value::Null)
@@ -1337,6 +1337,33 @@ mod tests {
         client.join().map_err(|_| "the client thread panicked")??;
         harness.run_steps(2);
         assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
+        Ok(())
+    }
+
+    /// A background open during an unsaved take reports the take-guard refusal through the
+    /// control route instead of success with `opening: null`.
+    #[test]
+    fn a_background_open_during_an_unsaved_take_reports_the_guard_refusal() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.run_steps(2);
+        harness.state_mut().start_show(0, false);
+        {
+            let show = harness.state_mut().show.as_mut().expect("the show is running");
+            show.record = true;
+            show.record_view.captured = true;
+            show.take_saved = false;
+        }
+        let reply = call(&mut harness, &sender, "app.open", json!({"path": "/tmp/refused-while-recording.deckcraft", "background": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        let error = reply["error"].as_str().unwrap_or_default();
+        assert!(error.contains("End the recording take"), "the refusal reaches the caller: {reply}");
+        assert!(harness.state().opening.is_none(), "no opening job was submitted");
         Ok(())
     }
 }
