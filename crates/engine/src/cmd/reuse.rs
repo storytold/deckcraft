@@ -255,13 +255,14 @@ fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lo
 
 /// Relink a text body's click and hover links. `shared` holds the imported styles it inherits
 /// from, nearest first, as they were before relinking. With `prompt`, a link the text has only
-/// from its own list style is relinked but not counted.
-fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+/// from its own list style is relinked but not counted. With `stored`, such a link is counted once
+/// where it is stored, in the list style, instead of once per range of text showing it.
+fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, stored: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let inherited = |of: fn(&RunProps) -> &Option<Hyperlink>| -> Vec<Option<Hyperlink>> {
         (0..9).map(|level| shared.iter().filter_map(|l| l.level(level)).find_map(|l| of(&l.run).clone())).collect()
     };
-    relink_text_links(t, &inherited(|r| &r.link), prompt, map, lost, |r| &mut r.link);
-    relink_text_links(t, &inherited(|r| &r.hover), prompt, map, lost, |r| &mut r.hover);
+    relink_text_links(t, &inherited(|r| &r.link), prompt, stored, map, lost, |r| &mut r.link);
+    relink_text_links(t, &inherited(|r| &r.hover), prompt, stored, map, lost, |r| &mut r.hover);
 }
 
 /// Relink one kind of link (`of`) in a text body. A run or end mark has its own link, else its
@@ -275,6 +276,7 @@ fn relink_text_links(
     t: &mut TextBody,
     inherited: &[Option<Hyperlink>],
     prompt: bool,
+    stored: bool,
     map: &HashMap<SlideId, SlideId>,
     lost: &mut usize,
     of: fn(&mut RunProps) -> &mut Option<Hyperlink>,
@@ -284,7 +286,9 @@ fn relink_text_links(
     };
     let was_levels = level_links(&mut t.list_style);
     for lv in t.list_style.levels.iter_mut().flatten() {
-        relink(of(&mut lv.run), map);
+        if relink(of(&mut lv.run), map).is_some() && stored {
+            *lost += 1;
+        }
     }
     let levels = level_links(&mut t.list_style);
     // What each run and end mark links to afterwards, in order.
@@ -311,7 +315,7 @@ fn relink_text_links(
             link = link.or_else(|| shared.clone());
             let mut removed = relink(&mut link, map);
             uncovered |= removed.is_some() && link.is_none() && default.is_some();
-            if prompt && from_list {
+            if (prompt || stored) && from_list {
                 removed = None;
             }
             if removed.is_some() && removed != prev {
@@ -374,12 +378,12 @@ pub(crate) fn drop_theme_slide_links(doc: &mut Presentation, index: usize) -> us
     let none = HashMap::new();
     let Some(original) = doc.masters.get(index).cloned() else { return 0 };
     let mut m = original.as_ref().clone();
-    relink_shapes(None, &mut m.shapes, &none, &mut lost, 0);
+    relink_shapes(None, &mut m.shapes, &none, &mut lost, true, 0);
     for list in [&mut m.title_style, &mut m.body_style, &mut m.other_style] {
         relink_styles(list, &none);
     }
     for l in &mut m.layouts {
-        relink_shapes(None, &mut l.shapes, &none, &mut lost, 0);
+        relink_shapes(None, &mut l.shapes, &none, &mut lost, true, 0);
     }
     if let Some(to) = doc.masters.get_mut(index) {
         *to = Arc::new(m);
@@ -392,12 +396,12 @@ pub(crate) fn drop_theme_slide_links(doc: &mut Presentation, index: usize) -> us
 pub(crate) fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let Some(original) = doc.masters.get(index).cloned() else { return };
     let mut m = original.as_ref().clone();
-    relink_shapes(Some(&resolve::Ctx::for_master(doc, &original)), &mut m.shapes, map, lost, 0);
+    relink_shapes(Some(&resolve::Ctx::for_master(doc, &original)), &mut m.shapes, map, lost, false, 0);
     for list in [&mut m.title_style, &mut m.body_style, &mut m.other_style] {
         relink_styles(list, map);
     }
     for (l, from) in m.layouts.iter_mut().zip(&original.layouts) {
-        relink_shapes(Some(&resolve::Ctx::for_layout(doc, &original, from)), &mut l.shapes, map, lost, 0);
+        relink_shapes(Some(&resolve::Ctx::for_layout(doc, &original, from)), &mut l.shapes, map, lost, false, 0);
     }
     if let Some(to) = doc.masters.get_mut(index) {
         *to = Arc::new(m);
@@ -406,7 +410,8 @@ pub(crate) fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<
 
 /// Point the slide links under `shapes` (click and hover actions, text links) at the copies. `ctx`
 /// is where they take inherited links from, `None` when that did not come along.
-fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
+/// With `stored`, a link in a text's own list style is counted once where it is stored.
+fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, stored: bool, depth: usize) {
     if depth > 64 {
         return;
     }
@@ -418,15 +423,15 @@ fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap
         let prompt = sh.ph.is_some() && ctx.is_some_and(|c| !matches!(c.owner, resolve::Owner::Slide)) && !matches!(sh.kind, ShapeKind::Table(_));
         let shared = ctx.filter(|_| !prompt).map(|c| shared_styles(c, sh)).unwrap_or_default();
         if let Some(t) = &mut sh.text {
-            relink_text(t, &shared, prompt, map, lost);
+            relink_text(t, &shared, prompt, stored, map, lost);
         }
         if let ShapeKind::Table(t) = &mut sh.kind {
             for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                relink_text(&mut c.text, &shared, false, map, lost);
+                relink_text(&mut c.text, &shared, false, stored, map, lost);
             }
         }
         if let Some(ch) = sh.children_mut() {
-            relink_shapes(ctx, ch, map, lost, depth + 1);
+            relink_shapes(ctx, ch, map, lost, stored, depth + 1);
         }
     }
 }
@@ -792,8 +797,8 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             // Only an imported master's links have the source's slide ids.
             let imported = doc.masters.iter().skip(first_imported_master).any(|m| m.layouts.iter().any(|l| l.id == sl.layout));
             let ctx = if imported { resolve::Ctx::for_slide(doc, sl) } else { None };
-            relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost_links, 0);
-            relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost_links);
+            relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost_links, false, 0);
+            relink_text(&mut sl.notes, &[], false, false, &slide_map, &mut lost_links);
         }
         for index in first_imported_master..doc.masters.len() {
             relink_master(doc, index, &slide_map, &mut lost_links);

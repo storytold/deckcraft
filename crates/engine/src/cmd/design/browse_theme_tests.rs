@@ -397,3 +397,50 @@ fn a_dropped_style_link_counts_once_however_many_master_tables_show_it() {
     assert!(m.other_style.level(0).and_then(|l| l.run.link.as_ref()).is_none(), "the slide link is gone");
     assert_eq!(out.get("lostLinks"), Some(&json!(1)), "the style's one link, not once more per table showing it: {out}");
 }
+
+#[test]
+fn a_dropped_list_style_link_of_a_master_or_layout_shape_counts_once_where_it_is_stored() {
+    use deckcraft_model::text::{Action, Hyperlink, LevelStyle, TextBody};
+    // A paragraph at another level shows none of it; three paragraphs show it in two ranges.
+    for (on_layout, levels) in [(false, vec![1u8]), (false, vec![0, 1, 0]), (true, vec![1]), (true, vec![0, 1, 0])] {
+        let mut t = Session::with_new();
+        t.execute("slide.new", &json!({"layout": "titleAndContent", "title": "A", "body": "B"})).unwrap();
+        let target = t.doc().unwrap().doc.slides.last().unwrap().id;
+        t.edit(|doc, _| {
+            let id = deckcraft_model::ShapeId(doc.alloc_id().unwrap());
+            let m = Arc::make_mut(doc.masters.get_mut(0).unwrap());
+            let mut level = LevelStyle::default();
+            level.run.link = Some(Hyperlink {
+                action: Action::Slide { slide: target },
+                tooltip: String::new(),
+                highlight_click: false,
+                sound: None,
+                stop_sound: false,
+                zoom_return: None,
+            });
+            let mut text = TextBody::from_text(&vec!["Note"; levels.len()].join("\n"));
+            assert_eq!(text.paragraphs.len(), levels.len());
+            for (p, l) in text.paragraphs.iter_mut().zip(&levels) {
+                p.level = *l;
+            }
+            text.list_style.set(0, level);
+            let shape = deckcraft_model::Shape { id, text: Some(text), ..Default::default() };
+            if on_layout {
+                m.layouts[0].shapes.push(shape);
+            } else {
+                m.shapes.push(shape);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let data = crate::cmd::base64_encode(&deckcraft_pptx::export_as(&t.doc().unwrap().doc, "pptx").unwrap());
+
+        let mut s = Session::with_new();
+        let out = s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+        let m = &s.doc().unwrap().doc.masters[0];
+        let shapes = if on_layout { &m.layouts[0].shapes } else { &m.shapes };
+        let kept = shapes.iter().filter_map(|s| s.text.as_ref()).any(|t| t.list_style.level(0).is_some_and(|l| l.run.link.is_some()));
+        assert!(!kept, "layout {on_layout}, levels {levels:?}: the slide link is gone");
+        assert_eq!(out.get("lostLinks"), Some(&json!(1)), "layout {on_layout}, levels {levels:?}: the one stored link: {out}");
+    }
+}
