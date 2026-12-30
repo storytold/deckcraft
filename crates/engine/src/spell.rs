@@ -969,9 +969,11 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
         }
         // A hyphen right after the trimmed word ("Arbeits- und …") counts like one inside it.
         let trailing_hyphen = chars.get(b).is_some_and(|c| c.0 == '-') && b < i;
-        let before = chars.get(..a).unwrap_or(&[]);
-        let after_number =
-            before.iter().rev().map(|c| c.0).find(|c| !matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}')).is_some_and(|c| c.is_numeric());
+        let mut before =
+            chars.get(..a).unwrap_or(&[]).iter().rev().map(|c| c.0).skip_while(|c| matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}')).peekable();
+        // The whole of it: "10x15 cm", but not "ISO9001 mm".
+        let after_number = before.peek().is_some_and(|c| c.is_numeric())
+            && before.take_while(|c| inside(*c) || matches!(c, '.' | ',')).filter(|c| c.is_alphanumeric()).last().is_some_and(char::is_numeric);
         let parts: Vec<&str> = text.split('-').collect();
         let mut k = a;
         for (pi, part) in parts.iter().enumerate() {
@@ -1124,6 +1126,9 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         let p = deckcraft_model::Paragraph::new("20 m 5mm 5 mm 3\u{a0}kWh mm slidez 5 slidez");
         let wrong: Vec<usize> = paragraph_words(&p, "en-US").iter().filter(|w| !word_is_correct(&d, w)).map(|w| w.start).collect();
         assert_eq!(wrong, [20, 23, 32]);
+        let p = deckcraft_model::Paragraph::new("ISO9001 mm v1.5 mm 10x15 cm (2,5 kg) -3 km x=5 mm");
+        let wrong: Vec<usize> = paragraph_words(&p, "en-US").iter().filter(|w| !word_is_correct(&d, w)).map(|w| w.start).collect();
+        assert_eq!(wrong, [8, 16], "names that end in a digit are no numbers");
     }
 
     #[test]
