@@ -2327,6 +2327,36 @@ fn hidden_media_controls_survive_save_and_reopen() {
     assert!(round(&default).show.show_media_controls);
 }
 
+/// The laser-pointer colour is PowerPoint's `p14:laserClr` inside `p:showPr`'s single `p:extLst`
+/// ([MS-PPTX] 2.3.1.16), beside the Show Media Controls extension when both are present.
+#[test]
+fn laser_color_round_trips_beside_the_media_controls_extension() {
+    let props = |p: &Presentation| {
+        let bytes = deckcraft_pptx::export(p).expect("export");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+        let mut x = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("ppt/presProps.xml").expect("presProps"), &mut x).expect("read");
+        x
+    };
+    let mut p = Presentation::default();
+    p.show.laser_color = Rgba::rgb(0, 0, 255);
+    p.show.show_media_controls = false;
+    let xml = props(&p);
+    let show = xml.split("<p:showPr").nth(1).and_then(|r| r.split("</p:showPr>").next()).expect("p:showPr");
+    assert_eq!(show.matches("<p:extLst").count(), 1, "{xml}");
+    assert!(
+        show.contains(
+            r#"<p:ext uri="{EC167BDD-8182-4AB7-AECC-EB403E3ABB37}"><p14:laserClr xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"><a:srgbClr val="0000FF"/></p14:laserClr></p:ext>"#
+        ),
+        "{xml}"
+    );
+    assert_eq!(round(&p).show.laser_color, Rgba::rgb(0, 0, 255));
+    // The default red writes no extension and still comes back red.
+    let default = Presentation::default();
+    assert!(!props(&default).contains("laserClr"));
+    assert_eq!(round(&default).show.laser_color, Rgba::rgb(255, 0, 0));
+}
+
 #[test]
 fn reflection_angles_and_skews_out_of_range_are_written_inside_the_schema() {
     let mut p = Presentation::default();

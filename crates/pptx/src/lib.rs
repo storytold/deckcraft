@@ -512,6 +512,12 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         return;
     };
     let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+    if let Some(target) = pres_rels.first("presProps").map(|r| r.target.clone())
+        && let Ok(Some(pb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64)
+        && let Some(color) = read_show_laser_color(&pb)
+    {
+        pres.show.laser_color = color;
+    }
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
         return;
     };
@@ -1670,6 +1676,55 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
 const LASER_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710001}";
 const NS_DC: &str = "https://deckcraft.app/ns/laser";
 
+/// PowerPoint 2010 laser-pointer colour (`p14:laserClr` inside `p:showPr`'s `p:extLst`).
+/// [MS-PPTX] 2.3.1.16; `craft-pptx` does not carry it.
+const LASER_CLR_URI: &str = "{EC167BDD-8182-4AB7-AECC-EB403E3ABB37}";
+
+/// Write `p14:laserClr` into `ppt/presProps.xml`'s `p:showPr`, sharing its single `p:extLst`
+/// with the Show Media Controls extension when that one is present.
+fn patch_show_laser_color(bytes: &[u8], color: deckcraft_model::Rgba) -> Vec<u8> {
+    let mut xml = String::from_utf8_lossy(bytes).into_owned();
+    let Some(open_at) = xml.find("<p:showPr") else { return xml.into_bytes() };
+    let Some(open_end) = xml[open_at..].find('>').map(|i| open_at + i) else { return xml.into_bytes() };
+    if xml.as_bytes().get(open_end.wrapping_sub(1)) == Some(&b'/') {
+        return xml.into_bytes();
+    }
+    let Some(close_rel) = xml[open_end..].find("</p:showPr>") else { return xml.into_bytes() };
+    let close = open_end + close_rel;
+    if xml[open_end..close].contains(LASER_CLR_URI) {
+        return xml.into_bytes();
+    }
+    let ext = format!(
+        r#"<p:ext uri="{LASER_CLR_URI}"><p14:laserClr xmlns:p14="{}"><a:srgbClr val="{}"/></p14:laserClr></p:ext>"#,
+        crate::cameo::NS_P14,
+        color.hex()
+    );
+    if let Some(rel) = xml[open_end..close].find("</p:extLst>") {
+        let at = open_end + rel;
+        xml.insert_str(at, &ext);
+    } else {
+        let lst = format!("<p:extLst>{ext}</p:extLst>");
+        xml.insert_str(close, &lst);
+    }
+    xml.into_bytes()
+}
+
+/// The laser-pointer colour an earlier DeckCraft save wrote into `presProps.xml`, if any.
+fn read_show_laser_color(bytes: &[u8]) -> Option<deckcraft_model::Rgba> {
+    let root = craft_drawingml::xmlx::parse(bytes).ok()?;
+    let show = root.child(craft_xml::Local("showPr"))?;
+    let ext = show
+        .child(craft_xml::Local("extLst"))?
+        .children(craft_xml::Local("ext"))
+        .find(|e| e.attr_local("uri") == Some(LASER_CLR_URI))?;
+    let clr = ext.child(craft_xml::Local("laserClr"))?;
+    if let Some(v) = clr.child(craft_xml::Local("srgbClr")).and_then(|c| c.attr_local("val")) {
+        return deckcraft_model::Rgba::from_hex(v);
+    }
+    let sys = clr.child(craft_xml::Local("sysClr"))?;
+    deckcraft_model::Rgba::from_hex(sys.attr_local("lastClr")?)
+}
+
 fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
     let mut xml = String::from_utf8_lossy(bytes).into_owned();
     let Some(at) = xml.find("<p:cSld") else { return xml.into_bytes() };
@@ -1741,10 +1796,12 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
     let slide_cameos: Vec<Vec<CameoOut>> = p.slides.iter().map(|s| collect_export_cameos(p, &s.shapes)).collect();
     let has_cameos = slide_cameos.iter().any(|c| !c.is_empty());
+    let show_laser = p.show.laser_color != deckcraft_model::ShowSettings::default().laser_color;
     if slide_media.iter().all(Vec::is_empty)
         && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
         && slide_adjs.iter().all(Vec::is_empty)
         && !has_cameos
+        && !show_laser
         && p.slides.iter().all(|s| s.laser.is_none())
     {
         return Ok(bytes);
@@ -1754,6 +1811,12 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let pres_rels = pkg.rels(&pres_path);
     let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    if show_laser
+        && let Some(target) = pres_rels.first("presProps").map(|r| r.target.clone())
+        && let Some(pb) = pkg.get(&target)
+    {
+        patches.insert(target, patch_show_laser_color(pb, p.show.laser_color));
+    }
     let mut extra: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some(pres_bytes) = pkg.get(&pres_path)
         && let Ok(pres_el) = craft_drawingml::xmlx::parse(pres_bytes)
