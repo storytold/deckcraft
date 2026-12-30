@@ -312,11 +312,21 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
     (bytes > 0 && bytes <= MAX_FRAME_BYTES).then_some(pixels)
 }
 
+/// What a frame's planes must hold for `format`: the bytes the pinned `cameras::to_rgba8` converter
+/// reads from the raw planes, or `LengthSafe` for a format whose converter checks its own input.
+enum PlaneNeed {
+    /// The converter reads `primary` bytes of the first plane and `secondary` of the second.
+    Raw { primary: usize, secondary: usize },
+    /// The converter is length-safe: the plane sizes are not checked here.
+    LengthSafe,
+}
+
 /// The plane spans the pinned `cameras::to_rgba8` converter reads for `format` at `width`×`height`
-/// with `stride`: (primary bytes, secondary bytes). Only YUYV and NV12 index raw planes directly;
-/// the other formats' converters are length-safe and their result length is checked afterwards.
-/// `None` when the stride cannot describe a full row or the span arithmetic overflows.
-fn required_planes(format: cameras::PixelFormat, width: usize, height: usize, stride: usize) -> Option<(usize, usize)> {
+/// with `stride`. Only YUYV and NV12 index raw planes directly; the other formats' converters are
+/// length-safe and their result length is checked afterwards. `None` when the stride cannot
+/// describe a full row, the frame has no size, or the span arithmetic overflows: such a frame
+/// never fits, whatever the plane lengths are.
+fn required_planes(format: cameras::PixelFormat, width: usize, height: usize, stride: usize) -> Option<PlaneNeed> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -328,7 +338,7 @@ fn required_planes(format: cameras::PixelFormat, width: usize, height: usize, st
                 return None;
             }
             let primary = (height - 1).checked_mul(effective)?.checked_add(row)?;
-            Some((primary, 0))
+            Some(PlaneNeed::Raw { primary, secondary: 0 })
         }
         cameras::PixelFormat::Nv12 => {
             let y_stride = if stride == 0 { width } else { stride };
@@ -336,18 +346,25 @@ fn required_planes(format: cameras::PixelFormat, width: usize, height: usize, st
                 return None;
             }
             let y = (height - 1).checked_mul(y_stride)?.checked_add(width)?;
-            let uv_row = (height - 1) / 2;
-            let uv_col = ((width - 1) / 2).checked_mul(2)?;
-            let uv = uv_row.checked_mul(y_stride)?.checked_add(uv_col)?.checked_add(2)?;
-            Some((y, uv))
+            // The chroma plane holds `ceil(height/2)` rows of `ceil(width/2)` samples, two bytes each.
+            let uv_rows = (height + 1) / 2;
+            let uv_row_bytes = ((width + 1) / 2).checked_mul(2)?;
+            let uv = uv_rows.checked_sub(1)?.checked_mul(y_stride)?.checked_add(uv_row_bytes)?;
+            Some(PlaneNeed::Raw { primary: y, secondary: uv })
         }
-        _ => None,
+        _ => Some(PlaneNeed::LengthSafe),
     }
 }
 
 /// Whether the frame has every byte the converter will read for a raw-plane format.
 fn planes_fit(format: cameras::PixelFormat, width: usize, height: usize, stride: usize, primary: usize, secondary: usize) -> bool {
-    required_planes(format, width, height, stride).is_none_or(|(need_primary, need_secondary)| primary >= need_primary && secondary >= need_secondary)
+    match required_planes(format, width, height, stride) {
+        Some(PlaneNeed::Raw { primary: need_primary, secondary: need_secondary }) => primary >= need_primary && secondary >= need_secondary,
+        Some(PlaneNeed::LengthSafe) => true,
+        // A stride narrower than a row, or a frame without a size, is malformed: the converter
+        // would read outside the plane, so the frame never fits.
+        None => false,
+    }
 }
 
 /// Convert and forward one frame. Returns false when the UI dropped the session.

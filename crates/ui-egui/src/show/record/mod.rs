@@ -472,16 +472,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // A device that fails after `start()` returned reports only through `failure()`; poll it
     // while the take runs so the error appears as soon as audio is lost, and keep whichever
     // samples arrived before the failure.
-    if rec.status == RecordStatus::Recording && show.mic_tried && show.mic_ok {
-        if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
-            show.mic_error = Some(e);
-            take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
-            app.stop_mic();
-            show.mic_ok = false;
-            show.record_view.devices.mic.failed = true;
-            show.record_view.devices.mic.status = devices::DeviceStatus::Off;
-            rec.devices.mic = show.record_view.devices.mic.clone();
-        }
+    if rec.status == RecordStatus::Recording
+        && show.mic_tried
+        && show.mic_ok
+        && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+    {
+        show.mic_error = Some(e);
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        app.stop_mic();
+        show.mic_ok = false;
+        show.record_view.devices.mic.failed = true;
+        show.record_view.devices.mic.status = devices::DeviceStatus::Off;
+        rec.devices.mic = show.record_view.devices.mic.clone();
     }
     // A take paused in the frame that started it never saw a Recording frame, and a stop from
     // Paused already recorded its visit at Pause; only an active visit or an Idle→Paused take
