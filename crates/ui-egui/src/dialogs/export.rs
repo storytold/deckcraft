@@ -7,14 +7,28 @@ use egui::Context;
 use serde_json::{Value, json};
 
 use crate::SlideApp;
+use crate::app::files::{pdf_resolution, smaller_pdf_label};
 
 fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<(String, Label)> {
-    values.into_iter().map(|(key, label)| (key.into(), label.into())).collect()
+    values.into_iter().map(|(key, label)| (key.into(), crate::i18n::t(label).into())).collect()
 }
 
 /// Opens export format and format-specific options on the document form.
 pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     let n = app.session.active().map_or(0, |state| state.doc.slides.len()) as i64;
+    // The rows are built on each pass, so their translated labels follow a language switch.
+    HostedParamDialog::new(ctx, "export", DialogFields::new(), move |fields| {
+        ParamDialog::new("export", tl!("Export"), rows(n))
+            .values(Bind::bound(fields))
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .radios(RadioLayout::Column)
+            .ok_label(Label::from(tl!("Export")))
+    })
+}
+
+/// The export form's rows for a deck of `n` slides.
+fn rows(n: i64) -> Vec<Param> {
     let mut sizes: Vec<_> = SIZE_PRESETS
         .into_iter()
         .map(|(key, _)| {
@@ -24,14 +38,14 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                 "extraLarge" => "Extra Large (1920 px wide)",
                 _ => "Medium (960 px wide)",
             };
-            (key.to_owned(), Label::from(label))
+            (key.to_owned(), Label::from(crate::i18n::t(label)))
         })
         .collect();
-    sizes.push(("custom".into(), "Custom width".into()));
-    let rows = vec![
+    sizes.push(("custom".into(), tl!("Custom width").into()));
+    vec![
         Param::new(
             "fmt",
-            "Export the presentation as:",
+            tl!("Export the presentation as:"),
             ParamKind::radio(
                 options([
                     ("pdf", "PDF document (.pdf)"),
@@ -49,7 +63,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         ),
         Param::new(
             "layout",
-            "Print layout:",
+            tl!("Print layout:"),
             ParamKind::choice(
                 options([
                     ("slides", "Full Page Slides"),
@@ -65,30 +79,27 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
             ),
         )
         .visible_when("fmt", "pdf"),
-        Param::new("hidden", "Include hidden slides", ParamKind::bool(false)).visible_when("fmt", "pdf"),
-        Param::new("pngTransparent", "Transparent background", ParamKind::bool(false))
+        Param::new("hidden", tl!("Include hidden slides"), ParamKind::bool(false)).visible_when("fmt", "pdf"),
+        Param::new("smallerPdf", smaller_pdf_label(), ParamKind::bool(false)).visible_when("fmt", "pdf"),
+        Param::new("pngTransparent", tl!("Transparent background"), ParamKind::bool(false))
             .visible_when_in("fmt", ["png", "pngAll"])
-            .tooltip("Leave the slide background out: only what is on the slide is drawn"),
-        Param::new("gifSize", "Size:", ParamKind::choice(sizes, Some("medium".into()))).visible_when("fmt", "gif"),
-        Param::new("gifWidth", "Width (pixels):", ParamKind::int(Some(i64::from(MIN_WIDTH)), Some(i64::from(MAX_WIDTH)), i64::from(DEFAULT_WIDTH)))
-            .visible_when("fmt", "gif")
-            .visible_when("gifSize", "custom"),
-        Param::number("gifSeconds", "Seconds per slide:", DEFAULT_SECONDS, 0.1, 1)
+            .tooltip(tl!("Leave the slide background out: only what is on the slide is drawn")),
+        Param::new("gifSize", tl!("Size:"), ParamKind::choice(sizes, Some("medium".into()))).visible_when("fmt", "gif"),
+        Param::new(
+            "gifWidth",
+            tl!("Width (pixels):"),
+            ParamKind::int(Some(i64::from(MIN_WIDTH)), Some(i64::from(MAX_WIDTH)), i64::from(DEFAULT_WIDTH)),
+        )
+        .visible_when("fmt", "gif")
+        .visible_when("gifSize", "custom"),
+        Param::number("gifSeconds", tl!("Seconds per slide:"), DEFAULT_SECONDS, 0.1, 1)
             .bounds(Some(MIN_SECONDS), Some(MAX_SECONDS))
             .visible_when("fmt", "gif"),
-        Param::new("gifFrom", "From slide:", ParamKind::int(Some(1), Some(n), 1)).visible_when("fmt", "gif"),
-        Param::new("gifTo", "To slide:", ParamKind::int(Some(1), Some(n), n)).visible_when("fmt", "gif"),
-        Param::new("gifLoop", "Loop forever", ParamKind::bool(true)).visible_when("fmt", "gif"),
-        Param::new("gifHidden", "Include hidden slides", ParamKind::bool(false)).visible_when("fmt", "gif"),
-    ];
-    HostedParamDialog::new(ctx, "export", DialogFields::new(), move |fields| {
-        ParamDialog::new("export", "Export", rows.clone())
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Document)
-            .caption_column(true)
-            .radios(RadioLayout::Column)
-            .ok_label(Label::from("Export"))
-    })
+        Param::new("gifFrom", tl!("From slide:"), ParamKind::int(Some(1), Some(n), 1)).visible_when("fmt", "gif"),
+        Param::new("gifTo", tl!("To slide:"), ParamKind::int(Some(1), Some(n), n)).visible_when("fmt", "gif"),
+        Param::new("gifLoop", tl!("Loop forever"), ParamKind::bool(true)).visible_when("fmt", "gif"),
+        Param::new("gifHidden", tl!("Include hidden slides"), ParamKind::bool(false)).visible_when("fmt", "gif"),
+    ]
 }
 
 /// Validates the slide range and exports with the accepted format's options.
@@ -107,7 +118,10 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
                 "h9" => ("handouts", 9),
                 _ => ("slides", 0),
             };
-            json!({"layout": layout, "perPage": per_page, "includeHidden": fields.bool("hidden").unwrap_or(false)})
+            pdf_resolution(
+                json!({"layout": layout, "perPage": per_page, "includeHidden": fields.bool("hidden").unwrap_or(false)}),
+                fields.bool("smallerPdf").unwrap_or(false),
+            )
         }
         "png" | "pngAll" => {
             json!({"transparentBackground": fields.bool("pngTransparent").unwrap_or(false)})
@@ -116,7 +130,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
             let n = app.session.active().map_or(0, |state| state.doc.slides.len()) as i64;
             let (from, to) = (fields.int("gifFrom").unwrap_or(1), fields.int("gifTo").unwrap_or(n));
             if !(1 <= from && from <= to && to <= n) {
-                return Err(format!("Slides: choose a range from 1 to {n}"));
+                return Err(crate::i18n::fmt(tl!("Slides: choose a range from 1 to {n}"), &[("n", &n.to_string())]));
             }
             let size = fields.text("gifSize").unwrap_or("medium");
             let width = if size == "custom" { json!(fields.int("gifWidth").unwrap_or(i64::from(DEFAULT_WIDTH))) } else { json!(size) };

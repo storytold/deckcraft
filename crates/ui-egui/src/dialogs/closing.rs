@@ -90,7 +90,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 let mut prompt = UnsavedChangesDialog::new(closing.scope, doc.title())
                     .document_wording(true)
                     .remaining(closing.guard.remaining())
-                    .note("Your changes will be lost if you don't save them.");
+                    .note(tl!("Your changes will be lost if you don't save them."));
                 if let Some(reason) = closing.reason.take() {
                     prompt = prompt.reason(reason);
                 }
@@ -223,6 +223,8 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
             }
         }
         SaveOutcome::Failed(reason) => {
+            // The flow's own prompt shows this reason; a Cancel there must not open the save-failure alert for it too.
+            app.dialogs.save_failures.remove(&uid);
             closing.reason = Some(reason);
             closing.guard.retry_after_failure()
         }

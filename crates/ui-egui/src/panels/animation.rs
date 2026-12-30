@@ -107,7 +107,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     }
     Divider::horizontal().show(ui);
     if anims.is_empty() {
-        Text::new("Select an object on the slide and add an animation from the Animations tab.").shade(Shade::Muted).show(ui);
+        Text::new(tl!("Select an object on the slide and add an animation from the Animations tab.")).shade(Shade::Muted).show(ui);
         return;
     }
     let seconds = animtimeline::ruler_seconds(&bars);
@@ -159,7 +159,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                     .min_span(f64::from(animtimeline::MIN_DURATION_MS) / 1000.0)
                     .series(series)
                     .readout(format!("Start: {:.2}s, End: {:.2}s", b.start, b.start + b.span))
-                    .label(format!("Timing bar {}", i + 1));
+                    .label(crate::i18n::fmt(tl!("Timing bar {n}"), &[("n", &(i + 1).to_string())]));
                 let commits = &commits;
                 row = row.cell_field(TIMING, slider, move |out| {
                     if let Some((Mixed::Same(start), Mixed::Same(end))) = out.events.committed() {
@@ -216,7 +216,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 ("Move Down", "animation.move", json!({"index": i, "to": i + 1})),
                 ("Remove", "animation.remove", json!({"index": i})),
             ] {
-                if MenuItem::new(label).show(ui).ran {
+                if MenuItem::new(tl!(label)).show(ui).ran {
                     app.anim_pane.picked = None;
                     run(app, command, params);
                 }

@@ -148,6 +148,7 @@ enum Drag {
         moved: bool,
         duplicate: bool,
         enter_text: Option<(ShapeId, Point)>,
+        deselect_on_click: Option<ShapeId>,
     },
     Resize {
         id: ShapeId,
@@ -310,6 +311,18 @@ impl ToolState {
     pub fn drawing_freeform(&self) -> bool {
         matches!(self.drag, Some(Drag::Freeform { .. }))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_freeform_below_point_cap(tool: &mut ToolState, last: Point) {
+    let Some(Drag::Freeform { points, .. }) = &mut tool.drag else { panic!("start drawing before seeding the freeform") };
+    assert_eq!(points.len(), 1, "keep the point from the initial press");
+    // Seed the long prefix directly. Replaying each press would repeatedly copy the growing path.
+    let prefix_len = MAX_GESTURE_POINTS - points.len() - 2;
+    points.reserve(prefix_len + 1);
+    points.extend((0..prefix_len).map(|i| Point::new((i % 500) as f64, (i / 500) as f64)));
+    points.push(last);
+    tool.path_preview.clone_from(points);
 }
 
 /// Handle positions in slide coordinates for a box (8 resize + rotate).

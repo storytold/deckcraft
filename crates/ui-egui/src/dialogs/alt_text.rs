@@ -29,13 +29,14 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
     }
     // The instruction over the description, which spans the dialog, and the labelled check under it; a decorative
     // object's description keeps its text and does not edit.
-    let rows = vec![
-        Param::read_only_text("prompt", "", PROMPT).full_width(),
-        Param::new("text", PROMPT, ParamKind::text("")).multiline(6).full_width().enabled_when("decorative", false),
-        Param::new("decorative", "Mark as decorative", ParamKind::bool(false)),
-    ];
+    // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "altText", fields, move |fields| {
-        ParamDialog::new("altText", "Alt Text", rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document)
+        let rows = vec![
+            Param::read_only_text("prompt", "", tl!(PROMPT)).full_width(),
+            Param::new("text", tl!(PROMPT), ParamKind::text("")).multiline(6).full_width().enabled_when("decorative", false),
+            Param::new("decorative", tl!("Mark as decorative"), ParamKind::bool(false)),
+        ];
+        ParamDialog::new("altText", tl!("Alt Text"), rows).values(Bind::bound(fields)).layout(ParamLayout::Document)
     })
 }
 

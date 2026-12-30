@@ -11,7 +11,7 @@ use craft::ui::display::Divider;
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridEvent, HeaderScroll, PictureEdge, TailRow, Tile, TileGrid, TileGroup, TileMark};
 use deckcraft_engine::Target;
 use egui::{Response, Ui};
@@ -218,8 +218,6 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         app.pane_menu = None;
         return;
     };
-    let slide = &state.doc.slides[at];
-    let hidden = slide.hidden;
     let layouts: Vec<_> =
         state.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()).unwrap_or_default();
     let words = Env::of(ui).view().words::<ThumbWords>();
@@ -231,7 +229,7 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
             menu = menu.anchor(anchor);
         }
     }
-    let out = menu.show(ui, |ui, _| {
+    let out = menu.show(ui, |ui, cx| {
         if !craft::ui::runtime::measure::active(ui.ctx())
             && app
                 .session
@@ -255,11 +253,26 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
             }
         });
         // The registry's labels are the ribbon's ("Reset", the pane toggle); the slide menu names what they do to the slide.
-        let _ = MenuItem::command(CommandRef::new("slide.reset")).label(words.reset_slide.clone()).show(ui);
+        let _ = MenuItem::command(CommandRef::new("slide.reset")).label(tl!("Reset Slide")).show(ui);
         let pane = CommandRef::with_params("view.pane", json!({"pane": "background"}));
-        let _ = MenuItem::command(pane).label(words.format_background.clone()).show(ui);
-        let label = if hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
-        let _ = MenuItem::command(CommandRef::with_params("slide.hide", json!({"index": at}))).label(label).show(ui);
+        let _ = MenuItem::command(pane).label(tl!("Format Background…")).show(ui);
+        // The row toggles every selected slide, as the ribbon's toggle does, so it reads "Show Slide" only when every
+        // slide it targets is already hidden; a mixed selection hides. The targets are the engine's `slide.hide` ones.
+        // It stays a plain item: that command's checked state follows the current slide alone, so borrowing it would
+        // stamp a selection-wide row with one slide's on/off mark, against the label here.
+        let all_hidden = app.session.active().is_some_and(|state| {
+            let sel = &state.selection;
+            let mut targets: Vec<usize> = sel.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
+            if targets.is_empty() {
+                targets.push(sel.slide);
+            }
+            targets.iter().all(|at| state.doc.slides.get(*at).is_some_and(|slide| slide.hidden))
+        });
+        let label = if all_hidden { words.show_slide.clone() } else { words.hide_slide.clone() };
+        if MenuItem::new(label).show(ui).ran {
+            let _ = app.run("slide.hide", json!({}));
+            cx.request_close();
+        }
     });
     if out.closed.is_some() && requested {
         app.pane_menu = None;
@@ -278,15 +291,15 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
         menu = menu.anchor(anchor);
     }
     let out = menu.show(ui, |ui, cx| {
-        if MenuItem::new(words.rename_section.clone()).show(ui).ran {
+        if MenuItem::new(tl!("Rename Section…")).show(ui).ran {
             app.open_dialog("renameSection", json!({"index": at, "name": name}));
             cx.request_close();
         }
         for (label, id, params) in [
-            (words.remove_section.clone(), "section.remove", json!({"index": at})),
-            (words.remove_section_slides.clone(), "section.remove", json!({"index": at, "slides": true})),
-            (words.move_section_up.clone(), "section.move", json!({"index": at, "to": at.saturating_sub(1)})),
-            (words.move_section_down.clone(), "section.move", json!({"index": at, "to": at + 1})),
+            (Label::from(tl!("Remove Section")), "section.remove", json!({"index": at})),
+            (Label::from(tl!("Remove Section & Slides").replace('&', "&&")), "section.remove", json!({"index": at, "slides": true})),
+            (Label::from(tl!("Move Section Up")), "section.move", json!({"index": at, "to": at.saturating_sub(1)})),
+            (Label::from(tl!("Move Section Down")), "section.move", json!({"index": at, "to": at + 1})),
         ] {
             let _ = MenuItem::command(CommandRef::with_params(id, params)).label(label).show(ui);
         }
@@ -355,7 +368,7 @@ mod tests {
     use craft::ui::runtime::env::WordSet as _;
     use deckcraft_engine::{DocState, Session};
     use egui::accesskit::Role;
-    use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, vec2};
+    use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
@@ -401,6 +414,19 @@ mod tests {
         h.get_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).rect()
     }
 
+    fn scroll_to_first_thumbnail(h: &mut Harness<'_, Framed>) {
+        h.hover_at(view(h).center());
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, 40_000.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+        });
+        h.run_steps(12);
+        assert!(view(h).contains_rect(tile(h, 1)), "the user's scroll reaches the first slide");
+    }
+
     /// A command jump reveals once; another pass or an unchanged current slide never fights a user's wheel.
     #[test]
     fn navigating_slides_keeps_the_current_thumbnail_visible() -> Result<(), String> {
@@ -423,21 +449,46 @@ mod tests {
         h.state_mut().run("slide.go", json!({"index": visible - 1}))?;
         h.run_steps(12);
         assert_eq!(tile(&h, visible), before, "revealing an in-view slide leaves the view still");
-        h.hover_at(view(&h).center());
-        h.event(Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, 40_000.0),
-            modifiers: Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: MouseWheelSource::Wheel,
-        });
-        h.run_steps(12);
+        scroll_to_first_thumbnail(&mut h);
         let first = tile(&h, 1);
-        assert!(view(&h).contains_rect(first), "the user's scroll reaches the first slide");
         assert!(h.query_by_role_and_label(Role::ListItem, &visible.to_string()).is_none_or(|node| !view(&h).contains_rect(node.rect())));
         h.run_steps(12);
         assert_eq!(tile(&h, 1), first, "the unchanged current slide does not undo that scroll");
         assert_eq!(deck(&h)?.selection.slide, visible - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn find_reveals_the_active_thumbnail_and_wraps_without_moving_field_focus() -> Result<(), String> {
+        let mut session = slides(36)?;
+        let first = 17;
+        let last = 35;
+        for index in [first, last] {
+            session.execute("slide.go", &json!({"index": index})).map_err(|error| error.to_string())?;
+            session.execute("insert.textBox", &json!({"rect": [90, 90, 480, 95], "text": "Marigold"})).map_err(|error| error.to_string())?;
+        }
+        session.execute("slide.go", &json!({"index": first})).map_err(|error| error.to_string())?;
+        let mut h = editor(session, 800.0);
+        scroll_to_first_thumbnail(&mut h);
+        assert_eq!(deck(&h)?.selection.slide, first);
+        assert!(
+            h.query_by_role_and_label(Role::ListItem, &(first + 1).to_string()).is_none_or(|node| !view(&h).contains_rect(node.rect())),
+            "the active slide's thumbnail is offscreen"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(4);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "the keyboard shortcut focuses Find");
+        h.event(Event::Text("Marigold".into()));
+        h.run_steps(2);
+
+        for index in [first, last, first] {
+            h.key_press(Key::Enter);
+            h.run_steps(12);
+            assert_eq!(deck(&h)?.selection.slide, index);
+            assert!(view(&h).contains_rect(tile(&h, index + 1)), "Find reveals slide {}", index + 1);
+            assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "the thumbnail reveal leaves focus in Find");
+        }
         Ok(())
     }
 
@@ -526,6 +577,59 @@ mod tests {
         Ok(())
     }
 
+    /// The slide menu's Hide/Show row acts on every selected slide, as the ribbon's toggle does: a mixed selection
+    /// hides, and one click covers the whole selection in a single undo step (deckcraft#2553).
+    #[test]
+    fn the_slide_menu_hides_and_shows_every_selected_slide() -> Result<(), String> {
+        let words = ThumbWords::english();
+        let mut h = editor(slides(4)?, 900.0);
+        h.state_mut().run("slide.hide", json!({"index": 0, "hidden": true}))?;
+        h.state_mut().run("slide.selectRange", json!({"from": 0, "to": 2}))?;
+        h.run_steps(3);
+        // A half-hidden selection offers to hide, as the engine's all-hidden toggle does.
+        h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+        h.run_steps(4);
+        assert!(h.query_by_label(words.show_slide.as_str()).is_none(), "a mixed selection reads Hide Slide");
+        let undo = deck(&h)?.history.undo.len();
+        h.get_by_label(words.hide_slide.as_str()).click();
+        h.run_steps(3);
+        let flags: Vec<bool> = deck(&h)?.doc.slides.iter().map(|slide| slide.hidden).collect();
+        assert_eq!(flags, [true, true, true, false], "the click hides every selected slide, not only the one it opened on");
+        assert_eq!(deck(&h)?.history.undo.len(), undo + 1, "hiding a whole selection is one undo step");
+        h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+        h.run_steps(4);
+        h.get_by_label(words.show_slide.as_str()).click();
+        h.run_steps(3);
+        let flags: Vec<bool> = deck(&h)?.doc.slides.iter().map(|slide| slide.hidden).collect();
+        assert_eq!(flags, [false, false, false, false], "a second click shows the whole selection again");
+        Ok(())
+    }
+
+    /// The slide menu's Hide/Show row names a selection-wide action, so it carries no on/off mark: the bare command's
+    /// checked state follows only the current slide, and that would contradict the row whenever a mixed selection is
+    /// led by a hidden slide.
+    #[test]
+    fn the_slide_menu_hide_row_carries_no_single_slide_toggle() -> Result<(), String> {
+        let words = ThumbWords::english();
+        let mut h = editor(slides(4)?, 900.0);
+        h.state_mut().run("slide.hide", json!({"index": 0, "hidden": true}))?;
+        // A backward range makes the hidden slide 0 the current one, leading a selection that is only half hidden.
+        h.state_mut().run("slide.selectRange", json!({"from": 2, "to": 0}))?;
+        assert_eq!(deck(&h)?.selection.slide, 0, "the range's end is the current slide");
+        h.run_steps(3);
+        h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+        h.run_steps(4);
+        let row = h.get_by_label(words.hide_slide.as_str());
+        assert_eq!(row.accesskit_node().toggled(), None, "a selection-wide row shows no current slide's mark");
+        let undo = deck(&h)?.history.undo.len();
+        row.click();
+        h.run_steps(3);
+        let flags: Vec<bool> = deck(&h)?.doc.slides.iter().map(|slide| slide.hidden).collect();
+        assert_eq!(flags, [true, true, true, false], "the label it showed is what the click did");
+        assert_eq!(deck(&h)?.history.undo.len(), undo + 1, "the whole selection flips in one undo step");
+        Ok(())
+    }
+
     /// A header counts in the grid's destination, but never in the engine's slide order.
     #[test]
     fn slides_move_dest_counts_without_the_moved_slides() -> Result<(), String> {
@@ -591,6 +695,52 @@ mod tests {
         h.drop_at(to);
         h.run_steps(3);
         assert_eq!(snapshot(h.state()), before, "neither presentation changes order or gains an undo step");
+        Ok(())
+    }
+
+    #[test]
+    fn find_opens_only_the_folded_section_containing_the_match() -> Result<(), String> {
+        let mut session = slides(24)?;
+        let section_start = 10;
+        let matched = 12;
+        let other = 18;
+        for (at, name) in [(0, "Opening"), (section_start, "Matches"), (other, "Other slides")] {
+            session.execute("section.add", &json!({"at": at, "name": name})).map_err(|error| error.to_string())?;
+        }
+        session.execute("slide.go", &json!({"index": matched})).map_err(|error| error.to_string())?;
+        session.execute("insert.textBox", &json!({"rect": [90, 90, 480, 95], "text": "Marigold"})).map_err(|error| error.to_string())?;
+        session.execute("slide.go", &json!({"index": matched - 1})).map_err(|error| error.to_string())?;
+        // An imported file's section lists can omit a slide; the pane still folds it with the section above.
+        let presentation = std::sync::Arc::make_mut(&mut session.doc_mut().map_err(|error| error.to_string())?.doc);
+        let unlisted = presentation.slides[matched].id;
+        for section in &mut presentation.sections {
+            section.slides.retain(|id| *id != unlisted);
+        }
+
+        let mut h = editor(session, 800.0);
+        let doc = deck(&h)?;
+        let matched_fold = (doc.uid, doc.doc.slides[section_start].id.0);
+        let other_fold = (doc.uid, doc.doc.slides[other].id.0);
+        h.state_mut().sorter.collapsed.extend([matched_fold, other_fold]);
+        h.state_mut().run("slide.next", json!({}))?;
+        h.run_steps(12);
+        assert_eq!(deck(&h)?.selection.slide, matched);
+        assert!(h.state().sorter.collapsed.contains(&matched_fold), "ordinary slide navigation leaves the section folded");
+        assert!(h.query_by_role_and_label(Role::ListItem, &(matched + 1).to_string()).is_none());
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(4);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
+        h.event(Event::Text("Marigold".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(12);
+
+        assert_eq!(deck(&h)?.selection.slide, matched);
+        assert!(view(&h).contains_rect(tile(&h, matched + 1)), "Find reveals the matched slide's thumbnail");
+        assert!(!h.state().sorter.collapsed.contains(&matched_fold));
+        assert!(h.state().sorter.collapsed.contains(&other_fold), "the unrelated section remains folded");
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
         Ok(())
     }
 }

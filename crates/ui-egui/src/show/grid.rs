@@ -24,12 +24,12 @@ pub enum GridSource<'a> {
         /// Presentation thumbnail source.
         source: &'a crate::thumb_source::DeckThumbs,
     },
-    /// Pictures received from the audience window.
-    Pictures(&'a [craft::ui::primitives::CachedTexture]),
+    /// Pictures received from the audience window; `None` marks a tile whose preview failed to decode.
+    Pictures(&'a [Option<craft::ui::primitives::CachedTexture>]),
 }
 
 fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
-    TileGrid::new(Word::plain("All slides"))
+    TileGrid::new(Word::plain(tl!("All slides")))
         .column_rule(ColumnRule::fit_to_view(8))
         .aspect(aspect)
         .select(SelectMode::Single)
@@ -41,7 +41,7 @@ fn grid<'a>(aspect: f32) -> TileGrid<'a, usize> {
 fn heading(ui: &mut Ui, note: bool) {
     let centred = || Row::new().fill_width().align(RowAlign::Center);
     centred().show(ui, |ui, _| {
-        Text::new(Word::plain("All slides")).role(TypeRole::Heading).elide(Elide::End).show(ui);
+        Text::new(Word::plain(tl!("All slides"))).role(TypeRole::Heading).elide(Elide::End).show(ui);
     });
     if note {
         let env = Env::of(ui);
@@ -83,10 +83,10 @@ fn grid_cells(ctx: &egui::Context, env: &Env, room: Rect, indices: &[usize], asp
 
 /// Shows the same slide grid in the audience page, presenter page and popup, and returns the slide
 /// activated by this pass's input.
-pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect: f32) -> Option<usize> {
+pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, total: usize, aspect: f32) -> Option<usize> {
     let (count, note) = match &slides {
         GridSource::Deck { doc, .. } => (doc.slides.len(), doc.slides.len() > GRID_CAP),
-        GridSource::Pictures(pictures) => (pictures.len(), false),
+        GridSource::Pictures(pictures) => (pictures.len(), total.max(pictures.len()) > GRID_CAP),
     };
     let indices = grid_indices(count);
     let room = ui.available_rect_before_wrap();
@@ -114,9 +114,13 @@ pub(crate) fn sheet(ui: &mut Ui, slides: GridSource<'_>, current: usize, aspect:
                 let picture = match &slides {
                     GridSource::Deck { doc, thumbs, source } => thumb_source::picture("", ThumbKey::Slide(doc.slides[index].id), thumbs, source),
                     GridSource::Pictures(pictures) => {
-                        let texture = pictures[index];
+                        let texture = pictures.get(index).copied().flatten();
                         Picture::painter("", thumb_aspect, move |cx, rect| {
-                            cx.painter.image(texture.id, rect, texture.uv(), egui::Color32::WHITE);
+                            if let Some(texture) = texture {
+                                cx.painter.image(texture.id, rect, texture.uv(), egui::Color32::WHITE);
+                            } else {
+                                cx.surface(rect, SurfaceKind::Sunken, craft::ui::style::Corners::None);
+                            }
                         })
                     }
                 };
