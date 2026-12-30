@@ -8051,16 +8051,47 @@ fn a_late_older_confirmation_does_not_replace_a_newer_saved_state() {
     assert!(!s.doc().unwrap().is_dirty());
 }
 
-/// The web host bridge confirms a save only when the presentation still serialises to the bytes
-/// it posted, so saving the same presentation twice must give the same bytes.
+/// A confirmation names the document it is for, by its session identity. It marks that document
+/// saved and leaves every other open document dirty, whichever is active.
 #[test]
-fn deckcraft_save_bytes_are_deterministic() {
+fn a_confirmation_marks_only_the_document_it_names() {
+    let mut s = session();
+    let first = s.doc().unwrap().uid;
+    s.add_document(DocState::new(deckcraft_model::Presentation::default(), None, "Second".into()));
+    let second = s.doc().unwrap().uid;
+    s.execute("slide.new", &json!({})).unwrap();
+    let posted = s.doc().unwrap().doc.clone();
+    s.set_active(0);
+    s.execute("slide.new", &json!({})).unwrap();
+    assert!(s.documents().iter().all(|d| d.is_dirty()), "both are edited");
+
+    assert!(s.confirm_saved(second, posted, 1));
+    let [a, b] = s.documents() else { panic!("two documents") };
+    assert_eq!((a.uid, b.uid), (first, second));
+    assert!(a.is_dirty(), "the active document was not the one saved, and stays unsaved");
+    assert!(!b.is_dirty(), "the document the save came from is saved");
+}
+
+/// A save of a document that has since been closed confirms nothing. A document reopened from the
+/// same content is a new document: the old confirmation does not clean it.
+#[test]
+fn a_closed_documents_confirmation_does_not_reach_its_reopened_twin() {
     let mut s = session();
     s.execute("slide.new", &json!({})).unwrap();
-    let doc = s.doc().unwrap().doc.clone();
-    let a = crate::cmd::file::save_bytes(&doc, "deckcraft").unwrap();
-    let b = crate::cmd::file::save_bytes(&doc, "deckcraft").unwrap();
-    assert_eq!(a, b);
+    let old = s.doc().unwrap().uid;
+    let snapshot = s.doc().unwrap().doc.clone();
+    let content = snapshot.as_ref().clone();
+    s.close_document(0);
+    assert!(s.documents().is_empty(), "the presentation is closed");
+    assert!(!s.confirm_saved(old, snapshot.clone(), 1), "a closed document's confirmation applies to nothing");
+
+    s.add_document(DocState::new(content, None, "Reopened".into()));
+    let reopened = s.doc().unwrap().uid;
+    assert_ne!(old, reopened, "a reopened file is a new document");
+    s.execute("slide.new", &json!({})).unwrap();
+    assert!(s.doc().unwrap().is_dirty());
+    assert!(!s.confirm_saved(old, snapshot, 2), "the old save does not confirm the new document");
+    assert!(s.doc().unwrap().is_dirty(), "the reopened document stays unsaved");
 }
 
 /// A box at `rect` and a second box at `other` on a fresh slide; smart guides on, the grid off.

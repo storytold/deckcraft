@@ -28,10 +28,13 @@
 //!     now that file; the next Save sends its name with `false`.
 //!   - Export (PDF, pictures, outline, GIF, handouts, a Save As type that isn't a presentation)
 //!     and Print: `false`. They are copies; the presentation's file stays the same.
-//! - A `.deckcraft` save also carries an `id`. Its presentation is marked saved only when the host
-//!   answers `deckcraft:saved { id }` in time, and only as it was when posted: edits made since
-//!   stay unsaved. With no answer within 30 s the bridge posts `deckcraft:failed { id, error }` and
-//!   the presentation stays unsaved. The other formats carry no `id`: they are done once posted.
+//! - A presentation's own `.deckcraft` save also carries an `id`. Its presentation is marked saved
+//!   only when the host answers `deckcraft:saved { id }` in time, and only as it was when posted:
+//!   edits made since stay unsaved. The answer applies to the presentation the save was made from,
+//!   never to one that merely has the same content; a presentation closed before the answer is not
+//!   marked. With no answer within 30 s the bridge posts `deckcraft:failed { id, error }` and the
+//!   presentation stays unsaved. An export, a print copy and the other formats carry no `id`: they
+//!   are done once posted.
 //! - `deckcraft:dirty` whenever unsaved changes appear or go away (in any open presentation),
 //!   `deckcraft:failed` when the app couldn't start or refused a file of 2 GiB or larger.
 //!
@@ -47,8 +50,9 @@ use craft::web_host::web::{FileData, Host, Message};
 use deckcraft_engine::cmd::file::presentation_save_format;
 use deckcraft_engine::model::Presentation;
 use deckcraft_ui_egui::SlideApp;
+use deckcraft_ui_egui::save_origin::{self, SaveOrigin};
 
-use crate::save_acks::{SaveAcks, bytes_hash};
+use crate::save_acks::SaveAcks;
 
 /// The app id in the host messages (`deckcraft:ready`).
 const APP: &str = "deckcraft";
@@ -61,15 +65,9 @@ const MAX_OPEN_BYTES: f64 = 2_147_483_648.0;
 /// The longest user name taken from `?author=` (the preferences' own limit).
 const MAX_AUTHOR_CHARS: usize = 256;
 
-/// What a confirmed `.deckcraft` save applies to: the presentation's document and the snapshot
-/// posted (its bytes were the posted ones).
+/// What a confirmed `.deckcraft` save applies to: the document it was made from (its session
+/// identity) and the snapshot posted. Fixed when the save is posted.
 type Confirmation = (u64, Arc<Presentation>);
-
-/// A `.deckcraft` save posted to the page and waiting for its presentation to be found.
-struct Posted {
-    id: u64,
-    hash: u64,
-}
 
 thread_local! {
     /// The bridge [`Bridge::detect`] connected, for [`page_save`]: the file service takes its page
@@ -84,8 +82,6 @@ pub struct Bridge {
     host: Rc<Host>,
     /// Files the host sent (the name, if it sent one), waiting for the next frame.
     opened: Rc<RefCell<Vec<(Option<String>, Vec<u8>)>>>,
-    /// `.deckcraft` saves posted since the last frame.
-    posted: Rc<RefCell<Vec<Posted>>>,
     /// `.deckcraft` saves waiting for `deckcraft:saved`, with what each confirmation applies to.
     acks: Rc<RefCell<SaveAcks<Confirmation>>>,
     /// Save ids the host confirmed in time, waiting for the next frame.
@@ -103,7 +99,6 @@ impl Bridge {
         let bridge = Self {
             host: Rc::new(Host::connect(APP, element)?),
             opened: Rc::default(),
-            posted: Rc::default(),
             acks: Rc::default(),
             confirmed: Rc::default(),
             repaint: Rc::default(),
@@ -138,41 +133,31 @@ impl Bridge {
         }
     }
 
-    /// Posts a file the app would download to the page. A `.deckcraft` presentation waits for the
-    /// page's confirmation (see [`Bridge::sync_saves`]); the other formats are done once posted.
-    fn save(&self, name: &str, bytes: &[u8], save_as: bool) -> Result<(), String> {
-        if presentation_save_format(name) != Some("deckcraft") {
+    /// Posts a file the app would download to the page. A presentation's own `.deckcraft` save
+    /// (`origin`, taken from the file service's call, see [`page_save`]) waits for the page's
+    /// confirmation, which applies to that presentation as it was posted ([`Bridge::sync_saves`]).
+    /// A copy and the other formats carry no id: they are done once posted.
+    fn save(&self, name: &str, bytes: &[u8], save_as: bool, origin: Option<SaveOrigin>) -> Result<(), String> {
+        let Some(SaveOrigin { uid, snapshot }) = origin.filter(|_| presentation_save_format(name) == Some("deckcraft")) else {
             return self.host.post_save(name, bytes, None, save_as);
-        }
-        let id = self.acks.borrow_mut().posted(name, js_sys::Date::now());
+        };
+        let id = self.acks.borrow_mut().posted(name, js_sys::Date::now(), (uid, snapshot));
         if let Err(error) = self.host.post_save(name, bytes, Some(&id.to_string()), save_as) {
             self.acks.borrow_mut().forget(id);
             return Err(error);
         }
-        self.posted.borrow_mut().push(Posted { id, hash: bytes_hash(bytes) });
         self.wake();
         Ok(())
     }
 
-    /// Once a frame, before the app's logic: find the presentation each `.deckcraft` save posted
-    /// since the last frame holds (its bytes are the posted ones), mark the presentations the host
-    /// confirmed in time, fail the saves it didn't confirm by their deadline, and open what it sent.
+    /// Once a frame, before the app's logic: apply the confirmations the host sent in time to the
+    /// presentations they were posted for, fail the saves it didn't confirm by their deadline, and
+    /// open what it sent.
     pub fn sync_saves(&self, app: &mut SlideApp, ctx: &egui::Context) {
-        for save in std::mem::take(&mut *self.posted.borrow_mut()) {
-            // An edit after the save changes the bytes, so the save matches nothing and confirms
-            // nothing: the presentation stays unsaved.
-            let found = app
-                .session
-                .documents()
-                .iter()
-                .find(|doc| deckcraft_engine::cmd::file::save_bytes(&doc.doc, "deckcraft").is_ok_and(|bytes| bytes_hash(&bytes) == save.hash));
-            if let Some(doc) = found {
-                self.acks.borrow_mut().attach(save.id, (doc.uid, doc.doc.clone()));
-            }
-        }
-        // Confirmations before expiry: one that arrived in time still applies in this frame.
+        // Confirmations before expiry: one that arrived in time still applies in this frame. A
+        // presentation closed since the post is not found, so the confirmation applies to nothing.
         for id in std::mem::take(&mut *self.confirmed.borrow_mut()) {
-            if let Some(Some((uid, snapshot))) = self.acks.borrow_mut().confirm(id) {
+            if let Some((uid, snapshot)) = self.acks.borrow_mut().confirm(id) {
                 app.session.confirm_saved(uid, snapshot, id);
             }
         }
@@ -239,8 +224,11 @@ impl Bridge {
 }
 
 /// The embedding page's save for the file service: `None` when no page hosts the app, so the save
-/// downloads as it would without one.
+/// downloads as it would without one. The file service calls this inside the save's call, so the
+/// origin the app stated for it ([`save_origin::posting`]) is taken here, once, before anything else
+/// can see it.
 pub fn page_save(name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
+    let origin = save_origin::take();
     let bridge = CONNECTED.with(|connected| connected.borrow().clone())?;
-    Some(bridge.save(name, bytes, save_as))
+    Some(bridge.save(name, bytes, save_as, origin))
 }

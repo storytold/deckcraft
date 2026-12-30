@@ -1,9 +1,12 @@
 //! The bookkeeping of confirmed saves for the host bridge, kept free of `web_sys` so it is tested
 //! natively. A `.deckcraft` save posted to the page waits for the page's `saved { id }`; with no
 //! answer within [`SAVE_ACK_TIMEOUT_MS`] it is reported failed and its presentation stays unsaved.
+//!
+//! Each save carries, from the moment it is posted, what its confirmation applies to: the document
+//! it was made from and the snapshot it posted. A confirmation finds that payload by the save's id,
+//! never by looking for a document whose content matches.
 
 use std::collections::BTreeMap;
-use std::hash::{Hash as _, Hasher as _};
 
 /// How long the page has to answer a `deckcraft:save` with `deckcraft:saved` (milliseconds).
 pub const SAVE_ACK_TIMEOUT_MS: f64 = 30_000.0;
@@ -12,8 +15,8 @@ struct Waiting<T> {
     name: String,
     /// The time (ms) after which an answer no longer counts.
     deadline: f64,
-    /// What a confirmation applies to, attached once the presentation is found.
-    payload: Option<T>,
+    /// What a confirmation of this save applies to, fixed when it was posted.
+    payload: T,
 }
 
 /// Saves posted to the page and not yet confirmed, each carrying `T`.
@@ -30,19 +33,13 @@ impl<T> Default for SaveAcks<T> {
 }
 
 impl<T> SaveAcks<T> {
-    /// Records the save of `name` posted at `now`; returns the id the page echoes back.
-    pub fn posted(&mut self, name: &str, now: f64) -> u64 {
+    /// Records the save of `name` posted at `now`, which a confirmation applies to as `payload`;
+    /// returns the id the page echoes back.
+    pub fn posted(&mut self, name: &str, now: f64, payload: T) -> u64 {
         self.last_id += 1;
         let deadline = now + SAVE_ACK_TIMEOUT_MS;
-        self.waiting.insert(self.last_id, Waiting { name: name.to_string(), deadline, payload: None });
+        self.waiting.insert(self.last_id, Waiting { name: name.to_string(), deadline, payload });
         self.last_id
-    }
-
-    /// Attaches what a confirmation of `id` applies to.
-    pub fn attach(&mut self, id: u64, payload: T) {
-        if let Some(entry) = self.waiting.get_mut(&id) {
-            entry.payload = Some(payload);
-        }
     }
 
     /// Whether a `saved` for `id` arriving at `now` counts: the save is still waiting and its
@@ -51,10 +48,9 @@ impl<T> SaveAcks<T> {
         self.waiting.get(&id).is_some_and(|entry| now < entry.deadline)
     }
 
-    /// The page confirmed `id`: the save is no longer waiting. Returns what was attached, `None`
-    /// inside when nothing was (the presentation it applies to is no longer found), or `None` when
-    /// no such save is waiting.
-    pub fn confirm(&mut self, id: u64) -> Option<Option<T>> {
+    /// The page confirmed `id` in time: the save stops waiting, and its payload is returned. `None`
+    /// when no such save is waiting (never posted, already confirmed, failed or expired).
+    pub fn confirm(&mut self, id: u64) -> Option<T> {
         self.waiting.remove(&id).map(|entry| entry.payload)
     }
 
@@ -75,14 +71,6 @@ impl<T> SaveAcks<T> {
     }
 }
 
-/// A hash of saved bytes, to tell which presentation a posted save holds: its bytes now are the
-/// bytes that were posted.
-pub fn bytes_hash(bytes: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,37 +78,40 @@ mod tests {
     #[test]
     fn a_save_waits_for_its_own_confirmation() {
         let mut acks = SaveAcks::<&str>::default();
-        let id = acks.posted("Deck.deckcraft", 0.0);
-        acks.attach(id, "snapshot");
+        let id = acks.posted("Deck.deckcraft", 0.0, "snapshot");
         assert!(!acks.counts(id + 1, 0.0), "an unknown id confirms nothing");
         assert!(acks.waiting());
         assert!(acks.counts(id, 1.0));
-        assert_eq!(acks.confirm(id), Some(Some("snapshot")));
+        assert_eq!(acks.confirm(id), Some("snapshot"));
         assert!(!acks.waiting());
         assert_eq!(acks.confirm(id), None, "a confirmation counts once");
         assert!(!acks.counts(id, 1.0));
     }
 
     #[test]
-    fn a_confirmation_without_an_attached_presentation_is_consumed_and_applies_nothing() {
+    fn identical_content_saves_confirm_only_their_own_payload() {
+        // Two documents with the same bytes: each save's confirmation applies to its own document,
+        // whichever is confirmed first and whichever is the active one.
         let mut acks = SaveAcks::<&str>::default();
-        let id = acks.posted("Deck.deckcraft", 0.0);
-        assert_eq!(acks.confirm(id), Some(None));
-        assert!(!acks.waiting());
+        let first = acks.posted("Deck.deckcraft", 0.0, "document A");
+        let second = acks.posted("Deck.deckcraft", 0.0, "document B");
+        assert_eq!(acks.confirm(second), Some("document B"));
+        assert!(acks.counts(first, 0.0), "the other document's save is still waiting");
+        assert_eq!(acks.confirm(first), Some("document A"));
     }
 
     #[test]
     fn ids_rise_with_each_post() {
         let mut acks = SaveAcks::<()>::default();
-        let first = acks.posted("a.deckcraft", 0.0);
-        let second = acks.posted("b.deckcraft", 0.0);
+        let first = acks.posted("a.deckcraft", 0.0, ());
+        let second = acks.posted("b.deckcraft", 0.0, ());
         assert!(first < second);
     }
 
     #[test]
     fn an_unanswered_save_times_out_and_a_late_answer_does_not_count() {
         let mut acks = SaveAcks::<()>::default();
-        let id = acks.posted("Deck.deckcraft", 1_000.0);
+        let id = acks.posted("Deck.deckcraft", 1_000.0, ());
         let deadline = 1_000.0 + SAVE_ACK_TIMEOUT_MS;
         assert!(acks.counts(id, deadline - 1.0));
         assert!(!acks.counts(id, deadline), "an answer at the deadline is late");
@@ -133,15 +124,9 @@ mod tests {
     #[test]
     fn a_failed_post_is_forgotten() {
         let mut acks = SaveAcks::<()>::default();
-        let id = acks.posted("Deck.deckcraft", 0.0);
+        let id = acks.posted("Deck.deckcraft", 0.0, ());
         acks.forget(id);
         assert!(!acks.waiting());
         assert!(acks.expire(SAVE_ACK_TIMEOUT_MS * 2.0).is_empty(), "nothing is reported for a post that never left");
-    }
-
-    #[test]
-    fn bytes_hash_tells_saves_apart() {
-        assert_eq!(bytes_hash(b"deck"), bytes_hash(b"deck"));
-        assert_ne!(bytes_hash(b"deck"), bytes_hash(b"deck!"));
     }
 }

@@ -2,18 +2,94 @@
 //! the exports and Print hand that page, under which name, and whether it is a new file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use craft::host::{Picked, ScriptedFiles};
+use craft::host::{FileError, Files, PendingPick, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
+use deckcraft_engine::DocState;
 use egui_kittest::kittest::Queryable as _;
 
 use serde_json::json;
 
 use super::{Services, SlideApp};
-use crate::Session;
+use crate::{Session, save_origin};
 
 type Got = Arc<ScriptedFiles>;
+
+/// The file service the app sees: [`ScriptedFiles`] behind it, which records each save or write
+/// with the document it came from. The page's callback takes that origin the same way
+/// ([`save_origin::take`]), but ScriptedFiles never calls a page, so this stands in for it.
+struct Origins {
+    inner: Got,
+    /// Each save or write, as (file name, the uid of the document it came from if any).
+    seen: Mutex<Vec<(String, Option<u64>)>>,
+}
+
+impl Origins {
+    fn note(&self, name: &str) {
+        let uid = save_origin::take().map(|origin| origin.uid);
+        self.seen.lock().unwrap().push((name.to_string(), uid));
+    }
+}
+
+impl Files for Origins {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.inner.pick(request)
+    }
+    fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.inner.take_answer(id)
+    }
+    fn forget(&self, id: PickId) {
+        self.inner.forget(id)
+    }
+    fn pending_pick(&self) -> Option<PendingPick> {
+        self.inner.pending_pick()
+    }
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        self.inner.read_metadata(path)
+    }
+    fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        self.inner.read(path)
+    }
+    fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
+        self.note(&path.file_name().unwrap_or_default().to_string_lossy());
+        self.inner.write(path, bytes, intent)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<PathBuf> {
+        self.inner.last_folder(purpose)
+    }
+    fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        self.note(request.file_name.as_deref().unwrap_or_default());
+        self.inner.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        self.inner.can_pick()
+    }
+    fn browser_saves(&self) -> bool {
+        self.inner.browser_saves()
+    }
+    fn saves_to_page(&self) -> bool {
+        self.inner.saves_to_page()
+    }
+    fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
+        self.inner.answer_next(picked)
+    }
+}
+
+/// A hosted app whose file service records the document each save came from.
+fn recording_app(files: ScriptedFiles) -> (egui_kittest::Harness<'static, SlideApp>, Got, Arc<Origins>) {
+    let got = Arc::new(files);
+    let seen = Arc::new(Origins { inner: got.clone(), seen: Mutex::new(Vec::new()) });
+    let installed: Arc<dyn Files> = seen.clone();
+    let mut h = crate::test_harness::harness_with(Session::new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
+        platform.host = platform.host.with_files(installed)
+    });
+    h.state_mut().start_for_host().unwrap();
+    (h, got, seen)
+}
 
 /// Installs the hosted file service through the app's framework harness.
 fn host_app(fail: bool) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
@@ -131,6 +207,50 @@ fn a_file_the_page_never_sent_saves_as_a_new_file() {
     app.open_or_insert_bytes("dropped.pptx", pptx(1));
     app.save();
     assert_eq!(calls(&got), [("dropped.deckcraft".to_string(), true)]);
+}
+
+/// The page confirms a presentation's save as the document it came from, at the time it was
+/// posted. With two documents of identical content open, a save of the second (even while the
+/// first is the active one) names the second, and only the second.
+#[test]
+fn a_save_is_bound_to_the_document_it_saves_not_the_active_one() {
+    let (mut h, got, seen) = recording_app(ScriptedFiles::new().in_browser().hosted().saving_suggested());
+    let app = h.state_mut();
+    edit(app);
+    let first = app.session.active().unwrap().uid;
+    let twin = app.session.active().unwrap().doc.as_ref().clone();
+    app.session.add_document(DocState::new(twin, None, "Twin".into()));
+    let second = app.session.active().unwrap().uid;
+    assert_ne!(first, second);
+    app.session.set_active(0);
+    app.save_document(second);
+    app.save_document(first);
+    let names: Vec<String> = calls(&got).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names.len(), 2, "one save each: {names:?}");
+    let origins: Vec<Option<u64>> = seen.seen.lock().unwrap().iter().map(|(_, uid)| *uid).collect();
+    assert_eq!(origins, [Some(second), Some(first)], "each save names its own document");
+    assert_eq!(seen.seen.lock().unwrap()[0].0, "Twin.deckcraft");
+}
+
+/// An export and a print copy name no document: the page can't confirm a presentation through
+/// them. Nothing is left behind for the next save, which names its document again.
+#[test]
+fn an_export_or_print_copy_names_no_document_and_leaves_none_behind() {
+    let (mut h, _got, seen) = recording_app(ScriptedFiles::new().in_browser().hosted().saving_suggested());
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    let uid = app.session.active().unwrap().uid;
+    edit(app);
+    assert!(app.export_as("deckcraft", json!({})));
+    assert!(app.print_pdf(json!({})));
+    assert!(save_origin::take().is_none(), "nothing is left after a copy");
+    app.save();
+    let origins = seen.seen.lock().unwrap().clone();
+    assert_eq!(
+        origins,
+        [("deck.deckcraft".to_string(), None), ("deck.pdf".to_string(), None), ("deck.pptx".to_string(), Some(uid))],
+        "copies name no document; the presentation's own Save does"
+    );
 }
 
 /// Exports and Print are copies: named after the presentation, not a new file, and the

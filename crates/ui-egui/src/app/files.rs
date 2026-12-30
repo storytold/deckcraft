@@ -11,6 +11,7 @@ use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+use crate::save_origin::{self, SaveOrigin};
 
 pub(crate) fn smaller_pdf_label() -> &'static str {
     tl!("Smaller PDF (150 DPI)")
@@ -72,6 +73,13 @@ impl SaveSource {
             Self::Document(snapshot) => Some(snapshot),
             Self::Outline(_) | Self::Copy => None,
         }
+    }
+
+    /// The document this save is of, with the snapshot it saves: only a presentation's own Save and
+    /// Save As have one. An outline or an exported copy has none, so the page can't confirm a
+    /// document through it.
+    fn origin(&self, uid: u64) -> Option<SaveOrigin> {
+        self.document_snapshot().map(|snapshot| SaveOrigin { uid, snapshot: snapshot.clone() })
     }
 }
 
@@ -1020,7 +1028,10 @@ impl SlideApp {
         let mut tickets = Vec::new();
         if browser {
             for (name, bytes) in files {
-                let ticket = self.host.files().save(request(&name), bytes);
+                // The page's confirmation of a presentation's save is bound to this document now, at
+                // post time; a copy (no origin) is done once the page took it.
+                let origin = source.origin(uid);
+                let ticket = save_origin::posting(origin, || self.host.files().save(request(&name), bytes));
                 self.pending_files.push(PendingFile {
                     ticket,
                     target,
@@ -1182,7 +1193,8 @@ impl SlideApp {
                 }
                 SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
-            self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+            let origin = transfer.source.origin(transfer.batch.borrow().uid);
+            save_origin::posting(origin, || self.host.files().write(&out, bytes, intent)).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
