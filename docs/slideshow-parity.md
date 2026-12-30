@@ -73,7 +73,7 @@ Reading View in a window with navigation: present (checklist row done).
 |---|---|
 | Highlighter, eraser, keep-annotations prompt, laser from presenter view | 2–4 |
 | Presenter view on the right display and a swap-displays command | 2–4 |
-| Camera and screen capture while recording (screen: display/region only; no window, pointer or audio) | 4–8 |
+| Camera and in-show screen capture while recording (the Record view records a separate screen take of the displayed slide; screen capture has no window, pointer or audio) | 4–8 |
 | **Total** | **~9–16** (the slide-show row of the feature table carries 10–16 h; recording overlaps the Media row) |
 
 ## Revision history

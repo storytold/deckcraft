@@ -23,7 +23,7 @@ fn hint(status: RecordStatus) -> &'static str {
 }
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
+pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, ui_caller: bool) -> bool {
     let enabled = !rec.awaiting_retry;
     let button = ui.add_enabled(enabled, egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED_LABEL)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
@@ -34,8 +34,7 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let detail = if rec.awaiting_retry { crate::tl!("End the show to retry saving, or discard the retained take first") } else { hint(rec.status) };
     if button.on_hover_text(detail).clicked() {
-        rec.toggle_record(show, now);
-        return true;
+        return super::super::ui_control(show, rec, super::super::RecordControl::Toggle, now, ui_caller);
     }
     false
 }

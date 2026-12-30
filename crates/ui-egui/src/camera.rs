@@ -173,8 +173,9 @@ impl SlideApp {
 
 /// The status sentence, naming the camera when one is known.
 fn camera_message(preview: &Preview, status: CameraStatus) -> String {
+    let message = crate::tl!(status.message());
     match preview.device_name() {
-        Some(name) if !name.is_empty() => format!("{} ({name})", status.message()),
-        _ => status.message().to_string(),
+        Some(name) if !name.is_empty() => crate::i18n::fmt(crate::tl!("{status} ({name})"), &[("status", message), ("name", name)]),
+        _ => message.to_string(),
     }
 }

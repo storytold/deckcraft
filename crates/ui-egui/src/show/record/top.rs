@@ -70,6 +70,7 @@ fn reads_shortcuts(rec: &RecordView, ctx: &egui::Context) -> bool {
 /// Draw the top bar. Returns `close` when Edit (or Escape, confirmed) asked to leave.
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, layout: &Layout) -> Out {
     let rect = layout.top;
+    let ui_caller = app.session.ui_caller();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(30, 30, 34));
     painter.rect_stroke(rect, CornerRadius::same(10), egui::Stroke::new(1.0, Color32::from_gray(64)), egui::StrokeKind::Inside);
@@ -94,14 +95,20 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             let Some(action) = shortcut(key, modifiers, rec.status) else { continue };
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             match action {
-                Shortcut::Record => rec.toggle_record(show, now),
+                Shortcut::Record => {
+                    super::ui_control(show, rec, super::RecordControl::Toggle, now, ui_caller);
+                }
                 Shortcut::Pause => match rec.status {
-                    RecordStatus::Recording => rec.pause(show, now),
-                    RecordStatus::Paused => rec.resume(show, now),
+                    RecordStatus::Recording => {
+                        super::ui_control(show, rec, super::RecordControl::Pause, now, ui_caller);
+                    }
+                    RecordStatus::Paused => {
+                        super::ui_control(show, rec, super::RecordControl::Resume, now, ui_caller);
+                    }
                     RecordStatus::Idle => {}
                 },
                 Shortcut::UndoReset => {
-                    rec.undo(now);
+                    super::ui_control(show, rec, super::RecordControl::Undo, now, ui_caller);
                 }
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
@@ -134,17 +141,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if export::ui(&mut right_ui, rec) {
         app.notify(crate::tl!("Export did not run: the recording export pipeline is not wired yet."));
     }
-    more::ui(&mut right_ui, rec, now);
+    more::ui(&mut right_ui, show, rec, now, ui_caller);
     if devices::screen_button(&mut right_ui, rec, now) {
         if app.session.screen.host_installed() {
-            crate::screen::pick_for_show(app, show.doc_uid, show.slide_id.map(|id| id.0));
+            crate::screen::pick_for_show(app, show.doc_uid, show.slide_id().map(|id| id.0));
         } else {
             app.notify(crate::tl!("Screen recording is not available here."));
         }
     }
     // The microphone toggle is the user's explicit request: turning it on starts a fresh attempt
     // (also after a lost stream), turning it off stops capture until the next take or toggle.
-    if devices::mic_button(&mut right_ui, rec, now, app.session.ui_caller()) {
+    if devices::mic_button(&mut right_ui, rec, now, ui_caller) {
         if rec.devices.mic.status == devices::DeviceStatus::On {
             // An explicit window Microphone-on action authorizes capture for this take too.
             rec.mic_authorized = true;
@@ -161,17 +168,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if devices::camera_button(&mut right_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();
     }
-    pause::ui(&mut right_ui, show, rec, now);
-    record::ui(&mut right_ui, show, rec, now);
+    pause::ui(&mut right_ui, show, rec, now, ui_caller);
+    record::ui(&mut right_ui, show, rec, now, ui_caller);
     let discard_label = crate::tl!("Discard take");
     if rec.awaiting_retry
+        && (ui_caller || !super::protected_take(show, rec, super::RecordControl::Toggle))
         && button(&mut right_ui, discard_label, true)
             .on_hover_text(crate::tl!("Throw away the retained recording that could not be saved; nothing from that failed save was kept"))
             .clicked()
     {
         rec.pending_discard = true;
     }
-    reset::ui(&mut right_ui, rec, now);
+    reset::ui(&mut right_ui, show, rec, now, ui_caller);
 
     let retained = crate::tl!("Retained");
     let (status, dot) = if rec.awaiting_retry { (retained, RED) } else { (status_label(rec.status), timer::dot_color(rec.status)) };

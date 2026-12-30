@@ -398,6 +398,40 @@ fn views_rect(bottom: Rect) -> Rect {
     Rect::from_min_size(pos2(bottom.max.x - EDGE - 118.0, bottom.min.y + 58.0), vec2(118.0, 30.0))
 }
 
+/// Whether `cmd` changes a user-owned take, which only the DeckCraft window may control: a live
+/// microphone take, or a stopped take whose buffers are retained for retry.
+pub(super) fn protected_take(show: &Show, rec: &RecordView, cmd: RecordControl) -> bool {
+    let live_mic_take = rec.status != RecordStatus::Idle && (show.mic_ok || show.mic_tried || rec.devices.mic.status == devices::DeviceStatus::On);
+    let stopped_unsaved_take = rec.status == RecordStatus::Idle && (rec.captured || rec.awaiting_retry);
+    let protected_live_take = rec.mic_authorized && live_mic_take;
+    let protected_stopped_take = rec.mic_authorized && stopped_unsaved_take;
+    match cmd {
+        RecordControl::Pause | RecordControl::Resume | RecordControl::Stop => protected_live_take,
+        RecordControl::Toggle => protected_live_take || protected_stopped_take,
+        RecordControl::Reset | RecordControl::Undo => false,
+    }
+}
+
+/// Apply a Record control from the shell's toolbar or shortcuts. Returns false when the guard
+/// refused a user-owned take for a synthetic (non-window) caller; the toolbar and `control_now`
+/// share [`protected_take`] so both paths enforce the same ownership rule.
+pub(super) fn ui_control(show: &mut Show, rec: &mut RecordView, cmd: RecordControl, now: f64, ui_caller: bool) -> bool {
+    if !ui_caller && protected_take(show, rec, cmd) {
+        return false;
+    }
+    match cmd {
+        RecordControl::Toggle => rec.toggle_record(show, now),
+        RecordControl::Pause => rec.pause(show, now),
+        RecordControl::Resume => rec.resume(show, now),
+        RecordControl::Stop => rec.stop(show, now),
+        RecordControl::Reset => rec.reset(now),
+        RecordControl::Undo => {
+            rec.undo(now);
+        }
+    }
+    true
+}
+
 /// Apply a control-channel `record.*` transition immediately on the current clock: finalize the
 /// intended capture segment (draining the mic, stashing ink/laser and timing) before replying,
 /// and open the microphone when the transition enters Recording. Works with the window hidden.
@@ -420,21 +454,12 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
         devices::connect_screen(&mut show.record_view, &app.session.screen);
     }
     let ui_caller = app.session.ui_caller();
-    // A user-owned take cannot be paused, resumed, stopped, toggled or replaced by automation,
-    // whether it is live or already stopped and unsaved: Pause finalizes speech, automation
-    // Resume runs without microphone authorization, and Toggle on an Idle stopped take would
-    // start a new take and clear the retained one. Require window authority for that take.
-    let live_mic_take = show.record_view.status != RecordStatus::Idle
-        && (show.mic_ok || show.mic_tried || show.record_view.devices.mic.status == devices::DeviceStatus::On);
-    let stopped_unsaved_take = show.record_view.status == RecordStatus::Idle && (show.record_view.captured || show.record_view.awaiting_retry);
-    let protected_live_take = show.record_view.mic_authorized && live_mic_take;
-    let protected_stopped_take = show.record_view.mic_authorized && stopped_unsaved_take;
-    let protected_command = match cmd {
-        RecordControl::Pause | RecordControl::Resume | RecordControl::Stop => protected_live_take,
-        RecordControl::Toggle => protected_live_take || protected_stopped_take,
-        RecordControl::Reset | RecordControl::Undo => false,
-    };
-    if !ui_caller && protected_command {
+    // A user-owned take cannot be paused, resumed, stopped or replaced by automation or
+    // injected window input, whether it is live or already stopped and unsaved: Pause finalizes
+    // speech, an unauthorized Resume runs without microphone authorization, and Toggle on an
+    // Idle stopped take would start a new take and clear the retained one. Require window
+    // authority for that take.
+    if !ui_caller && protected_take(show, &show.record_view, cmd) {
         return Err("The DeckCraft window must pause, resume or stop its own recording take".into());
     }
     let doc = show

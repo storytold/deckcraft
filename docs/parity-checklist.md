@@ -4,7 +4,7 @@
 
 > **Last updated:** 2026-11-04 · Screen recording and the recording show (row changes: Media 67% → 75%, Slide show 68% → 71%). Previously (2026-11-03): Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
 > **Last updated:** 2026-11-09 · Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
-> **Last updated:** 2026-12-20 · Screen recording is partial (display/region capture; no window, pointer or system audio) and Record Slide Show is partial (timings, narration, pen ink, laser; camera and screen capture stay open): P2 parity 56% → 58%, Media 75% → 71% (the row was previously mis-scored done), Slide show 68% → 71%.
+> **Last updated:** 2026-12-20 · Screen recording is partial (display/region capture; no window, pointer or system audio) and Record Slide Show is partial (timings, narration, pen ink, laser; the Record view can record a separate screen take of the displayed slide, while camera capture and in-show screen recording stay open): P2 parity 56% → 58%, Media 75% → 71% (the row was previously mis-scored done), Slide show 68% → 71%.
 >
 > **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
 > **Previously (2026-11-03, Record):** Record ▸ Audio records a default-microphone take onto the slide it started on (desktop only), so the audio/screen recording row is partial; P2 parity 56% → 57%.
@@ -230,7 +230,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Slide show | Rehearse timings | P2 | D |
 | Slide show | Custom shows | P2 | D |
 | Slide show | Set up show (loop, kiosk, without animation) | P1 | D |
-| Slide show | Record slide show (timings, per-slide narration, pen ink and laser trace; camera and screen capture while recording stay open) | P2 | P |
+| Slide show | Record slide show (timings, per-slide narration, pen ink and laser trace; the Record view records a separate screen take of the displayed slide, while camera capture and in-show screen recording stay open) | P2 | P |
 | Slide show | Multi-monitor presenting | P1 | M |
 | Review | Comments (add, reply, resolve, delete) | P1 | D |
 | Review | Accessibility checker | P2 | D |

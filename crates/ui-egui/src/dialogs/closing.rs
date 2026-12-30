@@ -15,6 +15,8 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    // A typed description belongs to the document before Quit or Close checks whether it is dirty.
+    crate::panels::flush_alt_text(app);
     // Quit saves any open take before the guard clears the show; Close only finalizes a take
     // owned by the active deck, so an unrelated presentation's recording is neither committed nor
     // able to block this close. A retryable refusal keeps the take and reports the error.

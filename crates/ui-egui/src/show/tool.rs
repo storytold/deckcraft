@@ -1,5 +1,5 @@
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, LinkJump, LiveStroke, Show, ShowZoomInputs};
+use super::{Blank, Click, InkMode, LinkJump, LiveStroke, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -162,7 +162,18 @@ impl CanvasTool for ShowTool<'_> {
             }
             let captured = self.show.captures_ink();
             let at_ms = self.show.ink_at_ms(cx.time);
-            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured], at_ms: vec![at_ms], recorded: 0 });
+            let mode = self.show.ink_mode;
+            let color = self.show.ink_color;
+            let width = self.show.ink_width * mode.width_scale();
+            self.show.strokes.push(LiveStroke {
+                points: vec![at],
+                in_take: vec![captured],
+                at_ms: vec![at_ms],
+                recorded: 0,
+                mode,
+                color,
+                width,
+            });
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -327,11 +338,18 @@ impl CanvasTool for ShowTool<'_> {
             };
             draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(color));
         }
-        let ink = DataColor::new(data_color(self.doc.show.pen_color));
         for stroke in &self.show.strokes {
-            if stroke.points.len() > 1 {
+            if stroke.points.len() > 1 && stroke.mode.draws() {
                 let points = stroke.points.iter().map(|at| self.show.view.to_screen(*at)).collect();
-                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
+                let width = (stroke.width * self.show.view.zoom.abs()).max(1.0) as f32;
+                let color = data_color(stroke.color);
+                // The saved ink draws the highlighter translucent; the live stroke matches it.
+                let color = if stroke.mode == InkMode::Highlighter {
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 102)
+                } else {
+                    color
+                };
+                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(width)), DataColor::new(color));
             }
         }
         if self.show.laser
@@ -375,9 +393,6 @@ impl CanvasTool for ShowTool<'_> {
         Some(craft::ui::canvas::ToolAccess::new(cx.words::<ShowWords>().tool.as_str()))
     }
 }
-
-/// The pen's stroke width in points, as the production show draws it.
-const INK_WIDTH: f32 = 3.0;
 
 /// The laser's translucent halo radius in points, as the production show draws it.
 const LASER_HALO_RADIUS: f32 = 16.0;

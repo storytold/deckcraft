@@ -28,22 +28,22 @@ pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::Crop, "Crop", enabled(app, "picture.crop"));
         egui::Popup::menu(&r).show(|ui| {
-            ui.label("Crop to Shape");
+            ui.label(crate::tl!("Crop to Shape"));
             if let Some(p) = shapes_gallery(ui) {
                 // The gallery lists the drawing tools too; `shape.change` only knows presets.
                 super::styles::submit_camera_shape(app, p, &ids);
             }
             ui.separator();
             for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-                if ui.button(label).clicked() {
+                if ui.button(crate::tl!(label)).clicked() {
                     run(app, "picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v, "ids": ids}));
                 }
             }
         });
         rows(ui, |ui| {
             let Some(x) = xfrm else {
-                ui.label("Height:");
-                ui.label("Width:");
+                ui.label(crate::tl!("Height:"));
+                ui.label(crate::tl!("Width:"));
                 return;
             };
             let len = app.session.prefs.units;
@@ -51,19 +51,19 @@ pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui) {
             // " cm" needs more room than the inch mark.
             let width = if len == deckcraft_geom::Unit::Inches { 54.0 } else { 66.0 };
             ui.horizontal(|ui| {
-                ui.label("Height:");
+                ui.label(crate::tl!("Height:"));
                 if let Some(v) = widgets::spinner(ui, "ch", "Height", x.h / ppu, 0.1, suffix, width) {
                     // A zero side would collapse the frame; keep it above the smallest usable one.
                     run(app, "shape.resize", json!({"h": (v * ppu).max(MIN_SIDE), "lockAspect": true, "ids": ids}));
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Width: ");
+                ui.label(crate::tl!("Width: "));
                 if let Some(v) = widgets::spinner(ui, "cw", "Width", x.w / ppu, 0.1, suffix, width) {
                     run(app, "shape.resize", json!({"w": (v * ppu).max(MIN_SIDE), "lockAspect": true, "ids": ids}));
                 }
             });
-            if ui.add_enabled(xfrm.is_some(), egui::Button::new("Size and Position…")).clicked() {
+            if ui.add_enabled(xfrm.is_some(), egui::Button::new(crate::tl!("Size and Position…"))).clicked() {
                 // A Cameo's aspect is locked in the file; open the dialog that way.
                 run(app, "shape.sizePosition", json!({"lockAspect": true, "ids": ids}));
             }

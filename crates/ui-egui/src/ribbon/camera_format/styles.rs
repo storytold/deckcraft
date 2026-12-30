@@ -57,8 +57,9 @@ fn style_gallery(ui: &mut Ui, current: &str, enabled: bool) -> Option<&'static s
         if sel {
             painter.rect_stroke(rect.expand(1.0), CornerRadius::same(4), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, st.label));
-        if resp.on_hover_text(st.label).clicked() && enabled {
+        let label = crate::tl!(st.label);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, label));
+        if resp.on_hover_text(label).clicked() && enabled {
             picked = Some(st.id);
         }
     }
@@ -126,7 +127,7 @@ fn paint_style(p: &egui::Painter, r: Rect, i: usize) {
 pub(super) fn submit_camera_shape(app: &mut SlideApp, preset: &str, ids: &[u32]) {
     let draw_tool = matches!(preset, "curve" | "freeform" | "scribble");
     if draw_tool {
-        app.set_status("Pick a shape preset for a Cameo");
+        app.set_status(crate::tl!("Pick a shape preset for a Cameo"));
         return;
     }
     run(app, "shape.change", json!({"preset": preset, "ids": ids}));

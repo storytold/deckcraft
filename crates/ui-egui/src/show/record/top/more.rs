@@ -1,8 +1,9 @@
 //! The More menu: view toggles and the clock commands that do not fit the bar.
 use egui::{RichText, Ui};
 
-use super::super::RecordView;
+use super::super::{RecordControl, RecordView, ui_control};
 use super::button;
+use crate::show::Show;
 
 /// Whether the clock can be put back after a reset. Only a reset leaves a snapshot to undo.
 pub(super) fn can_undo(rec: &RecordView) -> bool {
@@ -10,7 +11,7 @@ pub(super) fn can_undo(rec: &RecordView) -> bool {
 }
 
 /// Draw the `…` button and its menu. Returns true when an item actually changed something.
-pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, now: f64) -> bool {
+pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, ui_caller: bool) -> bool {
     let more = button(ui, "…", true);
     more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("More")));
     let more = more.on_hover_text(crate::tl!("More recording options"));
@@ -30,12 +31,11 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, now: f64) -> bool {
         ui.separator();
         let undo = egui::Button::new(RichText::new(crate::tl!("Undo reset")).size(13.0)).frame(false);
         if ui.add_enabled(can_undo(rec), undo).clicked() {
-            changed |= rec.undo(now);
+            changed |= ui_control(show, rec, RecordControl::Undo, now, ui_caller);
         }
         let reset = egui::Button::new(RichText::new(crate::tl!("Reset clock")).size(13.0)).frame(false);
         if ui.add(reset).clicked() {
-            rec.reset(now);
-            changed = true;
+            changed |= ui_control(show, rec, RecordControl::Reset, now, ui_caller);
         }
         ui.separator();
         // Nothing owns recording settings yet, so the entry is present but inert.

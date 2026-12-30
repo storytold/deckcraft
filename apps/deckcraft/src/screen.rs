@@ -31,11 +31,36 @@ impl DisplayKey {
     }
 }
 
+/// Whether the session runs the platform's Wayland backend, which returns one colour from the
+/// portal's `PickColor` instead of monitor images. Asking it for frames would open the desktop
+/// colour picker; the recording picker reports unavailable before any such call instead.
+fn wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland")
+}
+
+/// Whether `images` still lists the monitors the user chose from. A name or geometry change
+/// anywhere in the desktop can make a re-matched key name a different physical display (macOS
+/// renames the main display and moves origins when the main display changes), so the layout is
+/// verified before a key match is trusted.
+fn same_layout(expected: &[DisplayKey], images: &[ScreenImage]) -> bool {
+    if expected.len() != images.len() {
+        return false;
+    }
+    let mut unmatched: Vec<&DisplayKey> = expected.iter().collect();
+    for image in images {
+        let Some(at) = unmatched.iter().position(|key| key.matches(image)) else {
+            return false;
+        };
+        unmatched.swap_remove(at);
+    }
+    unmatched.is_empty()
+}
+
 /// The source a take records: the host's first display, or one particular display.
 #[derive(Clone, Debug)]
 enum Chosen {
     First,
-    Display { id: u64, key: DisplayKey },
+    Display { id: u64, key: DisplayKey, layout: Vec<DisplayKey> },
 }
 
 /// The host's screen-capture device, or `None` where the platform has no capture.
@@ -90,6 +115,9 @@ struct Shared {
     /// Every display id handed out, so a display keeps its id and identity when the capture order
     /// changes (the platform lists the primary display first).
     target_keys: Vec<(u64, DisplayKey)>,
+    /// The full display layout of the last listing: every name, origin and size the user chose
+    /// from, so a later capture can tell that the layout changed under the chosen display key.
+    layout: Vec<DisplayKey>,
     next_target_id: u64,
     /// The capture failed; the UI shows this.
     error: Option<ScreenError>,
@@ -110,6 +138,7 @@ impl Default for Shared {
             frame: None,
             targets: Vec::new(),
             target_keys: Vec::new(),
+            layout: Vec::new(),
             next_target_id: 0,
             error: None,
             status: CaptureStatus::Ready,
@@ -152,7 +181,12 @@ fn classify(result: &Result<craft::platform::screen::Capture, craft::platform::s
 fn pick_image(images: &[ScreenImage], chosen: &Chosen) -> Result<usize, ScreenError> {
     match chosen {
         Chosen::First => images.first().map(|_| 0).ok_or(ScreenError::NoDevice),
-        Chosen::Display { id, key } => {
+        Chosen::Display { id, key, layout } => {
+            if !same_layout(layout, images) {
+                return Err(ScreenError::Failed(format!(
+                    "the chosen capture target {id} is no longer on the same display layout; select the display again"
+                )));
+            }
             let mut matches = images.iter().enumerate().filter(|(_, image)| key.matches(image));
             let Some((at, _)) = matches.next() else {
                 return Err(ScreenError::Failed(format!("the chosen capture target {id} is gone")));
@@ -197,11 +231,35 @@ fn targets_for(images: &[ScreenImage], keys: &mut Vec<(u64, DisplayKey)>, next: 
 struct PlatformScreen {
     wake: Wake,
     shared: Arc<Mutex<Shared>>,
+    /// The platform backend has no image capture on this session (Wayland): report recording
+    /// unavailable before calling it, where it would open the portal's colour picker.
+    wayland: bool,
 }
 
 impl PlatformScreen {
     fn new(wake: Wake) -> Self {
-        PlatformScreen { wake, shared: Arc::new(Mutex::new(Shared::default())) }
+        Self::with_backend(wake, wayland_session())
+    }
+
+    fn with_backend(wake: Wake, wayland: bool) -> Self {
+        let status = if wayland { CaptureStatus::Unsupported } else { CaptureStatus::Ready };
+        PlatformScreen { wake, shared: Arc::new(Mutex::new(Shared { status, ..Shared::default() })), wayland }
+    }
+
+    /// Refuse before any capture call when the backend cannot deliver images.
+    fn refuse_wayland(&self) -> Result<(), ScreenError> {
+        if !self.wayland {
+            return Ok(());
+        }
+        let error = ScreenError::Unavailable;
+        if let Ok(mut state) = self.shared.lock() {
+            state.running = false;
+            state.status = CaptureStatus::Unsupported;
+            state.error = Some(error.clone());
+            state.targets.clear();
+            state.layout.clear();
+        }
+        Err(error)
     }
 }
 
@@ -232,23 +290,21 @@ impl ScreenIn for PlatformScreen {
 
     fn start(&mut self, options: &CaptureOptions) -> Result<(), ScreenError> {
         self.stop();
+        self.refuse_wayland()?;
         let shared = self.shared.clone();
         let wake = self.wake.clone();
         let options = options.clone();
         let chosen = match options.target {
             None => Chosen::First,
             Some(id) => {
-                let key = shared
-                    .lock()
-                    .map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?
-                    .target_keys
-                    .iter()
-                    .find(|(known, _)| *known == id)
-                    .map(|(_, key)| key.clone());
-                let Some(key) = key else {
-                    return Err(ScreenError::Failed(format!("the chosen capture target {id} is gone")));
+                let (key, layout) = {
+                    let state = shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?;
+                    let Some((_, key)) = state.target_keys.iter().find(|(known, _)| *known == id) else {
+                        return Err(ScreenError::Failed(format!("the chosen capture target {id} is gone")));
+                    };
+                    (key.clone(), state.layout.clone())
                 };
-                Chosen::Display { id, key }
+                Chosen::Display { id, key, layout }
             }
         };
         let generation = {
@@ -340,6 +396,7 @@ impl PlatformScreen {
     /// One capture, so the picker can list the monitors. The wait is bounded: the UI thread calls
     /// this, and a platform that waits on a permission prompt must not freeze the window.
     fn capture_once(&mut self) -> Result<(), ScreenError> {
+        self.refuse_wayland()?;
         let handle = craft::platform::screen::capture(1.0, self.wake.clone());
         let Some(result) = wait_while(|| handle.try_take(), || true, CAPTURE_WAIT) else {
             let timeout = ScreenError::Failed("the screen capture did not answer".into());
@@ -354,13 +411,20 @@ impl PlatformScreen {
         state.error = error.clone();
         if error.is_none() {
             let state = &mut *state;
-            state.targets = match &result {
-                Ok(craft::platform::screen::Capture::Images(images)) => targets_for(images, &mut state.target_keys, &mut state.next_target_id),
-                _ => Vec::new(),
-            };
+            match &result {
+                Ok(craft::platform::screen::Capture::Images(images)) => {
+                    state.targets = targets_for(images, &mut state.target_keys, &mut state.next_target_id);
+                    state.layout = images.iter().map(DisplayKey::of).collect();
+                }
+                _ => {
+                    state.targets = Vec::new();
+                    state.layout.clear();
+                }
+            }
         } else {
             // A failed refresh must not leave the old list looking current beside a refusal.
             state.targets.clear();
+            state.layout.clear();
         }
         match error {
             Some(error) => Err(error),
@@ -534,7 +598,7 @@ mod tests {
     fn a_chosen_display_keeps_its_identity_across_capture_order_changes() {
         let a = display("DP-1", [0, 0], [1920, 1080]);
         let b = display("HDMI-1", [1920, 0], [2560, 1440]);
-        let chosen = Chosen::Display { id: 1, key: DisplayKey::of(&b) };
+        let chosen = Chosen::Display { id: 1, key: DisplayKey::of(&b), layout: vec![DisplayKey::of(&a), DisplayKey::of(&b)] };
         assert_eq!(pick_image(&[a.clone(), b.clone()], &chosen), Ok(1));
         // Primary changed: the platform now lists the other display first, but the chosen id and
         // identity still name the same monitor.
@@ -557,15 +621,52 @@ mod tests {
         let mut next = 0;
         let ids: Vec<u64> = targets_for(&[left.clone(), right.clone()], &mut keys, &mut next).iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![0, 1], "duplicate names get distinct ids");
-        let chosen_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right) };
+        let chosen_right = Chosen::Display {
+            id: ids[1],
+            key: DisplayKey::of(&right),
+            layout: vec![DisplayKey::of(&left), DisplayKey::of(&right)],
+        };
         assert_eq!(pick_image(&[left.clone(), right.clone()], &chosen_right), Ok(1));
         let ambiguous = pick_image(&[right.clone(), right.clone()], &chosen_right).expect_err("two identical entries are ambiguous");
         assert!(ambiguous.to_string().contains("more than one display"), "{ambiguous}");
-        assert_eq!(pick_image(std::slice::from_ref(&right), &chosen_right), Ok(0));
+        let only_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right), layout: vec![DisplayKey::of(&right)] };
+        assert_eq!(pick_image(std::slice::from_ref(&right), &only_right), Ok(0));
         // A display whose resolution or position changed has a new identity key, so a refresh
         // lists it under a new id instead of leaving the picker on the old, now-unmatched id.
         let resized = display("DELL U2720Q", [3840, 0], [2560, 1440]);
         let refreshed: Vec<u64> = targets_for(&[left, resized], &mut keys, &mut next).iter().map(|t| t.id).collect();
         assert_eq!(refreshed, vec![0, 2], "the changed identity is rediscovered under a fresh id");
+    }
+
+    /// A main-display change renames and moves the monitors. A key that now matches a different
+    /// equal-size display must not bind the take to the monitor the user did not choose.
+    #[test]
+    fn a_main_display_change_does_not_bind_a_take_to_another_monitor() {
+        let left = display("Main Display", [0, 0], [3840, 2160]);
+        let right = display("Display 2", [3840, 0], [3840, 2160]);
+        let layout = vec![DisplayKey::of(&left), DisplayKey::of(&right)];
+        let chosen = Chosen::Display { id: 0, key: DisplayKey::of(&left), layout };
+        assert_eq!(pick_image(&[left.clone(), right.clone()], &chosen), Ok(0));
+        // The other equal-resolution monitor becomes the main display: its key now matches the
+        // old "Main Display" key at [0, 0], but the layout changed and must be refused.
+        let swapped = [display("Main Display", [0, 0], [3840, 2160]), display("Display 2", [-3840, 0], [3840, 2160])];
+        assert!(pick_image(&swapped, &chosen).is_err(), "the take must not bind to the new main display");
+        // The same monitors re-listed in another capture order keep their identity.
+        assert_eq!(pick_image(&[right, left], &chosen), Ok(1));
+    }
+
+    /// Wayland has no frame capture (the platform's portal call picks one colour); the device
+    /// reports unavailable before invoking the platform capture.
+    #[test]
+    fn a_wayland_session_reports_unavailable_before_capturing() {
+        use super::PlatformScreen;
+        use craft::host::Wake;
+        use deckcraft_screen::{CaptureOptions, CaptureStatus, ScreenError, ScreenIn};
+        let mut screen = PlatformScreen::with_backend(Wake::new(|| {}), true);
+        assert_eq!(screen.status(), CaptureStatus::Unsupported);
+        assert!(matches!(screen.targets(), Err(ScreenError::Unavailable)));
+        assert!(matches!(screen.refresh_targets(), Err(ScreenError::Unavailable)));
+        assert!(!screen.request_permission(), "asking permission does not open the colour picker");
+        assert!(matches!(screen.start(&CaptureOptions::default()), Err(ScreenError::Unavailable)));
     }
 }

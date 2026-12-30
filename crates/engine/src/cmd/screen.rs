@@ -815,7 +815,8 @@ mod tests {
             s.execute("text.edit", &json!({"id": shape})).unwrap();
             s.execute("text.selectAll", &json!({})).unwrap();
             s.execute("text.insert", &json!({"text": "changed"})).unwrap();
-            let path = std::env::temp_dir().join(format!("deckcraft-take-{}-{missing}.mp4", std::process::id()));
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("take.mp4");
             if !missing {
                 let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
                 std::fs::copy(fixture, &path).unwrap();
@@ -888,7 +889,8 @@ mod tests {
         assert_eq!(before.slide, 1);
         assert_eq!(before.shapes, vec![shape]);
         for missing in [true, false] {
-            let path = std::env::temp_dir().join(format!("deckcraft-bg-take-{}-{missing}.mp4", std::process::id()));
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bg-take.mp4");
             if !missing {
                 let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
                 std::fs::copy(fixture, &path).unwrap();
@@ -929,7 +931,8 @@ mod tests {
             let replacement = deckcraft_model::Slide { id: slide0, ..Default::default() };
             doc.slides[0] = std::sync::Arc::new(replacement);
         }
-        let path = std::env::temp_dir().join(format!("deckcraft-reissued-slide-take-{}.mp4", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reissued-slide-take.mp4");
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
         std::fs::copy(fixture, &path).unwrap();
         let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };
@@ -960,7 +963,8 @@ mod tests {
             slide.name = "edited during recording".into();
         }
         assert!(!std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc.slides[0]), "the edit reallocated the slide through copy-on-write");
-        let path = std::env::temp_dir().join(format!("deckcraft-edited-slide-take-{}.mp4", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited-slide-take.mp4");
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
         std::fs::copy(fixture, &path).unwrap();
         let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };
@@ -997,7 +1001,8 @@ mod tests {
         // even though push_undo trims the oldest step and the length does not grow.
         s.active_mut().unwrap().history.limit = 1;
         let saved = s.active().unwrap().selection.clone();
-        let path = std::env::temp_dir().join(format!("deckcraft-same-doc-take-{}.mp4", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("same-doc-take.mp4");
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
         std::fs::copy(fixture, &path).unwrap();
         let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };

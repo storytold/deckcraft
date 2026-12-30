@@ -8,7 +8,7 @@ use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, So
 use deckcraft_color::Rgba;
 use deckcraft_media::MicIn;
 use deckcraft_model::text::Hyperlink;
-use deckcraft_model::{Presentation, ShapeId, SlideId};
+use deckcraft_model::{Presentation, ShapeId, Slide, SlideId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
 use egui::Pos2;
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
@@ -59,6 +59,54 @@ pub(crate) struct LiveStroke {
     /// How many points have already been converted into the take's ink buffer by a flush before
     /// a slide change or save, so a later release cannot save the same run twice.
     pub recorded: usize,
+    /// The ink tool, colour and width (in slide points) selected when the stroke began.
+    pub mode: InkMode,
+    pub color: Rgba,
+    pub width: f64,
+}
+
+/// A slide a take recorded into: its id and the in-memory instance that tells the slide it was
+/// drawn on from a replacement that later reuses the same id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedSlide {
+    pub id: SlideId,
+    pub instance: u64,
+}
+
+impl RecordedSlide {
+    pub(crate) fn of(slide: &Slide) -> Self {
+        RecordedSlide { id: slide.id, instance: slide.instance_id() }
+    }
+
+    /// Resolve a slide id in `doc` to the slide it currently names.
+    pub(crate) fn from_id(doc: &Presentation, id: SlideId) -> Option<Self> {
+        doc.slide_index(id).map(|i| RecordedSlide::of(&doc.slides[i]))
+    }
+
+    /// The slide's index in `doc`, only while it is still the same instance that was recorded.
+    fn index_in(self, doc: &Presentation) -> Option<usize> {
+        let index = doc.slide_index(self.id)?;
+        (doc.slides[index].instance_id() == self.instance).then_some(index)
+    }
+}
+
+/// One captured pen stroke for a recorded take.
+#[derive(Clone, Debug)]
+struct RecordedStroke {
+    slide: RecordedSlide,
+    points: Vec<(f64, f64)>,
+    mode: InkMode,
+    color: Rgba,
+    width: f64,
+    at_ms: u32,
+}
+
+/// A slide's laser trace recorded in one visit.
+#[derive(Clone, Debug)]
+struct RecordedLaser {
+    slide: RecordedSlide,
+    visit: u64,
+    points: Vec<(f64, f64, u32)>,
 }
 
 pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
@@ -169,13 +217,13 @@ pub struct Show {
     /// The slide the show is displaying, by identity. Captured material is stored against it and
     /// resolved to the writer's current order when the take is saved: a slide moved during the
     /// show keeps its own recording instead of lending it to the new occupant of its index.
-    slide_id: Option<SlideId>,
+    slide: Option<RecordedSlide>,
     /// Pen strokes kept while recording, in slide points with the time drawn.
-    recorded: Vec<(SlideId, Vec<(f64, f64)>, InkMode, Rgba, f64, u32)>,
+    recorded: Vec<RecordedStroke>,
     /// Laser samples on the current slide, and the traces saved with a take: slide identity, the
     /// slide visit that produced the trace, and its samples.
     laser_live: Vec<(f64, f64, u32)>,
-    laser_saved: Vec<(SlideId, u64, Vec<(f64, f64, u32)>)>,
+    laser_saved: Vec<RecordedLaser>,
     /// Raw narration samples by slide visit, encoded once when the take is saved.
     narration: Vec<NarrationTake>,
     narration_cut: bool,
@@ -193,7 +241,7 @@ pub struct Show {
     timer: PresenterTimer,
     /// Speaker-notes size in presenter view, in points.
     notes_px: f32,
-    timings: Vec<(SlideId, f64)>,
+    timings: Vec<(RecordedSlide, f64)>,
     last_move: f64,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
     /// fractions of a line, so the delta accumulates here and each whole line is one slide.
@@ -329,7 +377,7 @@ impl Show {
             remote_images: Default::default(),
             hold: None,
             instance: 0,
-            slide_id: doc.slides.get(from).map(|slide| slide.id),
+            slide: doc.slides.get(from).map(RecordedSlide::of),
             state: ShowState::start_at(doc, from),
             reading,
             presenter,
@@ -856,10 +904,10 @@ impl Show {
             // Moving while paused entered a fresh visit; its capture resumes now, so any earlier
             // visit's pending narration must not be saved under this visit's timing.
             if self.record
-                && let Some(slide) = self.slide_id
+                && let Some(slide) = self.slide
             {
                 let visit = self.slide_visit;
-                self.narration.retain(|n| n.slide != slide || n.visit == visit);
+                self.narration.retain(|n| n.slide.id != slide.id || n.visit == visit);
             }
         } else if dt.is_finite() {
             if self.transition_elapsed(held).is_some() {
@@ -942,7 +990,7 @@ impl Show {
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
         let secs = now - self.slide_start;
-        if let Some(slide) = self.slide_id
+        if let Some(slide) = self.slide
             && secs.is_finite()
             && secs >= 0.0
         {
@@ -991,13 +1039,26 @@ impl Show {
         self.apply(action, doc, now)
     }
 
+    /// The slide the show is displaying, by id.
+    pub(crate) fn slide_id(&self) -> Option<SlideId> {
+        self.slide.map(|slide| slide.id)
+    }
+
+    /// The slide the show is on, including the in-memory instance that a take records against.
+    pub(crate) fn current_slide(&self, doc: &Presentation) -> Option<RecordedSlide> {
+        self.slide.or_else(|| doc.slides.get(self.state.slide).map(RecordedSlide::of))
+    }
+
     /// Remember a completed pen stroke for the recording: normalized slide coordinates, the live
     /// tool/colour/width and its slide time. Paused strokes stay out of the take.
     #[cfg(test)]
     pub(crate) fn record_ink(&mut self, doc: &Presentation, points: &[Point], now: f64) {
         let in_take = self.captures_ink();
         let at_ms = self.ink_at_ms(now);
-        self.push_ink_stroke(doc, points, in_take, at_ms);
+        let mode = self.ink_mode;
+        let color = self.ink_color;
+        let width = self.ink_width * mode.width_scale();
+        self.push_ink_stroke(doc, points, in_take, at_ms, mode, color, width);
     }
 
     /// Slide-relative milliseconds at `now` for a freshly collected ink point.
@@ -1005,8 +1066,7 @@ impl Show {
         (((self.clock(now) - self.slide_start).max(0.0)) * 1000.0) as u32
     }
 
-    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, at_ms: u32) {
-        let mode = self.ink_mode;
+    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, at_ms: u32, mode: InkMode, color: Rgba, width: f64) {
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !mode.draws() || !(w > 0.0 && h > 0.0) || points.len() < 2 {
             return;
@@ -1021,14 +1081,7 @@ impl Show {
         if norm.len() < 2 {
             return;
         }
-        self.ink_strokes.push(InkStroke {
-            points: norm,
-            mode,
-            color: self.ink_color,
-            width: self.ink_width * mode.width_scale(),
-            at_ms: Some(at_ms),
-            in_take,
-        });
+        self.ink_strokes.push(InkStroke { points: norm, mode, color, width, at_ms: Some(at_ms), in_take });
     }
 
     /// Anchor the show's clocks and slide entry now, before capture starts without a rendered
@@ -1038,7 +1091,7 @@ impl Show {
             return;
         }
         self.started = true;
-        self.slide_id = doc.slides.get(self.state.slide).map(|slide| slide.id);
+        self.slide = doc.slides.get(self.state.slide).map(RecordedSlide::of);
         self.slide_start = now;
         self.step_start = now;
         self.step_end = now;
@@ -1066,7 +1119,7 @@ impl Show {
                 (Some(at), false) => {
                     if i - at >= 2 {
                         let at_ms = stroke.at_ms.get(at).copied().unwrap_or_else(|| self.ink_at_ms(now));
-                        self.push_ink_stroke(doc, &stroke.points[at..i], true, at_ms);
+                        self.push_ink_stroke(doc, &stroke.points[at..i], true, at_ms, stroke.mode, stroke.color, stroke.width);
                     }
                     start = None;
                 }
@@ -1108,44 +1161,63 @@ impl Show {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
         let strokes = std::mem::take(&mut self.ink_strokes);
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
-        let Some(slide) = self.slide_id.or_else(|| doc.slides.get(self.state.slide).map(|s| s.id)) else { return };
+        let Some(slide) = self.slide.or_else(|| doc.slides.get(self.state.slide).map(RecordedSlide::of)) else { return };
         if !(w > 0.0 && h > 0.0) {
             return;
         }
+        const POINT_LIMIT: usize = 4096;
         for stroke in strokes {
             if !stroke.in_take {
                 continue;
             }
-            let mut pts = Vec::new();
-            for q in stroke.points.iter().take(4096) {
-                let (x, y) = (q.x as f64 * w, q.y as f64 * h);
-                if x.is_finite() && y.is_finite() {
-                    pts.push((x, y));
+            // `ink.stroke` reads at most 4096 points: a longer stroke is downsampled across the
+            // whole run, keeping both endpoints and the capture timestamp, rather than truncated.
+            let mut pts: Vec<(f64, f64)> = stroke
+                .points
+                .iter()
+                .filter_map(|q| {
+                    let (x, y) = (q.x as f64 * w, q.y as f64 * h);
+                    (x.is_finite() && y.is_finite()).then_some((x, y))
+                })
+                .collect();
+            if pts.len() > POINT_LIMIT {
+                let n = pts.len();
+                let mut out = Vec::with_capacity(POINT_LIMIT);
+                for i in 0..POINT_LIMIT {
+                    out.push(pts[(i * (n - 1)) / (POINT_LIMIT - 1)]);
                 }
+                pts = out;
             }
             if pts.len() >= 2 {
-                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));
+                self.recorded.push(RecordedStroke {
+                    slide,
+                    points: pts,
+                    mode: stroke.mode,
+                    color: stroke.color,
+                    width: stroke.width,
+                    at_ms: stroke.at_ms.unwrap_or(at_ms),
+                });
             }
         }
     }
 
     fn stash_laser(&mut self, doc: &Presentation, keep: bool) {
         let pts = std::mem::take(&mut self.laser_live);
-        let Some(slide) = self.slide_id.or_else(|| doc.slides.get(self.state.slide).map(|s| s.id)) else { return };
+        let Some(slide) = self.slide.or_else(|| doc.slides.get(self.state.slide).map(RecordedSlide::of)) else { return };
         if keep && !pts.is_empty() {
             let visit = self.slide_visit;
             // Pause and Stop segments of one slide visit are one continuous trace: `show.laser`
             // replaces the slide's trace, so separate entries would drop the earlier segments.
-            if let Some((last_slide, last_visit, last_pts)) = self.laser_saved.last_mut()
-                && *last_slide == slide
-                && *last_visit == visit
+            if let Some(last) = self.laser_saved.last_mut()
+                && last.slide == slide
+                && last.visit == visit
             {
-                last_pts.extend(pts);
-                cap_laser_trace(last_pts);
+                last.points.extend(pts);
+                cap_laser_trace(&mut last.points);
             } else {
-                let mut pts = pts;
-                cap_laser_trace(&mut pts);
-                self.laser_saved.push((slide, visit, pts));
+                let mut points = pts;
+                cap_laser_trace(&mut points);
+                self.laser_saved.push(RecordedLaser { slide, visit, points });
             }
         }
     }
@@ -1234,9 +1306,9 @@ impl Show {
                 self.zoom_arm = false;
                 let live = self.keeps_recording();
                 if live {
-                    let left = self.slide_id.or_else(|| {
+                    let left = self.slide.or_else(|| {
                         let index = self.timeline.as_ref().map(|t| t.0).unwrap_or(i);
-                        doc.slides.get(index).map(|s| s.id)
+                        doc.slides.get(index).map(RecordedSlide::of)
                     });
                     if let Some(slide) = left {
                         self.timings.push((slide, now - self.slide_start));
@@ -1283,12 +1355,12 @@ impl Show {
                 self.step_end = now;
                 self.media_clock = None;
                 self.strokes.clear();
-                self.slide_id = doc.slides.get(i).map(|s| s.id);
+                self.slide = doc.slides.get(i).map(RecordedSlide::of);
                 let visit = self.slide_visit.wrapping_add(1);
                 // A new captured visit supersedes the earlier visit's pending narration even if
                 // it has no microphone samples; the deck's own narration stays unless supplied.
-                if live && let Some(slide) = self.slide_id {
-                    self.narration.retain(|n| n.slide != slide || n.visit == visit);
+                if live && let Some(slide) = self.slide {
+                    self.narration.retain(|n| n.slide.id != slide.id || n.visit == visit);
                 }
                 self.slide_visit = visit;
                 if self.preview_only {
@@ -1565,7 +1637,7 @@ fn narration_room(rate: u32, kept: usize) -> usize {
 /// The narration of one slide visit: the aligned samples including silence padding, plus the
 /// ranges of real captured audio so the silence check ignores the padding.
 struct NarrationTake {
-    slide: SlideId,
+    slide: RecordedSlide,
     visit: u64,
     rate: u32,
     samples: Vec<f32>,
@@ -1573,7 +1645,7 @@ struct NarrationTake {
 }
 
 impl NarrationTake {
-    fn new(slide: SlideId, visit: u64, rate: u32) -> Self {
+    fn new(slide: RecordedSlide, visit: u64, rate: u32) -> Self {
         NarrationTake { slide, visit, rate, samples: Vec::new(), captured: Vec::new() }
     }
 }
@@ -1677,14 +1749,14 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
-    let Some(slide) = show.slide_id else { return };
+    let Some(slide) = show.slide else { return };
     let elapsed = (show.clock(now) - show.slide_start).max(0.0);
     let captured_secs = drained.seconds.filter(|secs| secs.is_finite() && *secs >= 0.0).unwrap_or_else(|| samples.len() as f64 / f64::from(rate));
     let ended_ago = drained.ended_ago.filter(|age| age.is_finite() && *age >= 0.0).unwrap_or(0.0);
     let start = (elapsed - captured_secs - ended_ago).max(0.0);
     let pad = (start * f64::from(rate)).round() as usize;
     let visit = show.slide_visit;
-    let pos = match show.narration.iter().position(|n| n.slide == slide) {
+    let pos = match show.narration.iter().position(|n| n.slide.id == slide.id) {
         Some(pos) => pos,
         None => {
             show.narration.push(NarrationTake::new(slide, visit, rate));
@@ -1757,24 +1829,6 @@ fn cap_laser_trace(points: &mut Vec<(f64, f64, u32)>) {
         out.push(points[(i * (n - 1)) / (LIMIT - 1)]);
     }
     *points = out;
-}
-
-fn rollback_partial_save(
-    app: &mut SlideApp,
-    owner_uid: u64,
-    before_doc: std::sync::Arc<Presentation>,
-    before_selection: deckcraft_engine::Selection,
-    before_history: deckcraft_engine::History,
-    before_revision: u64,
-) {
-    if let Some(state) = app.session.active_mut()
-        && state.uid == owner_uid
-    {
-        state.doc = before_doc;
-        state.selection = before_selection;
-        state.history = before_history;
-        state.revision = before_revision.saturating_add(1);
-    }
 }
 
 fn failed_save_message(ran: usize, failed: &[String], mic_error: Option<&str>, record: bool) -> String {
@@ -1853,28 +1907,51 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         show.stash_ink(&doc, now);
         show.stash_laser(&doc, live);
         if live {
-            let slide = show.slide_id.or_else(|| doc.slides.get(show.state.slide).map(|s| s.id));
+            let slide = show.slide.or_else(|| doc.slides.get(show.state.slide).map(RecordedSlide::of));
             if let Some(slide) = slide {
                 show.timings.push((slide, now - show.slide_start));
             }
         }
         show.capture_finalized = true;
     }
-    // A deleted slide must be reported before any of its material is consumed: the buffers stay
-    // in the show so restoring the slide (Undo) and ending again can still save them.
-    let missing = show
-        .timings
-        .iter()
-        .map(|(slide, _)| *slide)
-        .chain(show.recorded.iter().map(|(slide, _, _, _, _, _)| *slide))
-        .chain(show.narration.iter().map(|entry| entry.slide))
-        .chain(show.laser_saved.iter().map(|(slide, _, _)| *slide))
-        .filter(|slide| doc.slide_index(*slide).is_none())
-        .count();
-    if missing > 0 {
+    // A deleted or replaced slide must be reported before any of its material is consumed: the
+    // buffers stay in the show so restoring the slide (Undo) and ending again can still save them.
+    let mut missing = 0usize;
+    let mut replaced = 0usize;
+    let mut note = |slide: RecordedSlide| match doc.slide_index(slide.id) {
+        None => missing += 1,
+        Some(i) if doc.slides[i].instance_id() != slide.instance => replaced += 1,
+        Some(_) => {}
+    };
+    for (slide, _) in &show.timings {
+        note(*slide);
+    }
+    for stroke in &show.recorded {
+        note(stroke.slide);
+    }
+    for entry in &show.narration {
+        note(entry.slide);
+    }
+    for trace in &show.laser_saved {
+        note(trace.slide);
+    }
+    if missing > 0 || replaced > 0 {
+        let mut causes = Vec::new();
+        if missing > 0 {
+            causes.push(format!(
+                "{missing} recorded item{} on a slide that is no longer in the presentation",
+                if missing == 1 { "" } else { "s" }
+            ));
+        }
+        if replaced > 0 {
+            causes.push(format!(
+                "{replaced} recorded item{} on a slide that was replaced",
+                if replaced == 1 { "" } else { "s" }
+            ));
+        }
         let message = format!(
-            "The recording refers to a slide that is no longer in the presentation ({missing} recorded item{}). Restore the slide and end the show again to retry.",
-            if missing == 1 { "" } else { "s" }
+            "The recording cannot be saved: {}. Restore the slide and end the show again to retry.",
+            causes.join("; ")
         );
         app.set_status(message.clone());
         show.end_recording();
@@ -1885,7 +1962,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();
     for (slide, secs) in &show.timings {
-        let Some(index) = doc.slide_index(*slide) else { continue };
+        let Some(index) = slide.index_in(&doc) else { continue };
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
         commands.push(json!({"id": "transition.timing", "params": {"index": index, "after": ms}}));
     }
@@ -1897,23 +1974,23 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         // and `transition.timing` replace their own slide data, and recorded camera/screen media
         // the take did not supply is left untouched.
         let mut replaced_ink: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for (slide, pts, mode, color, width, at_ms) in &show.recorded {
-            let Some(index) = doc.slide_index(*slide) else { continue };
-            let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
+        for stroke in &show.recorded {
+            let Some(index) = stroke.slide.index_in(&doc) else { continue };
+            let points: Vec<_> = stroke.points.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
             let replace = replaced_ink.insert(index);
             commands.push(json!({"id": "ink.stroke", "params": {
                 "index": index,
                 "points": points,
-                "width": width,
-                "color": [color.r, color.g, color.b],
-                "highlighter": *mode == InkMode::Highlighter,
-                "at": at_ms,
+                "width": stroke.width,
+                "color": [stroke.color.r, stroke.color.g, stroke.color.b],
+                "highlighter": stroke.mode == InkMode::Highlighter,
+                "at": stroke.at_ms,
                 "replace": replace,
             }}));
         }
         for entry in &show.narration {
             let Some(wav) = narration_wav(entry) else { continue };
-            let Some(index) = doc.slide_index(entry.slide) else { continue };
+            let Some(index) = entry.slide.index_in(&doc) else { continue };
             cut += usize::from(wav.cut);
             recorded_narration = recorded_narration.saturating_add(1);
             // The bytes are staged so the command journal keeps a small token, not the WAV.
@@ -1923,51 +2000,54 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
             }}));
         }
         let lc = doc.show.laser_color;
-        for (slide, _, pts) in &show.laser_saved {
-            let Some(index) = doc.slide_index(*slide) else { continue };
-            let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
+        for trace in &show.laser_saved {
+            let Some(index) = trace.slide.index_in(&doc) else { continue };
+            let points: Vec<_> = trace.points.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": index, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
     }
-    let previous_active = app.session.active_index();
-    if previous_active != Some(owner_idx) {
-        app.session.set_active(owner_idx);
-    }
     // A rejected save must not leave some parts of the take in the presentation while keeping the
     // rest for retry: snapshot the document, selection and history so a partial batch is undone.
-    let owner_uid = app.session.documents()[owner_idx].uid;
     let before_doc = app.session.documents()[owner_idx].doc.clone();
     let before_selection = app.session.documents()[owner_idx].selection.clone();
     let before_history = app.session.documents()[owner_idx].history.clone();
     let before_revision = app.session.documents()[owner_idx].revision;
     const MAX_BATCH: usize = 10_000;
-    let mut failed: Vec<String> = Vec::new();
-    let mut ran = 0usize;
-    for chunk in commands.chunks(MAX_BATCH) {
-        match app.run("edit.batch", json!({"commands": chunk})) {
-            Ok(v) => {
-                ran = ran.saturating_add(v.get("ran").and_then(|x| x.as_u64()).unwrap_or(0) as usize);
-                if let Some(list) = v.get("failed").and_then(|x| x.as_array()) {
-                    failed.extend(list.iter().filter_map(|x| x.as_str().map(String::from)));
+    // `with_active` runs the take's edits on its owning document and restores the user's active
+    // document and open text-edit session afterwards, so saving a take from another tab never
+    // drops that document's Cancel baseline.
+    let (ran, failed) = app.session.with_active(owner_idx, |session| {
+        let mut failed: Vec<String> = Vec::new();
+        let mut ran = 0usize;
+        for chunk in commands.chunks(MAX_BATCH) {
+            match session.execute("edit.batch", &json!({"commands": chunk})).map_err(|e| e.to_string()) {
+                Ok(v) => {
+                    ran = ran.saturating_add(v.get("ran").and_then(|x| x.as_u64()).unwrap_or(0) as usize);
+                    if let Some(list) = v.get("failed").and_then(|x| x.as_array()) {
+                        failed.extend(list.iter().filter_map(|x| x.as_str().map(String::from)));
+                    }
+                }
+                Err(e) => {
+                    failed.push(e);
+                    break;
                 }
             }
-            Err(e) => {
-                failed.push(e);
-                break;
-            }
         }
-    }
-    if !failed.is_empty() {
-        // Roll back the parts the document accepted while the owning document is still active:
-        // keeping some edits in the deck while the take stays retained would leave Discard unable
-        // to revert them and a later save/export seeing material the user abandoned. The whole
-        // take is replayed on retry.
-        rollback_partial_save(app, owner_uid, before_doc, before_selection, before_history, before_revision);
-    }
-    if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
-        app.session.set_active(prev);
-    }
+        if !failed.is_empty()
+            && let Some(state) = session.active_mut()
+        {
+            // Roll back the parts the document accepted while the owning document is active:
+            // keeping some edits in the deck while the take stays retained would leave Discard
+            // unable to revert them and a later save/export seeing material the user abandoned.
+            // The whole take is replayed on retry.
+            state.doc = before_doc;
+            state.selection = before_selection;
+            state.history = before_history;
+            state.revision = before_revision.saturating_add(1);
+        }
+        (ran, failed)
+    });
     let record = show.record;
     if !failed.is_empty() {
         // Nothing the document rejected is dropped: every take command replaces its part of

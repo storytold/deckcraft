@@ -15,7 +15,7 @@ pub(crate) fn test_app(session: Session, services: Services) -> SlideApp {
 
 /// Builds a window on `ctx` with isolated settings and file picks, after `adjust` customises its
 /// platform. The window's runtime, fonts and command registry are installed in that same context.
-fn app(ctx: &egui::Context, session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {
+fn app(ctx: &egui::Context, mut session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {
     let host =
         craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: crate::flavor::app_name(), version: crate::flavor::version() })
             .files(Arc::new(craft::host::ScriptedFiles::new()))
@@ -35,7 +35,14 @@ fn app(ctx: &egui::Context, session: Session, services: Services, adjust: impl F
         at_exit: None,
     };
     adjust(&mut platform);
+    // SlideApp::new installs the platform's screen device on its initial session; the supplied
+    // session replaces that one, so hand the device to it instead. An existing host on the
+    // supplied session stays when the caller supplied no replacement.
+    let screen_in = platform.services.screen_in.take();
     let mut app = SlideApp::new(ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
+    if screen_in.is_some() {
+        session.set_screen_host(screen_in);
+    }
     app.session = session;
     let generation = app.catalog.generation().wrapping_add(1);
     app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));

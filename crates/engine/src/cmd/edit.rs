@@ -8,8 +8,8 @@ use deckcraft_model::{MediaId, Shape, ShapeId, Slide, SlideId};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, base64_encode, bool_or, can_redo, can_undo, cmd, has_doc, has_selection, has_slide, id_param, ids_param, ok,
-    richclip, str_param, targets, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, base64_encode, bool_or, can_redo, can_undo, cmd, find_command, has_doc, has_selection, has_slide, id_param,
+    ids_param, ok, richclip, str_param, targets, xfrm_of,
 };
 use crate::{HistoryEntry, Result, Session};
 
@@ -877,6 +877,15 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             failed.push(format!("{id}: a batch cannot undo, redo or switch the open document"));
             continue;
         }
+        // A batch is one undo step over document edits: persistence, selection-only and query
+        // commands are not part of that contract. A save or export inside a batch would also
+        // bypass the window's pre-save Alt Text flush and leave a written file outside undo.
+        if let Some(spec) = find_command(id)
+            && !spec.undoable
+        {
+            failed.push(format!("{id}: a batch only runs undoable edits"));
+            continue;
+        }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
         // so a half-applied command never joins the batch's single undo step.
         let vertex_kind = s.tool.vertex_kind.clone();
@@ -965,5 +974,34 @@ mod batch_tests {
             assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(1), "{id}: {v}");
             assert_eq!(s.doc().unwrap().uid, uid, "{id}: the document is still open");
         }
+    }
+
+    /// Persistence is not part of a batch's undo contract: save and export entries are refused
+    /// before they run, so a batch cannot bypass the window's pre-save controls or write a file
+    /// outside its single undo step.
+    #[test]
+    fn persistence_entries_do_not_run_in_a_batch() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let save_path = dir.path().join("batch-save.deckcraft");
+        let export_path = dir.path().join("batch-export.pptx");
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"commands": [
+                    {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+                    {"id": "file.export", "params": {"path": export_path.to_string_lossy()}},
+                    {"id": "slide.new", "params": {"layout": "blank"}}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 1, "{v}");
+        let failed = v["failed"].as_array().cloned().unwrap_or_default();
+        assert_eq!(failed.len(), 2, "{v}");
+        assert!(failed.iter().any(|m| m.as_str().is_some_and(|m| m.contains("file.save"))), "{v}");
+        assert!(failed.iter().any(|m| m.as_str().is_some_and(|m| m.contains("file.export"))), "{v}");
+        assert!(!save_path.exists(), "a batch did not write a save file");
+        assert!(!export_path.exists(), "a batch did not write an export file");
     }
 }

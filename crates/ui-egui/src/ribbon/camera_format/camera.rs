@@ -20,14 +20,14 @@ pub(super) fn camera_section(app: &mut SlideApp, ui: &mut Ui) {
             run(app, "cameo.preview", json!({}));
         }
         if let Some(arrow) = arrow {
-            let arrow = arrow.on_hover_text("Enable Camera Preview options");
+            let arrow = arrow.on_hover_text(crate::tl!("Enable Camera Preview options"));
             // The menu opens on a fresh device list, not the one from the previous opening.
             if arrow.clicked() {
                 app.camera_preview.refresh_devices();
             }
             widgets::arrow_popup(&main, &arrow).show(|ui| preview_menu(app, ui));
         }
-        let more = big_button(ui, Icon::Preview, "More\nOptions", true).on_hover_text("Camera preview options");
+        let more = big_button(ui, Icon::Preview, "More\nOptions", true).on_hover_text(crate::tl!("Camera preview options"));
         if more.clicked() {
             app.camera_preview.refresh_devices();
         }
@@ -43,12 +43,18 @@ fn preview_menu(app: &mut SlideApp, ui: &mut Ui) {
     let on = app.camera_preview.is_on();
     // A running preview can always be stopped; starting one needs the command's own conditions.
     let usable = on || enabled(app, "cameo.preview");
-    if ui.add_enabled(usable, egui::Button::new(if on { "Turn Off Camera Preview" } else { "Turn On Camera Preview" })).clicked() {
+    if ui
+        .add_enabled(
+            usable,
+            egui::Button::new(if on { crate::tl!("Turn Off Camera Preview") } else { crate::tl!("Turn On Camera Preview") }),
+        )
+        .clicked()
+    {
         run(app, "cameo.preview", json!({"on": !on}));
         ui.close();
     }
     ui.separator();
-    ui.label("Camera");
+    ui.label(crate::tl!("Camera"));
     let picked = app.camera_preview.picked().map(str::to_string);
     let devices = app.camera_preview.devices().to_vec();
     if devices.is_empty() {
@@ -66,7 +72,7 @@ fn preview_menu(app: &mut SlideApp, ui: &mut Ui) {
     }
     ui.separator();
     // Refresh redraws the open menu with the new list: closing would hide the result.
-    if ui.button("Refresh Camera List").clicked() {
+    if ui.button(crate::tl!("Refresh Camera List")).clicked() {
         app.camera_preview.refresh_devices();
     }
 }
@@ -74,24 +80,32 @@ fn preview_menu(app: &mut SlideApp, ui: &mut Ui) {
 /// "Camera preview live — Integrated Camera", or the state on its own.
 fn status_line(app: &SlideApp) -> String {
     let status = app.camera_preview.status();
+    let message = crate::tl!(status.message());
     match app.camera_preview.device_name() {
-        Some(name) if !name.is_empty() => format!("{} — {name}", status.message()),
-        _ => status.message().to_string(),
+        Some(name) if !name.is_empty() => crate::i18n::fmt(crate::tl!("{status} — {name}"), &[("status", message), ("name", name)]),
+        _ => message.to_string(),
     }
 }
 
 /// Why the camera list is empty; a build without capture is not the same as a machine without a
 /// camera.
 fn empty_list(status: CameraStatus) -> &'static str {
-    if status == CameraStatus::Unsupported { "Camera preview is not available in this build" } else { "No camera found" }
+    if status == CameraStatus::Unsupported {
+        crate::tl!("Camera preview is not available in this build")
+    } else {
+        crate::tl!("No camera found")
+    }
 }
 
 fn tooltip(app: &SlideApp) -> String {
     let status = app.camera_preview.status();
     let device = app.camera_preview.device_name().map(|n| format!(" ({n})")).unwrap_or_default();
     match status {
-        CameraStatus::Off => "Enable Camera Preview".to_string(),
-        CameraStatus::Requesting | CameraStatus::Live => format!("Turn Off Camera Preview{device}"),
-        _ => format!("Retry Camera Preview — {}{device}", status.message()),
+        CameraStatus::Off => crate::tl!("Enable Camera Preview").to_string(),
+        CameraStatus::Requesting | CameraStatus::Live => crate::i18n::fmt(crate::tl!("Turn Off Camera Preview{device}"), &[("device", device.as_str())]),
+        _ => crate::i18n::fmt(
+            crate::tl!("Retry Camera Preview — {status}{device}"),
+            &[("status", crate::tl!(status.message())), ("device", device.as_str())],
+        ),
     }
 }
