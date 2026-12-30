@@ -422,7 +422,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         && let Some(error) = app.services.mic.as_ref().and_then(|mic| mic.failure())
     {
         // Queued samples belong to the take even though the device just failed.
-        crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.narration_slide);
         show.mic_ok = false;
         show.mic_error = Some(error);
         show.mute_narration(now - show.slide_start);
@@ -458,7 +458,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             show.mic_error = Some(e);
         }
         app.stop_mic();
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        take_narration(app.services.mic.as_deref_mut(), show, show.narration_slide);
         show.paused_recorded_len = show.recorded.len();
         let current_gesture_recorded = show.ink_strokes.last().is_some_and(|s| s.in_take && s.points.len() >= 2);
         show.paused_gesture_prefix = show.gesture_down && !show.ink_strokes.is_empty() && current_gesture_recorded;

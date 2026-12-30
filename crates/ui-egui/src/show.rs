@@ -869,6 +869,31 @@ impl Show {
         self.narration_slide = self.state.slide;
     }
 
+    /// A deleted slide's pending capture is finalized before its ownership moves on: the
+    /// microphone buffer is drained into that slide's narration — with the startup silence it
+    /// is still owed — and the slide's elapsed time is stored. The capture that follows the
+    /// deletion belongs to the slide on screen.
+    pub(crate) fn finalize_deleted_capture(&mut self, old_ids: &[SlideId], new_ids: &[SlideId], mic: &mut MicSlot, now: f64) {
+        let deleted = |i: usize| old_ids.get(i).is_some_and(|id| !new_ids.contains(id));
+        if deleted(self.narration_slide) {
+            let slide = self.narration_slide;
+            // What the microphone holds now was captured for the deleted slide: drain it there.
+            if self.record && self.capturing && self.mic_ok {
+                take_narration(mic.as_deref_mut(), self, slide);
+            }
+            // Silence that arrived before the first samples is the deleted slide's padding.
+            if let Some((pending, secs)) = self.mic_first_samples.take()
+                && pending == slide
+            {
+                self.pad_narration(pending, secs);
+            }
+        }
+        if deleted(self.timing_slide) {
+            // The deleted slide's elapsed time is stored against it before the owner moves.
+            self.record_timing_segment(now);
+        }
+    }
+
     /// Remap captured take content and live show indices after slide mutations, keying captured
     /// entries by their identity snapshot and live indices by the displayed deck order.
     pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId]) {
@@ -912,12 +937,17 @@ impl Show {
         self.media_slide = self.media_slide.and_then(|i| dmap.get(i).copied().flatten());
         self.last_viewed = self.last_viewed.and_then(|i| dmap.get(i).copied().flatten());
         self.links = self.links.take().map(|(slide, a, b)| (dm(slide), a, b));
-        // Live capture owners follow the take's identity space, not the displayed deck: when the
-        // captured slide was deleted, `dm` would point them at the surviving slide and its
-        // pending narration or timing would overwrite that slide. `cm` points them at the
-        // appended unresolved slot, so the take stays recoverable and never lands on another slide.
-        self.narration_slide = cm(self.narration_slide);
-        self.timing_slide = cm(self.timing_slide);
+        // The capture owners follow the displayed deck: a deleted slide's pending capture was
+        // finalized before this remap, so the capture that follows the deletion belongs to the
+        // slide on screen. The pending buffers themselves stay in the take's identity space, so
+        // a deleted slide's silence is never handed to the survivor.
+        self.narration_slide = dm(self.narration_slide);
+        let timing_owner = self.timing_slide;
+        self.timing_slide = dm(self.timing_slide);
+        if self.timing_slide != timing_owner {
+            // Another slide owns the timing now: its visit starts a fresh segment.
+            self.timing_base = 0.0;
+        }
         if let Some((slide, _)) = &mut self.narration_muted {
             *slide = cm(*slide);
         }

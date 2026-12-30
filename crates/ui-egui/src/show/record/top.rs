@@ -173,7 +173,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 // Stop first so final callback samples are returned, then drain the speech
                 // captured before the switch and close the mute interval.
                 app.stop_mic();
-                crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+                crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.narration_slide);
                 show.mute_narration(now - show.slide_start);
                 show.mic_ok = false;
                 show.mic_tried = false;

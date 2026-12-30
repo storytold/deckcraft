@@ -410,6 +410,28 @@ pub fn morph_crop(ca: [f64; 4], xa: Xfrm, cb: [f64; 4], xb: Xfrm, x: Xfrm, t: f6
     if c.iter().all(|v| v.is_finite()) { c } else { cb }
 }
 
+/// The recording clocks that filter the ink of the two slides a morph blends: the outgoing
+/// slide's own cutoff and the incoming slide's, in ms from each slide's entry. `None` draws the
+/// whole ink layer of that slide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InkCutoffs {
+    /// The outgoing slide's cutoff.
+    pub old_ms: Option<u32>,
+    /// The incoming slide's cutoff.
+    pub new_ms: Option<u32>,
+}
+
+impl InkCutoffs {
+    /// Whether the stroke stamped at `at_ms` is on the slide at the cutoff `until`. A stroke
+    /// without a timestamp was drawn in the editor: it has no timeline and is always visible.
+    fn shows(at_ms: Option<u32>, until: Option<u32>) -> bool {
+        match (at_ms, until) {
+            (Some(at), Some(until)) => at <= until,
+            _ => true,
+        }
+    }
+}
+
 /// Morph frame from slide `a` to slide `b` at progress `t` (0..1, eased here). Paired shapes
 /// ([`morph_pairs`]) move along [`morph_xfrm`]; when they differ only in solid fill colour the
 /// colour blends, when pictures differ only in crop the crop morphs ([`morph_crop`]), when only
@@ -418,7 +440,7 @@ pub fn morph_crop(ca: [f64; 4], xa: Xfrm, cb: [f64; 4], xb: Xfrm, x: Xfrm, t: f6
 /// box; with the transition option `words` or `characters` their texts are listed in
 /// [`MorphFrame::text`] to morph word by word or character by character. Unpaired shapes of `a` fade out, unpaired shapes of `b` fade in, and shapes of `b` for
 /// which `hidden_b` is true (entrance animations, hidden media) stay out of the frame.
-pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: &dyn Fn(ShapeId) -> bool) -> MorphFrame {
+pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: &dyn Fn(ShapeId) -> bool, ink: InkCutoffs) -> MorphFrame {
     let s = smooth(clampf(t, 0.0, 1.0, 0.0));
     let ca = Ctx::for_slide(pres, a);
     let cb = Ctx::for_slide(pres, b);
@@ -466,17 +488,30 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             continue;
         };
         if matches!(sa.kind, ShapeKind::Ink { .. }) && matches!(sb.kind, ShapeKind::Ink { .. }) {
-            // Identical shared ink stays one opaque shape when every stroke is untimed; different
-            // ink keeps both slide-clock filtered contributions so the outgoing take is not
-            // dropped. Timed ink is filtered by each slide's recording clock, so equal content
-            // does not mean equal visibility: keep both contributions so the renderer applies the
-            // outgoing cutoff to the old shape and the incoming one to the new.
-            let timed = |s: &Shape| matches!(&s.kind, ShapeKind::Ink { strokes } if strokes.iter().any(|k| k.at_ms.is_some()));
-            if content(sa) == content(sb) && !timed(sa) && !timed(sb) {
-                push(sb.clone(), false, 1.0);
-            } else if content(sa) == content(sb) {
-                push(sa.clone(), true, 1.0);
-                push(sb.clone(), false, 1.0);
+            // Identical ink is one drawing: the outgoing and the incoming copy differ only in the
+            // recording clock that filters them. A stroke visible under both clocks is drawn
+            // once, by the outgoing copy; a stroke only the outgoing clock shows stays with it,
+            // and one only the incoming clock shows stays with the incoming copy.
+            if content(sa) == content(sb) {
+                let mut old_sh = sa.clone();
+                let mut new_sh = sb.clone();
+                if let (ShapeKind::Ink { strokes: os }, ShapeKind::Ink { strokes: ns }) = (&mut old_sh.kind, &mut new_sh.kind) {
+                    // The incoming copy keeps every stroke its own clock shows; the outgoing copy
+                    // only the strokes the incoming clock hides, so a stroke visible under both
+                    // clocks is drawn once and one only the outgoing clock shows stays with it.
+                    ns.retain(|k| InkCutoffs::shows(k.at_ms, ink.new_ms));
+                    os.retain(|k| InkCutoffs::shows(k.at_ms, ink.old_ms) && !InkCutoffs::shows(k.at_ms, ink.new_ms));
+                }
+                if let ShapeKind::Ink { strokes } = &old_sh.kind
+                    && !strokes.is_empty()
+                {
+                    push(old_sh, true, 1.0);
+                }
+                if let ShapeKind::Ink { strokes } = &new_sh.kind
+                    && !strokes.is_empty()
+                {
+                    push(new_sh, false, 1.0);
+                }
             } else {
                 push(sa.clone(), true, 1.0 - s);
                 push(sb.clone(), false, s);

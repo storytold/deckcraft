@@ -750,7 +750,9 @@ fn prepare_transition(
             let state = state_for(tl, id, 0, 0.0, &[], &[]);
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
-        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
+        // The outgoing slide keeps the cutoff it had at departure.
+        let old_ink_until_ms = tr.old_ink_until_ms.or(ink_until_ms.map(|_| u32::MAX));
+        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden, deckcraft_anim::InkCutoffs { old_ms: old_ink_until_ms, new_ms: ink_until_ms });
         let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
         let opts = RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),
@@ -758,8 +760,7 @@ fn prepare_transition(
             state: Some(&state),
             threads: render_threads(),
             ink_until_ms,
-            // The outgoing slide keeps the cutoff it had at departure.
-            old_ink_until_ms: tr.old_ink_until_ms.or(ink_until_ms.map(|_| u32::MAX)),
+            old_ink_until_ms,
             ..Default::default()
         };
         let text: Vec<_> = morph

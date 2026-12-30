@@ -545,7 +545,15 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     for cameo in cameo_boxes(&slide.shapes) {
         let shape = cameo.shape;
         let (x, parent) = (cameo.xfrm, cameo.parent);
-        let st = frame.as_ref().and_then(|(tl, t)| cameo_state_at(&cameo, tl, *t));
+        let st = match frame.as_ref() {
+            // A preview that hides or fades the Cameo out paints nothing: the unanimated
+            // fallback belongs to a slide without a preview, not to a Cameo the preview hides.
+            Some((tl, t)) => match cameo_state_at(&cameo, tl, *t) {
+                Some(s) => Some(s),
+                None => continue,
+            },
+            None => None,
+        };
         if st.as_ref().is_some_and(|s| s.clip.is_some_and(clip_is_empty)) {
             continue;
         }

@@ -1970,9 +1970,9 @@ fn a_slide_move_remaps_captured_take_content_by_identity() {
     assert_eq!(show.media_clock, Some((0, 1.5)), "animation step clock is not a slide index");
 }
 
-/// Deleting the slide a take is recording must not hand its pending narration, timing, silence or
-/// mute ownership to the surviving slide: the capture owners move to the unresolved identity slot
-/// so the take is kept for recovery and never written over the survivor.
+/// Deleting the slide a take is recording finalizes what was captured for it: the narration and
+/// the timing keep the deleted slide's identity, so they can never be written over the
+/// surviving slide, while the capture owners move to the slide on screen.
 #[test]
 fn deleting_the_captured_slide_keeps_pending_content_unresolved() {
     use serde_json::json;
@@ -1993,18 +1993,78 @@ fn deleting_the_captured_slide_keeps_pending_content_unresolved() {
     show.narration_muted = Some((0, 1.0));
     show.slide_start = 0.0;
     show.timing_base = 0.0;
+    // The pending capture is finalized before the ownership moves.
+    let mut mic: super::MicSlot = None;
+    show.finalize_deleted_capture(&ids, &[b], &mut mic, 3.0);
     show.remap_slide_order(&ids, &[b]);
     assert_eq!(show.take_slide_ids, vec![b, a], "the deleted slide keeps its take identity in the unresolved slot");
     assert_eq!(show.state.slide, 0, "the display moves to the surviving slide");
-    for owner in [show.timing_slide, show.narration_slide] {
-        assert_eq!(owner, 1, "pending capture stays with the deleted slide, not the survivor");
-    }
-    assert_eq!(show.mic_first_samples.map(|(s, _)| s), Some(1));
-    assert_eq!(show.narration_muted.map(|(s, _)| s), Some(1));
-    show.end_take_timing(3.0);
+    assert_eq!(show.narration_slide, 0, "the narration owner follows the slide on screen");
+    assert_eq!(show.timing_slide, 0, "the timing owner follows the slide on screen");
+    assert_eq!(show.mic_first_samples, None, "the deleted slide's startup silence was recorded with it");
+    assert_eq!(show.narration_muted.map(|(s, _)| s), Some(1), "the pending mute stays with the deleted slide");
+    let narration = show.narration.first().expect("the deleted slide's narration");
+    assert_eq!(narration.0, 1, "the deleted slide's narration keeps its take identity");
     assert_eq!(show.timings.last().map(|(i, secs)| (*i, *secs)), Some((1, 3.0)), "pending timing is stored against the deleted slide");
     let remap = super::resolve_take_slides(&show.take_slide_ids, &after);
     assert_eq!(remap, [Some(0), None], "the deleted slide's pending content cannot be written to the survivor");
+}
+
+/// A take whose captured slide is deleted mid-take keeps the audio captured for it — with the
+/// startup silence it was owed — and the audio that follows belongs to the surviving slide.
+#[test]
+fn a_deleted_slide_keeps_its_audio_and_the_survivor_gets_the_rest() {
+    use deckcraft_media::MicIn;
+    /// A microphone that hands out one second of speech per read.
+    struct TestMic {
+        reads: std::cell::Cell<usize>,
+    }
+    impl MicIn for TestMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&mut self) {}
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            self.reads.set(self.reads.get() + 1);
+            (48_000, vec![0.25; 48_000])
+        }
+        fn captured(&self) -> usize {
+            if self.reads.get() == 0 { 48_000 } else { 0 }
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+    }
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.mic_ok = true;
+    show.slide_start = 0.0;
+    show.timing_base = 0.0;
+    show.narration_slide = 0;
+    show.timing_slide = 0;
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    show.take_slide_ids = vec![a, b];
+    // One second of speech captured while the first slide was on screen.
+    let mic = TestMic { reads: std::cell::Cell::new(0) };
+    super::observe_mic_start(&mut show, Some(&mic), 6.0);
+    assert_eq!(show.mic_first_samples, Some((0, 5.0)), "five seconds of startup silence are pending");
+    let mut slot: super::MicSlot = Some(Box::new(mic));
+    // The captured slide is deleted while the take runs.
+    show.finalize_deleted_capture(&[a, b], &[b], &mut slot, 6.0);
+    show.remap_slide_order(&[a, b], &[b]);
+    let deleted = show.narration.iter().find(|(i, _, _)| *i == 1).expect("the deleted slide's narration");
+    assert_eq!(deleted.2.len(), 6 * 48_000, "the deleted slide keeps its speech and the silence before it");
+    assert!(deleted.2[..5 * 48_000].iter().all(|v| *v == 0.0), "the startup silence comes first");
+    assert!(deleted.2[5 * 48_000..].iter().all(|v| (*v - 0.25).abs() < 1e-6), "the speech follows the silence");
+    assert_eq!(show.narration_slide, 0, "the narration owner is the surviving slide");
+    assert_eq!(show.timing_slide, 0, "the timing owner is the surviving slide");
+    assert_eq!(show.timings.last().map(|(i, secs)| (*i, *secs)), Some((1, 6.0)), "the deleted slide keeps the time it was on screen");
+    // The audio that follows the deletion belongs to the surviving slide.
+    let owner = show.narration_slide;
+    super::take_narration(slot.as_deref_mut(), &mut show, owner);
+    let survivor = show.narration.iter().find(|(i, _, _)| *i == 0).expect("the surviving slide's narration");
+    assert_eq!(survivor.2.len(), 48_000, "the audio after the deletion belongs to the surviving slide");
 }
 
 /// Pause stores the elapsed time and Resume keeps `slide_start` as the ink timestamp clock, so the
@@ -2069,4 +2129,6 @@ fn startup_silence_is_padded_under_the_narration_owner() {
     let (slide, _, samples) = show.narration.first().expect("the departing slide's take");
     assert_eq!(*slide, 0, "narration stays with the departing slide");
     assert_eq!(samples.len(), 6 * 48_000, "the 5 s startup silence is prepended to the 1 s of captured speech");
+    assert!(samples[..5 * 48_000].iter().all(|v| *v == 0.0), "the startup silence comes before the speech");
+    assert!(samples[5 * 48_000..].iter().all(|v| (*v - 0.25).abs() < 1e-6), "the captured speech follows the silence");
 }

@@ -9,8 +9,8 @@ use deckcraft_model::{
 };
 
 use crate::{
-    AnimState, Layer, LinkJump, MotionPath, ShowAction, ShowState, Source, Timeline, TriggerPlay, default_path, ease, morph_crop, morph_frame,
-    morph_pairs, morph_xfrm, show_order, transition_frame, transition_layers,
+    AnimState, InkCutoffs, Layer, LinkJump, MotionPath, ShowAction, ShowState, Source, Timeline, TriggerPlay, default_path, ease, morph_crop,
+    morph_frame, morph_pairs, morph_xfrm, show_order, transition_frame, transition_layers,
 };
 
 const W: f64 = 960.0;
@@ -612,7 +612,7 @@ fn morph_pairs_leaves_unrelated_text_boxes_alone() {
     a.shapes = vec![tb(1, "TextBox 1", 0.0, "Gone")];
     b.shapes = vec![tb(2, "TextBox 2", 400.0, "New")];
     assert!(morph_pairs(&a, &b).is_empty());
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     let xs: Vec<(&str, f64)> = f.shapes.iter().map(|(s, _)| (s.name.as_str(), s.xfrm.map_or(f64::NAN, |x| x.x))).collect();
     assert_eq!(xs, [("TextBox 1", 0.0), ("TextBox 2", 400.0)]);
     // Empty shapes of one kind and geometry still pair. A shared name is not enough when the
@@ -633,7 +633,7 @@ fn same_name_changed_text_fades_in_place() {
     a.shapes = vec![tb(1, 0.0, "Before")];
     b.shapes = vec![tb(2, 400.0, "After")];
     assert!(morph_pairs(&a, &b).is_empty(), "a changed text must not pair");
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     let s = f.mix;
     assert_eq!(f.shapes.len(), 2);
     // The old box fades out where it was and the new one fades in where it is: no travel to 200.
@@ -660,7 +660,7 @@ fn same_name_skips_an_incompatible_candidate() {
     ];
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(3))], "the empty ellipse is the same object");
     let p = deckcraft_model::defaults::new_presentation(None);
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     // One morphing shape (the ellipse) plus the text-bearing rectangle fading in.
     assert_eq!(f.shapes.iter().filter(|(_, old)| !old).count(), 2);
     assert_eq!(f.paths.len(), 1, "the rectangle turns into the ellipse");
@@ -721,7 +721,7 @@ fn a_moved_group_on_a_duplicated_slide_still_pairs() {
     let mut b = Slide::default();
     a.shapes = vec![group(1, 2, 100.0)];
     b.shapes = vec![group(10, 11, 250.0)];
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     assert_eq!(f.shapes.len(), 1, "the duplicated group morphs as one unit");
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(10))]);
 }
@@ -763,7 +763,7 @@ fn same_name_pictures_with_different_images_fade_in_place() {
     a.shapes = vec![pic(1, 10, 0.0)];
     b.shapes = vec![pic(2, 11, 400.0)];
     assert!(morph_pairs(&a, &b).is_empty(), "a different picture must not pair");
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     let s = f.mix;
     assert_eq!(f.shapes.len(), 2);
     assert_eq!(f.shapes[0].0.xfrm.unwrap().x, 0.0);
@@ -799,13 +799,13 @@ fn morph_frame_morphs_a_picture_crop() {
     a.shapes = vec![pic(1, [0.0, 0.0, 0.5, 0.0])];
     b.shapes = vec![pic(2, [0.5, 0.0, 0.0, 0.0])];
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(2))], "a crop change still pairs");
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     assert_eq!(f.shapes.len(), 1);
     assert!(f.opacity.is_empty());
     let deckcraft_model::ShapeKind::Picture { fill } = &f.shapes[0].0.kind else { panic!("not a picture") };
     let want = 0.5 * f.mix;
     assert!((fill.crop[0] - want).abs() < 1e-9 && (fill.crop[2] - (0.5 - want)).abs() < 1e-9, "{:?}", fill.crop);
-    assert_eq!(morph_frame(&p, &a, &b, 1.0, &|_| false).shapes[0].0.kind, b.shapes[0].kind);
+    assert_eq!(morph_frame(&p, &a, &b, 1.0, &|_| false, InkCutoffs::default()).shapes[0].0.kind, b.shapes[0].kind);
 }
 
 #[test]
@@ -835,7 +835,7 @@ fn morph_frame_moves_blends_and_fades() {
     a.shapes = vec![solid(moved(1, 0.0), 0), shape(2, "Gone")];
     let new = Shape { text: Some(TextBody::from_text("Hi")), ..shape(3, "New") };
     b.shapes = vec![solid(moved(1, 400.0), 200), new, shape(4, "Later")];
-    let f = morph_frame(&p, &a, &b, 0.5, &|id| id == ShapeId(4));
+    let f = morph_frame(&p, &a, &b, 0.5, &|id| id == ShapeId(4), InkCutoffs::default());
     assert!((f.mix - 0.5).abs() < 1e-9);
     // Gone fades out, Box moves halfway and blends red, New fades in, Later stays out.
     let names: Vec<(&str, bool)> = f.shapes.iter().map(|(s, old)| (s.name.as_str(), *old)).collect();
@@ -853,9 +853,9 @@ fn morph_frame_moves_blends_and_fades() {
     assert_eq!(ids.len(), 3);
     assert!(ids.iter().all(|i| i.0 > 4));
     // At the start only the old slide shows.
-    let f0 = morph_frame(&p, &a, &b, 0.0, &|id| id == ShapeId(4));
+    let f0 = morph_frame(&p, &a, &b, 0.0, &|id| id == ShapeId(4), InkCutoffs::default());
     assert!(f0.shapes.iter().filter(|(s, _)| f0.opacity_of(s.id) > 0.0).all(|(s, _)| s.name != "New"));
-    assert_eq!(morph_frame(&p, &a, &b, f64::NAN, &|_| false).mix, 0.0);
+    assert_eq!(morph_frame(&p, &a, &b, f64::NAN, &|_| false, InkCutoffs::default()).mix, 0.0);
 }
 
 #[test]
@@ -867,7 +867,7 @@ fn forced_name_cross_fades_changed_content() {
     a.shapes = vec![Shape { text: Some(TextBody::from_text("Before")), ..shape(1, "!!T") }];
     b.shapes = vec![Shape { text: Some(TextBody::from_text("After")), ..shape(1, "!!T") }];
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(1))]);
-    let f = morph_frame(&p, &a, &b, 0.25, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.25, &|_| false, InkCutoffs::default());
     // The new text under the fading old one, both on the moving box.
     assert_eq!(f.shapes.len(), 2);
     assert_eq!((&f.shapes[0].0.text, f.shapes[0].1), (&b.shapes[0].text, false));
@@ -877,11 +877,12 @@ fn forced_name_cross_fades_changed_content() {
     assert!((f.opacity_of(f.shapes[1].0.id) - (1.0 - s)).abs() < 1e-9);
 }
 
-/// Identical timed ink on adjacent slides is filtered by each slide's recording clock: the
-/// outgoing contribution must stay so an outgoing cutoff can show a stroke the incoming hides.
-/// Untimed identical ink is always visible and collapses to one opaque shape.
+/// Identical ink on adjacent slides is one drawing: each slide's recording clock filters it, so
+/// a stroke visible under both clocks is drawn once, a stroke only the outgoing clock shows
+/// stays with the outgoing contribution, and one only the incoming clock shows stays with the
+/// incoming one. Untimed identical ink is always visible and collapses to one opaque shape.
 #[test]
-fn identical_timed_ink_keeps_both_slide_clock_contributions() {
+fn identical_timed_ink_is_drawn_once_under_both_slide_clocks() {
     use deckcraft_model::{InkStroke, ShapeKind};
     let p = deckcraft_model::defaults::new_presentation(None);
     let ink = |id: u32, at_ms: Option<u32>| Shape {
@@ -896,18 +897,38 @@ fn identical_timed_ink_keeps_both_slide_clock_contributions() {
         },
         ..shape(id, "Ink")
     };
+    let strokes_of = |sh: &Shape| match &sh.kind {
+        ShapeKind::Ink { strokes } => strokes.clone(),
+        _ => Vec::new(),
+    };
     let mut a = Slide::default();
     let mut b = Slide::default();
     a.shapes = vec![ink(1, Some(5000))];
     b.shapes = vec![ink(2, Some(5000))];
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
-    assert_eq!(f.shapes.len(), 2, "both slide clocks filter the identical timed stroke independently");
-    assert_eq!(f.shapes.iter().map(|(_, old)| *old).collect::<Vec<_>>(), [true, false]);
+    // Neither clock filters the stroke: it is drawn once, by the incoming copy.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
+    assert_eq!(f.shapes.len(), 1, "the identical stroke is drawn once, not twice");
+    assert!(!f.shapes[0].1, "the incoming copy draws it");
+    assert_eq!(strokes_of(&f.shapes[0].0).len(), 1);
     assert_eq!(f.opacity_of(f.shapes[0].0.id), 1.0);
-    assert_eq!(f.opacity_of(f.shapes[1].0.id), 1.0);
+    // The outgoing clock shows the stroke and the incoming one does not: the outgoing
+    // contribution keeps it.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(0) });
+    assert_eq!(f.shapes.len(), 1, "only the outgoing contribution draws the stroke");
+    assert!(f.shapes[0].1, "the outgoing copy keeps the stroke the incoming clock hides");
+    assert_eq!(strokes_of(&f.shapes[0].0).len(), 1);
+    // The incoming clock shows a stroke the outgoing one does not: it stays with the incoming
+    // copy.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(0), new_ms: Some(6000) });
+    assert_eq!(f.shapes.len(), 1, "only the incoming contribution draws the stroke");
+    assert!(!f.shapes[0].1, "the incoming copy keeps the stroke the outgoing clock hides");
+    // Both clocks show it: one drawing, not two.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(6000) });
+    assert_eq!(f.shapes.len(), 1, "a stroke visible under both clocks is drawn once");
+    // Untimed identical ink is always visible and collapses to one opaque shape.
     a.shapes = vec![ink(1, None)];
     b.shapes = vec![ink(2, None)];
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     assert_eq!(f.shapes.len(), 1, "untimed identical ink stays one opaque shape");
     assert!(!f.shapes[0].1);
     assert_eq!(f.opacity_of(f.shapes[0].0.id), 1.0);
@@ -922,7 +943,7 @@ fn morph_frame_lists_texts_for_words_and_characters() {
     b.shapes = vec![Shape { text: Some(TextBody::from_text("Science rocks")), ..shape(1, "!!T") }];
     for (option, want) in [("objects", None), ("words", Some(false)), ("characters", Some(true))] {
         b.transition = Some(Transition { kind: "morph".into(), option: option.into(), ..Default::default() });
-        let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+        let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
         assert_eq!(f.text.first().map(|m| m.chars), want, "{option}");
         if let Some(m) = f.text.first() {
             assert_eq!((m.new, m.old), (f.shapes[0].0.id, f.shapes[1].0.id));
@@ -931,7 +952,7 @@ fn morph_frame_lists_texts_for_words_and_characters() {
     }
     // Same text: one shape moves, nothing to morph.
     b.shapes[0].text = a.shapes[0].text.clone();
-    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false).text.is_empty());
+    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default()).text.is_empty());
 }
 
 #[test]
@@ -943,7 +964,7 @@ fn morph_frame_morphs_the_outline_of_a_changed_geometry() {
     a.shapes = vec![solid(geo(shape(1, "Form"), "ellipse"), 0)];
     b.shapes = vec![solid(Shape { xfrm: Some(Xfrm::new(300.0, 100.0, 100.0, 100.0)), ..geo(shape(1, "Form"), "star5") }, 200)];
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(1))], "a geometry change still pairs");
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     // One shape: the new one, on the moving box, its colour blending and its outline listed to morph.
     assert_eq!(f.shapes.len(), 1);
     let (m, old) = &f.shapes[0];
@@ -956,20 +977,20 @@ fn morph_frame_morphs_the_outline_of_a_changed_geometry() {
     assert_eq!((f.paths[0].from_box, f.paths[0].to_box), (a.shapes[0].xfrm.unwrap(), b.shapes[0].xfrm.unwrap()));
     // Other adjust values of the same preset morph too.
     b.shapes[0].geom = deckcraft_model::Geom::Preset { name: "ellipse".into(), adj: vec![1.0] };
-    assert_eq!(morph_frame(&p, &a, &b, 0.5, &|_| false).paths.len(), 1);
+    assert_eq!(morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default()).paths.len(), 1);
     // The same geometry only moves.
     b.shapes[0].geom = a.shapes[0].geom.clone();
-    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false).paths.is_empty());
+    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default()).paths.is_empty());
     // Another text as well: the two cross-fade as before.
     b.shapes[0].geom = deckcraft_model::Geom::preset("star5");
     b.shapes[0].text = Some(TextBody::from_text("Star"));
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     assert!(f.paths.is_empty() && f.shapes.len() == 2);
     // Tables and groups have no outline to morph.
     let table = |g: &str| Shape { kind: deckcraft_model::ShapeKind::Table(Default::default()), ..geo(shape(1, "Form"), g) };
     a.shapes = vec![table("rect")];
     b.shapes = vec![table("ellipse")];
-    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false).paths.is_empty());
+    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default()).paths.is_empty());
 }
 
 fn pres(n: usize) -> Presentation {
@@ -1347,12 +1368,12 @@ fn same_text_morphs_even_by_objects() {
     a.shapes = vec![titled(1, 100.0, 60.0, "TEST")];
     b.shapes = vec![titled(2, 40.0, 44.0, "TEST")];
     assert_eq!(morph_pairs(&a, &b).len(), 1, "the shapes with the shared text pair");
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     assert_eq!(f.text.len(), 1, "the shared text morphs");
     assert!(!f.text[0].chars);
     // Different texts still cross-fade with the Objects option.
     b.shapes = vec![titled(2, 40.0, 44.0, "Other")];
-    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false).text.is_empty());
+    assert!(morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default()).text.is_empty());
 }
 
 #[test]
@@ -1482,7 +1503,7 @@ fn morph_of_large_slides_stays_linear() {
     // takes minutes, so a regression shows as a test that hangs rather than a failed assertion.
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(2 * n))]);
     let p = deckcraft_model::defaults::new_presentation(None);
-    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
     // Every other shape fades in place; the named pair has the same content and moves as one.
     assert_eq!(f.shapes.len(), 2 * n as usize - 1);
 }

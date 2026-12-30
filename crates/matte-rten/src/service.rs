@@ -695,12 +695,16 @@ mod tests {
         let picked = dir.path().join("picked.onnx");
         std::fs::write(&picked, b"not the model").expect("picked file");
         s.install(&picked.to_string_lossy()).expect("the import job started");
+        // Wait for the import thread itself to end: the sticky job error is only set when the
+        // job is polled to its end, not while it runs.
         for _ in 0..400 {
-            if matches!(s.state(), ModelState::Failed { .. }) {
+            let _ = s.state();
+            if s.job.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(s.job.is_none(), "the import job has ended");
         let repair_error = match s.state() {
             ModelState::Failed { detail } => detail,
             other => panic!("the failed import is published: {other:?}"),

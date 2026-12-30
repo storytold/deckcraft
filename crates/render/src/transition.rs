@@ -77,7 +77,10 @@ pub fn render_transition(pres: &Presentation, index: usize, t: f64, opts: &Rende
     {
         let tt = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
         if tt < 1.0 {
-            let m = deckcraft_anim::morph_frame(pres, a, slide, tt, &|_| false);
+            // The outgoing slide keeps the cutoff it had at departure; the incoming one filters
+            // the strokes its own recording clock has reached.
+            let ink = deckcraft_anim::InkCutoffs { old_ms: opts.old_ink_until_ms.or(opts.ink_until_ms), new_ms: opts.ink_until_ms };
+            let m = deckcraft_anim::morph_frame(pres, a, slide, tt, &|_| false, ink);
             let f = |id: ShapeId| ShapeState { opacity: m.opacity_of(id), ..Default::default() };
             let o = RenderOpts { state: Some(&f), ..copy_opts(opts) };
             let text: Vec<crate::TextMorph> =

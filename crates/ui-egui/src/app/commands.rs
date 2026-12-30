@@ -67,12 +67,21 @@ impl SlideApp {
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
+        // A deleted slide's pending capture is finalized before its ownership moves to the slide
+        // on screen: what was captured for it stays with it, and the capture that follows the
+        // deletion belongs to the surviving slide.
+        let mut show = self.show.take();
         if let Some(old_ids) = old_slide_ids
-            && let Some(show) = self.show.as_mut()
+            && let Some(show) = show.as_mut()
             && self.session.active().is_some_and(|d| d.uid == show.doc_uid)
         {
             let new_ids: Vec<_> = self.session.active().map(|d| d.doc.slides.iter().map(|s| s.id).collect()).unwrap_or_default();
+            let now = show.last_now;
+            show.finalize_deleted_capture(&old_ids, &new_ids, &mut self.services.mic, now);
             show.remap_slide_order(&old_ids, &new_ids);
+        }
+        if show.is_some() {
+            self.show = show;
         }
         match &r {
             Ok(v) if matches!(id, "comment.next" | "comment.prev") => {

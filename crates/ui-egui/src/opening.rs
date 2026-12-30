@@ -246,14 +246,16 @@ mod tests {
     fn a_delayed_picker_result_is_refused_during_an_unsaved_take() {
         let (path, bytes) = saved_as("during-take.deckcraft", 2);
         let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
-        let mut h = scripted(Session::new(), files);
+        // A document to show: the take is only unsaved while a show is running.
+        let mut h = scripted(Session::with_new(), files);
         inline_jobs(&mut h);
         let before = h.state().session.documents().len();
         let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
         h.state_mut().open_path_in_background(&path);
         assert!(h.state().opening.is_some());
         h.state_mut().start_show(0, false);
-        if let Some(show) = h.state_mut().show.as_mut() {
+        {
+            let show = h.state_mut().show.as_mut().expect("the show is running");
             show.record = true;
             show.record_view.captured = true;
             show.take_saved = false;
