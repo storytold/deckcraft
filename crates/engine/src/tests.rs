@@ -4052,6 +4052,22 @@ mod copy_remap {
         ["cell", "background", "bullet"].map(|w| format!("{tag} {w}").into_bytes())
     }
 
+    /// Slide 0 of `s` gets a two-paragraph text box whose second paragraph carries a picture
+    /// bullet of `tag`'s picture. Returns (shape, media). The bullet sits on the second
+    /// paragraph because a paste merges the first copied paragraph into the one at the caret,
+    /// which keeps its own properties; from the second on, the copied properties come along.
+    fn bulleted_text(s: &mut Session, tag: &str) -> (ShapeId, MediaId) {
+        let st = s.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        let bullet = doc.add_media("bullet.png", "image/png", format!("{tag} bullet").into_bytes()).expect("media");
+        let id = ShapeId(doc.alloc_id().expect("id"));
+        let mut text = TextBody::from_text("first line\nsecond line");
+        text.paragraphs[1].props.bullet = Some(Bullet::Picture { media: bullet });
+        let slide = Arc::make_mut(&mut doc.slides[0]);
+        slide.shapes.push(Shape { id, text: Some(text), xfrm: Some(Xfrm::new(10.0, 10.0, 140.0, 60.0)), ..Default::default() });
+        (id, bullet)
+    }
+
     #[test]
     fn a_table_pasted_into_another_deck_keeps_its_cell_background_and_bullet_pictures() {
         let mut a = Session::with_new();
@@ -4086,6 +4102,75 @@ mod copy_remap {
         assert_eq!(d.doc.media(sound).unwrap().data.as_ref(), b"a sound");
         // Deck b's own slide is untouched.
         assert_eq!(table_pictures(&b, &shape(&b, 0, tb)), deck_pictures("b"));
+    }
+
+    /// The bytes behind the one picture bullet a pasted text range carries.
+    fn pasted_bullet(s: &Session, sh: ShapeId) -> MediaId {
+        let pasted = s.doc().unwrap().shape(sh).unwrap().text.clone().expect("the box has text");
+        let mut bullets = vec![];
+        for p in &pasted.paragraphs {
+            if let Some(Bullet::Picture { media }) = &p.props.bullet {
+                bullets.push(*media);
+            }
+        }
+        assert_eq!(bullets.len(), 1, "exactly the pasted paragraph carries a picture bullet: {pasted:?}");
+        bullets[0]
+    }
+
+    #[test]
+    fn a_copied_text_range_keeps_its_picture_bullet_in_another_deck() {
+        let mut a = Session::with_new();
+        let mut b = Session::with_new();
+        let (sa, bullet_a) = bulleted_text(&mut a, "a");
+        let (sb, bullet_b) = bulleted_text(&mut b, "b");
+        // Both decks hand out the same first media id, so the paste meets a collision.
+        assert_eq!(bullet_a, bullet_b);
+        a.execute("text.edit", &json!({"id": sa.0})).unwrap();
+        a.execute("text.selectAll", &json!({})).unwrap();
+        a.execute("edit.copy", &json!({})).unwrap();
+        b.clipboard = a.clipboard.clone();
+        // The range is pasted into a plain box of deck b while that box is being edited.
+        let target = ShapeId(
+            u32::try_from(
+                b.execute("shape.insert", &json!({"preset": "rect", "rect": [180.0, 10.0, 140.0, 60.0], "text": "Target box"})).unwrap()["id"]
+                    .as_u64()
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        b.execute("text.edit", &json!({"id": target.0})).unwrap();
+        b.execute("edit.paste", &json!({})).unwrap();
+        let pasted = pasted_bullet(&b, target);
+        assert_ne!(pasted, bullet_b, "the colliding id was replaced, not reused");
+        assert_eq!(b.doc().unwrap().doc.media(pasted).unwrap().data.as_ref(), b"a bullet");
+        // Deck b's own box still points at its own media, and deck a's original is untouched.
+        let own = shape(&b, 0, sb).text.clone().unwrap();
+        let Some(Bullet::Picture { media }) = &own.paragraphs[1].props.bullet else { panic!("deck b's own box lost its bullet") };
+        assert_eq!(*media, bullet_b);
+        assert_eq!(b.doc().unwrap().doc.media(bullet_b).unwrap().data.as_ref(), b"b bullet");
+        assert_eq!(a.doc().unwrap().doc.media(bullet_a).unwrap().data.as_ref(), b"a bullet");
+    }
+
+    #[test]
+    fn a_copied_text_range_keeps_its_picture_bullet_in_the_same_deck() {
+        let mut s = Session::with_new();
+        let (src, bullet) = bulleted_text(&mut s, "s");
+        s.execute("text.edit", &json!({"id": src.0})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let target = ShapeId(
+            u32::try_from(
+                s.execute("shape.insert", &json!({"preset": "rect", "rect": [180.0, 10.0, 140.0, 60.0], "text": "Target box"})).unwrap()["id"]
+                    .as_u64()
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        s.execute("text.edit", &json!({"id": target.0})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        // The deck keeps its own media: nothing was brought in, nothing was rewritten.
+        assert_eq!(pasted_bullet(&s, target), bullet);
+        assert_eq!(s.doc().unwrap().doc.media(bullet).unwrap().data.as_ref(), b"s bullet");
     }
 
     #[test]

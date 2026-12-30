@@ -1,6 +1,6 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; native macOS menu bar remains a Beta blocker; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-30 · **Change:** minor (a copied text range now carries its media — a picture bullet, a picture fill, a sound on a link — into another deck; the copying entry keeps its still-open table-cells half; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Every known shortfall, one entry each, ranked by how much it stops someone who presents with
 PowerPoint from switching. This is the work list: pick from the top. Numbers are summarized in
@@ -262,11 +262,9 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
 - **Estimate:** 1–2 h (bundle openly licensed dictionaries; under 1 h for the AutoFormat option).
 
 ### Copying text and cell ranges
-- **Evidence:** a copied text range carries no media, so a picture bullet in it is lost when
-  pasted into another deck; the writer saves a bullet whose picture is missing as `•`. A copied
-  range of table cells is tab-separated text, not a table, so pasting it makes text rather than
-  cells.
-- **Estimate:** 2–4 h.
+- **Evidence:** a copied range of table cells is tab-separated text, not a table, so pasting it
+  makes text rather than cells.
+- **Estimate:** 1–3 h.
 
 ### Equations
 - **Evidence:** checklist row is partial (placeholder dialog); PR #192 (OMML editor, plus alternatives #1029/#1891) is open (`#55` closed unmerged).
@@ -359,6 +357,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | minor | A copied text range now carries its media (picture bullets, picture fills, link sounds) into another deck; the entry keeps the still-open table-cells half and its narrowed estimate |
 | 2026-12-27 | trivial | Aligned native OS print dialog with #3306: Post-Beta (`File › Print` PDF flow covers Beta); cleared `B` on ranked row 5; native macOS menu bar remains a Beta blocker; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, narrowed `#101` to web font, noted `#1103` still open, clarified Print PDF flow vs native OS print, updated dialog count (41 keys / 40 distinct) and `Diagram` naming |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |

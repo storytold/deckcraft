@@ -84,7 +84,12 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
             let (a, b) = t.ordered();
             let plain = deckcraft_model::edit::text_range(&body, a, b);
             let sliced = deckcraft_model::edit::slice(&body, a, b);
-            s.clipboard = crate::Clipboard { text: Some(sliced), plain: plain.clone(), ..Default::default() };
+            // A copied range carries the media its paragraphs and runs reference — a picture
+            // bullet, a picture fill, a sound on a link — so pasting it into another deck shows
+            // the pictures instead of bullets whose picture is missing (saved as `•`).
+            let mids = crate::media_refs::text_media(&sliced);
+            let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
+            s.clipboard = crate::Clipboard { text: Some(sliced), media, plain: plain.clone(), ..Default::default() };
             return Ok(plain);
         }
         return Ok(String::new());
@@ -353,7 +358,20 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
     // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
     if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
-        if let Some(body) = s.clipboard.text.clone() {
+        if let Some(text) = s.clipboard.text.clone() {
+            let mut body = text;
+            // A copied range's media goes into the deck being pasted into first, and the
+            // pasted text is rewritten onto the ids that ended up there, as a shape or slide
+            // paste does; an id this deck uses for different bytes gets a fresh one.
+            if !s.clipboard.media.is_empty() {
+                let media = s.clipboard.media.clone();
+                let map = {
+                    let st = s.doc_mut()?;
+                    let doc = Arc::make_mut(&mut st.doc);
+                    bring_media("edit.paste", doc, &media)?
+                };
+                crate::media_refs::visit_mut::text_props(&mut body, &mut remap_media(&map));
+            }
             return super::text::paste_body(s, &body);
         }
         let plain = s.clipboard.plain.clone();
