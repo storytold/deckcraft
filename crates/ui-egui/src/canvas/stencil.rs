@@ -104,34 +104,36 @@ pub(super) fn hit(r: &RulerState, view: CanvasView, at: Pos2) -> bool {
 
 /// The wheel over the ruler turns it 1° per notch around the pointer. The canvas hands its body
 /// the pass's wheel share; the ruler claims it while the pointer is over the body, so the view
-/// stays and the wheel turns the ruler instead.
-pub(super) fn wheel(app: &mut SlideApp, ui: &Ui, space: &CanvasSpace) {
+/// stays and the wheel turns the ruler instead. Returns `true` when the ruler owns this pass's
+/// wheel share — including a fractional trackpad share that has not yet reached a whole notch —
+/// so the canvas can keep it out of the tool's wheel handling too.
+pub(super) fn wheel(app: &mut SlideApp, ui: &Ui, space: &CanvasSpace) -> bool {
     let r = app.session.view.ruler;
     if !r.visible || app.session.tool.dragging() || app.anim_preview_active() {
-        return;
+        return false;
     }
     // A menu or popup over the canvas owns the wheel, even where its frame only covers the ruler.
     if egui::Popup::is_any_open(ui.ctx()) {
-        return;
+        return false;
     }
-    let Some(wheel) = space.wheel() else { return };
+    let Some(wheel) = space.wheel() else { return false };
     // Ctrl/Cmd+wheel and a pinch zoom the canvas and must not also turn the ruler.
     if wheel.zoom != 1.0 || wheel.zooms || wheel.touch_zoom != 1.0 || wheel.touch_pan != Vec2::ZERO {
-        return;
+        return false;
     }
     let view = space.view;
-    let Some(at) = ui.input(|i| i.pointer.hover_pos()).filter(|p| view.rect.contains(*p)) else { return };
+    let Some(at) = ui.input(|i| i.pointer.hover_pos()).filter(|p| view.rect.contains(*p)) else { return false };
     if !hit(&r, view, at) {
-        return;
+        return false;
     }
     // Claim the whole share: the wheel belongs to the ruler while the pointer is over it.
     if !space.claim_wheel(ui.ctx(), wheel.scroll) {
-        return;
+        return false;
     }
     // A body drag or a dial turn owns the pointer. Turning about the pointer now would move the
     // centre that the grab restores; claim the share first so the canvas does not scroll under it.
     if ui.data_mut(|d| d.get_temp::<Option<Grab>>(grab_id(ui))).flatten().is_some() {
-        return;
+        return true;
     }
     // Read notches, not points: one notch is one degree, and a trackpad sends a fraction of a
     // notch per frame, so the remainder is kept for the next frame.
@@ -143,7 +145,7 @@ pub(super) fn wheel(app: &mut SlideApp, ui: &Ui, space: &CanvasSpace) {
         _ => 0.0,
     };
     if !notches.is_finite() {
-        return;
+        return true;
     }
     let mut carried: f64 = ui.data_mut(|d| d.get_temp(wheel_id(ui)).unwrap_or(0.0));
     // A change of direction drops what was left, so reversing turns immediately.
@@ -159,6 +161,7 @@ pub(super) fn wheel(app: &mut SlideApp, ui: &Ui, space: &CanvasSpace) {
         let turned = ruler::rotate_about(&r, view.to_doc(at), -steps);
         let _ = app.run("draw.ruler", serde_json::json!({"x": turned.x, "y": turned.y, "angle": turned.angle}));
     }
+    true
 }
 
 /// Paint the ruler and handle presses and drags on it. Returns `true` when it owns the pointer
@@ -183,9 +186,10 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         vec2(2.0 * ruler::DIAL as f32 * view.zoom as f32, 2.0 * ruler::DIAL as f32 * view.zoom as f32),
     );
     // The degree dial is a control: it takes the keyboard focus, says what it is, and the
-    // keyboard opens the angle editor just as a click on it does. With the pen the ruler is only
-    // a guide, so the dial stays hover-only and cannot withhold the slide's press.
-    let sense = if matches!(app.session.tool.kind, ToolKind::Ink { .. }) { Sense::hover() } else { Sense::click() };
+    // keyboard opens the angle editor just as a click on it does. With the pen, and while a
+    // drawing gesture stays pending between clicks (a freeform or curve body), the ruler is only
+    // a guide, so the dial stays hover-only and cannot withhold the press the tool needs.
+    let sense = if matches!(app.session.tool.kind, ToolKind::Ink { .. }) || app.session.tool.dragging() { Sense::hover() } else { Sense::click() };
     let dial = ui.interact(dial_rect, dial_id(ui), sense);
     dial.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Ruler angle"));
@@ -348,8 +352,9 @@ fn angle_editor(app: &mut SlideApp, ui: &mut Ui, dial: &Rect) -> bool {
 const BODY_ALPHA: u8 = 230;
 
 /// The ruler's colours, derived from the theme tokens so every theme draws it legibly: the body
-/// is the theme's control surface made translucent, the scale and outline use the theme's
-/// secondary text, the shadow its shadow, and the dial its card, text and accent colours.
+/// is the theme's control surface made translucent, the scale uses the theme's text so it reads
+/// on the body over white and black slide content, the outline uses the theme's secondary text,
+/// the shadow its shadow, and the dial its card, text and accent colours.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RulerColours {
     /// The translucent ruler body.
@@ -372,7 +377,7 @@ impl RulerColours {
         RulerColours {
             body: Color32::from_rgba_unmultiplied(control.r(), control.g(), control.b(), BODY_ALPHA),
             edge: t.text_dim,
-            label: t.text_dim,
+            label: t.text,
             shadow: t.shadow,
             dial_bg: t.card,
             dial_fg: t.text,

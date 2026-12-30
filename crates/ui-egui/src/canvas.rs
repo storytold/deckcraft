@@ -98,6 +98,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         let Some(space) = canvas_space(&body.env) else { return };
         let mut ask = None;
         let mut stencil_owns = false;
+        let mut ruler_wheel = false;
         let pass = tool_pass(&body.env);
         let mut view = space.target();
         let pages = if empty { Vec::new() } else { vec![PageFrame::new(document)] };
@@ -125,7 +126,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             let canvas_press = pass
                 .as_ref()
                 .is_some_and(|pass| pass.press.phase.start().is_some_and(|start| matches!(start.button, craft::behavior::PointerButton::Primary)));
-            stencil::wheel(app, ui, &space);
+            ruler_wheel = stencil::wheel(app, ui, &space);
             stencil_owns = stencil::overlay(app, ui, &space, canvas_press);
             handles::show(app, ui, &space);
             ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
@@ -137,7 +138,13 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             let gifs = picture::slide_gifs(app, ui.input(|input| input.time));
             media::gif_buttons(app, ui, &space, &gifs);
         }
-        if let Some(pass) = pass.filter(|_| !stencil_owns) {
+        if let Some(mut pass) = pass.filter(|_| !stencil_owns) {
+            if ruler_wheel {
+                // The ruler claimed this pass's wheel share: keep it out of the tool's wheel
+                // handling, so a notch over the ruler does not also page the slides or turn a
+                // selected shape. The tool keeps its pointer, key and cancellation delivery.
+                pass.space = pass.space.map(|space| space.with_wheel(None));
+            }
             let result = if !app.anim_preview_active()
                 && let Some(mut dropper) = crate::eyedropper::tool(app)
             {

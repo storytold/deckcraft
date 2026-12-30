@@ -989,21 +989,24 @@ fn the_dial_opens_the_angle_editor_from_the_keyboard() {
 /// and the dial's accent marks are controls.
 #[test]
 fn the_ruler_colours_keep_their_contrast_in_both_themes() {
-    let slide = egui::Color32::WHITE;
     for (name, tokens) in [("light", crate::theme::Tokens::light()), ("dark", crate::theme::Tokens::dark())] {
         let c = super::stencil::RulerColours::from_tokens(&tokens);
-        let body = over(c.body, slide);
-        let body_vs_slide = contrast_ratio(body, slide);
-        assert!(body_vs_slide >= 1.2, "the {name} theme's ruler body stands apart from the slide: {body_vs_slide:.2}");
-        let scale = contrast_ratio(c.label, body);
-        assert!(scale >= 4.5, "the {name} theme's scale text contrast is {scale:.2}: {:?} on {body:?}", c.label);
-        let edge = contrast_ratio(c.edge, body);
-        assert!(edge >= 3.0, "the {name} theme's edge marks contrast is {edge:.2}: {:?} on {body:?}", c.edge);
+        // The translucent body sits over whatever slide content is under it: a white slide and a
+        // black one are the two extremes the labels must read on.
+        for (content, slide) in [("white", egui::Color32::WHITE), ("black", egui::Color32::BLACK)] {
+            let body = over(c.body, slide);
+            let body_vs_slide = contrast_ratio(body, slide);
+            assert!(body_vs_slide >= 1.2, "the {name} theme's ruler body stands apart from {content} content: {body_vs_slide:.2}");
+            let scale = contrast_ratio(c.label, body);
+            assert!(scale >= 4.5, "the {name} theme's scale text on {content} content is {scale:.2}: {:?} on {body:?}", c.label);
+            let edge = contrast_ratio(c.edge, body);
+            assert!(edge >= 3.0, "the {name} theme's edge marks on {content} content is {edge:.2}: {:?} on {body:?}", c.edge);
+        }
         let readout = contrast_ratio(c.dial_fg, c.dial_bg);
         assert!(readout >= 4.5, "the {name} theme's readout contrast is {readout:.2}: {:?} on {:?}", c.dial_fg, c.dial_bg);
         let marks = contrast_ratio(c.dial_tick, c.dial_bg);
         assert!(marks >= 3.0, "the {name} theme's dial mark contrast is {marks:.2}: {:?} on {:?}", c.dial_tick, c.dial_bg);
-        assert!(over(c.shadow, slide).r() < 255, "the {name} theme's shadow darkens the slide");
+        assert!(over(c.shadow, egui::Color32::WHITE).r() < 255, "the {name} theme's shadow darkens the slide");
     }
 }
 
@@ -1169,6 +1172,52 @@ fn a_wheel_during_a_ruler_drag_does_not_turn_it() {
     assert_eq!(h.state().slide_rect(), Some(slide), "the claimed wheel did not pan the slide");
 }
 
+/// #1964: a wheel notch over the ruler turns the ruler without also paging the slides behind it,
+/// even when the whole slide fits and the notch is the one that would turn the page.
+#[test]
+fn a_wheel_notch_on_the_ruler_turns_it_without_paging_the_slides() {
+    let mut h = harness();
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.state_mut().run("slide.go", json!({"index": 0})).unwrap();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    assert_eq!(h.state().session.active().unwrap().selection.slide, 0, "the deck starts on the first slide");
+    h.hover_at(screen(h.state(), 400.0, 200.0));
+    h.run_steps(1);
+    h.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - before.angle - 1.0).abs() < 1e-6, "the notch turned the ruler: {before:?} -> {after:?}");
+    assert_eq!(h.state().session.active().unwrap().selection.slide, 0, "the ruler's notch did not page the slides");
+
+    // A trackpad sends fractions of a notch: the first shares do not turn the ruler yet, and none
+    // of them may page the slides either.
+    for (i, points) in [20.0_f32, 20.0, 20.0].into_iter().enumerate() {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -points),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+        let now = h.state().session.view.ruler;
+        let turned = match i {
+            2 => 1.0,
+            _ => 0.0,
+        };
+        assert!((now.angle - after.angle - turned).abs() < 1e-6, "share {i} turned the ruler by {turned}: {after:?} -> {now:?}");
+        assert_eq!(h.state().session.active().unwrap().selection.slide, 0, "trackpad share {i} over the ruler did not page the slides");
+    }
+}
+
 /// #1964: with Ink selected the dial is a hover-only control, so a press at its centre starts a
 /// stroke on the slide instead of being withheld by a foreign click widget.
 #[test]
@@ -1206,4 +1255,26 @@ fn clicking_away_from_the_angle_field_commits_it() {
     click(&mut h, away);
     h.run_steps(2);
     assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the angle was committed: {:?}", h.state().session.view.ruler);
+}
+
+/// #1964: a freeform gesture stays pending between clicks, and the dial is hover-only while it
+/// is, so a click on the dial adds the next vertex instead of being withheld from the tool.
+#[test]
+fn a_pending_freeform_adds_its_next_vertex_at_the_dial() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.state_mut().session.set_tool(deckcraft_engine::ToolKind::Shape { preset: "freeform".into() });
+    h.run_steps(2);
+    // Start the path away from the ruler: the release keeps it pending for the next click.
+    let first = screen(h.state(), 100.0, 100.0);
+    click(&mut h, first);
+    h.run_steps(2);
+    assert!(h.state().session.tool.drawing_freeform(), "the freeform is pending");
+    assert_eq!(h.state().session.tool.path_preview.len(), 1, "the first click started the path");
+    // The next click lands on the dial.
+    let dial = screen(h.state(), 300.0, 200.0);
+    click(&mut h, dial);
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.path_preview.len(), 2, "the dial click added the next vertex: {:?}", h.state().session.tool.path_preview);
+    assert!(h.state().session.tool.drawing_freeform(), "the freeform is still open");
 }
