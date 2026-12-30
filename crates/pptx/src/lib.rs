@@ -847,31 +847,95 @@ fn apply_ink_times(shapes: &mut [deckcraft_model::Shape], times: &[Option<u32>])
 
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     let el = craft_drawingml::xmlx::parse(bytes).ok()?;
-    let mut trace = None;
-    for ext in el.descendants().filter(|e| e.local() == "ext" && attr_local(&e.attrs, "uri") == Some(LASER_EXT_URI)) {
-        for laser in ext.descendants().filter(|e| e.local() == "laser") {
+    read_slide_laser_from(&el, |pt| {
+        let x = attr_local(&pt.attrs, "x")?.parse::<f64>().ok()?;
+        let y = attr_local(&pt.attrs, "y")?.parse::<f64>().ok()?;
+        let t_ms = attr_local(&pt.attrs, "t").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).min(3_600_000.0) as u32;
+        Some(deckcraft_model::LaserSample { x, y, t_ms })
+    })
+}
+
+/// The last non-empty laser trace under the matching extensions. A nested matching extension
+/// contributes its lasers again after the enclosing extension's list, exactly as the original
+/// nested loops did; walking the tree once and parsing every point and laser once avoids
+/// re-converting and re-sorting the same points for every enclosing extension.
+fn read_slide_laser_from<'a>(
+    root: &'a craft_xml::El,
+    mut parse_pt: impl FnMut(&'a craft_xml::El) -> Option<deckcraft_model::LaserSample>,
+) -> Option<deckcraft_model::LaserTrace> {
+    struct Scan {
+        /// Preorder half-open ranges `(start, end)` of each matching extension's descendants.
+        ext_ranges: Vec<(usize, usize)>,
+        /// Preorder position and parsed trace of every laser under a matching extension.
+        lasers: Vec<(usize, Option<deckcraft_model::LaserTrace>)>,
+        pos: usize,
+        points: std::collections::HashMap<usize, Option<deckcraft_model::LaserSample>>,
+    }
+    fn walk<'a>(
+        e: &'a craft_xml::El,
+        inside_ext: bool,
+        scan: &mut Scan,
+        parse_pt: &mut impl FnMut(&'a craft_xml::El) -> Option<deckcraft_model::LaserSample>,
+    ) {
+        let start = scan.pos;
+        scan.pos += 1;
+        let matching = e.local() == "ext" && attr_local(&e.attrs, "uri") == Some(LASER_EXT_URI);
+        let ext_at = matching.then(|| {
+            scan.ext_ranges.push((start, 0));
+            scan.ext_ranges.len() - 1
+        });
+        if inside_ext && e.local() == "laser" {
             let color = deckcraft_model::Rgba::rgb(
-                attr_local(&laser.attrs, "r").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
-                attr_local(&laser.attrs, "g").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
-                attr_local(&laser.attrs, "b").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
+                attr_local(&e.attrs, "r").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
+                attr_local(&e.attrs, "g").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
+                attr_local(&e.attrs, "b").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
             );
-            let mut points: Vec<_> = laser
+            let mut points: Vec<_> = e
                 .descendants()
-                .filter(|e| e.local() == "pt")
+                .filter(|pt| pt.local() == "pt")
                 .filter_map(|pt| {
-                    let x = attr_local(&pt.attrs, "x")?.parse::<f64>().ok()?;
-                    let y = attr_local(&pt.attrs, "y")?.parse::<f64>().ok()?;
-                    let t_ms = attr_local(&pt.attrs, "t").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).min(3_600_000.0) as u32;
-                    Some(deckcraft_model::LaserSample { x, y, t_ms })
+                    let key = std::ptr::from_ref(pt) as usize;
+                    if let Some(cached) = scan.points.get(&key) {
+                        return *cached;
+                    }
+                    let parsed = parse_pt(pt);
+                    scan.points.insert(key, parsed);
+                    parsed
                 })
                 .collect();
             points.sort_by_key(|p| p.t_ms);
-            if !points.is_empty() {
-                trace = Some(deckcraft_model::LaserTrace { color, points });
+            let trace = (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points });
+            scan.lasers.push((start, trace));
+        }
+        let child_inside = inside_ext || matching;
+        for node in &e.children {
+            if let craft_xml::Node::El(child) = node {
+                walk(child, child_inside, scan, parse_pt);
+            }
+        }
+        if let Some(idx) = ext_at {
+            scan.ext_ranges[idx].1 = scan.pos;
+        }
+    }
+    let mut scan = Scan { ext_ranges: Vec::new(), lasers: Vec::new(), pos: 0, points: std::collections::HashMap::new() };
+    // The old scan started at the root's descendants, so a root that is itself an extension or a
+    // laser was not considered.
+    for node in &root.children {
+        if let craft_xml::Node::El(child) = node {
+            walk(child, false, &mut scan, &mut parse_pt);
+        }
+    }
+    let mut best = None;
+    for (start, end) in &scan.ext_ranges {
+        let lo = scan.lasers.partition_point(|(p, _)| *p <= *start);
+        let hi = scan.lasers.partition_point(|(p, _)| *p < *end);
+        for (i, (_, trace)) in scan.lasers.iter().enumerate().take(hi).skip(lo) {
+            if trace.is_some() {
+                best = Some(i);
             }
         }
     }
-    trace
+    best.and_then(|i| scan.lasers[i].1.clone())
 }
 
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
@@ -1782,6 +1846,36 @@ mod ink_time_tests {
         let mut shapes = vec![Shape { id: ShapeId(7), ..Default::default() }];
         apply_cameo(xml.as_bytes(), &mut shapes);
         assert!(shapes[0].cameo.is_none(), "the inactive Choice branch must not mark the fallback picture");
+    }
+
+    #[test]
+    fn nested_laser_extensions_parse_each_point_once_and_keep_the_old_winner() {
+        let xml = format!(
+            r#"<p:sld xmlns:p="p" xmlns:dc="d"><p:extLst>
+            <p:ext uri="{LASER_EXT_URI}">
+              <dc:laser r="10" g="0" b="0"><dc:pt x="1" y="1" t="10"/><dc:laser r="11" g="0" b="0"><dc:pt x="4" y="4" t="40"/></dc:laser></dc:laser>
+              <p:ext uri="{LASER_EXT_URI}">
+                <dc:laser r="20" g="0" b="0"><dc:pt x="2" y="2" t="20"/></dc:laser>
+              </p:ext>
+              <dc:laser r="30" g="0" b="0"><dc:pt x="3" y="3" t="30"/></dc:laser>
+            </p:ext>
+            </p:extLst></p:sld>"#
+        );
+        let el = craft_drawingml::xmlx::parse(xml.as_bytes()).expect("parse");
+        let mut parsed = 0usize;
+        let trace = read_slide_laser_from(&el, |pt| {
+            parsed += 1;
+            let x = attr_local(&pt.attrs, "x")?.parse::<f64>().ok()?;
+            let y = attr_local(&pt.attrs, "y")?.parse::<f64>().ok()?;
+            let t_ms = attr_local(&pt.attrs, "t").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).min(3_600_000.0) as u32;
+            Some(deckcraft_model::LaserSample { x, y, t_ms })
+        })
+        .expect("a trace");
+        // Four unique points, although the enclosing extension's scan and the nested extension's
+        // scan, and the outer laser's scan, revisit the same subtrees.
+        assert_eq!(parsed, 4, "each point is parsed once");
+        assert_eq!(trace.color.r, 20, "the nested extension's laser still wins, as with the nested loops");
+        assert_eq!(trace.points, vec![deckcraft_model::LaserSample { x: 2.0, y: 2.0, t_ms: 20 }]);
     }
 
     #[test]

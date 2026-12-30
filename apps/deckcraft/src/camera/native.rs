@@ -298,6 +298,44 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
     (bytes > 0 && bytes <= MAX_FRAME_BYTES).then_some(pixels)
 }
 
+/// The plane spans the pinned `cameras::to_rgba8` converter reads for `format` at `width`×`height`
+/// with `stride`: (primary bytes, secondary bytes). Only YUYV and NV12 index raw planes directly;
+/// the other formats' converters are length-safe and their result length is checked afterwards.
+/// `None` when the stride cannot describe a full row or the span arithmetic overflows.
+fn required_planes(format: cameras::PixelFormat, width: usize, height: usize, stride: usize) -> Option<(usize, usize)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    match format {
+        cameras::PixelFormat::Yuyv => {
+            let row = width.checked_mul(2)?;
+            let effective = if stride == 0 { row } else { stride };
+            if effective < row {
+                return None;
+            }
+            let primary = (height - 1).checked_mul(effective)?.checked_add(row)?;
+            Some((primary, 0))
+        }
+        cameras::PixelFormat::Nv12 => {
+            let y_stride = if stride == 0 { width } else { stride };
+            if y_stride < width {
+                return None;
+            }
+            let y = (height - 1).checked_mul(y_stride)?.checked_add(width)?;
+            let uv_row = (height - 1) / 2;
+            let uv_col = ((width - 1) / 2).checked_mul(2)?;
+            let uv = uv_row.checked_mul(y_stride)?.checked_add(uv_col)?.checked_add(2)?;
+            Some((y, uv))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the frame has every byte the converter will read for a raw-plane format.
+fn planes_fit(format: cameras::PixelFormat, width: usize, height: usize, stride: usize, primary: usize, secondary: usize) -> bool {
+    required_planes(format, width, height, stride).is_none_or(|(need_primary, need_secondary)| primary >= need_primary && secondary >= need_secondary)
+}
+
 /// Convert and forward one frame. Returns false when the UI dropped the session.
 fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
     let (width, height) = (frame.width, frame.height);
@@ -311,6 +349,12 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
         return true;
     }
     let Some(pixels) = frame_pixels(width, height) else { return true };
+    // Short raw planes would panic inside the converter (YUYV slices rows, NV12 indexes the
+    // chroma plane): skip a malformed frame instead of ending the worker without a reason.
+    if !planes_fit(frame.pixel_format, width as usize, height as usize, frame.stride as usize, frame.plane_primary.len(), frame.plane_secondary.len())
+    {
+        return true;
+    }
     // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
     let Ok(rgba) = cameras::to_rgba8(&frame) else { return true };
     if rgba.len() != pixels * 4 {
@@ -485,6 +529,29 @@ mod tests {
         assert_eq!(frame_pixels(640, 0), None);
         assert_eq!(frame_pixels(8192, 8193), None, "over the bound");
         assert_eq!(frame_pixels(u32::MAX, u32::MAX), None, "no overflow");
+    }
+
+    #[test]
+    fn malformed_raw_planes_are_rejected_before_the_converter_reads_them() {
+        // YUYV rows are `width*2` bytes; the last row starts at `(height-1)*stride`.
+        assert!(planes_fit(cameras::PixelFormat::Yuyv, 2, 2, 0, 8, 0), "minimum tight YUYV buffer");
+        assert!(!planes_fit(cameras::PixelFormat::Yuyv, 2, 2, 0, 7, 0), "one byte short YUYV");
+        assert!(planes_fit(cameras::PixelFormat::Yuyv, 2, 2, 6, 10, 0), "padded stride needs the padded last row");
+        assert!(!planes_fit(cameras::PixelFormat::Yuyv, 2, 2, 6, 9, 0));
+        assert!(!planes_fit(cameras::PixelFormat::Yuyv, 2, 2, 3, 10, 0), "stride narrower than a row");
+        // NV12: luma is `height` rows of `stride` bytes; chroma is `height/2` rows plus a 2-byte pair.
+        assert!(planes_fit(cameras::PixelFormat::Nv12, 4, 4, 0, 16, 8), "minimum tight NV12 planes");
+        assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 0, 15, 8), "truncated NV12 luma");
+        assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 0, 16, 7), "missing NV12 chroma bytes");
+        assert!(planes_fit(cameras::PixelFormat::Nv12, 3, 3, 0, 9, 4), "odd dimensions read one chroma pair past the row");
+        assert!(!planes_fit(cameras::PixelFormat::Nv12, 3, 3, 0, 9, 3), "odd dimensions need the trailing pair");
+        assert!(planes_fit(cameras::PixelFormat::Nv12, 4, 4, 6, 22, 10), "padded NV12 stride");
+        assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 6, 21, 10));
+        assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 3, 22, 10), "NV12 stride narrower than a row");
+        // Formats whose converter is length-safe are left to it and to the result-length check.
+        assert!(planes_fit(cameras::PixelFormat::Rgba8, 4, 4, 0, 0, 0));
+        assert!(planes_fit(cameras::PixelFormat::Bgra8, 4, 4, 0, 0, 0));
+        assert!(planes_fit(cameras::PixelFormat::Mjpeg, 4, 4, 0, 0, 0));
     }
 
     #[test]

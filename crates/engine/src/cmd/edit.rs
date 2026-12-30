@@ -884,6 +884,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
         // so a half-applied command never joins the batch's single undo step.
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let vertex_kind = s.tool.vertex_kind.clone();
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
         match s.execute(id, &params) {
             Ok(_) => ran += 1,
@@ -896,6 +897,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     st.selection = sel;
                     st.revision += 1;
                 }
+                s.tool.vertex_kind = vertex_kind;
                 failed.push(format!("{id}: {e}"));
             }
         }
@@ -950,6 +952,22 @@ mod batch_tests {
         let err = s.execute("edit.batch", &json!({"commands": commands})).unwrap_err();
         assert!(err.to_string().contains("each command needs an `id`"), "{err}");
         assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "nothing ran before the refusal");
+    }
+
+    /// A failed `shape.pointType` entry must not leave its remembered point type behind: the
+    /// inner command is not outermost, so the batch restores the tool state itself.
+    #[test]
+    fn a_failed_batch_entry_restores_the_remembered_point_type() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100]})).unwrap();
+        s.execute("shape.editPoints", &json!({"on": true})).unwrap();
+        s.execute("shape.pointType", &json!({"index": 1, "type": "straight"})).unwrap();
+        let kept = s.tool.vertex_kind.clone();
+        assert!(kept.as_ref().is_some_and(|k| k.3 == "straight"), "the prior choice is recorded");
+        let v = s.execute("edit.batch", &json!({"commands": [{"id": "shape.pointType", "params": {"index": 99, "type": "smooth"}}]})).unwrap();
+        assert_eq!(v["failed"].as_array().map(Vec::len), Some(1), "{v}");
+        assert_eq!(s.tool.vertex_kind, kept, "the failed entry must not replace the remembered point type");
     }
 
     /// Document-changing entries cannot run inside a batch: they are reported and the later

@@ -71,6 +71,31 @@ mod tests {
         keep_stream_error(&slot, &"a later error");
         assert_eq!(take_stream_error(&slot).as_deref(), Some("a later error"));
     }
+
+    #[test]
+    fn dropping_an_active_microphone_stops_and_joins_its_worker() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Ok(())).expect("startup already reported");
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_stop = stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let worker = std::thread::spawn(move || {
+            let (lock, cv) = &*worker_stop;
+            let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*done {
+                done = cv.wait(done).unwrap_or_else(PoisonError::into_inner);
+            }
+            worker_finished.store(true, Ordering::Relaxed);
+        });
+        let mut mic = CpalIn::default();
+        mic.startup = Some(rx);
+        mic.stop = Some(stop.clone());
+        mic.worker = Some(worker);
+        drop(mic);
+        assert!(*stop.0.lock().unwrap_or_else(PoisonError::into_inner), "Drop signals the stop flag");
+        assert!(finished.load(Ordering::Relaxed), "Drop joined the worker instead of detaching it");
+    }
 }
 /// Mono samples from an interleaved frame. Stops at `cap` samples.
 fn push_mono(out: &mut Vec<f32>, interleaved: &[f32], channels: usize, cap: usize) {
@@ -437,6 +462,12 @@ impl MicIn for CpalIn {
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
         g.samples.clear();
         g.rate = 0;
+    }
+}
+
+impl Drop for CpalIn {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
