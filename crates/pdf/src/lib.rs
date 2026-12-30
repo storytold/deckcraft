@@ -184,7 +184,9 @@ fn text_overflow_entry(slide: usize, pt: &PlacedText) -> Option<TextOverflowRepo
     let (sx, sy) = (coeffs[0].hypot(coeffs[1]), coeffs[2].hypot(coeffs[3]));
     let tol = |scale: f64| if scale.is_finite() && scale > 1e-9 { 0.5 / scale } else { 0.5 };
     let (tol_x, tol_y) = (tol(sx), tol(sy));
-    let overflow = min_x < inner.x0 - tol_x || min_y < inner.y0 - tol_y || max_x > inner.x1 + tol_x || max_y > inner.y1 + tol_y;
+    let multi_col = pt.body.body.columns.unwrap_or(1) > 1 || pt.layout.lines.iter().any(|l| l.column > 0);
+    let occupied_overflow = !multi_col && pt.layout.content_height > inner.height() + tol_y;
+    let overflow = occupied_overflow || min_x < inner.x0 - tol_x || min_y < inner.y0 - tol_y || max_x > inner.x1 + tol_x || max_y > inner.y1 + tol_y;
     let autofit = match pt.autofit {
         Some(deckcraft_model::text::AutoFit::None) => "none",
         Some(deckcraft_model::text::AutoFit::Shrink { .. }) => "shrink",

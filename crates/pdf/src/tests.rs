@@ -946,3 +946,39 @@ fn overflow_report_carries_table_cell_clip_request() {
     assert!(entry.clip_requested, "cell.horz_overflow = Clip must set clipRequested: {entry:?}");
     assert!(!entry.clipped, "renderer does not clip table cells yet");
 }
+
+#[test]
+fn overflow_report_counts_trailing_space_after_in_single_column_body() {
+    use deckcraft_model::text::{Anchor, AutoFit, BodyProps, ParaProps, Paragraph, Run, RunProps, Spacing};
+    use deckcraft_model::{Shape, ShapeId, Xfrm};
+
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    let para = Paragraph {
+        props: ParaProps { line_spacing: Some(Spacing::Pts(12.0)), space_after: Some(Spacing::Pts(200.0)), ..Default::default() },
+        runs: vec![Run::with("Short", RunProps { size: Some(12.0), ..Default::default() })],
+        ..Default::default()
+    };
+    let body = TextBody {
+        body: BodyProps {
+            wrap: Some(true),
+            autofit: Some(AutoFit::None),
+            anchor: Some(Anchor::Top),
+            space_first_last: Some(true),
+            inset_l: Some(0.0),
+            inset_r: Some(0.0),
+            inset_t: Some(0.0),
+            inset_b: Some(0.0),
+            ..Default::default()
+        },
+        paragraphs: vec![para],
+        ..Default::default()
+    };
+    slide.shapes.push(Shape { id: ShapeId(66), xfrm: Some(Xfrm::new(40.0, 40.0, 200.0, 100.0)), text: Some(body), ..Default::default() });
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    let entry = report.iter().find(|r| r.shape_id == 66).expect("trailing spacing entry");
+    assert!(entry.line_bounds[1] + entry.line_bounds[3] <= entry.text_rect[1] + entry.text_rect[3], "line bounds fit inside inner: {entry:?}");
+    assert!(entry.overflow, "trailing space_after exceeding inner height must flag overflow: {entry:?}");
+}
