@@ -946,18 +946,44 @@ fn draw_axis_titles(ctx: &mut RenderContext, rctx: &Ctx, draw: &AxisTitleDrawing
         && c.axis_scale(true, 5).is_some()
         && let Some(t) = c.y2_title.as_deref().filter(|t| !t.is_empty())
     {
-        let (cx, cy) = (area.x1 - band_h / 2.0, (area.y0 + area.y1) / 2.0);
-        let turned = m * Affine::translate((cx, cy)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
         let half = area.height() / 2.0;
-        label(
-            ctx,
+        let max_band = (area.width() * 0.25).max(band_h);
+        let mut body = TextBody::from_text(t);
+        body.body.inset_l = Some(0.0);
+        body.body.inset_r = Some(0.0);
+        body.body.inset_t = Some(0.0);
+        body.body.inset_b = Some(0.0);
+        body.body.anchor = Some(Anchor::Middle);
+        body.body.wrap = Some(true);
+        body.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+        for p in &mut body.paragraphs {
+            p.props.align = Some(Align::Center);
+            p.props.bullet = Some(Bullet::None);
+            p.props.margin_left = Some(0.0);
+            p.props.indent = Some(0.0);
+            for run in &mut p.runs {
+                run.props.size = Some(base);
+                run.props.bold = Some(true);
+                run.props.fill = Some(Fill::solid(ColorRef::rgb(text_col)));
+            }
+        }
+        let shape = Shape { text: Some(body.clone()), ..Default::default() };
+        let measure_rect = Rect::new(-half, -max_band / 2.0, half, max_band / 2.0);
+        let layout = deckcraft_text::layout(
             rctx,
-            turned,
-            t,
-            Rect::new(-half, -band_h / 2.0, half, band_h / 2.0),
-            LabelStyle { size: base, align: Align::Center, anchor: Anchor::Middle, col: text_col, bold: true },
+            &shape,
+            &body,
+            &deckcraft_text::Opts { rect: measure_rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
         );
-        area.x1 -= band_h + base * 0.3;
+        let reserved = layout.content_height.clamp(band_h, max_band);
+        let (cx, cy) = (area.x1 - reserved / 2.0, (area.y0 + area.y1) / 2.0);
+        let turned = m * Affine::translate((cx, cy)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        let clip = Rect::new(-half, -reserved / 2.0, half, reserved / 2.0);
+        ctx.set_transform(turned);
+        ctx.push_clip_layer(&clip.to_path(0.1));
+        crate::draw_layout(ctx, &layout, measure_rect, turned);
+        ctx.pop_layer();
+        area.x1 -= reserved + base * 0.3;
     }
     area
 }
