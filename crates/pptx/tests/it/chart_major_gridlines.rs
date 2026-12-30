@@ -95,8 +95,14 @@ fn major_gridlines_no_fill_is_preserved() {
     let grid = r#"<c:majorGridlines><c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:majorGridlines>"#;
     let patched = patch_chart_xml(&chart_pptx(), |xml| with_major_gridlines(xml, grid));
     let imported = deckcraft_pptx::import(&patched).expect("import");
-    let line = chart_of(&imported).gridlines_line.as_ref().expect("gridlines_line parsed");
-    assert_eq!(line.fill, Some(Fill::None));
+    let chart = chart_of(&imported);
+    assert!(!chart.gridlines, "noFill majorGridlines sets gridlines = false");
+    assert_eq!(chart.gridlines_line, None, "noFill must not stay in gridlines_line after import");
+
+    let reexported = deckcraft_pptx::export(&imported).expect("re-export");
+    let reimported = deckcraft_pptx::import(&reexported).expect("re-import");
+    assert!(!chart_of(&reimported).gridlines, "round-trip keeps gridlines disabled");
+    assert_eq!(chart_of(&reimported).gridlines_line, None);
 }
 
 #[test]
@@ -133,4 +139,29 @@ fn major_gridlines_preserves_color_transforms_and_line_props_on_unknown_color() 
     assert_eq!(line.width, Some(2.0));
     assert_eq!(line.fill, None);
     assert_eq!(line.dash, Some(Dash::Preset { name: "dash".into() }));
+}
+
+#[test]
+fn major_gridlines_uses_plot_group_ax_id_over_secondary_axis() {
+    let sec_ax = r#"<c:valAx><c:axId val="20"/><c:scaling/><c:delete val="0"/><c:axPos val="r"/><c:majorGridlines><c:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="111111"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="10"/></c:valAx>"#;
+    let pri_ax = r#"<c:valAx><c:axId val="30"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="38100"><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="10"/></c:valAx>"#;
+    let patched = patch_chart_xml(&chart_pptx(), |xml| {
+        let Some(ax_start) = xml.find("<c:valAx>") else { panic!("no <c:valAx>") };
+        let Some(ax_end_rel) = xml[ax_start..].find("</c:valAx>") else { panic!("no </c:valAx>") };
+        let end = ax_start + ax_end_rel + "</c:valAx>".len();
+        let replaced = format!("{}{sec_ax}{pri_ax}{}", &xml[..ax_start], &xml[end..]);
+        let Some(bar_end) = replaced.find("</c:barChart>") else { panic!("no </c:barChart>") };
+        let before_bar = &replaced[..bar_end];
+        let mut updated = before_bar.to_string();
+        if let Some(last_ax) = updated.rfind("<c:axId ")
+            && let Some(close) = updated[last_ax..].find("/>")
+        {
+            updated.replace_range(last_ax..last_ax + close + 2, r#"<c:axId val="30"/>"#);
+        }
+        format!("{updated}{}", &replaced[bar_end..])
+    });
+    let imported = deckcraft_pptx::import(&patched).expect("import");
+    let line = chart_of(&imported).gridlines_line.as_ref().expect("gridlines_line parsed");
+    assert_eq!(line.width, Some(3.0));
+    assert_eq!(line.fill, Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0x00, 0xAA, 0x00)))));
 }

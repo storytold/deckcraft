@@ -748,11 +748,10 @@ pub(crate) fn draw_major_gridline(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart
     match c.gridlines_line.as_ref() {
         Some(line) if matches!(line.fill, Some(Fill::None)) => {}
         Some(line) => {
-            let lw = line.width.unwrap_or(0.75);
-            if !lw.is_finite() || lw <= 0.0 {
-                return;
-            }
-            if line.fill.is_some() {
+            // Pass 0 through so `crate::stroke` renders DrawingML hairlines rather than hiding them.
+            let lw = line.width.filter(|w| w.is_finite()).unwrap_or(0.75).max(0.0);
+            let use_own_fill = matches!(&line.fill, Some(Fill::Solid { .. })) || matches!(&line.fill, Some(Fill::Gradient(g)) if !g.stops.is_empty());
+            if use_own_fill {
                 crate::stroke(ctx, rctx, line, None, path, None, m, lw, 1.0);
             } else {
                 let mut resolved = line.clone();

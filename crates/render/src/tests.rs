@@ -3935,7 +3935,7 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
 
 #[test]
 fn chart_major_gridlines_use_line_style_and_respect_no_fill() {
-    use deckcraft_model::style::Line;
+    use deckcraft_model::style::{Dash, Gradient, GradientShape, Line, PatternFill};
     let base_chart = || {
         let mut c = Chart::sample(ChartType::Column);
         c.title = None;
@@ -3952,20 +3952,78 @@ fn chart_major_gridlines_use_line_style_and_respect_no_fill() {
             Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
         render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
     };
+    let count_red = |img: &Image| {
+        let mut red = 0usize;
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let px = img.pixel(x, y);
+                if px[0] > 200 && px[1] < 50 && px[2] < 50 {
+                    red += 1;
+                }
+            }
+        }
+        red
+    };
+    let count_black = |img: &Image| {
+        let mut dark = 0usize;
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let px = img.pixel(x, y);
+                if px[0] < 30 && px[1] < 30 && px[2] < 30 && px[3] > 200 {
+                    dark += 1;
+                }
+            }
+        }
+        dark
+    };
+
+    let mut thin = base_chart();
+    thin.gridlines = true;
+    thin.gridlines_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 1.0));
+    let red_thin = count_red(&render(thin, 910));
+
     let mut styled = base_chart();
     styled.gridlines = true;
     styled.gridlines_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 4.0));
-    let img = render(styled, 911);
-    let mut red = 0usize;
-    for y in 0..img.height {
-        for x in 0..img.width {
-            let px = img.pixel(x, y);
-            if px[0] > 200 && px[1] < 50 && px[2] < 50 {
-                red += 1;
-            }
-        }
+    let red_thick = count_red(&render(styled, 911));
+    assert!(red_thick > red_thin * 2, "4 pt gridline ({red_thick} px) should be wider than 1 pt ({red_thin} px)");
+
+    let mut dashed = base_chart();
+    dashed.gridlines = true;
+    let mut dash_line = Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 4.0);
+    dash_line.dash = Some(Dash::Preset { name: "dash".into() });
+    dashed.gridlines_line = Some(dash_line);
+    let red_dashed = count_red(&render(dashed, 914));
+    assert!(red_dashed > 0 && red_dashed < red_thick, "dashed gridline ({red_dashed} px) must leave gaps vs solid ({red_thick} px)");
+
+    let mut hairline = base_chart();
+    hairline.gridlines = true;
+    hairline.gridlines_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 0.0));
+    let red_hairline = count_red(&render(hairline, 915));
+    assert!(red_hairline > 0, "zero-width gridline must still render as a hairline");
+
+    let mut default_grid = base_chart();
+    default_grid.gridlines = true;
+    let img_default = render(default_grid, 916);
+    for (id, fill) in [
+        (917, Fill::Pattern(PatternFill { preset: "dkDnDiag".into(), fg: ColorRef::rgb(Rgba::rgb(0xFF, 0, 0)), bg: ColorRef::rgb(Rgba::WHITE) })),
+        (
+            918,
+            Fill::Gradient(Gradient {
+                stops: vec![],
+                shape: GradientShape::Linear { angle: 0.0, scaled: false },
+                flip: None,
+                rotate_with_shape: true,
+                tile: [0.0; 4],
+            }),
+        ),
+    ] {
+        let mut fallback = base_chart();
+        fallback.gridlines = true;
+        fallback.gridlines_line = Some(Line { fill: Some(fill), width: Some(0.75), ..Default::default() });
+        let img_fb = render(fallback, id);
+        assert_eq!(count_black(&img_fb), count_black(&img_default), "unsupported fill {id} must fall back to default colour, not black");
     }
-    assert!(red > 100, "expected styled red major gridlines, found {red} red pixels");
 
     let mut hidden = base_chart();
     hidden.gridlines = false;
