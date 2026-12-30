@@ -224,12 +224,18 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
             let (cx, cy) = (x.x + x.w / 2.0, x.y + x.h / 2.0);
             match (w, h, lock) {
                 (Some(w), _, true) => {
-                    x.w = w;
-                    x.h = if ar > 0.0 { w / ar } else { x.h };
+                    let h = if ar > 0.0 { w / ar } else { x.h };
+                    // Cap both sides proportionally: clamping each independently would distort
+                    // the locked aspect ratio at the size limit.
+                    let scale = (w.max(h) / size::MAX_PT).max(1.0);
+                    x.w = w / scale;
+                    x.h = h / scale;
                 }
                 (None, Some(h), true) => {
-                    x.h = h;
-                    x.w = h * ar;
+                    let w = h * ar;
+                    let scale = (w.max(h) / size::MAX_PT).max(1.0);
+                    x.w = w / scale;
+                    x.h = h / scale;
                 }
                 _ => {
                     x.w = w.unwrap_or(x.w);

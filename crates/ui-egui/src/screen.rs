@@ -230,6 +230,14 @@ fn clock(ms: u64) -> String {
     format!("{:02}:{:02}", (s / 60).min(9999), s % 60)
 }
 
+/// The dark widget visuals of the recording window, so its controls stay legible when the rest
+/// of the app uses the Light theme.
+fn dark_visuals(ctx: &egui::Context, text: Color32) -> egui::Visuals {
+    let mut visuals = ctx.style_of(egui::Theme::Dark).visuals.clone();
+    visuals.override_text_color = Some(text);
+    visuals
+}
+
 /// Draw the picker or the live control. Called once per UI pass, after the dialogs.
 #[allow(deprecated)] // `Id::new` is the stable way to give a window one identity across passes.
 pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
@@ -271,7 +279,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
             if !app.screen.compact {
                 ui.set_min_width(300.0);
             }
-            ui.visuals_mut().override_text_color = Some(text);
+            ui.style_mut().visuals = dark_visuals(ctx, text);
             ui.horizontal(|ui| {
                 let dot = if recording { accent } else { Color32::from_gray(120) };
                 ui.label(RichText::new("●").color(dot).size(16.0));
@@ -512,6 +520,18 @@ mod tests {
 
     fn target(id: u64, width: u32, height: u32) -> TargetRow {
         TargetRow { id, kind: "display".into(), title: format!("Display {id}"), width, height }
+    }
+
+    /// The recording window draws its widgets in the dark theme even when the app is light; a
+    /// text-only override would leave light widget backgrounds under the near-white labels.
+    #[test]
+    fn the_recording_window_uses_dark_widget_visuals() {
+        let ctx = egui::Context::default();
+        let text = egui::Color32::from_rgb(228, 228, 232);
+        let v = super::dark_visuals(&ctx, text);
+        assert!(v.dark_mode, "the controls draw with dark widget visuals");
+        assert_ne!(v.widgets.noninteractive.bg_fill, egui::Visuals::light().widgets.noninteractive.bg_fill);
+        assert_eq!(v.override_text_color, Some(text));
     }
 
     /// Refresh and Grant permission re-read the list: a region typed for the target that is still

@@ -16,7 +16,7 @@ const SIZE_POS: &str = "shape.sizePosition";
 /// Smallest and largest side the dialog will write, in points (220 in).
 const MIN_PT: f64 = 0.01;
 
-const MAX_PT: f64 = 15_840.0;
+pub(super) const MAX_PT: f64 = 15_840.0;
 
 const POS_LIMIT: f64 = 100_000.0;
 
