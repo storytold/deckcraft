@@ -2059,7 +2059,7 @@ mod tests {
         h.state_mut().camera.set_preview(true);
         h.run_steps(5);
         assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
-        h.state_mut().run("animation.preview", json!({})).expect("preview");
+        h.state_mut().run("animation.preview", serde_json::json!({})).expect("preview");
         h.state_mut().hold_anim_preview(Some(0.0)).expect("hold");
         h.run_steps(2);
         assert_eq!(h.state().anim_preview_report().map(|(_, at, _)| at), Some(0.0), "the preview is held before the entrance");
