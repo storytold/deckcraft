@@ -476,13 +476,15 @@ fn end_show_automation(app: &mut SlideApp) -> Reply {
                 app.media.stop_owned(crate::media::Owner::Show);
                 let last = show.state.slide;
                 if let Some(idx) = show.doc_uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) {
-                    let previous = app.session.active_index();
-                    if previous != Some(idx) {
-                        app.session.set_active(idx);
-                    }
-                    let _ = app.run("slide.go", json!({"index": last}));
-                    if let Some(prev) = previous.filter(|p| *p != idx && *p < app.session.documents().len()) {
-                        app.session.set_active(prev);
+                    if app.session.active_index() == Some(idx) {
+                        let _ = app.run("slide.go", json!({"index": last}));
+                    } else {
+                        // `with_active` keeps the user's active document and its open text-edit
+                        // session (the Cancel baseline) intact while the show selects its last slide.
+                        let params = json!({"index": last});
+                        if let Err(error) = app.session.with_active(idx, |session| session.execute("slide.go", &params)) {
+                            app.set_status(error.to_string());
+                        }
                     }
                 } else {
                     let _ = app.run("slide.go", json!({"index": last}));
@@ -1654,6 +1656,59 @@ mod tests {
         client.join().map_err(|_| "the client thread panicked")??;
         harness.run_steps(2);
         assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
+        Ok(())
+    }
+
+    /// Automation `show.end` selects the show owner's last slide without dropping another
+    /// document's open text-edit session: Cancel Text still restores the user's text.
+    #[test]
+    fn show_end_preserves_another_documents_text_edit_session() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.new", &json!({})).unwrap();
+        let doc_a = session.active().ok_or("document A")?.uid;
+        let doc_a_doc = session.active().ok_or("document A")?.doc.clone();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let doc_b = session.active().ok_or("document B")?.uid;
+        let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"}))?["id"]
+            .as_u64()
+            .ok_or("shape id")?;
+        let text = |session: &deckcraft_engine::Session| {
+            session
+                .active()
+                .and_then(|st| st.shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap())))
+                .and_then(|sh| sh.text.as_ref())
+                .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        session.execute("text.edit", &json!({"id": shape})).unwrap();
+        session.execute("text.selectAll", &json!({})).unwrap();
+        session.execute("text.insert", &json!({"text": "changed"})).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        {
+            let app = harness.state_mut();
+            app.session.set_ui_caller(true);
+            let mut show = crate::show::Show::new(&doc_a_doc, 1, false, false);
+            show.doc_uid = Some(doc_a);
+            app.show = Some(show);
+        }
+        let reply = call(&mut harness, &sender, "show.end", json!({}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let app = harness.state_mut();
+        assert!(app.show.as_ref().is_none_or(|show| show.ended), "the show ended");
+        assert_eq!(app.session.active().ok_or("active document")?.uid, doc_b, "the user stays in their document");
+        assert_eq!(text(&app.session), "changed", "the typed text stays until Cancel Text");
+        app.session.finish_text_edit_session(true).unwrap();
+        assert_eq!(text(&app.session), "orig", "Cancel Text still restores the text the user was editing");
+        let a = app.session.documents().iter().find(|d| d.uid == doc_a).ok_or("document A remains")?;
+        assert_eq!(a.selection.slide, 1, "the owner selected the slide the show ended on");
         Ok(())
     }
 }

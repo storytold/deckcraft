@@ -58,6 +58,11 @@ pub(super) fn ink_tool(mode: InkMode) -> InkTool {
     }
 }
 
+/// The swatch index matching an ink colour, when the palette carries it.
+pub(super) fn palette_index(color: deckcraft_model::Rgba) -> Option<usize> {
+    INK_COLORS.iter().position(|c| deckcraft_model::Rgba::rgb(c.r(), c.g(), c.b()) == color)
+}
+
 /// How much of the deck the current slide covers, 1-based: slide 0 of 10 fills a tenth.
 pub(super) fn progress_fraction(slide: usize, count: usize) -> f32 {
     if count == 0 {
@@ -214,12 +219,15 @@ pub(super) fn ui(
         tools.push((tool, resp));
     }
 
+    // A colour outside the palette (the deck's pen colour) selects no swatch, so the ring
+    // follows the show's live ink colour rather than the toolbar's default index.
+    let mut selected_swatch = palette_index(show.ink_color());
     let mut swatches = Vec::with_capacity(INK_COLORS.len());
     for (i, ink_name) in INK_NAMES.iter().enumerate() {
         let number = (i + 1).to_string();
         let name = crate::i18n::fmt(crate::tl!("Ink colour {n}"), &[("n", &number)]);
         let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
-        let selected = rec.ink.color == i;
+        let selected = selected_swatch == Some(i);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
         let _ = resp.clone().on_hover_text(format!("{name} {}", crate::tl!(ink_name)));
         swatches.push(resp);
@@ -258,11 +266,19 @@ pub(super) fn ui(
             rec.ink.tool = ink_tool(show.ink_mode());
         }
     }
-    let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
-    let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());
-    if show.ink_color() != rgba {
-        show.set_ink_color(rgba);
+    // A swatch click applies its colour; otherwise follow the show's live ink colour when the
+    // palette has it and never overwrite a colour outside the palette (the deck's pen colour)
+    // just because the toolbar's own selection defaults to the first swatch.
+    if let Some(i) = swatches.iter().position(|resp| resp.clicked()) {
+        let color = INK_COLORS[i];
+        let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());
+        if show.ink_color() != rgba {
+            show.set_ink_color(rgba);
+        }
+    } else if let Some(i) = palette_index(show.ink_color()) {
+        rec.ink.color = i;
     }
+    selected_swatch = palette_index(show.ink_color());
     rec.ink.active = show.ink_active();
 
     let slide = show.state.slide;
@@ -284,7 +300,7 @@ pub(super) fn ui(
 
     // Colours.
     for (i, resp) in swatches.iter().enumerate() {
-        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered());
+        paint_swatch(ui, r.swatch(i), INK_COLORS[i], selected_swatch == Some(i), resp.hovered());
     }
 }
 

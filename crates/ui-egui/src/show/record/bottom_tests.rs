@@ -290,3 +290,42 @@ fn a_colour_keeps_the_highlighter_selected() {
     assert_eq!(h.state().1.ink.color, 5);
     assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[5]));
 }
+
+/// The deck's pen colour (blue here, outside the toolbar palette) survives the first Record
+/// toolbar pass; the strip only changes the show's ink colour when a swatch is pressed.
+#[test]
+fn the_strip_keeps_the_decks_ink_colour_until_a_swatch_is_pressed() {
+    let session = deckcraft_engine::Session::with_new();
+    let blue = deckcraft_model::Rgba::rgb(0, 0, 255);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    doc.show.pen_color = blue;
+    let doc = std::sync::Arc::new(doc);
+    let show = Show::new(&doc, 0, false, false);
+    let rec = RecordView::default();
+    let layout = record_layout(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 700.0)), &doc, &rec);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 700.0)).build_ui_state(
+        |ui, st: &mut State| {
+            let (show, rec, doc, layout, mic) = st;
+            bottom_ui(mic, ui, show, rec, doc, 0.0, layout);
+        },
+        (show, rec, doc, layout, None),
+    );
+    h.run_steps(2);
+    assert_eq!(h.state().0.ink_color(), blue, "the first toolbar pass keeps the deck's pen colour");
+    assert_eq!(h.get_by_label("Ink colour 1").accesskit_node().toggled(), Some(Toggled::False), "a colour outside the palette selects no swatch");
+    h.get_by_label("Ink colour 9").click();
+    h.run();
+    assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[8]), "pressing a swatch sets the show's colour");
+    assert_eq!(h.state().1.ink.color, 8);
+}
+
+/// A palette colour set on the show selects its swatch on the next toolbar pass.
+#[test]
+fn the_strip_syncs_its_selection_from_a_palette_ink_colour() {
+    let mut h = harness();
+    h.state_mut().0.set_ink_color(rgba(INK_COLORS[8]));
+    h.run();
+    assert_eq!(h.state().1.ink.color, 8, "the toolbar follows the show's palette colour");
+    assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[8]), "the sync does not change the show's colour");
+    assert_eq!(h.get_by_label("Ink colour 9").accesskit_node().toggled(), Some(Toggled::True));
+}
