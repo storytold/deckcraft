@@ -489,16 +489,18 @@ mod tests {
         let r = ruler(300.0, 200.0, 0.0);
         let edge_y = 200.0 - HALF_WIDTH;
         let lines = edges(&r);
-        let samples: Vec<(f64, f64, f32)> = vec![(240.0, edge_y - 2.0, 0.1), (280.0, edge_y - 1.0, 0.2), (320.0, edge_y - 30.0, 0.9)];
+        let mut samples: Vec<(f64, f64, f32)> = vec![(240.0, edge_y - 2.0, 0.1), (280.0, edge_y - 1.0, 0.2), (320.0, edge_y - 30.0, 0.9)];
         let mut running = EdgeDistances::measure(&samples[..1], &lines);
         for n in 2..=samples.len() {
             running.push(&samples[..n], &lines);
         }
         assert!(straighten(&samples, &r, SNAP).is_none());
         assert!(straighten_with(&samples, &r, SNAP, &running).is_none());
-        let more = [(360.0, edge_y - 1.0, 0.4)];
-        running.push(&more, &lines);
-        assert!(straighten_with(&more, &r, SNAP, &running).is_none(), "a stale near-edge sample cannot restore a snap");
+        samples.push((360.0, edge_y - 1.0, 0.4));
+        running.push(&samples, &lines);
+        assert!(running.fits(&samples, &lines), "the cache describes the complete stroke");
+        assert!(straighten(&samples, &r, SNAP).is_none());
+        assert!(straighten_with(&samples, &r, SNAP, &running).is_none(), "a stale near-edge sample cannot restore a snap");
     }
 
     /// A non-finite sample invalidates the running stroke even when the earlier samples were near

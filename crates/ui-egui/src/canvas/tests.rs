@@ -848,6 +848,30 @@ fn dragging_the_dial_turns_the_ruler() {
     assert!((after.angle - 135.0).abs() < 1e-3, "a quarter turn around the dial: {after:?}");
 }
 
+/// #1964: the dial widget is a square around the round grip; its corners lie on the body, so a
+/// press there starts a body drag instead of being lost to the widget.
+#[test]
+fn a_body_drag_starts_from_the_dial_square_corner() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    // 14,14 from the centre is inside the dial's square (+-15) but outside its circle (radius 15),
+    // and still on the body (half width 26).
+    let corner = screen(h.state(), 314.0, 214.0);
+    let moved = screen(h.state(), 334.0, 214.0);
+    h.hover_at(corner);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.x - 320.0).abs() < 1e-3, "the body moved by the pointer's step: {after:?}");
+    assert!((after.y - 200.0).abs() < 1e-3 && after.angle.abs() < 1e-6, "a body drag does not turn it: {after:?}");
+}
+
 /// #1964: a control-channel write during a body drag is kept, not overwritten by the held grab.
 #[test]
 fn an_external_ruler_write_during_a_body_drag_is_kept() {

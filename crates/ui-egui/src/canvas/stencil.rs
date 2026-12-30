@@ -219,9 +219,16 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         && pressed
         && dial.is_pointer_button_down_on()
         && let Some(at) = at
-        && ruler::on_dial(&r, view.to_doc(at))
     {
-        grab = Some(Grab::Turn { last: at, at, moved: false });
+        let slide = view.to_doc(at);
+        if ruler::on_dial(&r, slide) {
+            grab = Some(Grab::Turn { last: at, at, moved: false });
+        } else if hit(&r, view, at) {
+            // The dial widget's square reaches past the round grip onto the body's corners: a
+            // press there drags the body, as the canvas withheld its press for the widget.
+            grab = Some(Grab::Move { last: slide });
+            consumed = true;
+        }
     }
     if pressed
         && canvas_press
