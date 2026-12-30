@@ -13,6 +13,7 @@ use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::ContentPainterCx;
+use craft::ui::runtime::commands::CommandRef;
 use craft::ui::text::{NumberField, StepArrows};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{CornerRadius, Rect, Stroke, Ui, pos2, vec2};
@@ -25,6 +26,13 @@ enum SoundChoice {
     Builtin(&'static str),
     Other,
     Stored,
+}
+
+/// What the Apply To All button sends: on a slide with a transition it is copied to every slide,
+/// and on a slide with none every slide's transition is removed, as PowerPoint's button does.
+/// The command alone refuses an empty source, so a scripted call cannot clear a deck by accident.
+fn apply_all_params(has_transition: bool) -> Value {
+    if has_transition { json!({}) } else { json!({"clear": true}) }
 }
 
 /// Opens the current slide's transition controls.
@@ -159,7 +167,11 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Stack::new().show(ui, |ui, _| timing(app, ui, cur.as_ref()));
     });
     row.group(RibbonGroup::new("apply", "Apply To All", Icon::ApplyToAll.id().into()), |ui| {
-        Button::command("transition.applyAll").label(tl!("Apply\nTo All")).icon(Icon::ApplyToAll.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command(CommandRef::with_params("transition.applyAll", apply_all_params(cur.is_some())))
+            .label(tl!("Apply\nTo All"))
+            .icon(Icon::ApplyToAll.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
 
@@ -303,6 +315,25 @@ mod tests {
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    /// The Apply To All button on a slide with no transition removes every slide's transition,
+    /// and on a slide with one copies it, where the bare command refuses the empty source.
+    #[test]
+    fn apply_to_all_from_a_slide_without_a_transition_clears_every_slide() {
+        let mut s = Session::with_new();
+        s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        let has = |s: &Session| s.active().unwrap().current_slide().unwrap().transition.is_some();
+        assert!(!has(&s), "the new slide has no transition");
+        assert!(s.execute("transition.applyAll", &json!({})).is_err());
+        s.execute("transition.applyAll", &super::apply_all_params(has(&s))).unwrap();
+        assert!(s.active().unwrap().doc.slides.iter().all(|sl| sl.transition.is_none()));
+
+        s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+        s.execute("transition.applyAll", &super::apply_all_params(has(&s))).unwrap();
+        assert!(s.active().unwrap().doc.slides.iter().all(|sl| sl.transition.as_ref().is_some_and(|t| t.kind == "fade")));
+    }
 
     #[test]
     fn transition_gallery_tiles_are_wide_enough_for_captions() {

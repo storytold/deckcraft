@@ -6,30 +6,36 @@ use serde_json::{Value, json};
 
 use super::{
     CommandSpec, bad, bool_or, bool_param, cmd, color_param, edit_shapes, f64_param, has_selection, has_slide, id_param, ok, opt_usize_param,
-    str_param, table_drawn_heights, xfrm_of,
+    rect_json, str_param, table_drawn_heights, xfrm_of,
 };
 use crate::{DocState, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("table.insertRowAbove", "Insert Above", ["Table Layout", "Rows & Columns"], None, "{row?, id?}", has_selection, |s, p| rows_cols(
-            s,
-            p,
-            "rowAbove",
-            "table.insertRowAbove"
-        )),
-        cmd!("table.insertRowBelow", "Insert Below", ["Table Layout", "Rows & Columns"], None, "{row?, id?}", has_selection, |s, p| rows_cols(
-            s,
-            p,
-            "rowBelow",
-            "table.insertRowBelow"
-        )),
+        cmd!(
+            "table.insertRowAbove",
+            "Insert Above",
+            ["Table Layout", "Rows & Columns"],
+            None,
+            "{row?, id?} → {changed, rect, rows, cols, overflows: bool}",
+            has_selection,
+            |s, p| rows_cols(s, p, "rowAbove", "table.insertRowAbove")
+        ),
+        cmd!(
+            "table.insertRowBelow",
+            "Insert Below",
+            ["Table Layout", "Rows & Columns"],
+            None,
+            "{row?, id?} → {changed, rect, rows, cols, overflows: bool}",
+            has_selection,
+            |s, p| rows_cols(s, p, "rowBelow", "table.insertRowBelow")
+        ),
         cmd!(
             "table.insertColumnLeft",
             "Insert Left",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
+            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} → {changed, rect, rows, cols, overflows: bool}; the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colLeft", "table.insertColumnLeft")
         ),
@@ -38,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Right",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
+            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} → {changed, rect, rows, cols, overflows: bool}; the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colRight", "table.insertColumnRight")
         ),
@@ -69,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table Styles",
             ["Table Design", "Table Styles"],
             None,
-            "{style: medium2-accent1|light1-accent2|dark1-tx1|grid|none…, id?}",
+            "{style: none|grid|<light1|light2|medium2|medium4|dark1>-<tx1|accent1…accent6> (medium2-accent1, light1-accent2, dark1-tx1…; an unknown id is refused naming them), id?}",
             has_selection,
             style
         ),
@@ -357,6 +363,7 @@ fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result
     let id = table_id(s, p, name)?;
     let (r, c) = at(s, p, id, name)?;
     let (r, c) = (r.value(), c.value());
+    let grows = matches!(op, "rowAbove" | "rowBelow" | "colLeft" | "colRight");
     // Absent or null: keepWidth is false, so an inserted column widens the table; the column
     // inserts refuse any other non-bool value rather than silently take it as the default (the
     // row inserts ignore keepWidth).
@@ -368,7 +375,7 @@ fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result
         _ => false,
     };
     let op = op.to_string();
-    with_table(s, id, name, move |t| {
+    let answer = with_table(s, id, name, move |t| {
         match op.as_str() {
             "rowAbove" | "rowBelow" | "colLeft" | "colRight" => {
                 let ok = match op.as_str() {
@@ -393,7 +400,28 @@ fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result
             }
         }
         Ok(())
-    })
+    })?;
+    if !grows {
+        return Ok(answer);
+    }
+    // The table grew: its box, size and whether it now runs off the slide, so no inspect is needed.
+    let st = s.doc()?;
+    let Some(sh) = super::current_shapes(&st.doc, &st.selection).and_then(|v| deckcraft_model::find_shape(v, id)) else { return Ok(answer) };
+    let ShapeKind::Table(t) = &sh.kind else { return Ok(answer) };
+    let x = xfrm_of(&st.doc, &st.selection, sh);
+    let size = st.doc.slide_size;
+    // The box as drawn: a rotated table can leave the slide while its unrotated frame is inside.
+    let b = x.bounds();
+    let overflows = b.x0 < 0.0 || b.y0 < 0.0 || b.x1 > size.width || b.y1 > size.height;
+    let mut out = match answer {
+        Value::Object(o) => o,
+        n => serde_json::Map::from_iter([("changed".to_string(), n)]),
+    };
+    out.insert("rect".into(), rect_json(&x));
+    out.insert("rows".into(), json!(t.n_rows()));
+    out.insert("cols".into(), json!(t.n_cols()));
+    out.insert("overflows".into(), json!(overflows));
+    Ok(Value::Object(out))
 }
 
 /// Insert a column before `at` that looks like column `neighbour` (the one it is inserted beside):
@@ -508,6 +536,12 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
 fn style(s: &mut Session, p: &Value) -> Result<Value> {
     let id = table_id(s, p, "table.style")?;
     let st = str_param(p, "style").ok_or_else(|| bad("table.style", "missing `style`"))?.to_string();
+    // The built-in ids, then the styles the file defines (by their GUID).
+    let mut known: Vec<String> = deckcraft_model::table::table_styles().into_iter().map(|(id, _)| id).collect();
+    known.extend(s.doc()?.doc.table_styles.iter().map(|d| d.id.clone()));
+    if !known.contains(&st) {
+        return Err(bad("table.style", format!("no table style `{st}`; the styles are {}", known.join(", "))));
+    }
     with_table(s, id, "table.style", move |t| {
         t.style = st.clone();
         Ok(())

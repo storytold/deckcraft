@@ -30,7 +30,7 @@ fn picture_mode(h: &Harness<'_, SlideApp>) -> PictureMode {
 
 #[test]
 fn picture_fill_shows_transparency_and_tiling() {
-    for (params, picture) in [(json!({"color": "accent1"}), false), (json!({"picture": PNG, "name": "dot.png"}), true)] {
+    for (params, picture) in [(json!({"color": "accent1"}), false), (json!({"picture": PNG}), true)] {
         let mut s = Session::with_new();
         s.execute("design.background", &params).unwrap();
         let mut h = harness(s);
@@ -63,7 +63,7 @@ fn picture_fill_shows_transparency_and_tiling() {
 #[test]
 fn apply_to_all_copies_the_picture() {
     let mut s = Session::with_new();
-    s.execute("design.background", &json!({"picture": PNG, "name": "dot.png"})).unwrap();
+    s.execute("design.background", &json!({"picture": PNG})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("slide.go", &json!({"index": 0})).unwrap();
     let mut h = harness(s);

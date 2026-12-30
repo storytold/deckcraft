@@ -15,7 +15,8 @@ use deckcraft_model::{
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, NOTHING_SELECTED, bad, bool_or, cmd, current_shapes, has_doc, has_selection, shape_of, str_param, targets, xfrm_of,
+    CommandSpec, NO_ID_SPACE, NOTHING_SELECTED, bad, bool_or, cmd, current_shapes, has_doc, has_selection, rect_json, shape_of, str_param, targets,
+    xfrm_of,
 };
 use crate::{EngineError, Result, Session};
 

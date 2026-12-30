@@ -118,10 +118,12 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
                 "h9" => ("handouts", 9),
                 _ => ("slides", 0),
             };
-            pdf_resolution(
-                json!({"layout": layout, "perPage": per_page, "includeHidden": fields.bool("hidden").unwrap_or(false)}),
-                fields.bool("smallerPdf").unwrap_or(false),
-            )
+            let mut params = json!({"layout": layout, "includeHidden": fields.bool("hidden").unwrap_or(false)});
+            // `perPage` is a handouts setting; `file.export` refuses it with the other layouts.
+            if layout == "handouts" {
+                params["perPage"] = json!(per_page);
+            }
+            pdf_resolution(params, fields.bool("smallerPdf").unwrap_or(false))
         }
         "png" | "pngAll" => {
             json!({"transparentBackground": fields.bool("pngTransparent").unwrap_or(false)})
