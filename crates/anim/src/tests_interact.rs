@@ -218,6 +218,27 @@ fn each_click_plays_one_step_of_a_trigger_and_a_click_completes_a_playing_step()
 }
 
 #[test]
+fn a_reanchored_trigger_clock_does_not_count_the_paused_interval() {
+    let s = slide(1000, vec![shape(1), shape(2)], vec![exit_on_click(1, 2, 5000)], true);
+    let pres = Presentation { slides: vec![s], ..Default::default() };
+    let mut r = Run::new(pres, vec![vec![hit(2, None), hit(1, None)]]);
+    assert_eq!(r.click(), Click::Animated);
+    r.now = 2.0;
+    let tl = r.tl();
+    r.show.tick(&tl, 2.0);
+    assert!((r.show.trigger_plays()[0].t - 2.0).abs() < 1e-9);
+    // Pause held the clock at 2 s; resume lands at wall 12 s and reanchors the trigger clock.
+    r.now = 12.0;
+    r.show.reanchor_triggers(r.now);
+    r.now = 12.05;
+    let tl = r.tl();
+    r.show.tick(&tl, r.now);
+    let t = r.show.trigger_plays()[0].t;
+    assert!((t - 2.05).abs() < 1e-6, "the paused interval is not counted: {t}");
+    assert!(r.show.trigger_playing(), "the animation is still running");
+}
+
+#[test]
 fn a_ring_of_triggers_goes_round_and_round() {
     // Soccer's score: clicking shape k hides it and shows shape k+1; the last shows the first again.
     let ring = 4u32;

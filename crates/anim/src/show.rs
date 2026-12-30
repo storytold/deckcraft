@@ -193,6 +193,15 @@ impl ShowState {
         if pres.show.without_animation { 0 } else { ShowState::timeline(pres, i).steps() }
     }
 
+    /// Reanchor the triggered-animation clock at `now` without advancing any playhead. A caller
+    /// that jumps the show clock (recording resume) uses this so the next `tick` does not count
+    /// the jump as playback time.
+    pub fn reanchor_triggers(&mut self, now: f64) {
+        if now.is_finite() {
+            self.last_now = Some(now);
+        }
+    }
+
     /// Save what was played on the current slide before the show moves away from it. A main step
     /// that is playing is taken to its end. Triggered animations keep their place: their clock only
     /// runs while the slide is shown, and they go on from there when the show comes back.

@@ -361,7 +361,7 @@ impl Show {
             strokes: vec![],
             stroke_styles: vec![],
             ink_mode: InkMode::Arrow,
-            ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
+            ink_color: doc.show.pen_color,
             ink_width: 2.25,
             ink_strokes: vec![],
             recorded: vec![],
@@ -780,6 +780,9 @@ impl Show {
         self.capturing = true;
         self.pause_clock = None;
         let dt = (now - at).max(0.0);
+        // A triggered animation measures elapsed time from its own last tick; without
+        // reanchoring, the next tick after Resume adds the whole pause interval.
+        self.state.reanchor_triggers(now);
         let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
         // Returning to the paused slide is still a fresh visit: navigation reset its clock.
         let moved = moved || self.pause_slide_start.take().is_some_and(|start| (self.slide_start - start).abs() > f64::EPSILON);
@@ -802,6 +805,14 @@ impl Show {
         if dt.is_finite() {
             self.show_start += dt;
             self.last_move += dt;
+            // A running transition keeps its remaining time: both timestamps move with the
+            // show clock so the pause interval never completes it.
+            if let Some(trans) = self.trans.as_mut() {
+                trans.start += dt;
+                if let Some(clock) = trans.clock.as_mut() {
+                    *clock += dt;
+                }
+            }
             if moved {
                 // The off interval belongs to the slide left at Pause; a new slide starts fresh.
                 if self.mic_off_at.is_some() {

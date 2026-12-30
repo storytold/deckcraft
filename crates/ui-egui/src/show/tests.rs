@@ -908,6 +908,38 @@ fn paragraph_animations_follow_the_order_their_triggers_were_clicked() {
 }
 
 #[test]
+fn a_show_starts_with_the_presentation_pen_color() {
+    let pen = deckcraft_model::Rgba::rgb(0x12, 0x34, 0x56);
+    let mut s = deckcraft_engine::Session::with_new();
+    let mut doc = (*s.active().unwrap().doc).clone();
+    doc.show.pen_color = pen;
+    let mut show = Show::new(&doc, 0, false, false);
+    assert_eq!(show.ink_color(), pen, "ordinary slide shows draw with the presentation's pen color");
+    let chosen = deckcraft_model::Rgba::rgb(0xAA, 0xBB, 0xCC);
+    show.set_ink_color(chosen);
+    assert_eq!(show.ink_color(), chosen, "an explicit toolbar color change still wins");
+}
+
+#[test]
+fn resuming_recording_shifts_an_active_transition_clock() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 1000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let tr = show.trans.as_mut().expect("the fade plays");
+    assert_eq!(tr.progress(10.0), 0.0, "the first frame primes the transition");
+    assert_eq!(tr.progress(10.25), 0.0, "the clock starts on the frame after");
+    let before = tr.progress(11.0);
+    assert!((before - 0.75).abs() < 1e-9, "{before}");
+    show.pause_recording(11.0);
+    show.resume_recording(21.0);
+    let after = show.trans.as_mut().expect("the transition is still active").progress(21.0);
+    assert!((after - before).abs() < 1e-9, "the paused interval is not counted: {after} vs {before}");
+}
+
+#[test]
 fn a_slow_first_frame_does_not_use_up_the_transition() {
     // #1385: the clock started at the key press, so rendering the new slide for longer than the
     // transition's duration showed the next slide with no transition at all.

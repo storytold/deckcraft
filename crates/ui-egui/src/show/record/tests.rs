@@ -160,6 +160,30 @@ fn pause_and_resume_are_buttons_on_the_top_bar() {
 }
 
 #[test]
+fn pausing_and_navigating_in_one_pass_keeps_the_outgoing_slide_timing() {
+    let mut h = harness(app_with(2));
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(4);
+    // Queue the Pause shortcut and the bottom strip's Next click for the same pass.
+    h.get_by_label("Next slide").click();
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::P,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    });
+    h.step();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.state.slide, 1, "the click navigated");
+    assert_eq!(show.record_view.status, RecordStatus::Paused, "the shortcut paused");
+    assert!(show.timings.iter().any(|(slide, secs)| *slide == 0 && *secs > 0.0), "the outgoing slide's time was recorded: {:?}", show.timings);
+    assert!(!show.timings.iter().any(|(slide, _)| *slide == 1), "the destination got no zero-length timing: {:?}", show.timings);
+}
+
+#[test]
 fn the_bottom_chevrons_navigate_the_show() {
     let mut h = harness(app_with(3));
     open_record(&mut h, 0);
