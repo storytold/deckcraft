@@ -9,6 +9,9 @@ use serde_json::json;
 
 use crate::{Services, SlideApp};
 
+/// A width that shows every Camera Format group whole, so its gallery and buttons take clicks.
+const WIDE: f32 = 3400.0;
+
 /// A blank deck with one selected Cameo, on the Camera Format tab, in a `width` px window.
 fn cameo_app(width: f32) -> (Harness<'static, SlideApp>, ShapeId) {
     let mut s = Session::with_new();
@@ -80,7 +83,8 @@ fn the_tab_wires_the_camera_and_picture_commands() {
 
 #[test]
 fn the_styles_gallery_applies_a_preset_once_and_undoably() {
-    let (mut h, id) = cameo_app(1920.0);
+    let (mut h, id) = cameo_app(WIDE);
+    assert!(h.query_by_label("Scroll ribbon right").is_none(), "the Camera Format ribbon row fits {WIDE} px");
     let undo = h.state().session.active().unwrap().history.undo.len();
     h.get_by_label("Center Shadow Circle").click();
     h.run_steps(2);
@@ -97,9 +101,10 @@ fn apply_to_all_slides_styles_every_cameo() {
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     s.execute("slide.new", &json!({})).unwrap();
     s.execute("insert.cameo", &json!({"all": true})).unwrap();
-    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |_| {});
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(WIDE, 900.0)), |_| {});
     h.state_mut().ui.tab = "Camera Format".into();
     h.run_steps(4);
+    assert!(h.query_by_label("Scroll ribbon right").is_none(), "the Camera Format ribbon row fits {WIDE} px");
     h.get_by_label("Center Shadow Rectangle").click();
     h.run_steps(2);
     h.get_by_label("Apply to All Slides").click();

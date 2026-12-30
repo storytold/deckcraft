@@ -272,7 +272,7 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.ink_mode() == InkMode::Eraser && self.on_slide() {
             let at = self.show.view.to_doc(pointer.pos);
             self.show.strokes.retain(|stroke| !stroke_near(stroke, at, 8.0));
-            ctx_erase_ink(&mut self.show, at, self.doc);
+            ctx_erase_ink(self.show, at, self.doc);
             cx.request_repaint();
             // The eraser owns the gesture even with no stroke near the click: falling through
             // would advance the slide instead of doing nothing.

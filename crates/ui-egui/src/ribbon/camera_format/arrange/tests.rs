@@ -10,25 +10,28 @@ use serde_json::json;
 
 use crate::{Services, SlideApp};
 
+/// A width that shows every Camera Format group whole, so the Arrange and Camera Styles controls
+/// take their clicks.
+const WIDE: f32 = 3400.0;
+
 /// A blank slide holding the shapes `build` adds; `select` picks which are selected.
 /// The harness plus the ids the build made, in document order: a test selects by index and then
 /// needs the id it picked.
 fn harness(build: impl FnOnce(&mut Session) -> Vec<u32>, select: &[u32]) -> (Harness<'static, SlideApp>, Vec<u32>) {
+    let (h, ids) = app(build, select, WIDE);
+    assert!(h.query_by_label("Scroll ribbon right").is_none(), "the Camera Format ribbon row fits {WIDE} px");
+    (h, ids)
+}
+
+/// The same slide on the Camera Format tab in a `width` px window.
+fn app(build: impl FnOnce(&mut Session) -> Vec<u32>, select: &[u32], width: f32) -> (Harness<'static, SlideApp>, Vec<u32>) {
     let mut s = Session::with_new();
     s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
     let ids = build(&mut s);
     let picked: Vec<u32> = select.iter().map(|&i| ids[usize::try_from(i).unwrap()]).collect();
     s.execute("selection.select", &json!({"ids": picked})).unwrap();
-    let ctx = egui::Context::default();
-    let mut app = crate::test_harness::test_app_on(&ctx, s, Services::default());
-    app.ui.tab = "Camera Format".into();
-    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Camera Format".into();
     h.run_steps(4);
     (h, ids)
 }
@@ -64,24 +67,7 @@ fn pick(h: &mut Harness<'_, SlideApp>, opener: &str, item: &str) {
 #[test]
 fn the_arrange_section_draws_every_control_for_a_cameo() {
     for width in [1600.0, 1920.0] {
-        let (h, _) = {
-            let mut s = Session::with_new();
-            s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
-            let id = cameo(&mut s, 200.0);
-            s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-            let ctx = egui::Context::default();
-            let mut app = crate::test_harness::test_app_on(&ctx, s, Services::default());
-            app.ui.tab = "Camera Format".into();
-            let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(width, 900.0)).build_ui_state(
-                |ui, app: &mut SlideApp| {
-                    app.logic(ui.ctx());
-                    app.ui(ui);
-                },
-                app,
-            );
-            h.run_steps(4);
-            (h, id)
-        };
+        let (h, _) = app(|s| vec![cameo(s, 200.0)], &[0], width);
         for label in [
             "Bring Forward",
             "Bring Forward options",
@@ -151,24 +137,8 @@ fn send_backward_steps_once_and_the_menu_sends_to_back() {
 
 #[test]
 fn the_selection_pane_opens_on_the_cameo_and_lists_it() {
-    let (mut h, id) = {
-        let mut s = Session::with_new();
-        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
-        let id = cameo(&mut s, 200.0);
-        s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let ctx = egui::Context::default();
-        let mut app = crate::test_harness::test_app_on(&ctx, s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-        h.run_steps(4);
-        (h, id)
-    };
+    let (mut h, ids) = harness(|s| vec![cameo(s, 200.0)], &[0]);
+    let id = ids[0];
     let undo = undos(&h);
     h.get_by_label("Selection Pane").click();
     h.run_steps(2);
@@ -183,24 +153,8 @@ fn the_selection_pane_opens_on_the_cameo_and_lists_it() {
 
 #[test]
 fn align_moves_the_cameo_to_the_slide_edges() {
-    let (mut h, id) = {
-        let mut s = Session::with_new();
-        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
-        let id = cameo(&mut s, 200.0);
-        s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let ctx = egui::Context::default();
-        let mut app = crate::test_harness::test_app_on(&ctx, s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-        h.run_steps(4);
-        (h, id)
-    };
+    let (mut h, ids) = harness(|s| vec![cameo(s, 200.0)], &[0]);
+    let id = ids[0];
     let xfrm = shape(&h, id).xfrm.expect("cameo box");
     assert!(xfrm.x > 0.0 && xfrm.y > 0.0);
     pick(&mut h, "Align", "Align Left");
@@ -241,24 +195,8 @@ fn the_cameo_groups_with_another_shape_and_keeps_its_marker() {
 
 #[test]
 fn rotate_turns_the_cameo_and_the_menu_flips_it() {
-    let (mut h, id) = {
-        let mut s = Session::with_new();
-        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
-        let id = cameo(&mut s, 200.0);
-        s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let ctx = egui::Context::default();
-        let mut app = crate::test_harness::test_app_on(&ctx, s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-        h.run_steps(4);
-        (h, id)
-    };
+    let (mut h, ids) = harness(|s| vec![cameo(s, 200.0)], &[0]);
+    let id = ids[0];
     assert_eq!(shape(&h, id).xfrm.expect("box").rot, 0.0);
     h.get_by_label("Rotate").click();
     h.run_steps(2);

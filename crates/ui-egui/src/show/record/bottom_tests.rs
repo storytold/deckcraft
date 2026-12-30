@@ -243,12 +243,12 @@ fn a_colour_click_selects_the_swatch_and_starts_the_pen() {
     assert_eq!(h.state().1.ink.tool, InkTool::Pen, "the arrow gives way to the chosen pen");
     assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[3]));
     assert_eq!(h.get_by_label("Ink colour 4 Red").accesskit_node().toggled(), Some(Toggled::True));
-    assert_eq!(h.get_by_label("Ink colour 9 Purple").accesskit_node().toggled(), Some(Toggled::False));
-    h.get_by_label("Ink colour 9 Purple").click();
+    assert_eq!(h.get_by_label("Ink colour 9 Blue").accesskit_node().toggled(), Some(Toggled::False));
+    h.get_by_label("Ink colour 9 Blue").click();
     h.run();
     assert_eq!(h.state().1.ink.color, 8);
     assert_eq!(h.get_by_label("Ink colour 4 Red").accesskit_node().toggled(), Some(Toggled::False));
-    assert_eq!(h.get_by_label("Ink colour 9 Purple").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_label("Ink colour 9 Blue").accesskit_node().toggled(), Some(Toggled::True));
 }
 
 #[test]

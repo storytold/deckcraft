@@ -211,7 +211,15 @@ fn the_ink_bar_selects_tools_and_colours() {
     h.get_by_label("Ink colour 4 Red").click();
     h.run_steps(2);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.ink.color, 3);
-    h.get_by_label("Pen").click();
+    // The show's own floating bar has a second "Pen" toggle; the ink bar's tool is the one in
+    // the Record view's bottom strip.
+    let bottom = {
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let show = h.state().show.as_ref().unwrap();
+        layout(h.ctx.content_rect(), &doc, &show.record_view).bottom
+    };
+    let pen = h.query_all_by_label("Pen").find(|node| bottom.contains(node.rect().center())).expect("the ink bar's Pen tool");
+    pen.click();
     h.run_steps(2);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.ink.tool, InkTool::Pen);
     h.get_by_label("Eraser").click();
@@ -225,7 +233,7 @@ fn the_views_menu_switches_layouts() {
     let mut h = harness(app_with(2));
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
-    h.get_by_label("Views").click();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Views: Teleprompter").click();
     h.run_steps(2);
     h.get_by_label("Slide").click();
     h.run_steps(2);

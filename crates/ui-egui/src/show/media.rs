@@ -86,14 +86,6 @@ pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) -> bool {
     show.pending_media.len() != before
 }
 
-/// Carry out the media effects the show's steps set off: Play starts from the beginning unless
-/// the clip is already playing, Pause toggles, Stop stops.
-pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
-    for (id, effect, _) in std::mem::take(&mut show.media_cues) {
-        apply_cue(app, show, doc_uid, doc, id, &effect);
-    }
-}
-
 fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, id: ShapeId, effect: &str) {
     let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { return };
     // The presenter took over the clip: a start scheduled for it must not fire later.

@@ -167,7 +167,7 @@ impl Recorder {
         if let Some(mic) = mic.as_deref_mut() {
             mic.stop();
         }
-        if let Some(mic) = mic.as_deref_mut() {
+        if let Some(mic) = mic {
             self.tick(Some(mic));
         }
         let Some(take) = self.take.take() else { return Err("No recording is in progress".into()) };

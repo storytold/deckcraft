@@ -116,12 +116,6 @@ impl CameraHost {
         self.texture.as_ref().map(|(_, t)| t)
     }
 
-    /// The show whose camera need is already known; the logic pass compares this to the live
-    /// show's identity and slide before cloning the presentation.
-    pub(crate) fn show_instance(&self) -> Option<(u64, usize)> {
-        self.show_instance
-    }
-
     /// A sentence for a tooltip or the status bar.
     pub fn status_text(&self) -> String {
         match &self.status {
@@ -469,7 +463,7 @@ fn cameo_state_at(cameo: &CameoBox<'_>, tl: &deckcraft_anim::Timeline, t: f64) -
             let cur = inherited_clip.unwrap_or([0.0, 0.0, 1.0, 1.0]);
             inherited_clip = Some([cur[0].max(fx0), cur[1].max(fy0), cur[2].min(fx1), cur[3].min(fy1)]);
         }
-        prefix = prefix * *child_map;
+        prefix *= *child_map;
     }
     if let Some(c) = inherited_clip {
         state.clip = Some(match state.clip {
@@ -759,7 +753,7 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
         ]));
     }
     for m in meshes {
-        for tri in m.indices.chunks_exact(3) {
+        for tri in m.indices.as_chunks::<3>().0 {
             let mut poly = Vec::with_capacity(3);
             for &i in tri {
                 let p = m.vertices[i as usize].pos;
@@ -768,7 +762,7 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
             polys.push(ccw(poly));
         }
     }
-    let Some(first) = polys.first().cloned() else { return None };
+    let first = polys.first().cloned()?;
     // Fold pairwise unions keeping i_overlay's Shape structure (outer contour + hole contours).
     let mut shapes: Vec<Vec<Vec<[f64; 2]>>> = vec![vec![first]];
     for poly in polys.into_iter().skip(1) {
@@ -826,7 +820,7 @@ fn triangulate_shape(shape: &[Vec<[f64; 2]>]) -> Vec<[[f64; 2]; 3]> {
             }
         }
         cross.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for chunk in cross.chunks_exact(2) {
+        for chunk in cross.as_chunks::<2>().0 {
             let (_, l0, l1) = chunk[0];
             let (_, r0, r1) = chunk[1];
             if (r0 - l0).abs() <= 1e-9 && (r1 - l1).abs() <= 1e-9 {
@@ -841,63 +835,6 @@ fn triangulate_shape(shape: &[Vec<[f64; 2]>]) -> Vec<[[f64; 2]; 3]> {
         }
     }
     out
-}
-
-/// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
-pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
-    let fills = cameo_fills(shape, x.w, x.h);
-    let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, None, to_screen);
-    (!mesh.is_empty()).then_some(mesh)
-}
-
-/// Clip a mask mesh to `rect`: each triangle is clipped with Sutherland–Hodgman and fanned back
-/// into triangles. Mask meshes carry no meaningful UV/colour (they only sample the overlay), so
-/// clipped vertices keep the white mask colour.
-pub(crate) fn clip_mask_rect(mesh: &egui::Mesh, rect: Rect) -> egui::Mesh {
-    fn clip(poly: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2, Pos2) -> Pos2) -> Vec<Pos2> {
-        let mut out = Vec::new();
-        for i in 0..poly.len() {
-            let cur = poly[i];
-            let prev = poly[(i + poly.len() - 1) % poly.len()];
-            match (inside(prev), inside(cur)) {
-                (true, true) => out.push(cur),
-                (true, false) => out.push(cross(prev, cur)),
-                (false, true) => {
-                    out.push(cross(prev, cur));
-                    out.push(cur);
-                }
-                (false, false) => {}
-            }
-        }
-        out
-    }
-    let mut out = egui::Mesh::with_texture(mesh.texture_id);
-    for tri in mesh.indices.chunks_exact(3) {
-        let p = |i: u32| mesh.vertices[i as usize].pos;
-        let mut poly = vec![p(tri[0]), p(tri[1]), p(tri[2])];
-        poly = clip(&poly, |q| q.x >= rect.min.x, |a, b| pos2(rect.min.x, lerp_y(a, b, rect.min.x)));
-        poly = clip(&poly, |q| q.x <= rect.max.x, |a, b| pos2(rect.max.x, lerp_y(a, b, rect.max.x)));
-        poly = clip(&poly, |q| q.y >= rect.min.y, |a, b| pos2(lerp_x(a, b, rect.min.y), rect.min.y));
-        poly = clip(&poly, |q| q.y <= rect.max.y, |a, b| pos2(lerp_x(a, b, rect.max.y), rect.max.y));
-        if poly.len() < 3 {
-            continue;
-        }
-        let base = out.vertices.len() as u32;
-        for q in &poly {
-            out.vertices.push(egui::epaint::Vertex { pos: *q, uv: Pos2::ZERO, color: Color32::WHITE });
-        }
-        for i in 1..poly.len() - 1 {
-            out.indices.extend_from_slice(&[base, base + i as u32, base + i as u32 + 1]);
-        }
-    }
-    out
-}
-
-fn lerp_x(a: Pos2, b: Pos2, y: f32) -> f32 {
-    if (b.y - a.y).abs() < 1e-6 { a.x } else { a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y) }
-}
-fn lerp_y(a: Pos2, b: Pos2, x: f32) -> f32 {
-    if (b.x - a.x).abs() < 1e-6 { a.y } else { a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) }
 }
 
 /// Clip a shape-local contour to a unit reveal rectangle.
@@ -945,14 +882,6 @@ fn clip_contour(points: &[Point], w: f64, h: f64, clip: [f64; 4]) -> Vec<Point> 
     poly
 }
 
-/// The first mesh among paint shapes (a Cameo's backing), used as overlay mask geometry.
-pub(crate) fn mask_of(shapes: &[egui::Shape]) -> Option<egui::Mesh> {
-    shapes.iter().find_map(|s| match s {
-        egui::Shape::Mesh(m) => Some((**m).clone()),
-        _ => None,
-    })
-}
-
 /// The opacity a live frame is painted at, or `None` when the show does not show the Cameo: media
 /// hidden until it plays (`hidden`), or the animation's own visibility and fade.
 pub(crate) fn live_opacity(hidden: &[ShapeId], id: ShapeId, st: &ShapeState) -> Option<f64> {
@@ -988,9 +917,6 @@ pub(crate) struct CameoBox<'a> {
     pub shape: &'a deckcraft_model::Shape,
     pub xfrm: deckcraft_geom::Xfrm,
     pub parent: deckcraft_geom::Affine,
-    /// Enclosing groups, outermost first: their animation visibility/opacity applies to the
-    /// live frame as it does to the rendered shape.
-    pub ancestors: Vec<ShapeId>,
     /// Per-ancestor local mapping: (group id, group-local box transform B, child mapping G).
     /// Animating a group is `translate(offset) * B * around * B^-1` in its parent space, then `G`
     /// maps into the group's child coordinate space.
@@ -1006,7 +932,6 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>
         parent: deckcraft_geom::Affine,
         hidden: bool,
         depth: usize,
-        ancestors: &[ShapeId],
         out: &mut Vec<CameoBox<'a>>,
         groups: &[(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine)],
     ) {
@@ -1021,28 +946,20 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>
                     let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                     let local = deckcraft_geom::group_child_affine(&x, ch);
                     let gm = parent * local;
-                    let mut chain = ancestors.to_vec();
-                    chain.push(sh.id);
                     let mut gchain = groups.to_vec();
                     gchain.push((sh.id, x, local));
-                    walk(children, gm, hidden, depth + 1, &chain, out, &gchain);
+                    walk(children, gm, hidden, depth + 1, out, &gchain);
                 }
                 deckcraft_model::ShapeKind::Picture { .. } if !hidden && sh.is_cameo() => {
-                    out.push(CameoBox { shape: sh, xfrm: x, parent, ancestors: ancestors.to_vec(), groups: groups.to_vec() });
+                    out.push(CameoBox { shape: sh, xfrm: x, parent, groups: groups.to_vec() });
                 }
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &[], &mut out, &[]);
+    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut out, &[]);
     out
-}
-
-/// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
-/// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
-fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, None, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
@@ -1093,8 +1010,8 @@ fn cameo_shapes(
     vec![egui::Shape::mesh(backing), egui::Shape::mesh(mesh)]
 }
 
-/// [`paint_cameo`], but the caller clips the painter: the caller owns clipping because a Cameo
-/// may hang over the slide's edge or out of the zoom window.
+/// Paint the live frame in one Cameo, the caller clipping the painter: the caller owns clipping
+/// because a Cameo may hang over the slide's edge or out of the zoom window.
 pub(crate) fn paint_cameo_clipped(
     painter: &egui::Painter,
     texture: &TextureHandle,
@@ -1181,6 +1098,7 @@ fn dedup_contour(points: &[Point]) -> Vec<Point> {
 /// the shape transform (flips, rotation, animation) inside `to_screen`, so points arrive here in
 /// shape-local space. Triangles whose centre falls in a hole under the contour's fill rule are
 /// dropped, so the image and the backing keep the shape's transparency.
+#[allow(clippy::too_many_arguments)] // the mesh needs the fills, placement, texture, crop, reveal and tint together
 fn cameo_mesh(
     fills: &[CameoFill],
     x: Xfrm,
@@ -1894,9 +1812,9 @@ mod tests {
         assert!((ex.x * ey.x + ex.y * ey.y).abs() > 1e-3, "the non-uniform group scale skews the child: ex={ex:?} ey={ey:?}");
     }
 
-    /// A reveal clip keeps the Cameo's own outline: clipped mask vertices stay inside the rect.
+    /// A reveal clip keeps the Cameo's own outline: disclosed mesh vertices stay inside the rect.
     #[test]
-    fn a_reveal_clips_the_cameo_mask() {
+    fn a_reveal_clips_the_cameo_mesh() {
         let shape = deckcraft_model::Shape {
             id: deckcraft_model::ShapeId(1),
             xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
@@ -1905,13 +1823,13 @@ mod tests {
             cameo: Some(deckcraft_model::Cameo::live()),
             ..Default::default()
         };
+        let x = Xfrm::new(0.0, 0.0, 100.0, 100.0);
         let to_screen = |p: Point| egui::pos2(p.x as f32, p.y as f32);
-        let mask = cameo_mask(&shape, Xfrm::new(0.0, 0.0, 100.0, 100.0), &to_screen).expect("mask");
-        let rect = egui::Rect::from_min_max(egui::pos2(25.0, 0.0), egui::pos2(75.0, 100.0));
-        let clipped = clip_mask_rect(&mask, rect);
-        assert!(!clipped.indices.is_empty(), "the reveal keeps part of the ellipse");
-        for v in &clipped.vertices {
-            assert!(v.pos.x >= rect.min.x - 0.01 && v.pos.x <= rect.max.x + 0.01, "{:?} outside {rect:?}", v.pos);
+        let mesh =
+            cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, Some([0.25, 0.0, 0.75, 1.0]), &to_screen);
+        assert!(!mesh.indices.is_empty(), "the reveal keeps part of the ellipse");
+        for v in &mesh.vertices {
+            assert!(v.pos.x >= 25.0 - 0.01 && v.pos.x <= 75.0 + 0.01, "{:?} outside the reveal", v.pos);
         }
     }
 
@@ -1975,7 +1893,9 @@ mod tests {
         assert_eq!(mesh.indices.len(), 6, "one quad is two triangles");
         let area: f32 = mesh
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let (a, b, c) = (mesh.vertices[t[0] as usize].pos, mesh.vertices[t[1] as usize].pos, mesh.vertices[t[2] as usize].pos);
                 ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5

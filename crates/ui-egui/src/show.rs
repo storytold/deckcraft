@@ -1896,6 +1896,32 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
     true
 }
 
+/// Keep a take that could not be written: as a recovery file in the session or temp directory if
+/// possible, otherwise in the in-memory pending list. Returns the clause appended to the status.
+fn preserve_take(
+    app: &mut SlideApp,
+    show: &mut Show,
+    commands: &[serde_json::Value],
+    memory_note: impl FnOnce(usize) -> String,
+) -> String {
+    let recovery_dir = app.session.recovery_dir.clone();
+    for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+        if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, commands) {
+            clear_pending_slot(&mut show.detached_pending);
+            return format!("; the take was kept at {}", path.display());
+        }
+    }
+    let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = show.detached_pending.filter(|i| *i < pending.len()) {
+        pending[slot] = commands.to_vec();
+    } else {
+        pending.push(commands.to_vec());
+        show.detached_pending = Some(pending.len() - 1);
+    }
+    show.save_memory_only = true;
+    memory_note(pending.len())
+}
+
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
     show.save_memory_only = false;
@@ -2006,27 +2032,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         let unresolved = referenced.iter().any(|i| mapped(*i).is_none());
         if commands.len() > 10_000 || unresolved {
             batch_refused = true;
-            let recovery_dir = app.session.recovery_dir.clone();
-            let mut kept = None;
-            for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
-                if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
-                    kept = Some(format!("; the take was kept at {}", path.display()));
-                    clear_pending_slot(&mut show.detached_pending);
-                    break;
-                }
-            }
-            let kept = kept.unwrap_or_else(|| {
-                let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(slot) = show.detached_pending.filter(|i| *i < pending.len()) {
-                    pending[slot] = commands.clone();
-                } else {
-                    pending.push(commands.clone());
-                    show.detached_pending = Some(pending.len() - 1);
-                }
-                show.save_memory_only = true;
+            let kept = preserve_take(app, show, &commands, |n| {
                 format!(
-                    "; no recovery file was written: the take is held only in memory ({} pending), cannot currently be retrieved, and is lost when the app exits",
-                    pending.len()
+                    "; no recovery file was written: the take is held only in memory ({n} pending), cannot currently be retrieved, and is lost when the app exits"
                 )
             });
             failed.push(format!("the take could not be written{kept}"));
@@ -2047,26 +2055,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     if !batch_refused && !failed.is_empty() {
         // The deck did not own the take (a command failed), so retain the payload as well.
-        let recovery_dir = app.session.recovery_dir.clone();
-        let mut kept = None;
-        for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
-            if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
-                kept = Some(format!("; the take was kept at {}", path.display()));
-                clear_pending_slot(&mut show.detached_pending);
-                break;
-            }
-        }
-        let kept = kept.unwrap_or_else(|| {
-            let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(slot) = show.detached_pending.filter(|i| *i < pending.len()) {
-                pending[slot] = commands.clone();
-            } else {
-                pending.push(commands.clone());
-                show.detached_pending = Some(pending.len() - 1);
-            }
-            show.save_memory_only = true;
-            format!("; the take is retained in memory ({} pending), not retrievable", pending.len())
-        });
+        let kept = preserve_take(app, show, &commands, |n| format!("; the take is retained in memory ({n} pending), not retrievable"));
         if let Some(first) = failed.first_mut() {
             first.push_str(&format!("; the take was preserved after a failed batch{kept}"));
         } else {

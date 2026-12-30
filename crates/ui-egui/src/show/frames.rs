@@ -383,8 +383,6 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
     doc.slides.get(slide).is_some_and(|slide| shapes_have_gifs(doc, &slide.shapes, 0))
 }
 
-/// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
-#[allow(clippy::too_many_arguments)] // camera joins the backdrop/content/overlay inputs
 /// Union coverage of the live layers painted so far, in the overlay image's pixel grid: 255 where
 /// any Cameo mask or video rectangle covers the pixel, 0 elsewhere. Overlapping masks are unioned
 /// once, so a band is never blended twice over the same pixel.
@@ -411,7 +409,7 @@ pub(super) fn union_coverage(
                 }
             }
             xs.sort_by(f64::total_cmp);
-            for pair in xs.chunks_exact(2) {
+            for pair in xs.as_chunks::<2>().0 {
                 let a = pair[0].max(0.0).floor() as usize;
                 let b = pair[1].min(w as f64).ceil() as usize;
                 for x in a..b.min(w) {
@@ -508,6 +506,8 @@ fn clip_polygon(points: &[deckcraft_geom::Point], w: f64, h: f64, clip: [f64; 4]
     poly
 }
 
+/// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
+#[allow(clippy::too_many_arguments)] // camera joins the backdrop/content/overlay inputs
 pub(crate) fn prepare(
     show: &mut Show,
     doc: &Arc<Presentation>,
@@ -629,7 +629,7 @@ pub(crate) fn prepare(
                     state.opacity *= group.opacity;
                     // Compose this group's animation in its own local box coordinates around its
                     // box centre, map through B to parent space, then through G to child space.
-                    parent = parent * group_animated_child(&group, group_xfrm, *child_map);
+                    parent *= group_animated_child(&group, group_xfrm, *child_map);
                 }
                 crate::camera::live_opacity(&hidden, b.shape.id, &state).map(|_| (b.shape.id, b.xfrm, parent, state))
             })
@@ -957,9 +957,9 @@ pub(super) fn band_skip(doc: &Presentation, slide: usize, band: &[ShapeId]) -> V
     all.into_iter().filter(|id| !keep.contains(id)).collect()
 }
 
-/// One ancestor group's animated mapping into its child space: `translate(offset) * B * around
-/// * B^-1 * G`, so offset/scale/rotation apply in the group's own local box coordinates rather
-/// than in slide space.
+/// One ancestor group's animated mapping into its child space —
+/// `translate(offset) * B * around * B^-1 * G` — so offset/scale/rotation apply in the group's
+/// own local box coordinates rather than in slide space.
 fn group_animated_child(
     state: &deckcraft_render::ShapeState,
     xfrm: &deckcraft_geom::Xfrm,
@@ -1027,11 +1027,10 @@ mod tests {
         let outer_xfrm = deckcraft_geom::Xfrm { x: 10.0, y: 20.0, w: 8.0, h: 6.0, rot: 0.0, flip_h: false, flip_v: false };
         let inner_xfrm = deckcraft_geom::Xfrm { x: 1.0, y: 2.0, w: 4.0, h: 4.0, rot: 0.0, flip_h: false, flip_v: false };
         let outer = ShapeState::default();
-        let mut inner = ShapeState::default();
-        inner.offset = deckcraft_geom::Vec2::new(7.0, -3.0);
+        let inner = ShapeState { offset: deckcraft_geom::Vec2::new(7.0, -3.0), ..Default::default() };
         let mut parent = deckcraft_geom::Affine::IDENTITY;
         for (state, xfrm, child) in [(&outer, &outer_xfrm, outer_child), (&inner, &inner_xfrm, inner_child)] {
-            parent = parent * group_animated_child(state, xfrm, child);
+            parent *= group_animated_child(state, xfrm, child);
         }
         let expected: deckcraft_geom::Affine = outer_child * deckcraft_geom::Affine::translate(deckcraft_geom::Vec2::new(7.0, -3.0)) * inner_child;
         let p = deckcraft_geom::Point::new(1.0, 0.0);

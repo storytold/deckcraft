@@ -479,6 +479,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the bar takes the show, document and the target clip together
 fn media_bar(
     app: &mut SlideApp,
     ui: &mut Ui,
