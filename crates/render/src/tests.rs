@@ -4205,6 +4205,38 @@ fn a_picture_glow_sizes_its_tiled_background_in_a_stretched_group_like_its_face(
     assert!(beside[0] > 60, "2 pt beside the opaque column, its glow tints the clear fill: {beside:?}");
 }
 
+#[test]
+fn a_picture_fills_glow_in_a_scaled_group_follows_its_face() {
+    // A shape's tiled picture fill (64 px at twice its size, right half opaque) in a group whose
+    // child space scales it: the face keeps each tile 96 pt wide on the slide, opaque from 148 to
+    // 196 pt across, and the glow mask has to lay its tiles out the same way. Cases: a group that
+    // halves the shape across, and one that doubles it with the shape turned and its fill upright,
+    // drawn in device pixels at 2x.
+    for (child, rot, upright, scale) in [(Xfrm::new(0.0, 0.0, 320.0, 160.0), 0.0, false, 1.0), (Xfrm::new(0.0, 0.0, 80.0, 80.0), 90.0, true, 2.0)] {
+        let mut p = picture_glow_deck(255, false, true, [0.0; 4], Xfrm { rot, ..child });
+        let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+        let mut shape = slide.shapes.remove(0);
+        let Some(Fill::Picture(fill)) = &mut shape.fill else { panic!("picture fill fixture") };
+        fill.upright = upright;
+        fill.mode = deckcraft_model::style::PictureMode::Tile { tx: 0.0, ty: 0.0, sx: 2.0, sy: 2.0, flip: "none".into(), align: "tl".into() };
+        slide.shapes = vec![Shape {
+            id: ShapeId(1599),
+            xfrm: Some(Xfrm::new(100.0, 100.0, 160.0, 160.0)),
+            kind: ShapeKind::Group { children: vec![shape], child },
+            ..Default::default()
+        }];
+        let image = render_slide(&p, 0, &RenderOpts { scale, ..Default::default() });
+        let at = |x: f64| glow_sample(&image, Point::new(x, 180.0), scale);
+        assert_eq!(at(172.0)[..3], [220, 30, 20], "the face's opaque column runs from 148 to 196 pt (rot {rot})");
+        let beside = at(198.0);
+        assert!(beside[0] > 60, "2 pt beside the opaque column, its glow tints the clear fill (rot {rot}): {beside:?}");
+        // Midway along the clear column, 24 pt from both opaque ones. A mask tile left in shape units
+        // would put an opaque column here.
+        let clear = at(220.0);
+        assert!(clear[0] < 50, "the middle of the clear column casts no glow (rot {rot}): {clear:?}");
+    }
+}
+
 fn upright_picture_background_alpha(gradient: bool) -> Image {
     let mut p = picture_glow_deck(255, false, false, [0.0; 4], Xfrm { rot: 90.0, ..Xfrm::new(100.0, 100.0, 160.0, 160.0) });
     let shape = &mut std::sync::Arc::make_mut(&mut p.slides[0]).shapes[0];
