@@ -414,6 +414,45 @@ fn editing_shrink_text_stores_the_layout_scale() {
     assert!(font_scale.is_some_and(|v| v < 1.0), "redo brings the stored fit back: {font_scale:?}");
 }
 
+/// A text box whose file sets no autofit keeps its size when typed in, and the save adds no
+/// setting; one with "resize shape to fit text", which a new text box has, still fits (#3349).
+#[test]
+fn typing_resizes_only_text_boxes_set_to_fit_their_text() {
+    let reopen = |s: &mut Session| {
+        let data = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap()["data"].clone();
+        s.execute("file.openBytes", &json!({"name": "boxes.pptx", "data": data})).unwrap();
+    };
+    for unset in [true, false] {
+        let mut s = session();
+        let id = s.execute("insert.textBox", &json!({"rect": [100, 100, 240, 200], "text": "Hi"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("shape.setBounds", &json!({"id": id, "h": 200})).unwrap();
+        if unset {
+            s.edit(|doc, sel| {
+                let shapes = crate::shapes_mut(doc, sel).unwrap();
+                deckcraft_model::find_shape_mut(shapes, ShapeId(id as u32)).unwrap().text.as_mut().unwrap().body.autofit = None;
+                Ok(())
+            })
+            .unwrap();
+        }
+        reopen(&mut s);
+        let before = s.doc().unwrap().shapes().last().unwrap().clone();
+        s.execute("text.edit", &json!({"id": before.id.0})).unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+        reopen(&mut s);
+        let after = s.doc().unwrap().shapes().last().unwrap().clone();
+        let (old, new) = (before.xfrm.unwrap(), after.xfrm.unwrap());
+        let text = after.text.unwrap();
+        assert!(text.text().contains('!'), "the edit was saved");
+        assert_eq!(text.body.autofit, before.text.unwrap().body.autofit, "the save keeps the setting as it was");
+        if unset {
+            assert_eq!(text.body.autofit, None);
+            assert_eq!(new, old, "a box with no autofit setting keeps its size");
+        } else {
+            assert!(new.h < old.h, "a tall box set to fit its text shrinks to it: {} -> {}", old.h, new.h);
+        }
+    }
+}
+
 #[test]
 fn smart_quotes_and_autocorrect() {
     let mut s = session();
@@ -1728,6 +1767,62 @@ fn escape_cancels_resize_but_keeps_ordinary_escape_behavior() {
     assert!(s.doc().unwrap().selection.text.is_some());
     s.key("Escape", Mods::default()).unwrap();
     assert!(s.doc().unwrap().selection.text.is_none(), "Escape still exits text editing");
+}
+
+/// Escape cancels a live shape or line creation drag without inserting, deselecting, or adding an undo step.
+#[test]
+fn escape_cancels_shape_creation_drag_without_inserting_or_deselecting() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let (before, selection, undo) = (s.doc().unwrap().shapes().len(), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+
+    let rect_tool = ToolKind::Shape { preset: "rect".into() };
+    s.set_tool(rect_tool.clone());
+    s.pointer(ev(PointerKind::Down, 260.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 380.0, 190.0)).unwrap();
+    assert!(s.tool.preview.is_some() && s.tool.dragging(), "the shape shows its preview while drawn");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.preview.is_none() && !s.tool.dragging(), "the cancelled shape leaves no preview");
+    assert!(s.tool.guides.is_empty() && s.tool.sites.is_empty() && s.tool.glue.is_none());
+    assert_eq!(s.tool.kind, rect_tool, "cancelling keeps the active tool, matching GUI cancel");
+    assert_eq!(s.doc().unwrap().shapes().len(), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    s.pointer(ev(PointerKind::Drag, 420.0, 210.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 420.0, 210.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before, "late release inserts nothing");
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 260.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 380.0, 190.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 380.0, 190.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before + 1, "the next draw inserts normally");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+
+    let (before, undo) = (s.doc().unwrap().shapes().len(), s.doc().unwrap().history.undo.len());
+    s.set_tool(ToolKind::Shape { preset: "line".into() });
+    s.pointer(ev(PointerKind::Down, 400.0, 100.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 520.0, 160.0)).unwrap();
+    assert!(s.tool.preview.is_some());
+    assert_eq!(s.key("Esc", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.preview.is_none() && !s.tool.dragging());
+    s.pointer(ev(PointerKind::Up, 520.0, 160.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before, "a cancelled line drag inserts no line");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 400.0, 200.0)).unwrap();
+    assert!(s.tool.dragging());
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(!s.tool.dragging());
+    s.pointer(ev(PointerKind::Up, 400.0, 200.0)).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before, "cancelling before moving inserts no default shape");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
 }
 
 /// A cancelled move takes its smart guides with it: none is left on the slide for the next tool's gesture.
@@ -9930,4 +10025,108 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     let kids = smartart_child_ids(&s, &r["id"]);
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
+}
+
+/// CodeRabbit on #3263: a bitmap-rewrite command must drop the retained SVG, which no longer
+/// depicts the rewritten bitmap; a command that changes nothing keeps it.
+#[test]
+fn bitmap_rewrites_drop_the_retained_svg() {
+    use deckcraft_model::ShapeKind;
+    let mut img = image::RgbaImage::new(80, 60);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (f64::from(x) - 40.0, f64::from(y) - 30.0);
+        *p = if dx * dx + dy * dy < 15.0 * 15.0 {
+            image::Rgba([220, 30, 30, 255])
+        } else {
+            let g = 255 - (x / 2) as u8;
+            image::Rgba([g, g, g, 255])
+        };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.picture", &json!({"name": "a.png", "data": cmd::base64_encode(&png)})).unwrap();
+    // Give the picture a retained SVG, as a PPTX svgBlip import does.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let svg = doc.add_media("a.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+        for slide in doc.slides.iter_mut() {
+            let slide = std::sync::Arc::make_mut(slide);
+            for sh in slide.shapes.iter_mut() {
+                if let ShapeKind::Picture { fill } = &mut sh.kind {
+                    fill.svg = Some(svg);
+                }
+            }
+        }
+    }
+    let svg_of = |s: &Session| match &s.doc().unwrap().selected_shapes()[0].kind {
+        ShapeKind::Picture { fill } => fill.svg,
+        k => panic!("{k:?}"),
+    };
+    assert!(svg_of(&s).is_some());
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    assert_eq!(svg_of(&s), None, "the processed bitmap is not the retained vector");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(svg_of(&s).is_some(), "undo restores the vector with the original bitmap");
+    s.execute("picture.removeBackground", &json!({})).unwrap();
+    assert_eq!(svg_of(&s), None, "the matted bitmap is not the retained vector");
+}
+
+#[test]
+fn restoring_the_artistic_original_drops_the_stale_svg() {
+    use deckcraft_model::ShapeKind;
+    let mut img = image::RgbaImage::new(80, 60);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (dx, dy) = (f64::from(x) - 40.0, f64::from(y) - 30.0);
+        *p = if dx * dx + dy * dy < 15.0 * 15.0 {
+            image::Rgba([220, 30, 30, 255])
+        } else {
+            let g = 255 - (x / 2) as u8;
+            image::Rgba([g, g, g, 255])
+        };
+    }
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.picture", &json!({"name": "a.png", "data": cmd::base64_encode(&png)})).unwrap();
+    // Simulate an externally authored file: a picture carrying both an
+    // artistic effect and an SVG that describes the processed bitmap.
+    fn set_svg(s: &mut Session) {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let svg = doc.add_media("a.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+        for slide in doc.slides.iter_mut() {
+            let slide = std::sync::Arc::make_mut(slide);
+            for sh in slide.shapes.iter_mut() {
+                if let ShapeKind::Picture { fill } = &mut sh.kind {
+                    fill.svg = Some(svg);
+                }
+            }
+        }
+    }
+    let state_of = |s: &Session| match &s.doc().unwrap().selected_shapes()[0].kind {
+        ShapeKind::Picture { fill } => (fill.svg, fill.artistic.is_some()),
+        k => panic!("{k:?}"),
+    };
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    set_svg(&mut s);
+    assert!(state_of(&s).0.is_some() && state_of(&s).1, "external state: svg plus an artistic effect");
+    s.execute("picture.artisticEffect", &json!({"effect": "none"})).unwrap();
+    assert_eq!(state_of(&s), (None, false), "the restored original is not the retained vector");
+    // With no effect in place, removing "none" is a no-op: the SVG still
+    // describes the current bitmap and must survive.
+    set_svg(&mut s);
+    s.execute("picture.artisticEffect", &json!({"effect": "none"})).unwrap();
+    assert!(state_of(&s).0.is_some(), "a no-op removal keeps the vector");
+    // picture.reset restores the original the same way.
+    s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur"})).unwrap();
+    set_svg(&mut s);
+    s.execute("picture.reset", &json!({})).unwrap();
+    assert_eq!(state_of(&s), (None, false), "reset restores the original, so the vector is stale");
+    set_svg(&mut s);
+    s.execute("picture.reset", &json!({})).unwrap();
+    assert!(state_of(&s).0.is_some(), "reset with no effect in place keeps the vector");
 }

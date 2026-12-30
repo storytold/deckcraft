@@ -116,8 +116,13 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     bars::show(ui, show, p.doc, p.room, p.now);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
-    let picked =
-        grid::sheet(ui, grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source }, show.state.slide, super::zoom::slide_aspect(p.doc));
+    let picked = grid::sheet(
+        ui,
+        grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source },
+        show.state.slide,
+        p.doc.slides.len(),
+        super::zoom::slide_aspect(p.doc),
+    );
     if let Some(index) = picked {
         show.grid = false;
         show.blank = None;
@@ -529,7 +534,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             }
             app.set_status("Slide timings recorded.");
         }
-        let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        if !show.preview_only {
+            let last = show.state.slide;
+            let _ = app.run("slide.go", json!({"index": last}));
+        }
     }
 }

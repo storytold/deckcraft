@@ -298,6 +298,8 @@ impl SlideApp {
                 if !self.palette_open {
                     self.palette_state = Default::default();
                 }
+                // The overlay opened last wins: the non-blocking icon sheet makes way for the palette.
+                self.icon_sheet = None;
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
