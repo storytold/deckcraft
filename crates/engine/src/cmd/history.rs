@@ -23,20 +23,20 @@ fn mark(s: &mut Session, _p: &Value) -> Result<Value> {
     let next = s.next_history_mark.wrapping_add(1);
     let id = if next == 0 { 1 } else { next };
     let st = s.doc_mut()?;
+    // An uncommitted composition or drag is not an undo step yet; snapshot the state it began from.
+    let (doc, selection, vertex_kind) = if let Some(c) = &st.composition {
+        (c.before.clone(), c.before_selection.clone(), vertex_kind)
+    } else if let Some(i) = &st.interaction {
+        (i.doc.clone(), i.selection.clone(), i.vertex_kind.clone())
+    } else {
+        (st.doc.clone(), st.selection.clone(), vertex_kind)
+    };
     let h = &mut st.history;
     if h.marks.len() >= MAX_HISTORY_MARKS {
         let drop = h.marks.iter().position(|m| m.stale).unwrap_or(0);
         h.marks.remove(drop);
     }
-    h.marks.push(HistoryMark {
-        id,
-        at: h.cursor(),
-        doc: st.doc.clone(),
-        selection: st.selection.clone(),
-        vertex_kind,
-        first_label: None,
-        stale: false,
-    });
+    h.marks.push(HistoryMark { id, at: h.cursor(), doc, selection, vertex_kind, first_label: None, stale: false });
     s.next_history_mark = id;
     Ok(json!({ "mark": id }))
 }
@@ -95,6 +95,8 @@ fn squash(s: &mut Session, p: &Value) -> Result<Value> {
     for other in &mut h.marks {
         if other.at > m.at {
             other.stale = true;
+        } else if other.at == m.at {
+            other.first_label = None;
         }
     }
     st.notes_run = None;
@@ -358,5 +360,57 @@ mod tests {
         let key = Arc::as_ptr(&h.undo[0].doc) as usize;
         assert_eq!(h.costs.len(), 1);
         assert!(h.costs.contains_key(&key));
+    }
+
+    #[test]
+    fn mark_during_composition_snapshots_pre_gesture_state() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        let shape_id = s.doc().unwrap().selection.text.as_ref().unwrap().shape;
+        let text_of = |s: &Session| {
+            s.doc().unwrap().shape(shape_id).unwrap().text.as_ref().unwrap().paragraphs[0].runs.iter().map(|r| r.text.as_str()).collect::<String>()
+        };
+        s.execute("text.insert", &json!({"text": "abc"})).unwrap();
+        let before_doc = s.doc().unwrap().doc.clone();
+        let before_sel = s.doc().unwrap().selection.clone();
+
+        s.execute("text.compose", &json!({"text": "pre"})).unwrap();
+        assert!(s.doc().unwrap().composition.is_some());
+        assert_eq!(text_of(&s), "abcpre");
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+
+        s.execute("text.commit", &json!({"text": "XYZ"})).unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().composition.is_none());
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before_doc));
+        assert_eq!(s.doc().unwrap().selection, before_sel);
+        assert_eq!(text_of(&s), "abc");
+    }
+
+    #[test]
+    fn squash_clears_cached_first_label_for_surviving_mark_at_same_position() {
+        let mut s = Session::with_new();
+        s.doc_mut().unwrap().history = History { limit: 1, ..Default::default() };
+
+        let outer = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        let inner = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": inner, "label": "Batch"})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+
+        s.execute("slide.rename", &json!({"index": 0, "name": "Renamed"})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": outer})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        assert_eq!(s.doc().unwrap().history.undo[0].label, "Batch");
     }
 }
