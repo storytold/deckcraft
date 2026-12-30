@@ -72,19 +72,19 @@ Today it can:
 - **Make decks**: slide masters and eleven layouts with placeholders that inherit position and
   formatting, eight original themes with colour and font schemes, sections, notes, comments,
   headers and footers, custom slide sizes.
-- **Draw**: 150+ preset shapes with adjust handles, connectors that stay glued to shapes, freeform,
+- **Draw**: ~180 preset shapes with adjust handles, connectors that stay glued to shapes, freeform,
   curve and scribble tools, merge shapes (union, combine, fragment, intersect, subtract), gradient,
   picture and pattern fills, outlines with dashes and arrowheads, shadows, glow, soft edges and
   reflections.
 - **Write**: in-place text editing with full font and paragraph formatting, bullets and numbering,
   columns, autofit, vertical text, fields and hyperlinks.
-- **Add content**: pictures with crop and corrections, tables with styles, charts, SmartArt basics,
+- **Add content**: pictures with crop and corrections, tables with styles, charts, Diagram basics,
   audio and video (MP3, AAC, FLAC, ALAC, Ogg, Opus, WAV, AIFF; H.264, HEVC, VP9, AV1).
 - **Present**: transitions (including Morph), entrance/emphasis/exit and motion-path animations,
   by-paragraph builds, full-screen slide show, presenter view, pen, rehearse timings, media playback.
 - **Exchange files**: open and save .pptx presentations, open PowerPoint 97–2003 .ppt/.pot/.pps files (import only: Save asks for a new name), export PDF (slides, notes pages, handouts
   with selectable text), PNG/JPEG, an animated GIF of the deck and outlines. Unsaved work is kept by AutoRecover.
-- **Automate**: 200+ commands with undo, all scriptable from the CLI, a JSON control channel and an
+- **Automate**: 330+ commands (230+ with undo), all scriptable from the CLI, a JSON control channel and an
   MCP server for AI agents.
 
 <table>
@@ -181,7 +181,8 @@ class, so it never reads or writes stable DeckCraft's settings, recovery autosav
 dictionary or single window state. The Nightly app is started only by ArtCraft Launcher
 (`--launch-profile nightly-v1 --profile-root <dir> -- <files>`); the profile root is validated and
 fenced against every stable data and install folder, so a Nightly window cannot fall back to
-stable state. Nightly is managed by the Launcher and does not self-update.
+stable state. Native Nightly is managed by the Launcher and does not self-update; Flatpak
+installations use the external software manager as described below.
 
 On Linux, the plain nightly `.tar.gz` starts through the canonical shared launcher template
 (`packaging/linux/nightly-launch.sh`, rendered from `craft-common-actions`'s
@@ -192,8 +193,13 @@ package, the Flatpak and the Arch handoff all pass `--launch-profile nightly-v1 
 -- <files>` to the GUI, so an unpacked or distro-installed copy is isolated without the Launcher.
 
 The channel's packaging lives in `packaging/nightly-common.sh`, `packaging/{linux,macos,windows}/nightly*`
-and `.github/workflows/nightly*.yml`. The producer and signer workflows are registered and can be
-dispatched by the reviewed release managers only; there is no schedule or automatic dispatch yet.
+and `.github/workflows/nightly*.yml`. The unsigned producer (`nightly.yml`) runs on a daily schedule
+(`01:00 UTC`) and can also be dispatched manually by the reviewed release managers. For successful
+first-attempt scheduled runs on `main`, `nightly-dispatch.yml` (automatic transport only, no manual
+trigger) automatically dispatches the signer (`nightly-sign.yml` on `nightly-signer`). Manually
+running `nightly.yml` does not trigger signing: for manual runs, a reviewed release manager must
+separately dispatch `nightly-sign.yml` on `nightly-signer` with `producer_run_id` and
+`producer_run_attempt`.
 Read [`docs/nightly-release-preparation.md`](docs/nightly-release-preparation.md) before the first
 supervised run. The channel is compiled with `DECKCRAFT_BUILD_CHANNEL=nightly-v1`, which also
 selects the deeper-background icons recorded in
@@ -234,17 +240,19 @@ DirectX 12 shaders are compiled with FXC, which is part of Windows, so no `dxcom
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `deckcraft-<ver>-macos-universal.dmg` | Signed and notarized |
-| Command-line tool, universal | `deckcraft-cli-<ver>-macos-universal.zip` | Signed and notarized |
+| App, Apple silicon or Intel | `deckcraft-<ver>-macos-<arch>.dmg` | Signed and notarized; `DeckCraft.app/Contents/MacOS/deckcraft-cli` is the command-line tool |
+| Command-line tool, Apple silicon or Intel | `deckcraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
 
 ### Linux
 
 | Format | x86_64 | aarch64 (ARM64) | Notes |
 |---|---|---|---|
 | AppImage | `deckcraft-<ver>-linux-x86_64.AppImage` | `deckcraft-<ver>-linux-aarch64.AppImage` | Runs anywhere; updates itself with [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) (`.zsync` files) |
-| Flatpak | `deckcraft-<ver>-linux-x86_64.flatpak` | `deckcraft-<ver>-linux-aarch64.flatpak` | Sandboxed; `flatpak install --user <file>` |
+| Flatpak | `deckcraft-<ver>-linux-x86_64.flatpak` | `deckcraft-<ver>-linux-aarch64.flatpak` | Sandboxed; `flatpak install --user <file>`; update remote-backed installs through your software manager or `flatpak update`; reinstall a newer standalone bundle |
 | Debian/Ubuntu | `deckcraft-<ver>-linux-x86_64.deb` | `deckcraft-<ver>-linux-aarch64.deb` | |
 | Fedora/RHEL/openSUSE | `deckcraft-<ver>-linux-x86_64.rpm` | `deckcraft-<ver>-linux-aarch64.rpm` | |
 | Tarball | `deckcraft-<ver>-linux-x86_64.tar.gz` | `deckcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
@@ -252,6 +260,14 @@ DirectX 12 shaders are compiled with FXC, which is part of Windows, so no `dxcom
 RISC-V 64 (riscv64): `deckcraft-<ver>-linux-riscv64.tar.gz`, a tarball only (cross-compiled; needs glibc 2.39+, e.g. Ubuntu 24.04+).
 
 The AppImage also bundles the command-line tool: `./deckcraft-<ver>-linux-x86_64.AppImage --cli --help`, or `--cli mcp` to serve MCP on stdio. A leading `--cli` is removed and the other arguments, stdio and exit status pass through unchanged; CLI launches skip desktop integration. A symlink named `deckcraft-cli` to the AppImage also selects the CLI.
+
+**Flatpak updates.** Stable and Nightly Flatpaks do not self-update or start host update helpers.
+Use your software manager or run `flatpak update` outside the sandbox. For a standalone bundle
+without an update remote, install the newer bundle externally with
+`flatpak install --user --reinstall <new-file.flatpak>`. Help › Check for Updates explains the
+external update policy instead of starting an update check. Neither Flatpak manifest grants
+access to the host-command D-Bus service; document portals, shared fonts, graphics, audio and
+network access remain available.
 
 **Runtime libraries.** The window-system, GPU and file-dialog libraries DeckCraft needs are opened
 when the app starts (`dlopen` through `x11-dl`, `xkbcommon-dl`, `ash`, `glutin` and `rfd`) instead
@@ -290,9 +306,13 @@ ALSA headers).
 
 ### FreeBSD
 
+Prebuilt FreeBSD archives require FreeBSD 15.1 or later. They are built against
+FreeBSD 15.1-STABLE; older FreeBSD releases are not supported by these binaries.
+
 | Build | File |
 |---|---|
 | x86_64 | `deckcraft-<ver>-freebsd-x86_64.tar.gz` |
+| aarch64 (ARM64) | `deckcraft-<ver>-freebsd-aarch64.tar.gz` |
 
 ### Web (WebAssembly)
 
@@ -324,6 +344,13 @@ stand on its own.
 | <img src="https://raw.githubusercontent.com/storytold/texturecraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.texturecraft.png" alt="" width="32" height="32"> | **TextureCraft** | 3D texture painting | [GitHub](https://github.com/storytold/texturecraft) | [Website](https://getartcraft.com/apps/texturecraft) |
 | <img src="https://raw.githubusercontent.com/storytold/craft-anything/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.craft-anything.png" alt="" width="32" height="32"> | **Craft Anything** | See how any software works, then build your own | [GitHub](https://github.com/storytold/craft-anything) | [Website](https://getartcraft.com/apps/craft-anything) |
 | <img src="https://raw.githubusercontent.com/tangency-labs/solidcraft/main/assets/icons/app/linux/exports/hicolor/64x64/apps/io.tangencylabs.solidcraft.png" alt="" width="32" height="32"> | **SolidCraft** | Parametric 3D CAD by Tangency Labs (community app) | [GitHub](https://github.com/tangency-labs/solidcraft) | |
+| <img src="https://raw.githubusercontent.com/storytold/anicraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.anicraft.png" alt="" width="32" height="32"> | **AniCraft** | 2D vector animation | [GitHub: AniCraft](https://github.com/storytold/anicraft) | [Website](https://getartcraft.com/apps/anicraft) |
+|  | **ArtCraft** | AI-assisted image and video creation | [GitHub: ArtCraft](https://github.com/storytold/artcraft) | [Website](https://getartcraft.com/) |
+| <img src="https://raw.githubusercontent.com/storytold/craft-launcher/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.artcraft-launcher.png" alt="" width="32" height="32"> | **ArtCraft Launcher** | Discover and install Craft apps | [GitHub: ArtCraft Launcher](https://github.com/storytold/craft-launcher) | [Releases](https://github.com/storytold/craft-launcher/releases) |
+| <img src="https://raw.githubusercontent.com/storytold/fontcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.fontcraft.png" alt="" width="32" height="32"> | **FontCraft** | Browse, compare and manage fonts | [GitHub: FontCraft](https://github.com/storytold/fontcraft) |  |
+| <img src="https://raw.githubusercontent.com/storytold/loopcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.loopcraft.png" alt="" width="32" height="32"> | **LoopCraft** | Beats, patterns and songs | [GitHub: LoopCraft](https://github.com/storytold/loopcraft) |  |
+| <img src="https://raw.githubusercontent.com/storytold/materialcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.materialcraft.png" alt="" width="32" height="32"> | **MaterialCraft** | Procedural materials | [GitHub: MaterialCraft](https://github.com/storytold/materialcraft) | [Website](https://getartcraft.com/apps/materialcraft) |
+| <img src="https://raw.githubusercontent.com/storytold/stencilcraft/main/assets/app-icon/hicolor/64x64/apps/ai.storyteller.stencilcraft.png" alt="" width="32" height="32"> | **StencilCraft** | Stencil design and cutting preparation | [GitHub: StencilCraft](https://github.com/storytold/stencilcraft) |  |
 
 And [**ArtCraft**](https://getartcraft.com/) itself, our AI image and video studio for artists who want real control.
 

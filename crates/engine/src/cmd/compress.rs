@@ -204,6 +204,8 @@ fn compress(s: &mut Session, p: &Value) -> Result<Value> {
                     changed.push(media);
                     fill.media = id;
                     fill.crop = new_crop;
+                    // The rewritten (and possibly trimmed) bitmap no longer matches the retained vector.
+                    fill.svg = None;
                     count += 1;
                     touched = true;
                 }

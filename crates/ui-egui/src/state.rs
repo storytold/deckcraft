@@ -75,6 +75,8 @@ pub struct UiState {
     /// Set Up Slide Show ▸ Keep mouse cursor visible: full-screen shows never hide a still pointer,
     /// for decks with clickable choices (#1445).
     pub show_keep_cursor: bool,
+    /// Play transitions automatically when selecting them or their effect options (#1655).
+    pub auto_preview_transitions: bool,
     pub ui_scale: f32,
     /// Format Shape pane: tab (`fill`, `effects`, `size`, `picture`, `text`).
     pub format_tab: String,
@@ -86,6 +88,8 @@ pub struct UiState {
     pub comment_focus: Option<(usize, usize)>,
     /// Quick Access Toolbar buttons, left to right.
     pub qat: Vec<qat::QatItem>,
+    /// Interface language: [`crate::i18n::AUTO`] (follow the system) or a language code (`de`).
+    pub language: String,
 }
 
 impl Default for UiState {
@@ -112,11 +116,13 @@ impl Default for UiState {
             presenter_view: true,
             show_keep_cursor: false,
             ui_scale: 1.0,
+            auto_preview_transitions: true,
             format_tab: "fill".into(),
             smartart_row: 0,
             grayscale: false,
             comment_focus: None,
             qat: qat::defaults(),
+            language: crate::i18n::AUTO.into(),
         }
     }
 }
@@ -158,6 +164,13 @@ impl UiState {
             self.format_tab = d.format_tab;
         }
         self.pane = self.pane.filter(short);
+        // A language code this build doesn't offer (a release's catalogs in a local build, a newer
+        // version's) is kept and follows the system until it is offered; anything else is reset.
+        self.language = match crate::i18n::normalize_pref(&self.language) {
+            Some(code) => code.into(),
+            None if crate::i18n::well_formed_code(&self.language) => self.language.to_ascii_lowercase(),
+            None => crate::i18n::AUTO.into(),
+        };
         self.recent.retain(|p| !p.is_empty() && p.len() <= 4096 && !p.contains('\0'));
         self.recent.dedup();
         self.recent.truncate(RECENT_MAX);

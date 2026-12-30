@@ -344,6 +344,13 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
 }
 
 fn image_px(bytes: &[u8]) -> (f64, f64) {
+    // A metafile's frame gives its aspect; the raster reader can't size it.
+    if craft_metafile::is_metafile(bytes)
+        && let Ok(pic) = craft_metafile::parse(bytes)
+        && pic.has_size()
+    {
+        return (f64::from(pic.width), f64::from(pic.height));
+    }
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()

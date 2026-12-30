@@ -91,8 +91,9 @@ impl DisplayOrder<usize> for AlbumRows<'_> {
 
 impl ItemSource<usize> for AlbumRows<'_> {}
 
+/// A choice row whose option names are English catalog keys; `label` is already translated by the caller.
 fn choice(key: &str, label: &str, default: &str, options: &[(&str, &str)]) -> Param {
-    let options = options.iter().map(|(id, name)| ((*id).into(), Label::from((*name).to_string()))).collect();
+    let options = options.iter().map(|(id, name)| ((*id).into(), Label::from(crate::i18n::t(name).to_string()))).collect();
     Param::new(key, Label::from(label.to_string()), ParamKind::choice(options, Some(default.into())))
 }
 
@@ -116,7 +117,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
     let editing = params.get("items").is_some();
     fields.set("editing", editing);
     HostedParamDialog::new(ctx, "photoAlbum", fields, move |fields| {
-        let list = Param::custom("items", "Pictures in album", |ui, fields, context| {
+        let list = Param::custom("items", tl!("Pictures in album"), |ui, fields, context| {
             Stack::new()
                 .show(ui, |ui, _| {
                     let Ok(mut list) = items(fields) else {
@@ -127,13 +128,13 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                     let sel_was = sel;
                     let mut edited = false;
                     let mut selection = sel.map(Selection::single).unwrap_or_default();
-                    Text::new("Pictures in album").show(ui);
+                    Text::new(tl!("Pictures in album")).show(ui);
                     let output = List::new("Pictures in album")
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut selection))
                         .min_rows(5)
                         .max_rows(5)
-                        .empty("No pictures yet")
+                        .empty(tl!("No pictures yet"))
                         .show_items(ui, &AlbumRows(&list), &mut |key, cx| ListRow::new(album_item_label(&list[*key])).state(cx.row.clone()));
                     for event in output.events {
                         if let CollectionEvent::Selection { change, .. } = event {
@@ -148,12 +149,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                     let mut text = fields.text("boxText").unwrap_or("Text Box").to_string();
                     Row::new().show(ui, |ui, _| {
                         let can_pick = Host::of(ui).files().can_pick();
-                        let add = Button::new("Add Pictures…").enabled(can_pick).tooltip("Pass pictures to insert.photoAlbum").show(ui);
+                        let add = Button::new(tl!("Add Pictures…")).enabled(can_pick).tooltip("Pass pictures to insert.photoAlbum").show(ui);
                         if clicked(&add) {
                             context.request_action("addPictures");
                         }
                         let draft = album_check_item_count(list.len().saturating_add(1)).and_then(|()| album_check_text(&text).map(str::to_string));
-                        let mut add = Button::new("New Text Box").enabled(draft.is_ok());
+                        let mut add = Button::new(tl!("New Text Box")).enabled(draft.is_ok());
                         if let Err(reason) = &draft {
                             add = add.tooltip(reason.clone());
                         }
@@ -164,7 +165,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                             list.push(json!({"text": text}));
                             sel = Some(list.len() - 1);
                         }
-                        if clicked(&Button::new("Remove").enabled(sel.is_some()).show(ui))
+                        if clicked(&Button::new(tl!("Remove")).enabled(sel.is_some()).show(ui))
                             && let Some(at) = sel
                         {
                             edited = true;
@@ -173,7 +174,9 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                         }
                     });
                     Row::new().show(ui, |ui, _| {
-                        Text::new(Env::of(ui).words::<AlbumWords>().text_box_caption.clone()).show(ui);
+                        // #1488 showed this caption translated; a caption the words left in English is looked up here.
+                        let caption = Env::of(ui).words::<AlbumWords>().text_box_caption.clone();
+                        Text::new(crate::i18n::t(caption.as_str()).to_owned()).show(ui);
                         let edit = TextField::new("Text box", Bind::bound(&mut text)).show(ui);
                         if edit.value().is_some() {
                             fields.set("boxText", text.clone());
@@ -222,7 +225,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                             ("More Contrast", "contrast", 0.1),
                             ("Less Contrast", "contrast", -0.1),
                         ] {
-                            if clicked(&Button::new(label).enabled(picture.is_some()).show(ui))
+                            if clicked(&Button::new(crate::i18n::t(label)).enabled(picture.is_some()).show(ui))
                                 && let Some(obj) = picture.and_then(|at| list[at].as_object_mut())
                             {
                                 edited = true;
@@ -247,7 +250,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             options,
             choice(
                 "layout",
-                "Picture layout",
+                tl!("Picture layout"),
                 "1",
                 &[
                     ("fit", "Fit to slide"),
@@ -259,19 +262,32 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                     ("4title", "4 pictures with title"),
                 ],
             ),
-            choice("frame", "Frame shape", "rect", &[("none", "None"), ("rect", "Rectangle"), ("rounded", "Rounded"), ("simple", "Simple, white")]),
-            Param::new("captions", "Captions under pictures", ParamKind::bool(false)),
-            Param::new("grayscale", "ALL pictures black and white", ParamKind::bool(false)),
-            choice("theme", "Album theme", "DeckCraft", &ALBUM_THEMES.iter().map(|name| (*name, *name)).collect::<Vec<_>>()),
+            choice(
+                "frame",
+                tl!("Frame shape"),
+                "rect",
+                &[("none", "None"), ("rect", "Rectangle"), ("rounded", "Rounded"), ("simple", "Simple, white")],
+            ),
+            Param::new("captions", tl!("Captions under pictures"), ParamKind::bool(false)),
+            Param::new("grayscale", tl!("ALL pictures black and white"), ParamKind::bool(false)),
+            // Theme names are proper names shown and stored as written, so they skip the catalog.
+            Param::new(
+                "theme",
+                Label::from(tl!("Album theme").to_string()),
+                ParamKind::choice(
+                    ALBUM_THEMES.iter().map(|name| ((*name).into(), Label::from((*name).to_string()))).collect(),
+                    Some("DeckCraft".into()),
+                ),
+            ),
             Param::new("album", "Album", ParamKind::int(None, None, 0)).shown(false),
             Param::new("editing", "Editing an album", ParamKind::bool(false)).shown(false),
             Param::new("themeWas", "Opening theme", ParamKind::text("")).shown(false),
         ];
-        ParamDialog::new("photoAlbum", "Photo Album", rows)
+        ParamDialog::new("photoAlbum", tl!("Photo Album"), rows)
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)
-            .ok_label(if editing { Label::from("Update") } else { Label::from("Create") })
+            .ok_label(if editing { Label::from(tl!("Update")) } else { Label::from(tl!("Create")) })
     })
     .held_ok()
 }
