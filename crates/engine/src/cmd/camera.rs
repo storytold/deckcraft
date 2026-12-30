@@ -105,11 +105,13 @@ fn center_shadow() -> Shadow {
 }
 
 /// Apply camera style `id` to `sh`. `none` clears the frame and effects but keeps the shape (the
-/// user's Camera Shape choice), exactly as the gallery's first tile reads.
+/// user's Camera Shape choice), exactly as the gallery's first tile reads. Both fields carry an
+/// explicit value even when empty: clearing them to `None` would let a theme line or effect
+/// reference in the shape's style restore formatting the style did not ask for.
 pub fn apply(sh: &mut Shape, id: &str) -> bool {
     if id == "none" {
-        sh.line = None;
-        sh.effects = None;
+        sh.line = Some(Line::none());
+        sh.effects = Some(Effects::default());
         return true;
     }
     let Some(st) = look(id) else { return false };
@@ -119,7 +121,7 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         None => Line::none(),
     });
     let fx = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
-    sh.effects = (!fx.is_empty()).then_some(fx);
+    sh.effects = Some(fx);
     true
 }
 
@@ -568,8 +570,39 @@ mod tests {
         s.execute("camera.style", &json!({"style": "none"})).expect("none");
         let sh = &cameo_shapes(&s)[0];
         assert_eq!(sh.geom.preset_name(), Some("diamond"), "No Style keeps the user's Camera Shape");
-        assert!(sh.line.is_none() && sh.effects.is_none());
+        assert!(matches!(sh.line.as_ref().and_then(|l| l.fill.as_ref()), Some(Fill::None)), "an explicit no-line value clears the frame");
+        assert_eq!(sh.effects, Some(Effects::default()), "an explicit empty effect clears the effects");
         assert_eq!(super::style_of(sh), Some("none"));
+    }
+
+    #[test]
+    fn no_style_suppresses_theme_line_and_effect_references() {
+        use deckcraft_color::SchemeSlot;
+        use deckcraft_model::resolve;
+        use deckcraft_model::ShapeStyle;
+        let mut sh = Shape {
+            geom: Geom::preset("diamond"),
+            style: Some(ShapeStyle {
+                line_ref: (2, ColorRef::scheme(SchemeSlot::Accent1)),
+                fill_ref: (1, ColorRef::scheme(SchemeSlot::Accent1)),
+                effect_ref: (1, ColorRef::scheme(SchemeSlot::Accent1)),
+                font_ref: ("minor".into(), None),
+            }),
+            ..Default::default()
+        };
+        let p = deckcraft_model::Presentation::default();
+        let ctx = resolve::Ctx::for_slide(&p, &p.slides[0]).expect("ctx");
+        let (line, _) = resolve::line(&ctx, &sh);
+        assert!(line.fill.as_ref().is_some_and(|f| !matches!(f, Fill::None)), "the theme line reference is visible before No Style");
+        let (fx, _) = resolve::effects(&ctx, &sh);
+        assert!(fx.is_some_and(|e| e != Effects::default()), "the theme effect reference is visible before No Style");
+        assert!(super::apply(&mut sh, "none"));
+        let (line, _) = resolve::line(&ctx, &sh);
+        assert!(line.fill.as_ref().is_none_or(|f| matches!(f, Fill::None)), "No Style leaves no resolved frame: {line:?}");
+        let (fx, _) = resolve::effects(&ctx, &sh);
+        assert!(fx.is_none_or(|e| e == Effects::default()), "No Style leaves no resolved effects: {fx:?}");
+        assert_eq!(super::style_of(&sh), Some("none"));
+        assert_eq!(sh.geom.preset_name(), Some("diamond"));
     }
 
     #[test]

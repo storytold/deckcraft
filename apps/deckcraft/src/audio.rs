@@ -5,7 +5,7 @@
 //! input stream and its callback appends mono samples, so neither the app nor the UI thread ever
 //! runs the device loop.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -62,6 +62,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parked_frames_stay_with_their_segment_instead_of_the_next_buffer() {
+        let state = CaptureState::default();
+        state.buf.lock().unwrap().rate = 48_000;
+        let cap = max_samples_for(48_000);
+        // Callback A fails `try_lock` while a segment boundary holds the buffer: it parks frames.
+        let g = state.buf.lock().unwrap();
+        state.publish(&[0.25; 8], 1, cap);
+        drop(g);
+        // Callback B fills the reset buffer; it must not absorb A's parked frames.
+        state.publish(&[0.5; 8], 1, cap);
+        assert_eq!(state.pending.lock().unwrap().len(), 8, "parked frames stay with the segment that parked them");
+        let (rate, samples, written, dropped) = state.take_segment();
+        assert_eq!(rate, 48_000);
+        assert_eq!(samples.len(), 16);
+        assert_eq!(written, 16);
+        assert!(!dropped);
+        assert!(state.take_segment().1.is_empty(), "the reset buffer is empty after the boundary");
+    }
+
+    #[test]
     fn only_the_first_stream_error_is_kept_and_it_is_taken_once() {
         let slot = ErrorSlot::default();
         assert_eq!(take_stream_error(&slot), None);
@@ -101,21 +121,6 @@ fn max_samples_for(rate: u32) -> usize {
     (rate as usize).saturating_mul(60 * 10)
 }
 
-/// Move frames a callback parked while the UI held the buffer into the attempt's samples. The
-/// caller holds the buffer lock; the pending lock only guards this short move.
-fn append_pending(state: &CaptureState, g: &mut Capture, cap: usize) {
-    let pending = std::mem::take(&mut *state.pending.lock().unwrap_or_else(PoisonError::into_inner));
-    if pending.is_empty() {
-        return;
-    }
-    if g.samples.len() + pending.len() > cap {
-        state.dropped.store(true, Ordering::Relaxed);
-    }
-    g.written = g.written.saturating_add(pending.len());
-    let room = cap.saturating_sub(g.samples.len());
-    g.samples.extend(pending.into_iter().take(room));
-}
-
 #[derive(Default)]
 struct Capture {
     rate: u32,
@@ -130,12 +135,10 @@ struct Capture {
 #[derive(Default)]
 struct CaptureState {
     buf: Mutex<Capture>,
-    /// Frames a realtime callback could not publish because the UI held `buf`; the next callback
-    /// and every drain/stop take them, keeping them on the slide they were captured on.
+    /// Frames a realtime callback could not publish because a segment boundary held `buf`. They
+    /// are claimed only by a segment boundary (`publish` never moves them into the buffer), so
+    /// they stay with the slide they were captured on instead of entering the next segment.
     pending: Mutex<Vec<f32>>,
-    /// Callbacks currently touching the buffers; a drain waits for this to clear while `buf` is
-    /// released, then takes parked frames before the next segment can claim them.
-    parked: AtomicUsize,
     /// When the stream reported a terminal error, so buffered speech keeps its real offset.
     ended_at: Mutex<Option<std::time::Instant>>,
     error: ErrorSlot,
@@ -146,6 +149,48 @@ struct CaptureState {
 }
 
 impl CaptureState {
+    /// Publish one realtime callback's frames. `try_lock` keeps the callback non-blocking on the
+    /// buffer; when a segment boundary holds it, the frames park in `pending` for that boundary.
+    /// Parked frames are never moved into the buffer here: only a boundary claims them.
+    fn publish(&self, interleaved: &[f32], channels: usize, cap: usize) {
+        if let Ok(mut g) = self.buf.try_lock() {
+            let frames = interleaved.len() / channels.max(1);
+            if g.samples.len() + frames > cap {
+                self.dropped.store(true, Ordering::Relaxed);
+            }
+            g.written = g.written.saturating_add(frames);
+            push_mono(&mut g.samples, interleaved, channels, cap);
+        } else {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            push_mono(&mut pending, interleaved, channels, usize::MAX);
+        }
+    }
+
+    /// Close the current segment: take the buffer and the frames parked for it as one step.
+    /// Holding `pending` while taking `buf` means a callback that loses `try_lock` either already
+    /// parked before this boundary (included here) or joins the next segment after it.
+    fn take_segment(&self) -> (u32, Vec<f32>, usize, bool) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let rate = g.rate;
+        let mut samples = std::mem::take(&mut g.samples);
+        let mut written = std::mem::take(&mut g.written);
+        let mut dropped = self.dropped.swap(false, Ordering::Relaxed);
+        let parked = std::mem::take(&mut *pending);
+        drop(pending);
+        if !parked.is_empty() && rate > 0 {
+            let cap = max_samples_for(rate);
+            if samples.len() + parked.len() > cap {
+                dropped = true;
+            }
+            written = written.saturating_add(parked.len());
+            let room = cap.saturating_sub(samples.len());
+            samples.extend(parked.into_iter().take(room));
+        }
+        drop(g);
+        (rate, samples, written, dropped)
+    }
+
     fn report(&self) {
         if let Some(e) = take_stream_error(&self.error) {
             log::warn!("microphone stream error: {e}");
@@ -227,20 +272,7 @@ fn open_capture_into(state: Arc<CaptureState>, generation: u64, live: Arc<Atomic
                 &config,
                 move |data: &[$sample], _| {
                     let all: Vec<f32> = data.iter().map(|s| s.to_sample::<f32>()).collect();
-                    data_state.parked.fetch_add(1, Ordering::SeqCst);
-                    if let Ok(mut g) = data_state.buf.try_lock() {
-                        append_pending(&data_state, &mut g, cap);
-                        let frames = all.len() / channels.max(1);
-                        if g.samples.len() + frames > cap {
-                            data_state.dropped.store(true, Ordering::Relaxed);
-                        }
-                        g.written = g.written.saturating_add(frames);
-                        push_mono(&mut g.samples, &all, channels, cap);
-                    } else {
-                        let mut pending = data_state.pending.lock().unwrap_or_else(PoisonError::into_inner);
-                        push_mono(&mut pending, &all, channels, usize::MAX);
-                    }
-                    data_state.parked.fetch_sub(1, Ordering::SeqCst);
+                    data_state.publish(&all, channels, cap);
                 },
                 err,
                 None,
@@ -361,14 +393,7 @@ impl MicIn for CpalIn {
 
     fn take(&mut self) -> (u32, Vec<f32>) {
         let state = self.state.clone();
-        let mut g = state.buf.lock().unwrap_or_else(PoisonError::into_inner);
-        let rate = g.rate;
-        if rate > 0 {
-            append_pending(&state, &mut g, max_samples_for(rate));
-        }
-        let samples = std::mem::take(&mut g.samples);
-        g.written = 0;
-        state.dropped.store(false, Ordering::Relaxed);
+        let (rate, samples, _, _) = state.take_segment();
         (rate, samples)
     }
 
@@ -387,31 +412,9 @@ impl MicIn for CpalIn {
 
     fn drain(&mut self) -> MicDrain {
         let state = self.state.clone();
-        let mut g = state.buf.lock().unwrap_or_else(PoisonError::into_inner);
-        let rate = g.rate;
-        if rate > 0 {
-            append_pending(&state, &mut g, max_samples_for(rate));
-        }
-        let mut samples = std::mem::take(&mut g.samples);
-        let mut written = std::mem::take(&mut g.written);
-        let mut dropped = state.dropped.swap(false, Ordering::Relaxed);
-        // Release `buf` first: callbacks that failed `try_lock` while it was held are parked in
-        // `pending`. Wait for every callback in flight to finish publishing, then take those
-        // parked frames with this segment instead of letting the next drain claim them.
-        drop(g);
-        while state.parked.load(Ordering::SeqCst) != 0 {
-            std::thread::yield_now();
-        }
-        let pending = std::mem::take(&mut *state.pending.lock().unwrap_or_else(PoisonError::into_inner));
-        if !pending.is_empty() && rate > 0 {
-            let cap = max_samples_for(rate);
-            if samples.len() + pending.len() > cap {
-                dropped = true;
-            }
-            written = written.saturating_add(pending.len());
-            let room = cap.saturating_sub(samples.len());
-            samples.extend(pending.into_iter().take(room));
-        }
+        // One segment boundary: the buffer and the frames parked for it are taken together, so a
+        // later callback cannot move those frames into the reset buffer.
+        let (rate, samples, written, dropped) = state.take_segment();
         let seconds = (written > 0 && rate > 0).then(|| written as f64 / f64::from(rate));
         let ended_ago = state.ended_at.lock().ok().and_then(|at| at.map(|t| t.elapsed().as_secs_f64()));
         MicDrain { rate, samples, seconds, dropped, ended_ago }

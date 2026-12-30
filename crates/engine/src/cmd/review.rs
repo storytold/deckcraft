@@ -834,7 +834,7 @@ fn preview_show(s: &mut Session, p: &Value) -> Result<Value> {
     if n == 0 {
         return Err(bad("show.preview", "no slides"));
     }
-    let from = usize_param(p, "from").unwrap_or(0).min(n - 1);
+    let from = opt_usize_param(p, "from", "show.preview")?.unwrap_or(0).min(n - 1);
     s.ui_requests.push(UiRequest::StartShow { from, record: false, preview: true });
     Ok(json!({"from": from, "preview": true}))
 }
@@ -1987,6 +1987,15 @@ mod tests {
         // The start slide is clamped to the deck.
         let last = s.execute("show.preview", &json!({"from": 99})).unwrap();
         assert_eq!(last["from"].as_u64(), Some(s.doc().unwrap().doc.slides.len() as u64 - 1));
+        // A malformed present `from` is refused instead of silently previewing slide zero.
+        s.ui_requests.clear();
+        for malformed in [json!({"from": "2"}), json!({"from": -1}), json!({"from": 1.5})] {
+            let e = s.execute("show.preview", &malformed).expect_err("malformed index").to_string();
+            assert!(e.contains("`from`"), "{malformed}: {e}");
+        }
+        assert!(s.ui_requests.is_empty(), "a refused preview starts no show");
+        let first = s.execute("show.preview", &json!({})).unwrap();
+        assert_eq!(first["from"], 0, "an absent `from` still starts on the first slide");
     }
 
     #[test]

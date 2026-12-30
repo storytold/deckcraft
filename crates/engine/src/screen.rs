@@ -1060,13 +1060,16 @@ fn drain_retained(active: &mut Active, now: f64) -> Option<String> {
     let (n, why) = schedule_pictures(active, pictures.clamp(1, MAX_CATCH_UP));
     if n > 0 {
         active.due = false;
-        active.paused_owed = active.paused_owed.saturating_sub(n);
+        // The schedule retires both the accepted pictures and the backlog above the catch-up
+        // allowance; retiring the dropped intervals from `paused_owed` too keeps a stop from
+        // waiting on debt the schedule already consumed.
+        let dropped = owed.saturating_sub(MAX_CATCH_UP);
+        active.paused_owed = active.paused_owed.saturating_sub(n.saturating_add(dropped));
         // Only the accepted pictures advance the schedule, and only the backlog above the
         // catch-up allowance is dropped: refused intervals within it stay owed for the next tick.
         if was_due {
             active.next_at = now + interval;
         } else {
-            let dropped = owed.saturating_sub(MAX_CATCH_UP);
             active.next_at += f64::from(dropped.saturating_add(n)) * interval;
         }
     }
@@ -1888,6 +1891,52 @@ mod tests {
         assert!(drain_retained(&mut active, now).is_none());
         assert!(active.pending.is_some(), "the refused newest capture stays pending");
         assert_eq!(owed_pictures(&active, now), 1, "one excess interval dropped and 239 accepted repeats leave only the pending newest picture owed");
+        drop(job_rx);
+    }
+
+    /// A stop whose paused debt exceeds the catch-up allowance retires the dropped intervals too,
+    /// so the take does not wait forever on debt the schedule already consumed.
+    #[test]
+    fn a_capped_drain_retires_the_dropped_paused_debt() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (job_tx, job_rx) = sync_channel::<Job>(JOB_QUEUE);
+        let (_event_tx, event_rx) = channel::<Event>();
+        let interval = 1.0 / 30.0;
+        let owed = MAX_CATCH_UP * 2;
+        let now = f64::from(owed) * interval;
+        let mut active = Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 1,
+                failure: None,
+                finished: None,
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: true,
+            awaiting_resume: false,
+            due: false,
+            next_at: 0.0,
+            frames: 1,
+            pending: Some(ScreenFrame::solid(160, 120, [0, 0, 0, 255])),
+            draining: true,
+            drain_from: Some(f64::from(MAX_CATCH_UP) * interval),
+            stopping: false,
+            reason: String::new(),
+            deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: owed,
+            pending_at: None,
+        };
+        assert!(drain_retained(&mut active, now).is_none());
+        assert_eq!(active.paused_owed, 0, "the dropped backlog is retired from the paused debt");
+        assert!(drain_retained(&mut active, now).is_none(), "the drain completes instead of waiting on retired debt");
         drop(job_rx);
     }
 

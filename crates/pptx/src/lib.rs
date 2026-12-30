@@ -560,6 +560,21 @@ fn safe_feed(raw: &str) -> bool {
 mod tests {
     use super::safe_feed;
 
+    /// An ancestor redeclaring a prefix shadows the slide root's binding; the kept feed must carry
+    /// the binding actually in effect, not the root's.
+    #[test]
+    fn a_retained_feed_keeps_the_ancestor_namespace_binding() {
+        use deckcraft_model::{Shape, ShapeId};
+        let ns_alf = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
+        let xml = format!(
+            r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:alf="urn:other"><p:cSld><p:spTree><p:pic><p:nvPicPr><p:cNvPr id="7" name="Camera 1"/><p:cNvPicPr><a:extLst><a:ext xmlns:alf="{ns_alf}" uri="{ns_alf}"><alf:liveFeedProps/></a:ext></a:extLst></p:cNvPicPr></p:nvPicPr></p:pic></p:spTree></p:cSld></p:sld>"#
+        );
+        let mut shapes = vec![Shape { id: ShapeId(7), ..Default::default() }];
+        super::apply_cameo(xml.as_bytes(), &mut shapes);
+        let raw = shapes[0].cameo.as_ref().and_then(|c| c.raw.clone()).expect("the feed is retained");
+        assert!(raw.contains(&format!("xmlns:alf=\"{ns_alf}\"")), "the shadowing declaration wins: {raw}");
+    }
+
     /// A kept feed that uses the predefined `xml` prefix (as `xml:space` commonly does) is still
     /// safe to splice; a genuinely unbound prefix is not.
     #[test]
@@ -664,13 +679,46 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo, bool)
     xml.into_bytes()
 }
 
+/// Namespace declarations in scope at `target` along its ancestor path from `root`, nearest
+/// first: a declaration on a nearer ancestor shadows the same prefix on the root. `keep_with`
+/// applies declarations in order and keeps only the first binding for each prefix, so this order
+/// preserves the binding actually in effect for the kept fragment.
+fn scoped_decls(root: &craft_xml::El, target: &craft_xml::El) -> Vec<(String, String)> {
+    fn walk<'a>(e: &'a craft_xml::El, target: &craft_xml::El, path: &mut Vec<&'a craft_xml::El>) -> bool {
+        path.push(e);
+        if std::ptr::eq(e, target) {
+            return true;
+        }
+        for c in e.elements() {
+            if walk(c, target, path) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    let mut path = Vec::new();
+    if !walk(root, target, &mut path) {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in path.iter().rev() {
+        for (k, v) in &e.attrs {
+            if k.starts_with("xmlns") && seen.insert(k.clone()) {
+                out.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// Read Cameo markers back and attach them to the shapes the shared importer produced. The marker
 /// is matched by namespace, not by the `alf:` prefix, and the kept feed carries every namespace
 /// declaration it uses, including one made on the wrapping `a:ext`.
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     use craft_xml::Local;
     let Ok(doc) = craft_drawingml::xmlx::parse(bytes) else { return };
-    let ns = craft_drawingml::xmlx::ns_decls(&doc);
     let mut found: Vec<(u32, String)> = Vec::new();
     for pic in doc.find_all(Local("pic")) {
         let Some(nv) = pic.child(Local("nvPicPr")) else { continue };
@@ -685,8 +733,8 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             is_feed.then(|| e.find(Local("liveFeedProps"))).flatten()
         });
         let Some(feed) = feed else { continue };
-        let inner = craft_drawingml::xmlx::inner_decls(pic, &ns);
-        found.push((id, craft_drawingml::xmlx::keep_with(feed, &[ns.as_slice(), inner.as_slice()], None)));
+        let scoped = scoped_decls(&doc, feed);
+        found.push((id, craft_drawingml::xmlx::keep_with(feed, &[scoped.as_slice()], None)));
     }
     for (id, raw) in found {
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
