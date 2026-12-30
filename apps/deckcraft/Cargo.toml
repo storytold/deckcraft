@@ -34,6 +34,8 @@ craft-update = { workspace = true }
 rfd = { workspace = true }
 image = { workspace = true }
 cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04" }
+# The screens a slide show and Presenter View go to (the same winit eframe runs on).
+winit = { version = "0.30", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
