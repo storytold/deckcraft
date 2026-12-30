@@ -44,10 +44,7 @@ fn preview_menu(app: &mut SlideApp, ui: &mut Ui) {
     // A running preview can always be stopped; starting one needs the command's own conditions.
     let usable = on || enabled(app, "cameo.preview");
     if ui
-        .add_enabled(
-            usable,
-            egui::Button::new(if on { crate::tl!("Turn Off Camera Preview") } else { crate::tl!("Turn On Camera Preview") }),
-        )
+        .add_enabled(usable, egui::Button::new(if on { crate::tl!("Turn Off Camera Preview") } else { crate::tl!("Turn On Camera Preview") }))
         .clicked()
     {
         run(app, "cameo.preview", json!({"on": !on}));
@@ -90,11 +87,7 @@ fn status_line(app: &SlideApp) -> String {
 /// Why the camera list is empty; a build without capture is not the same as a machine without a
 /// camera.
 fn empty_list(status: CameraStatus) -> &'static str {
-    if status == CameraStatus::Unsupported {
-        crate::tl!("Camera preview is not available in this build")
-    } else {
-        crate::tl!("No camera found")
-    }
+    if status == CameraStatus::Unsupported { crate::tl!("Camera preview is not available in this build") } else { crate::tl!("No camera found") }
 }
 
 fn tooltip(app: &SlideApp) -> String {
@@ -102,7 +95,9 @@ fn tooltip(app: &SlideApp) -> String {
     let device = app.camera_preview.device_name().map(|n| format!(" ({n})")).unwrap_or_default();
     match status {
         CameraStatus::Off => crate::tl!("Enable Camera Preview").to_string(),
-        CameraStatus::Requesting | CameraStatus::Live => crate::i18n::fmt(crate::tl!("Turn Off Camera Preview{device}"), &[("device", device.as_str())]),
+        CameraStatus::Requesting | CameraStatus::Live => {
+            crate::i18n::fmt(crate::tl!("Turn Off Camera Preview{device}"), &[("device", device.as_str())])
+        }
         _ => crate::i18n::fmt(
             crate::tl!("Retry Camera Preview — {status}{device}"),
             &[("status", crate::tl!(status.message())), ("device", device.as_str())],

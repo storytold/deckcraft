@@ -463,4 +463,69 @@ mod tests {
         h.run_steps(4);
         assert!(crate::dialogs::top_dialog(&h.ctx).is_none(), "a presentation without changes needs no question");
     }
+
+    /// A description typed into the Alt Text field belongs to the document before Quit checks
+    /// whether it is dirty: opening Quit commits the draft and asks about the document holding it.
+    #[test]
+    fn a_quit_flushes_a_typed_alt_text_draft_and_asks_about_its_document() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "Box"})).unwrap()["id"].as_u64().unwrap();
+        let id = deckcraft_model::ShapeId(u32::try_from(shape).unwrap());
+        s.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+        let doc = s.active().unwrap().doc.clone();
+        let uid = s.active().unwrap().uid;
+        let slide = doc.slides[0].id;
+        let base = s.active().unwrap().shape(id).unwrap().descr.clone();
+        let mut h = harness(s, Services::default());
+        h.state_mut().ui.pane = Some("altText".into());
+        h.run_steps(2);
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            st.saved_doc = st.doc.clone();
+        }
+        assert!(!h.state().session.active().unwrap().is_dirty(), "the document itself is clean");
+        h.state_mut().ui.alt_text_draft = Some(crate::state::AltTextDraft {
+            uid,
+            shape: u32::try_from(shape).unwrap(),
+            target: crate::state::AltTextTree::Slides,
+            slide: Some(slide),
+            base,
+            text: "Typed description".into(),
+        });
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "quit"})).expect("a dialog method").unwrap();
+        h.state_mut().ui.pane = None;
+        h.run_steps(2);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the flushed document is asked about before Quit");
+        assert_eq!(
+            h.state().session.active().unwrap().shape(id).unwrap().descr,
+            "Typed description",
+            "the typed draft was committed before the dirty check"
+        );
+        assert!(h.state().ui.alt_text_draft.is_none(), "the draft is consumed by the flush");
+    }
+
+    /// An edit after a completed Quit answer invalidates the approval: the document needs a fresh
+    /// question instead of closing with the change, and a new close request asks again.
+    #[test]
+    fn an_edit_after_a_quit_answer_invalidates_the_approval() {
+        let mut session = Session::with_new();
+        session.execute("file.properties", &json!({"title": "First"})).unwrap();
+        let uid = session.active().unwrap().uid;
+        let mut h = harness(session, Services::default());
+        h.state_mut().start_closing(CloseScope::Quit, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(h.state().quit_allowed(), "the completed answer allows the window to close");
+        h.state_mut().session.execute("file.properties", &json!({"title": "Changed after the answer"})).unwrap();
+        assert!(!h.state().quit_allowed(), "a document changed after its answer needs a new answer");
+        assert_eq!(h.state_mut().close_decision(), CloseDecision::Hold, "the changed document holds the close");
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the changed document is asked about again");
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(h.state().quit_allowed(), "a fresh answer for the changed document allows the close");
+    }
 }

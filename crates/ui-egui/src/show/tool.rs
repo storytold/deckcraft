@@ -165,15 +165,7 @@ impl CanvasTool for ShowTool<'_> {
             let mode = self.show.ink_mode;
             let color = self.show.ink_color;
             let width = self.show.ink_width * mode.width_scale();
-            self.show.strokes.push(LiveStroke {
-                points: vec![at],
-                in_take: vec![captured],
-                at_ms: vec![at_ms],
-                recorded: 0,
-                mode,
-                color,
-                width,
-            });
+            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured], at_ms: vec![at_ms], recorded: 0, mode, color, width });
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -344,11 +336,8 @@ impl CanvasTool for ShowTool<'_> {
                 let width = (stroke.width * self.show.view.zoom.abs()).max(1.0) as f32;
                 let color = data_color(stroke.color);
                 // The saved ink draws the highlighter translucent; the live stroke matches it.
-                let color = if stroke.mode == InkMode::Highlighter {
-                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 102)
-                } else {
-                    color
-                };
+                let color =
+                    if stroke.mode == InkMode::Highlighter { Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 102) } else { color };
                 draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(width)), DataColor::new(color));
             }
         }

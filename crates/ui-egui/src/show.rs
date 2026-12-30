@@ -79,6 +79,7 @@ impl RecordedSlide {
     }
 
     /// Resolve a slide id in `doc` to the slide it currently names.
+    #[cfg(test)]
     pub(crate) fn from_id(doc: &Presentation, id: SlideId) -> Option<Self> {
         doc.slide_index(id).map(|i| RecordedSlide::of(&doc.slides[i]))
     }
@@ -1938,21 +1939,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
     if missing > 0 || replaced > 0 {
         let mut causes = Vec::new();
         if missing > 0 {
-            causes.push(format!(
-                "{missing} recorded item{} on a slide that is no longer in the presentation",
-                if missing == 1 { "" } else { "s" }
-            ));
+            causes.push(format!("{missing} recorded item{} on a slide that is no longer in the presentation", if missing == 1 { "" } else { "s" }));
         }
         if replaced > 0 {
-            causes.push(format!(
-                "{replaced} recorded item{} on a slide that was replaced",
-                if replaced == 1 { "" } else { "s" }
-            ));
+            causes.push(format!("{replaced} recorded item{} on a slide that was replaced", if replaced == 1 { "" } else { "s" }));
         }
-        let message = format!(
-            "The recording cannot be saved: {}. Restore the slide and end the show again to retry.",
-            causes.join("; ")
-        );
+        let message = format!("The recording cannot be saved: {}. Restore the slide and end the show again to retry.", causes.join("; "));
         app.set_status(message.clone());
         show.end_recording();
         show.mic_ok = false;

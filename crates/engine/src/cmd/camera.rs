@@ -579,8 +579,8 @@ mod tests {
     #[test]
     fn no_style_suppresses_theme_line_and_effect_references() {
         use deckcraft_color::SchemeSlot;
-        use deckcraft_model::resolve;
         use deckcraft_model::ShapeStyle;
+        use deckcraft_model::resolve;
         let mut sh = Shape {
             geom: Geom::preset("diamond"),
             style: Some(ShapeStyle {

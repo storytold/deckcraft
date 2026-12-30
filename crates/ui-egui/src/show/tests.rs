@@ -2013,6 +2013,55 @@ fn laser_segments_of_one_visit_combine() {
     assert_eq!(big.laser_saved[0].points.last().map(|p| p.2), Some(5000 + 99), "the last sample of the visit survives the downsample");
 }
 
+/// A recorded ink stroke longer than the parser's 4096-point limit is downsampled across the
+/// whole run preserving both endpoints and its capture time instead of losing its tail.
+#[test]
+fn an_oversized_ink_stroke_is_downsampled_with_its_endpoints_and_time() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide = Some(recorded_slide(&doc, slide));
+    show.set_ink_mode(super::InkMode::Pen);
+    let n = 5_000usize;
+    let stroke = super::LiveStroke {
+        points: (0..n).map(|i| Point::new(i as f64, 3.0)).collect(),
+        in_take: vec![true; n],
+        at_ms: (0..n).map(|i| 1_000 + i as u32).collect(),
+        recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 255),
+        width: 2.0,
+    };
+    show.record_live_stroke(&doc, &stroke, 1.0);
+    assert_eq!(show.ink_strokes.len(), 1);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
+    show.doc_uid = Some(app.session.active().unwrap().uid);
+    show.record_view.status = super::record::RecordStatus::Recording;
+    assert!(matches!(super::save_take(&mut app, &mut show, 6.0), super::SaveOutcome::Saved));
+    let doc = app.session.active().unwrap().doc.clone();
+    let saved: Vec<_> = doc.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|sh| match &sh.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let ink = saved.iter().find(|st| st.at_ms == Some(1_000)).expect("the recorded stroke is saved");
+    assert_eq!(ink.points.len(), 4096, "the stroke is downsampled to the parser limit, not truncated");
+    let first = ink.points.first().unwrap();
+    let last = ink.points.last().unwrap();
+    assert!(first.0.abs() < 1e-4 && (first.1 - 3.0).abs() < 1e-4, "the first point survives: {first:?}");
+    assert!((last.0 - 4_999.0).abs() < 1e-3 && (last.1 - 3.0).abs() < 1e-4, "the last point survives: {last:?}");
+    assert_eq!(ink.at_ms, Some(1_000), "the stroke keeps the capture time of its first point");
+}
+
 /// A pen drag spanning a stop and restart only records the points collected after the restart.
 #[test]
 fn restarting_a_take_clears_captured_flags_on_live_strokes() {
@@ -2028,6 +2077,9 @@ fn restarting_a_take_clears_captured_flags_on_live_strokes() {
         in_take: vec![true, true],
         at_ms: vec![0, 0],
         recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::BLACK,
+        width: 2.0,
     });
     show.begin_recording(1.0);
     assert!(show.strokes[0].in_take.iter().all(|captured| !captured), "the previous take's captured points are cleared");
@@ -2088,6 +2140,51 @@ fn save_take_requires_window_authority_before_committing_a_stopped_take() {
     );
 }
 
+/// Saving a take into its own presentation while the user is typing in another one keeps that
+/// document's open text-edit boundary: Cancel Text still restores the text they typed over.
+#[test]
+fn save_take_preserves_another_documents_text_edit_session() {
+    let mut session = deckcraft_engine::Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    let doc_a = session.active().unwrap().uid;
+    let slide_a = session.active().unwrap().doc.slides[0].id;
+    let doc_a_doc = session.active().unwrap().doc.clone();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let doc_b = session.active().unwrap().uid;
+    let shape =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"})).unwrap()["id"].as_u64().unwrap();
+    let text = |session: &deckcraft_engine::Session| {
+        session
+            .active()
+            .unwrap()
+            .shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap()))
+            .and_then(|sh| sh.text.as_ref())
+            .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default()
+    };
+    session.execute("text.edit", &json!({"id": shape})).unwrap();
+    session.execute("text.selectAll", &json!({})).unwrap();
+    session.execute("text.insert", &json!({"text": "changed"})).unwrap();
+    let mut show = Show::new(&doc_a_doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.record_view.captured = true;
+    show.doc_uid = Some(doc_a);
+    show.slide = Some(recorded_slide(&doc_a_doc, slide_a));
+    show.timings.push((recorded_slide(&doc_a_doc, slide_a), 2.0));
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
+    assert_eq!(app.session.active().unwrap().uid, doc_b, "the user is editing document B");
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
+    assert_eq!(app.session.active().unwrap().uid, doc_b, "the user stays in their document");
+    assert_eq!(text(&app.session), "changed", "the typed text stays until Cancel Text");
+    app.session.finish_text_edit_session(true).unwrap();
+    assert_eq!(text(&app.session), "orig", "Cancel Text still restores the text the user was editing");
+    let a = app.session.documents().iter().find(|d| d.uid == doc_a).unwrap();
+    assert_eq!(a.doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2_000), "the take's timing landed in its own document");
+}
+
 /// A rejected take stays in the show so ending it again can save it; a successful retry consumes
 /// it and reports the microphone failure history that a retry had cleared from the device error.
 #[test]
@@ -2134,7 +2231,7 @@ fn a_rejected_take_is_kept_for_a_retry() {
     // remembered take failure, and the retry saves everything.
     show.note_mic_failure("the device was unplugged".into());
     show.mic_error = None;
-    show.recorded[0].1 = vec![(1.0, 1.0), (2.0, 2.0)];
+    show.recorded[0].points = vec![(1.0, 1.0), (2.0, 2.0)];
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "the retry saves the take");
     assert!(!show.record_view.captured && !show.record && !show.record_view.awaiting_retry, "the saved take is consumed");
     assert!(show.recorded.is_empty() && show.timings.is_empty());
@@ -2236,6 +2333,40 @@ fn a_deleted_slide_is_reported_before_the_take_is_consumed() {
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "restoring the slide lets the retry save");
 }
 
+/// A slide replaced by another one that reuses its id is reported before the take is consumed,
+/// so its material is not written into the replacement.
+#[test]
+fn a_replaced_slide_with_the_same_id_is_reported_before_the_take_is_consumed() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide = Some(recorded_slide(&doc, slide));
+    show.timings.push((recorded_slide(&doc, slide), 2.0));
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        doc.slides[0] = Arc::new(deckcraft_model::Slide { id: slide, ..Default::default() });
+    }
+    let problem = match super::save_take(&mut app, &mut show, 3.0) {
+        super::SaveOutcome::Retry(problem) => problem,
+        _ => panic!("a replaced slide rejects the save"),
+    };
+    assert!(problem.contains("replaced"), "{problem}");
+    assert!(show.record_view.awaiting_retry, "the take is kept for a retry");
+    assert!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+        "the replacement slide did not receive the old take's timing"
+    );
+}
+
 /// A rehearsal refused by a missing slide keeps the timing it sampled on the first end; restoring
 /// the slide and retrying writes that frozen timing instead of sampling the clock again.
 #[test]
@@ -2315,7 +2446,7 @@ fn a_replacement_start_does_not_finalize_an_open_take() {
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the refusal is reported: {:?}", app.status);
     let show = app.show.as_ref().expect("the open take's show stays");
     assert!(show.record && show.record_view.captured, "the take stays owned by its show");
-    assert_eq!(show.timings, vec![(slide, 1.0)], "the take's buffers are untouched");
+    assert_eq!(show.timings, vec![(recorded_slide(&doc, slide), 1.0)], "the take's buffers are untouched");
     assert!(
         app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
         "starting playback did not commit the take to the deck"
@@ -2996,6 +3127,77 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
     let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
     assert!(saved, "captured ink is saved when the take stops from Paused");
+}
+
+/// Each live ink stroke keeps the tool, colour and width selected when it began: changing the
+/// selection afterwards leaves earlier strokes in their own style, and the saved take matches.
+#[test]
+fn live_ink_strokes_keep_their_own_style() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide = Some(recorded_slide(&doc, slide));
+    show.set_ink_mode(super::InkMode::Pen);
+    show.set_ink_color(deckcraft_color::Rgba::rgb(255, 0, 0));
+    let red = super::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0)],
+        in_take: vec![true, true],
+        at_ms: vec![100, 200],
+        recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(255, 0, 0),
+        width: 2.0,
+    };
+    show.record_live_stroke(&doc, &red, 1.0);
+    // The user now selects the highlighter in green: the first stroke keeps its own style.
+    show.set_ink_mode(super::InkMode::Highlighter);
+    show.set_ink_color(deckcraft_color::Rgba::rgb(0, 255, 0));
+    let green = super::LiveStroke {
+        points: vec![Point::new(30.0, 30.0), Point::new(40.0, 40.0)],
+        in_take: vec![true, true],
+        at_ms: vec![300, 400],
+        recorded: 0,
+        mode: super::InkMode::Highlighter,
+        color: deckcraft_color::Rgba::rgb(0, 255, 0),
+        width: 6.0,
+    };
+    show.record_live_stroke(&doc, &green, 2.0);
+    assert_eq!(show.ink_strokes.len(), 2);
+    assert_eq!(show.ink_strokes[0].mode, super::InkMode::Pen);
+    assert_eq!(show.ink_strokes[0].color, deckcraft_color::Rgba::rgb(255, 0, 0));
+    assert!((show.ink_strokes[0].width - 2.0).abs() < 1e-9);
+    assert_eq!(show.ink_strokes[1].mode, super::InkMode::Highlighter);
+    assert_eq!(show.ink_strokes[1].color, deckcraft_color::Rgba::rgb(0, 255, 0));
+    assert!((show.ink_strokes[1].width - 6.0).abs() < 1e-9);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
+    show.doc_uid = Some(app.session.active().unwrap().uid);
+    show.record_view.status = super::record::RecordStatus::Recording;
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.5), super::SaveOutcome::Saved));
+    let doc = app.session.active().unwrap().doc.clone();
+    let saved: Vec<_> = doc.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|sh| match &sh.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let pen = saved.iter().find(|st| st.at_ms == Some(100)).expect("the pen stroke is saved");
+    let highlighter = saved.iter().find(|st| st.at_ms == Some(300)).expect("the highlighter stroke is saved");
+    assert!(
+        !pen.highlighter && pen.color == deckcraft_color::Rgba::rgb(255, 0, 0) && (pen.width - 2.0).abs() < 1e-9,
+        "the pen stroke keeps its colour and width: {pen:?}"
+    );
+    assert!(
+        highlighter.highlighter && highlighter.color == deckcraft_color::Rgba::rgb(0, 255, 0) && (highlighter.width - 6.0).abs() < 1e-9,
+        "the highlighter keeps its tool, colour and width: {highlighter:?}"
+    );
 }
 
 /// A saved narration reaches the deck through a staged token: the command journal keeps no copy

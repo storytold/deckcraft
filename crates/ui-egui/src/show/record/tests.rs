@@ -660,6 +660,43 @@ fn automation_cannot_interrupt_a_users_live_microphone_take() {
     assert_eq!(show.timings.len(), timings, "automation did not start a new take and clear the retained timing");
 }
 
+/// The window's toolbar and shortcut guard shares the user-take ownership rule with automation:
+/// a non-window caller cannot pause, resume or toggle a user-owned take, while the window can.
+#[test]
+fn non_window_toolbar_input_cannot_control_a_users_take() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.slide = Some(super::super::RecordedSlide::from_id(&doc, doc.slides[0].id).expect("the slide is in the presentation"));
+    show.record_view.devices.mic.status = devices::DeviceStatus::On;
+    let mut rec = std::mem::take(&mut show.record_view);
+    rec.start(&mut show, 0.0);
+    rec.mic_authorized = true;
+    show.mic_ok = true;
+    show.mic_tried = true;
+
+    assert!(!super::ui_control(&mut show, &mut rec, super::RecordControl::Pause, 1.0, false), "synthetic input cannot pause the user's take");
+    assert_eq!(rec.status, RecordStatus::Recording);
+    assert!(super::ui_control(&mut show, &mut rec, super::RecordControl::Pause, 2.0, true), "the window pauses its take");
+    assert_eq!(rec.status, RecordStatus::Paused);
+    assert!(!super::ui_control(&mut show, &mut rec, super::RecordControl::Resume, 3.0, false), "synthetic input cannot resume the user's take");
+    assert_eq!(rec.status, RecordStatus::Paused);
+    assert!(super::ui_control(&mut show, &mut rec, super::RecordControl::Resume, 4.0, true), "the window resumes its take");
+    assert_eq!(rec.status, RecordStatus::Recording);
+    assert!(super::ui_control(&mut show, &mut rec, super::RecordControl::Stop, 5.0, true), "the window stops its take");
+    assert_eq!(rec.status, RecordStatus::Idle);
+    assert!(rec.captured, "the stopped take is retained");
+    assert!(
+        !super::ui_control(&mut show, &mut rec, super::RecordControl::Toggle, 6.0, false),
+        "synthetic input cannot start a new take over the retained one"
+    );
+    assert_eq!(rec.status, RecordStatus::Idle);
+    assert!(rec.captured, "the retained take is untouched");
+    assert!(super::ui_control(&mut show, &mut rec, super::RecordControl::Toggle, 7.0, true), "the window starts a new take");
+    assert_eq!(rec.status, RecordStatus::Recording);
+}
+
 /// Generic control dispatch (`engine.execute` → `app.run("show.end")`) must apply the same
 /// automation refusal as the dedicated show.end method, while the window can still finalize.
 #[test]

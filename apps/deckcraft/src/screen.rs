@@ -621,11 +621,7 @@ mod tests {
         let mut next = 0;
         let ids: Vec<u64> = targets_for(&[left.clone(), right.clone()], &mut keys, &mut next).iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![0, 1], "duplicate names get distinct ids");
-        let chosen_right = Chosen::Display {
-            id: ids[1],
-            key: DisplayKey::of(&right),
-            layout: vec![DisplayKey::of(&left), DisplayKey::of(&right)],
-        };
+        let chosen_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right), layout: vec![DisplayKey::of(&left), DisplayKey::of(&right)] };
         assert_eq!(pick_image(&[left.clone(), right.clone()], &chosen_right), Ok(1));
         let ambiguous = pick_image(&[right.clone(), right.clone()], &chosen_right).expect_err("two identical entries are ambiguous");
         assert!(ambiguous.to_string().contains("more than one display"), "{ambiguous}");

@@ -131,3 +131,22 @@ impl eframe::App for SlideApp {
         SlideApp::ui(self, ui);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_injected_screen_host_reaches_the_test_app_session() {
+        let app = test_app(Session::with_new(), Services { screen_in: Some(Box::new(deckcraft_screen::NoScreen)), ..Default::default() });
+        assert!(app.session.screen.host_installed(), "the injected screen host is installed on the test app's session");
+    }
+
+    #[test]
+    fn default_services_keep_an_existing_screen_host() {
+        let mut session = Session::with_new();
+        session.set_screen_host(Some(Box::new(deckcraft_screen::NoScreen)));
+        let app = test_app(session, Services::default());
+        assert!(app.session.screen.host_installed(), "a supplied session keeps its host when no replacement service was supplied");
+    }
+}
