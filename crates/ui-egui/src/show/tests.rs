@@ -944,6 +944,31 @@ fn resuming_recording_shifts_an_active_transition_clock() {
 }
 
 #[test]
+fn a_transition_keeps_the_outgoing_slides_ink_cutoff() {
+    // A recorded take leaves slide 0 at 1000 ms while it carries a stroke stamped at 5000 ms:
+    // the departed texture must show only the ink up to the leave time, not the later stroke.
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 1000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let stroke = (0, vec![(10.0, 10.0), (20.0, 20.0)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(0, 0, 0), 3.0, 5000);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.recorded.push(stroke.clone());
+    show.slide_start = 0.0;
+    assert!(show.apply(ShowAction::Slide(1), &doc, 1.0));
+    let tr = show.trans.as_ref().expect("the fade plays");
+    assert_eq!(tr.from_ink, Some(1000), "the departed slide freezes at the ink visible when it was left");
+
+    // An ordinary show draws every recorded stroke, so it passes no cutoff.
+    let mut ordinary = Show::new(&doc, 0, false, false);
+    ordinary.recorded.push(stroke);
+    ordinary.slide_start = 0.0;
+    assert!(ordinary.apply(ShowAction::Slide(1), &doc, 1.0));
+    assert_eq!(ordinary.trans.as_ref().expect("the fade plays").from_ink, None, "ordinary shows have no ink cutoff");
+}
+
+#[test]
 fn a_slow_first_frame_does_not_use_up_the_transition() {
     // #1385: the clock started at the key press, so rendering the new slide for longer than the
     // transition's duration showed the next slide with no transition at all.
