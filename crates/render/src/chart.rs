@@ -486,9 +486,10 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         Rect::new(area.x0 + gutter, area.y0, area.x1, auto_plot_bottom(area, base, 1.6))
     } else {
         let (x0, x1) = (area.x0 + gutter, area.x1 - gutter_r);
-        // Names larger than the chart's text get the room they need beyond its 1.8 lines, on both
-        // of their lines when they wrap, so they stay off the legend.
-        let lines = if category_names_wrap(c, cat_text.size, (x1 - x0) / nspan) { 2.4 } else { 1.8 };
+        // The names get 1.8 lines of their own size. Names larger than the chart's text that wrap
+        // get the room they need beyond its 1.8 lines on both of theirs, so they stay off the legend.
+        let wraps = category_names_wrap(c, cat_text.size, (x1 - x0) / nspan);
+        let lines = if wraps && cat_text.size > base { 2.4 } else { 1.8 };
         Rect::new(x0, area.y0, x1, auto_plot_bottom(area, 1.0, base * 1.8 + (cat_text.size - base) * lines))
     };
     if let Some(f) = &c.plot_fill {

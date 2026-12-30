@@ -4028,3 +4028,26 @@ fn large_wrapped_category_labels_stay_above_the_legend() {
     assert!(last - first > 24, "the names take two lines ({first}..{last})");
     assert!(legend.first().is_some_and(|&top| last < top), "names end at {last}, the legend starts at {:?}", legend.first());
 }
+
+/// Category names smaller than the chart's text keep both of their lines inside the chart when
+/// they wrap (#2405).
+#[test]
+fn small_wrapped_category_labels_stay_inside_the_chart() {
+    use deckcraft_model::chart::AxisText;
+    for (chart_size, size) in [(48.0, 12.0), (24.0, 12.0), (18.0, 12.0)] {
+        let mut c = Chart::sample(ChartType::Column);
+        c.title = None;
+        c.legend = None;
+        c.categories = ["Northern Region A", "Northern Region B", "Northern Region C", "Northern Region D"].map(String::from).to_vec();
+        c.text_size = Some(chart_size);
+        c.cat_axis_text = Some(AxisText { size: Some(size), bold: None, color: Some(ColorRef::rgb(Rgba::rgb(255, 0, 255))) });
+        let sh =
+            Shape { id: ShapeId(2407), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        let is_name = |p: [u8; 4]| p[0] > 200 && p[1] < 80 && p[2] > 200;
+        let names: Vec<u32> = (200..360).filter(|&y| (0..400).any(|x| is_name(img.pixel(x, y)))).collect();
+        let (first, last) = (names.first().copied().expect("names"), names.last().copied().expect("names"));
+        assert!(last - first > 12, "{chart_size}/{size}: the names take two lines ({first}..{last})");
+        assert!(last < 300, "{chart_size}/{size}: names end at {last}, the chart at 300");
+    }
+}
