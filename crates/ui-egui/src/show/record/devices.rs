@@ -66,37 +66,40 @@ pub(super) fn connect(rec: &mut RecordView, services: &crate::Services, camera_a
 }
 
 pub(super) fn camera_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.camera, "Camera", true)
+    // The Record view paints a placeholder bubble, not camera frames: keep the control disabled
+    // and say why instead of reporting a capture that never starts.
+    toggle(ui, &mut rec.devices.camera, "Camera", false, Some("Camera capture in the Record view is not available yet"))
 }
 
 pub(super) fn mic_button(ui: &mut Ui, rec: &mut RecordView, _now: f64, allow_on: bool) -> bool {
-    toggle(ui, &mut rec.devices.mic, "Microphone", allow_on)
+    toggle(ui, &mut rec.devices.mic, "Microphone", allow_on, None)
 }
 
 pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.screen, "Screen recording", true)
+    toggle(ui, &mut rec.devices.screen, "Screen recording", true, None)
 }
 
 /// One status-capable toggle. Returns whether the requested state changed; an unavailable,
 /// denied or busy device never flips to a fake "on".
-fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allow_on: bool) -> bool {
+fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allow_on: bool, blocked: Option<&str>) -> bool {
     let label = match state.status {
         DeviceStatus::On => format!("{name} on"),
         DeviceStatus::Off => format!("{name} off"),
         DeviceStatus::Unavailable => format!("{name} — unavailable"),
     };
     let color = if state.status == DeviceStatus::On { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
-    // A refused device is still clickable: the click asks it to open again.
-    let usable = state.can_toggle() || state.failed;
+    // A refused device is still clickable: the click asks it to open again. A control whose
+    // integration is not wired yet stays disabled and explains the limitation.
+    let usable = (state.can_toggle() || state.failed) && blocked.is_none();
     let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(color)).frame(false));
     // The enabled flag is `usable`, not the on/off state: an Off or refused device is still a
     // working control, and the state itself rides along as `selected`.
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
-    let detail = match state.status {
+    let detail = blocked.unwrap_or(match state.status {
         DeviceStatus::Unavailable if state.failed => "The device could not be opened",
         DeviceStatus::Unavailable => "No device found",
         DeviceStatus::On | DeviceStatus::Off => "Device is available",
-    };
+    });
     let resp = resp.on_hover_text(detail);
     if resp.clicked() {
         if !allow_on {

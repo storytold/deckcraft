@@ -91,31 +91,72 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
             cameo_ids[*i]
         } else {
             let (id, x, clip, rect, reveal, opacity, cameo) = &videos[*i];
-            let mut frame = Vec::new();
-            if crate::media::paint_clip_clipped(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect, *cameo), clip, *reveal) {
-                if let Some(mask) = cameo.and_then(|c| crate::media::cameo_clip_mask_clipped(&doc, slide, *id, c, clip.crop, *reveal)) {
-                    meshes.push(mask);
-                } else {
-                    rects.push(*rect);
-                }
-                if *opacity < 1.0 {
-                    for shape in &mut frame {
-                        if let egui::Shape::Mesh(mesh) = shape {
-                            let mut faded = mesh.as_ref().clone();
-                            for vertex in &mut faded.vertices {
-                                let f = *opacity as f32;
-                                vertex.color = egui::Color32::from_rgba_premultiplied(
-                                    (vertex.color.r() as f32 * f).round() as u8,
-                                    (vertex.color.g() as f32 * f).round() as u8,
-                                    (vertex.color.b() as f32 * f).round() as u8,
-                                    (vertex.color.a() as f32 * f).round() as u8,
-                                );
-                            }
-                            *shape = egui::Shape::mesh(faded);
+            // A recording inside a group with a reveal clip follows the group's clip like the
+            // poster renderer and the live preview.
+            let ancestor_quads = match (cameo.is_some(), anim.as_ref()) {
+                (true, Some((tl, time))) => crate::camera::ancestor_reveal_quads(&doc.slides[slide].shapes, *id, tl, *time, &space.view),
+                _ => Some(Vec::new()),
+            };
+            if let Some(ancestor_quads) = ancestor_quads {
+                let clip_mesh = |mut mesh: egui::Mesh| -> egui::Mesh {
+                    for quad in &ancestor_quads {
+                        mesh = crate::media::clip_mesh_to_quad(&mesh, *quad);
+                        if mesh.is_empty() {
+                            break;
                         }
                     }
+                    mesh
+                };
+                let clip_to_ancestors = |mut shapes: Vec<egui::Shape>| -> Vec<egui::Shape> {
+                    for quad in &ancestor_quads {
+                        shapes = shapes
+                            .into_iter()
+                            .filter_map(|shape| match shape {
+                                egui::Shape::Mesh(mesh) => {
+                                    let clipped = crate::media::clip_mesh_to_quad(&mesh, *quad);
+                                    (!clipped.is_empty()).then(|| egui::Shape::mesh(clipped))
+                                }
+                                other => Some(other),
+                            })
+                            .collect();
+                        if shapes.is_empty() {
+                            break;
+                        }
+                    }
+                    shapes
+                };
+                let mut frame = Vec::new();
+                if crate::media::paint_clip_clipped(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect, *cameo), clip, *reveal) {
+                    frame = clip_to_ancestors(frame);
+                    if !frame.is_empty() {
+                        if let Some(mask) = cameo.and_then(|c| crate::media::cameo_clip_mask_clipped(&doc, slide, *id, c, clip.crop, *reveal)) {
+                            let mask = clip_mesh(mask);
+                            if !mask.is_empty() {
+                                meshes.push(mask);
+                            }
+                        } else {
+                            rects.push(*rect);
+                        }
+                        if *opacity < 1.0 {
+                            for shape in &mut frame {
+                                if let egui::Shape::Mesh(mesh) = shape {
+                                    let mut faded = mesh.as_ref().clone();
+                                    for vertex in &mut faded.vertices {
+                                        let f = *opacity as f32;
+                                        vertex.color = egui::Color32::from_rgba_premultiplied(
+                                            (vertex.color.r() as f32 * f).round() as u8,
+                                            (vertex.color.g() as f32 * f).round() as u8,
+                                            (vertex.color.b() as f32 * f).round() as u8,
+                                            (vertex.color.a() as f32 * f).round() as u8,
+                                        );
+                                    }
+                                    *shape = egui::Shape::mesh(faded);
+                                }
+                            }
+                        }
+                        shapes.extend(frame);
+                    }
                 }
-                shapes.extend(frame);
             }
             *id
         };

@@ -1181,19 +1181,13 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             duration_ms,
             ..Default::default()
         };
-        // Only a clip this command wrote before is replaced: a shape merely named "Narration"
-        // may be the user's text box, picture or group, and its content must survive.
-        let existing = doc.slides.get(index).and_then(|sl| {
-            let mut found = None;
-            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-                if found.is_none() && matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
-                    found = Some(sh.id);
-                }
-            });
-            found
-        });
-        let id = if let Some(id) = existing {
-            id
+        // Only clips this command wrote before are replaced: a shape merely named "Narration"
+        // may be the user's text box, picture or group, and its content must survive. A
+        // duplicated slide or clip can leave several narration clips; every one past the first
+        // is removed with its animations so an older take cannot play beside the new one.
+        let existing = doc.slides.get(index).map(|sl| narration_ids(&sl.shapes)).unwrap_or_default();
+        let id = if let Some((id, _, _)) = existing.first() {
+            *id
         } else {
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("show.narration", NO_ID_SPACE))?);
             let Some(sl) = doc.slides.get_mut(index) else {
@@ -1209,10 +1203,20 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             });
             id
         };
+        let mut replaced = Vec::new();
+        for (_, media, poster) in existing.iter().skip(1) {
+            replaced.push(*media);
+            if let Some(poster) = poster {
+                replaced.push(*poster);
+            }
+        }
+        let extras: Vec<ShapeId> = existing.iter().skip(1).map(|(id, _, _)| *id).collect();
         let Some(sl) = doc.slides.get_mut(index) else {
             return Err(bad("show.narration", format!("no slide {index}")));
         };
-        let mut replaced = Vec::new();
+        if !extras.is_empty() {
+            remove_shapes_and_animations(&mut Arc::make_mut(sl), &extras);
+        }
         if let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id) {
             if let ShapeKind::Media(old) = &sh.kind {
                 replaced.push(old.media);

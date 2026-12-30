@@ -176,6 +176,24 @@ fn a_new_take_rewinds_the_teleprompter() {
     assert_eq!(rec.teleprompter.offset, 0.0, "a new take starts at the top of the script");
 }
 
+/// Automation's Quit dialog flushes a focused notes draft before collecting dirty documents, so
+/// the prompt asks about the edit and Cancel cannot drop it with the show.
+#[test]
+fn the_quit_dialog_flushes_a_focused_notes_edit() {
+    let mut h = harness(deckcraft_engine::Session::with_new());
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text("A new note");
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "quit"})).expect("quit dialog method").expect("dialog opened");
+    h.run_steps(4);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].notes_text(), "A new note", "the draft reached the document");
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the flushed draft makes the document prompt");
+}
+
 #[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(session_with(&["Keep this"]));

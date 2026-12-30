@@ -1318,8 +1318,9 @@ struct CameoPkg<'a> {
     ct_dirty: bool,
 }
 
-/// The `ppt/media/mediaN.ext` part holding a recording, added once per media item; its extension
-/// gets a `Default` in `[Content_Types].xml` if the writer left it out.
+/// The `ppt/media/mediaN.ext` part holding a recording, added once per media item; if the writer
+/// left its extension undeclared it gets a `Default`, and if the extension already has a `Default`
+/// for another type (a `*.png`-named recording) the part gets an `Override` instead.
 fn cameo_media_part(cp: &mut CameoPkg<'_>, id: deckcraft_model::MediaId) -> Option<String> {
     if let Some(part) = cp.by_id.get(&id.0) {
         return Some(part.clone());
@@ -1351,11 +1352,17 @@ fn cameo_media_part(cp: &mut CameoPkg<'_>, id: deckcraft_model::MediaId) -> Opti
     cp.extra.push((part.clone(), item.data.to_vec()));
     cp.names.push(part.clone());
     cp.by_id.insert(id.0, part.clone());
-    if !cp.ct.is_empty() && !cp.ct.contains(&format!("Extension=\"{target_ext}\"")) {
+    if !cp.ct.is_empty() {
         let ctype = if item.content_type.is_empty() { "video/mp4".to_string() } else { item.content_type.clone() };
         let ctype = ctype.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;");
         if let Some(pos) = cp.ct.rfind("</Types>") {
-            cp.ct.insert_str(pos, &format!("<Default Extension=\"{target_ext}\" ContentType=\"{ctype}\"/>"));
+            if cp.ct.contains(&format!("Extension=\"{target_ext}\"")) {
+                // The extension's `Default` names another type (a recording part named `.png`
+                // inherits the poster's `image/png`); an `Override` for this part wins.
+                cp.ct.insert_str(pos, &format!("<Override PartName=\"/{part}\" ContentType=\"{ctype}\"/>"));
+            } else {
+                cp.ct.insert_str(pos, &format!("<Default Extension=\"{target_ext}\" ContentType=\"{ctype}\"/>"));
+            }
             cp.ct_dirty = true;
         }
     }

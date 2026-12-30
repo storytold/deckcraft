@@ -918,12 +918,15 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             continue;
         }
         let recorded = crate::media::is_recorded_cameo(doc, frame.key.slide, id);
-        let cameo = recorded.then(|| {
+        let full_screen = m.clip.full_screen && media.is_playing_in(doc_uid, id);
+        // A full-screen recording paints into the view rect; only a framed one takes the Cameo's
+        // placement, or `paint_clip_clipped` would keep it in its shape box.
+        let cameo = (recorded && !full_screen).then(|| {
             let default = ShapeState::default();
             let animated = crate::media::animated_affine(m.affine, m.local, state.as_ref().unwrap_or(&default));
             crate::media::CameoPlacement { screen: view.affine() * animated, size: m.local, slide: m.grouped.then_some(animated) }
         });
-        let rect = if m.clip.full_screen && media.is_playing_in(doc_uid, id) {
+        let rect = if full_screen {
             view.rect
         } else if let Some(cameo) = &cameo {
             cameo.screen_rect()

@@ -18,6 +18,11 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, sco
     if app.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
         return Ok(host.get::<UnsavedChangesDialog>().map(StackDialog::id));
     }
+    // The automation dialog path reaches this opener without the local close paths' flush: a
+    // focused Record notes or Alt Text draft must reach the document before the show is settled
+    // or dropped, or Cancel cannot restore it.
+    crate::show::record::flush_record_notes(app);
+    crate::panels::flush_alt_text(app);
     let owner = app
         .show
         .as_ref()

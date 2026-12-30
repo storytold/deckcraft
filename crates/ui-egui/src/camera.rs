@@ -38,6 +38,34 @@ pub(crate) fn effective_shape_state(
     state
 }
 
+/// The screen-space reveal quads of `id`'s animated ancestors, outer to inner; `None` when an
+/// ancestor's clip is empty, so the shape is fully revealed away. Mirrors the live preview loop
+/// in [`preview_layers`], which trims each ancestor's clip from the child's meshes.
+pub(crate) fn ancestor_reveal_quads(
+    shapes: &[Shape],
+    id: ShapeId,
+    timeline: &deckcraft_anim::Timeline,
+    time: f64,
+    view: &craft::behavior::CanvasView,
+) -> Option<Vec<[egui::Pos2; 4]>> {
+    let mut ancestors = Vec::new();
+    group_ancestors(shapes, id, None, &mut ancestors);
+    let mut quads = Vec::new();
+    for (ancestor, xfrm) in ancestors {
+        let parent = crate::canvas::preview::shape_state_at(timeline, ancestor, time);
+        let Some([l, t, r, b]) = parent.clip else { continue };
+        if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
+            return None;
+        }
+        let corner = |px: f64, py: f64| {
+            let q = xfrm.affine() * Point::new(px * xfrm.w, py * xfrm.h);
+            view.to_screen(kurbo::Point::new(q.x, q.y))
+        };
+        quads.push([corner(l, t), corner(r, t), corner(r, b), corner(l, b)]);
+    }
+    Some(quads)
+}
+
 /// While the worker opens the camera or waits for permission, poll its state (no frames yet).
 const STARTING_REPAINT: Duration = Duration::from_millis(100);
 /// Live preview drain/upload cadence. The producer drops stale frames; this is not a frame clock.

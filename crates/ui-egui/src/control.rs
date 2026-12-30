@@ -1145,7 +1145,7 @@ struct PreflightTarget {
     settle_take: bool,
 }
 
-fn valid_batch_commands(commands: &[Value]) -> bool {
+pub(crate) fn valid_batch_commands(commands: &[Value]) -> bool {
     commands.len() <= 10_000 && commands.iter().all(|command| command.get("id").and_then(Value::as_str).is_some())
 }
 

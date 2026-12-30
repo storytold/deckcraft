@@ -163,7 +163,7 @@ pub fn open(device: &Device, config: StreamConfig) -> Result<Camera, Error> {
     let v4l_device = V4lDevice::with_path(&device.id.0).map_err(map_io)?;
     let requested = V4lFormat::new(config.resolution.width, config.resolution.height, fourcc(config.pixel_format));
     let applied = v4l_device.set_format(&requested).map_err(map_io)?;
-    let pixel_format = from_fourcc(&applied.fourcc);
+    let pixel_format = from_fourcc(&applied.fourcc).ok_or(Error::FormatNotSupported)?;
     let (width, height, stride) = (applied.width, applied.height, applied.stride);
     let applied = StreamConfig { resolution: Resolution { width, height }, framerate: config.framerate, pixel_format };
     let (frame_tx, frame_rx) = mpsc::sync_channel(FRAME_CAPACITY);
@@ -369,21 +369,26 @@ fn fourcc(format: PixelFormat) -> FourCC {
         PixelFormat::Nv12 => FourCC::new(b"NV12"),
         PixelFormat::Rgb8 => FourCC::new(b"RGB3"),
         PixelFormat::Rgba8 => FourCC::new(b"AB24"),
-        PixelFormat::Bgra8 => FourCC::new(b"BA24"),
+        PixelFormat::Bgra8 => FourCC::new(b"AR24"),
         _ => FourCC::new(b"MJPG"),
     }
 }
 
-fn from_fourcc(fourcc: &FourCC) -> PixelFormat {
+/// The pixel layout of a negotiated V4L2 format, or `None` when the converter cannot read it.
+///
+/// Memory byte order follows `videodev2.h`: `AR24` is BGRA (what `Bgra8` converts), `AB24` is
+/// RGBA (`Rgba8`), `RGB3` is three-byte RGB (`Rgb8`). `BA24` is ARGB bytes and `BGR3` is
+/// three-byte BGR; routing either through a four-byte converter would misread the frame, so a
+/// driver that overrides the requested format with one is refused instead of streamed.
+fn from_fourcc(fourcc: &FourCC) -> Option<PixelFormat> {
     match &fourcc.repr {
-        b"MJPG" | b"JPEG" => PixelFormat::Mjpeg,
-        b"YUYV" | b"YUY2" => PixelFormat::Yuyv,
-        b"NV12" => PixelFormat::Nv12,
-        b"RGB3" | b"RGB\0" => PixelFormat::Rgb8,
-        b"BGR3" => PixelFormat::Bgra8,
-        b"AB24" | b"RGBA" => PixelFormat::Rgba8,
-        b"BA24" | b"BGRA" => PixelFormat::Bgra8,
-        _ => PixelFormat::Mjpeg,
+        b"MJPG" | b"JPEG" => Some(PixelFormat::Mjpeg),
+        b"YUYV" | b"YUY2" => Some(PixelFormat::Yuyv),
+        b"NV12" => Some(PixelFormat::Nv12),
+        b"RGB3" => Some(PixelFormat::Rgb8),
+        b"AB24" => Some(PixelFormat::Rgba8),
+        b"AR24" => Some(PixelFormat::Bgra8),
+        _ => None,
     }
 }
 
@@ -483,6 +488,20 @@ mod tests {
         )
         .expect("shutdown is not an error");
         assert!(!ready, "shutdown wins over the pending frame");
+    }
+
+    /// The requested and negotiated FourCCs match the converter's byte layout: `AR24` is BGRA
+    /// bytes in memory, `AB24` RGBA, `RGB3` three-byte RGB, while BGR3 and BA24 have no converter.
+    #[test]
+    fn the_negotiated_fourcc_matches_the_converter_layout() {
+        assert_eq!(fourcc(PixelFormat::Bgra8).repr, *b"AR24");
+        assert_eq!(fourcc(PixelFormat::Rgba8).repr, *b"AB24");
+        assert_eq!(fourcc(PixelFormat::Rgb8).repr, *b"RGB3");
+        assert_eq!(from_fourcc(&FourCC::new(b"AR24")), Some(PixelFormat::Bgra8));
+        assert_eq!(from_fourcc(&FourCC::new(b"AB24")), Some(PixelFormat::Rgba8));
+        assert_eq!(from_fourcc(&FourCC::new(b"RGB3")), Some(PixelFormat::Rgb8));
+        assert_eq!(from_fourcc(&FourCC::new(b"BGR3")), None, "three-byte BGR has no converter");
+        assert_eq!(from_fourcc(&FourCC::new(b"BA24")), None, "ARGB bytes are not BGRA");
     }
 
     /// A driver that grants only one buffer cannot hold a frame and keep another queued, so

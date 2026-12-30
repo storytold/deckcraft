@@ -3,6 +3,7 @@ use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+use crate::control::valid_batch_commands;
 use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
@@ -42,11 +43,12 @@ fn settles_take(id: &str, params: &Value) -> bool {
     }
     id == "edit.batch"
         && params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
-            commands.iter().any(|command| {
-                let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
-                let cparams = command.get("params").unwrap_or(&Value::Null);
-                is_serializing_save(cid, cparams) || (cid == "edit.batch" && settles_take(cid, cparams))
-            })
+            valid_batch_commands(commands)
+                && commands.iter().any(|command| {
+                    let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
+                    let cparams = command.get("params").unwrap_or(&Value::Null);
+                    is_serializing_save(cid, cparams) || (cid == "edit.batch" && settles_take(cid, cparams))
+                })
         })
 }
 

@@ -511,6 +511,41 @@ fn a_linked_cameo_svg_is_written_as_a_link_not_an_embed() {
     assert!(rels.contains("TargetMode=\"External\""), "{rels}");
 }
 
+/// A recording part named `.png` must not inherit the poster's `image/png` Default: the writer
+/// declares an Override for the part, so the exported clip still reads as `video/mp4`.
+#[test]
+fn a_recorded_clip_named_png_keeps_its_video_content_type() {
+    let mut p = defaults::new_presentation(None);
+    let video = p.add_media("clip.png", "video/mp4", mp4()).expect("video");
+    let poster = p.add_media("cameo-poster.png", "image/png", png()).expect("poster");
+    let shape = Shape {
+        id: ShapeId(p.alloc_id().expect("id")),
+        name: "Camera 1".into(),
+        xfrm: Some(Xfrm::new(700.0, 360.0, 162.0, 162.0)),
+        kind: ShapeKind::Picture { fill: PictureFill { media: poster, ..Default::default() } },
+        geom: Geom::preset("ellipse"),
+        cameo: Some(Cameo::recorded(video)),
+        ..Default::default()
+    };
+    if let Some(s) = p.slides.first_mut() {
+        std::sync::Arc::make_mut(s).shapes.push(shape);
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let ct = part(&bytes, "[Content_Types].xml");
+    assert!(ct.contains("ContentType=\"video/mp4\""), "the recording declares its own content type: {ct}");
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let mut recorded = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if let Some(c) = &sh.cameo
+            && !c.live
+        {
+            recorded = c.recorded;
+        }
+    });
+    let recorded = recorded.expect("the imported recording");
+    assert_eq!(q.media(recorded).map(|m| m.content_type.as_str()), Some("video/mp4"), "the imported clip stays video/mp4");
+}
+
 #[test]
 fn a_live_cameo_gets_no_video_part_or_timing() {
     let p = deck("cameo-placeholder.svg", svg());

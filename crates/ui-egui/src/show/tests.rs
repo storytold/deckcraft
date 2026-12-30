@@ -512,6 +512,8 @@ fn a_staged_take_survives_a_refused_export_picker() {
 fn close_dialog_commits_a_staged_take_before_prompting() {
     let mut h = harness(deckcraft_engine::Session::with_new(), Services::default());
     h.run_steps(2);
+    // A saved document settles the take without asking for a Save As picker first.
+    h.state_mut().session.active_mut().expect("deck").path = Some("/tmp/deckcraft-close-dialog.deckcraft".into());
     h.state_mut().session.execute("slide.new", &json!({})).unwrap();
     let doc = h.state().session.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
@@ -538,6 +540,8 @@ fn close_dialog_commits_a_staged_take_before_prompting() {
 fn quit_dialog_commits_a_staged_take_before_prompting() {
     let mut h = harness(deckcraft_engine::Session::with_new(), Services::default());
     h.run_steps(2);
+    // A saved document settles the take without asking for a Save As picker first.
+    h.state_mut().session.active_mut().expect("deck").path = Some("/tmp/deckcraft-quit-dialog.deckcraft".into());
     let doc = h.state().session.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
     show.record = true;
@@ -1201,6 +1205,29 @@ fn presenter_navigation_uses_its_own_keyboard_events() {
     harness.key_press(egui::Key::Escape);
     harness.run_steps(2);
     assert!(harness.state().show.is_none(), "Escape from Presenter View ends the show");
+}
+
+/// Presenter commands wait while the Record "End recording?" confirmation owns the decision, so
+/// the presenter window cannot navigate or end the take behind the prompt.
+#[test]
+fn presenter_commands_wait_for_the_recording_confirmation() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    let mut show = Show::new(&doc, 0, false, true);
+    show.record = true;
+    show.record_view.close_confirm = true;
+    harness.state_mut().show = Some(show);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Next ▶").is_none(), "the presenter view waits while End recording? is open");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0);
+    harness.state_mut().show.as_mut().unwrap().record_view.close_confirm = false;
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Next ▶").is_some(), "the presenter view returns once the confirmation closes");
 }
 
 #[test]

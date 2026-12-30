@@ -115,12 +115,14 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
-    if out.keep && show.presenter && !show.reading {
+    // While the Record "End recording?" confirmation is open, presenter commands (local or over
+    // the remote link) wait with the page's own shortcuts.
+    let confirming = show.record && !show.recording_preview && show.record_view.close_confirm;
+    if out.keep && show.presenter && !show.reading && !confirming {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
     }
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
-    let confirming = show.record && !show.recording_preview && show.record_view.close_confirm;
     if out.keep && !confirming && !super::record::notes::has_focus(&ctx) && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &mut app.services.mic, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
