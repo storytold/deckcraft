@@ -245,7 +245,11 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         consumed = true;
         ui.ctx().request_repaint();
     }
-    if down && let (Some(g), Some(at)) = (grab, at) {
+    // The release frame carries the gesture's last movement too: egui reports `down` false once
+    // the button is released, so a move and a release in one frame must still reach the grab.
+    if (down || released)
+        && let (Some(g), Some(at)) = (grab, at)
+    {
         let slide = view.to_doc(at);
         consumed = true;
         match g {

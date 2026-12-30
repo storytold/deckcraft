@@ -1218,6 +1218,34 @@ fn a_wheel_notch_on_the_ruler_turns_it_without_paging_the_slides() {
     }
 }
 
+/// #1964: a move and a release in one input frame still turns the dial, and does not open the
+/// angle editor as if the press had stayed put.
+#[test]
+fn a_dial_turn_released_in_the_frame_it_moves_turns_without_opening_the_editor() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let press = screen(h.state(), 310.0, 200.0);
+    let moved = screen(h.state(), 300.0, 210.0);
+    h.hover_at(press);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // The gesture's last move and the release share one input frame.
+    h.input_mut().events.push(Event::PointerMoved(moved));
+    h.input_mut().events.push(Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 135.0).abs() < 1e-3, "the release frame's move turned the dial: {after:?}");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ruler angle").is_none(), "the turn did not open the angle editor");
+    // A plain click on the dial still opens the editor.
+    let centre = screen(h.state(), 300.0, 200.0);
+    click(&mut h, centre);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ruler angle").is_some(), "the plain dial click opens the angle editor");
+}
+
 /// #1964: with Ink selected the dial is a hover-only control, so a press at its centre starts a
 /// stroke on the slide instead of being withheld by a foreign click widget.
 #[test]
