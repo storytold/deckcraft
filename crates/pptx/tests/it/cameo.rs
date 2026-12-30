@@ -262,6 +262,44 @@ fn a_recorded_cameos_playback_limit_round_trips() {
     assert_eq!(later.and_then(|c| c.duration_ms), Some(250), "the limit comes back with the clip");
 }
 
+/// An imported recording's retained playback settings (trimmed interval, fades and bookmarks) are
+/// written into the exported `p14:media` element and come back on reimport, so PowerPoint clips
+/// and fades the footage as the editor does.
+#[test]
+fn a_recorded_cameos_trim_fade_and_bookmarks_round_trip() {
+    let mut p = recorded_deck();
+    {
+        let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|s| s.cameo.is_some()).expect("cameo");
+        let clip = shape.cameo.as_mut().expect("cameo").playback.get_or_insert_with(deckcraft_model::MediaClip::default);
+        clip.trim_start_ms = 1000;
+        clip.trim_end_ms = 2000;
+        clip.fade_in_ms = 250;
+        clip.fade_out_ms = 350;
+        clip.bookmarks = vec![("cue & 1".into(), 1200)];
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(
+        xml.contains(
+            "<p14:trim st=\"1000\" end=\"2000\"/><p14:fade in=\"250\" out=\"350\"/><p14:bmkLst><p14:bmk name=\"cue &amp; 1\" time=\"1200\"/></p14:bmkLst></p14:media>"
+        ),
+        "trim, fade and bookmarks sit inside p14:media: {xml}"
+    );
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let mut playback = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if let Some(clip) = sh.cameo.as_ref().and_then(|c| c.playback.as_ref())
+            && clip.trim_start_ms > 0
+        {
+            playback = Some(clip.clone());
+        }
+    });
+    let clip = playback.expect("the retained clip comes back with the recording");
+    assert_eq!((clip.trim_start_ms, clip.trim_end_ms, clip.fade_in_ms, clip.fade_out_ms), (1000, 2000, 250, 350));
+    assert_eq!(clip.bookmarks, vec![("cue & 1".to_string(), 1200)]);
+}
+
 /// An imported recording can carry sound: its timing node volume/mute survives an edit and a
 /// re-export, while a take this app recorded (no audio track) keeps the plain full-volume default.
 #[test]

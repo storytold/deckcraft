@@ -1275,6 +1275,8 @@ struct CameoOut {
     /// The built `a:extLst` (liveFeedProps) fragment, kept feed or plain.
     feed: String,
     recorded: Option<deckcraft_model::MediaId>,
+    /// The clip the Cameo retained on import: its trim, fades and bookmarks belong in `p14:media`.
+    playback: Option<deckcraft_model::MediaClip>,
     autoplay: bool,
     dur: Option<u32>,
     vol: Option<f64>,
@@ -1303,6 +1305,7 @@ fn collect_export_cameos(p: &Presentation, shapes: &[Shape]) -> Vec<CameoOut> {
             spid,
             feed: crate::cameo::feed_ext(c.raw.as_deref()),
             recorded,
+            playback: c.playback.clone(),
             autoplay: c.autoplay,
             dur: c.duration_ms,
             vol: c.volume,
@@ -1466,11 +1469,13 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             }
             let vf = format!(r#"<a:videoFile r:link="rId{r1}"/>"#);
             let ext_frag = r2.map_or_else(String::new, |r2| {
-                format!(
-                    "<p:extLst><p:ext uri=\"{}\"><p14:media xmlns:p14=\"{}\" r:embed=\"rId{r2}\"/></p:ext></p:extLst>",
-                    crate::cameo::P14_MEDIA_URI,
-                    crate::cameo::NS_P14
-                )
+                let children = p14_media_children(cam.playback.as_ref());
+                let media = if children.is_empty() {
+                    format!(r#"<p14:media xmlns:p14="{}" r:embed="rId{r2}"/>"#, crate::cameo::NS_P14)
+                } else {
+                    format!(r#"<p14:media xmlns:p14="{}" r:embed="rId{r2}">{children}</p14:media>"#, crate::cameo::NS_P14)
+                };
+                format!(r#"<p:extLst><p:ext uri="{}">{media}</p:ext></p:extLst>"#, crate::cameo::P14_MEDIA_URI)
             });
             if let Some(nv) = xml.get(after..pic_end).and_then(|r| r.find("<p:nvPr")).map(|o| o + after)
                 && let Some(open) = xml[nv..].find('>').map(|o| nv + o)
@@ -1529,6 +1534,44 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         }
     }
     xml.into_bytes()
+}
+
+/// The retained playback settings inside a recorded Cameo's `p14:media`: the trimmed interval, the
+/// fades and the bookmarks, in the order and attribute spelling `craft-pptx` writes for a media
+/// shape. Empty when the clip has none of them.
+fn p14_media_children(clip: Option<&deckcraft_model::MediaClip>) -> String {
+    use std::fmt::Write as _;
+    let Some(clip) = clip else { return String::new() };
+    let mut out = String::new();
+    if clip.trim_start_ms > 0 || clip.trim_end_ms > 0 {
+        out.push_str("<p14:trim");
+        if clip.trim_start_ms > 0 {
+            let _ = write!(out, " st=\"{}\"", clip.trim_start_ms);
+        }
+        if clip.trim_end_ms > 0 {
+            let _ = write!(out, " end=\"{}\"", clip.trim_end_ms);
+        }
+        out.push_str("/>");
+    }
+    if clip.fade_in_ms > 0 || clip.fade_out_ms > 0 {
+        out.push_str("<p14:fade");
+        if clip.fade_in_ms > 0 {
+            let _ = write!(out, " in=\"{}\"", clip.fade_in_ms);
+        }
+        if clip.fade_out_ms > 0 {
+            let _ = write!(out, " out=\"{}\"", clip.fade_out_ms);
+        }
+        out.push_str("/>");
+    }
+    if !clip.bookmarks.is_empty() {
+        out.push_str("<p14:bmkLst>");
+        for (name, time) in clip.bookmarks.iter().take(1000) {
+            let name = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+            let _ = write!(out, "<p14:bmk name=\"{name}\" time=\"{time}\"/>");
+        }
+        out.push_str("</p14:bmkLst>");
+    }
+    out
 }
 
 /// Where `a:videoFile` goes inside a `p:nvPr` element's content. PresentationML orders the children
