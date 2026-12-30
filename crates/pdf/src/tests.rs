@@ -785,3 +785,83 @@ fn huge_paper_and_long_notes_export_in_bounded_work() {
     let bytes = export(&p, &opts(PageLayout::Notes)).expect("export");
     assert!(bytes.starts_with(b"%PDF-"));
 }
+
+fn explicit_none_shape(
+    id: u32,
+    rect: [f64; 4],
+    lines: &[&str],
+    size: f64,
+    vert_overflow: Option<deckcraft_model::text::TextOverflow>,
+) -> deckcraft_model::Shape {
+    use deckcraft_model::text::{AutoFit, BodyProps, Paragraph, Run, RunProps};
+    let paragraphs = lines
+        .iter()
+        .map(|text| Paragraph { runs: vec![Run::with(*text, RunProps { size: Some(size), ..Default::default() })], ..Default::default() })
+        .collect();
+    deckcraft_model::Shape {
+        id: deckcraft_model::ShapeId(id),
+        xfrm: Some(deckcraft_model::Xfrm::new(rect[0], rect[1], rect[2], rect[3])),
+        text: Some(TextBody {
+            body: BodyProps { wrap: Some(true), autofit: Some(AutoFit::None), vert_overflow, ..Default::default() },
+            paragraphs,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn overflow_report_flags_explicit_no_autofit_box() {
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    slide.shapes.push(explicit_none_shape(42, [80.0, 206.0, 730.0, 64.0], &["Harbor departures", "Pier log"], 32.0, None));
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    assert_eq!(report.len(), 1);
+    let r = &report[0];
+    assert_eq!(r.slide, 0);
+    assert_eq!(r.shape_id, 42);
+    assert_eq!(r.autofit, "none");
+    assert!(r.overflow, "two 32 pt paragraphs overflow a 64 pt box: {r:?}");
+    assert!(!r.clipped, "PDF export does not clip overflowing text");
+    assert!(!r.clip_requested);
+    assert_eq!(r.lines.len(), 2);
+    assert!(r.line_bounds[1] + r.line_bounds[3] > r.text_rect[1] + r.text_rect[3], "{r:?}");
+}
+
+#[test]
+fn overflow_report_distinguishes_fit_and_clip_requested() {
+    use deckcraft_model::text::TextOverflow;
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    slide.shapes.push(explicit_none_shape(10, [40.0, 40.0, 400.0, 120.0], &["Short line"], 18.0, None));
+    slide.shapes.push(explicit_none_shape(11, [80.0, 206.0, 730.0, 64.0], &["Line one", "Line two"], 32.0, Some(TextOverflow::Clip)));
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    assert_eq!(report.len(), 2);
+    let fit = report.iter().find(|r| r.shape_id == 10).expect("fit entry");
+    assert!(!fit.overflow);
+    assert!(!fit.clipped);
+    assert!(!fit.clip_requested);
+    let clipped = report.iter().find(|r| r.shape_id == 11).expect("clip entry");
+    assert!(clipped.overflow);
+    assert!(!clipped.clipped, "renderer does not clip yet");
+    assert!(clipped.clip_requested);
+}
+
+#[test]
+fn overflow_report_respects_slide_selection_and_hidden_flag() {
+    let mut p = deck(2);
+    Arc::make_mut(&mut p.slides[1]).hidden = true;
+    let default_report = super::overflow_report(&p, &PdfOptions::default());
+    assert!(default_report.iter().all(|r| r.slide == 0));
+
+    let with_hidden = super::overflow_report(&p, &PdfOptions { include_hidden: true, ..Default::default() });
+    assert!(with_hidden.iter().any(|r| r.slide == 1));
+
+    let only_second = super::overflow_report(&p, &PdfOptions { slides: Some(vec![1]), ..Default::default() });
+    assert!(!only_second.is_empty());
+    assert!(only_second.iter().all(|r| r.slide == 1));
+}

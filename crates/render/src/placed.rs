@@ -2,7 +2,7 @@
 //! that put real text over a raster (PDF text layer, links) and for text extraction.
 
 use deckcraft_model::resolve::{self, Ctx};
-use deckcraft_model::text::{Hyperlink, RunKind, TextBody};
+use deckcraft_model::text::{AutoFit, Hyperlink, RunKind, TextBody, TextOverflow};
 use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind};
 use deckcraft_text::{Fields, Opts, TextLayout};
 use kurbo::{Affine, Rect};
@@ -11,6 +11,7 @@ use crate::{SlideFields, shape_geometry, table};
 
 /// One shape's text as drawn on the slide.
 pub struct PlacedText {
+    pub shape: ShapeId,
     pub layout: TextLayout,
     /// Text-local → slide points (text rotation included, flips not: see [`crate::text_transform`]).
     /// Text-local space is the shape's own space, except inside a group whose child coordinates
@@ -18,6 +19,10 @@ pub struct PlacedText {
     /// draws it, so font sizes and insets stay in points.
     pub transform: Affine,
     pub body: TextBody,
+    /// Resolved autofit mode for this text body (`None` = default).
+    pub autofit: Option<AutoFit>,
+    /// Whether the resolved body properties request vertical or horizontal clipping.
+    pub clip_requested: bool,
 }
 
 /// A clickable area: a shape action or a text hyperlink.
@@ -190,7 +195,9 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
         let r = Rect::new(x0, line.top, x1, line.bottom);
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
     }
-    out.texts.push(PlacedText { layout, transform: m, body: placed });
+    let bp = resolve::body(rctx, s);
+    let clip_requested = bp.vert_overflow == Some(TextOverflow::Clip) || bp.horz_overflow == Some(TextOverflow::Clip);
+    out.texts.push(PlacedText { shape: owner, layout, transform: m, body: placed, autofit: bp.autofit, clip_requested });
 }
 
 /// The size and transform a shape's text is set in. `rel` is the shape's transform relative to

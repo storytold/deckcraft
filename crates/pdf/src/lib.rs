@@ -126,6 +126,90 @@ pub fn notes_slide_box(paper: (f64, f64), aspect: f64) -> Rect {
     Rect::new(x, 54.0, x + w, 54.0 + h)
 }
 
+/// Text-layout overflow diagnostic for one text body on an exported PDF slide.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextOverflowReport {
+    pub slide: usize,
+    pub shape_id: u32,
+    /// `"none"`, `"shrink"`, `"shape"`, or `"default"`.
+    pub autofit: String,
+    /// Available text rectangle `[x, y, w, h]` in slide points.
+    pub text_rect: [f64; 4],
+    /// Union of actual laid-out line bounds `[x, y, w, h]` in slide points.
+    pub line_bounds: [f64; 4],
+    /// Per-line bounds `[x, y, w, h]` in slide points.
+    pub lines: Vec<[f64; 4]>,
+    /// Whether laid-out text exceeds the available text rectangle (0.5 pt tolerance).
+    pub overflow: bool,
+    /// Whether the exported PDF actually clips this text box (`false`: renderer does not clip text).
+    pub clipped: bool,
+    /// Whether the shape's resolved body properties ask for vertical or horizontal clipping.
+    pub clip_requested: bool,
+}
+
+fn selected_slides(pres: &Presentation, opts: &PdfOptions) -> Vec<usize> {
+    match &opts.slides {
+        Some(v) => v.iter().copied().filter(|i| *i < pres.slides.len()).collect(),
+        None => (0..pres.slides.len()).filter(|i| opts.include_hidden || !pres.slides[*i].hidden).collect(),
+    }
+}
+
+fn rect_xywh(r: Rect) -> [f64; 4] {
+    [r.x0, r.y0, r.width(), r.height()]
+}
+
+fn text_overflow_entry(slide: usize, pt: &PlacedText) -> Option<TextOverflowReport> {
+    if pt.layout.lines.is_empty() {
+        return None;
+    }
+    let inner = pt.layout.inner;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut lines = Vec::with_capacity(pt.layout.lines.len());
+    for line in &pt.layout.lines {
+        let lr = Rect::new(line.extent.0.min(line.extent.1), line.top, line.extent.0.max(line.extent.1), line.bottom);
+        min_x = min_x.min(lr.x0);
+        min_y = min_y.min(lr.y0);
+        max_x = max_x.max(lr.x1);
+        max_y = max_y.max(lr.y1);
+        lines.push(rect_xywh(pt.transform.transform_rect_bbox(lr)));
+    }
+    let union_local = Rect::new(min_x, min_y, max_x, max_y);
+    let overflow = pt.layout.overflow || min_x < inner.x0 - 0.5 || min_y < inner.y0 - 0.5 || max_x > inner.x1 + 0.5 || max_y > inner.y1 + 0.5;
+    let autofit = match pt.autofit {
+        Some(deckcraft_model::text::AutoFit::None) => "none",
+        Some(deckcraft_model::text::AutoFit::Shrink { .. }) => "shrink",
+        Some(deckcraft_model::text::AutoFit::Shape) => "shape",
+        None => "default",
+    }
+    .to_string();
+    Some(TextOverflowReport {
+        slide,
+        shape_id: pt.shape.0,
+        autofit,
+        text_rect: rect_xywh(pt.transform.transform_rect_bbox(inner)),
+        line_bounds: rect_xywh(pt.transform.transform_rect_bbox(union_local)),
+        lines,
+        overflow,
+        clipped: false,
+        clip_requested: pt.clip_requested,
+    })
+}
+
+/// Measure text-box fit for every non-empty text layout on the slides selected by `opts`.
+///
+/// Reports the available text rectangle, actual line bounds, and separate `overflow`, `clipped`,
+/// and `clipRequested` flags without altering geometry, fonts, or clipping.
+pub fn overflow_report(pres: &Presentation, opts: &PdfOptions) -> Vec<TextOverflowReport> {
+    let mut out = Vec::new();
+    let render_opts = RenderOpts::default();
+    for slide in selected_slides(pres, opts) {
+        let placed = deckcraft_render::place_slide_with(pres, slide, &render_opts);
+        out.extend(placed.texts.iter().filter_map(|pt| text_overflow_entry(slide, pt)));
+    }
+    out
+}
+
 /// Export `pres` as PDF bytes.
 pub fn export(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
     write::guard(|| export_inner(pres, opts))
@@ -159,10 +243,7 @@ fn build_outline(pres: &Presentation, pages: &[Vec<(usize, Rect)>]) -> Outline {
 }
 
 fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
-    let slides: Vec<usize> = match &opts.slides {
-        Some(v) => v.iter().copied().filter(|i| *i < pres.slides.len()).collect(),
-        None => (0..pres.slides.len()).filter(|i| opts.include_hidden || !pres.slides[*i].hidden).collect(),
-    };
+    let slides = selected_slides(pres, opts);
     if slides.is_empty() {
         return Err(PdfError::NoPages);
     }
