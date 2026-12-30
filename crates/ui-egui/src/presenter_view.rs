@@ -1,7 +1,7 @@
 //! The presenter body shared by a local window and the browser popup.
 
 use crate::presenter::Command;
-use crate::show::commands::ShowCommands;
+use crate::show::commands::{ShowCommands, ShowWindow};
 use crate::show::{Blank, GridSource};
 use craft::i18n::{DateStyle, DateTime, TimeZone, Word, WordTemplate};
 use craft::theme::Mode;
@@ -88,6 +88,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {
+            // On the buttons, not the commands: a disabled command would hand PageDown on to the editor.
+            let works = |command: ShowCommands| !model.grid || command.works_over_grid(ShowWindow::Presenter);
             for (command, checked, title) in [
                 (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
                 (ShowCommands::White, model.blank == Some(Blank::White), "White"),
@@ -112,8 +114,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     Text::new(position).shade(Shade::Muted).show(ui);
                 });
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).show(ui);
-                    Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
+                    Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).enabled(works(ShowCommands::Previous)).show(ui);
+                    Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).enabled(works(ShowCommands::Next)).show(ui);
                     Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
                 });
             });
@@ -121,7 +123,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 ToggleButton::command(ShowCommands::Timer).show(ui);
                 Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
                 for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
-                    ToggleButton::command(command).show(ui);
+                    ToggleButton::command(command).enabled(works(command)).show(ui);
                 }
             });
             let aspect = slide_aspect(model.aspect);
