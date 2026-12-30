@@ -899,8 +899,14 @@ impl Session {
                 st.notes_before = None;
             }
         }
+        // Only settle a valid batch: malformed requests must not consume a live composition.
+        let batch_valid = id != "edit.batch"
+            || params
+                .get("commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.len() <= 10_000 && commands.iter().all(|c| c.get("id").and_then(Value::as_str).is_some()));
         // Any other edit (or a click, a key, undo) settles an input method's composition first.
-        if self.depth == 0 && (spec.journal || spec.undoable) && !matches!(id, "text.compose" | "text.commit") {
+        if batch_valid && self.depth == 0 && (spec.journal || spec.undoable) && !matches!(id, "text.compose" | "text.commit") {
             self.settle_composition();
         }
         if let Err(e) = (spec.enabled)(self) {
@@ -911,17 +917,10 @@ impl Session {
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
-        if id == "edit.batch" {
-            // Only settle a valid batch: malformed requests must not consume a live resize.
-            let valid = params
-                .get("commands")
-                .and_then(Value::as_array)
-                .is_some_and(|commands| commands.len() <= 10_000 && commands.iter().all(|c| c.get("id").and_then(Value::as_str).is_some()));
-            if valid {
-                // Settle a live resize before capturing the batch undo snapshot, so refitted text
-                // is part of the snapshot the command records.
-                self.complete_pointer_drag()?;
-            }
+        if id == "edit.batch" && batch_valid {
+            // Settle a live resize before capturing the batch undo snapshot, so refitted text
+            // is part of the snapshot the command records.
+            self.complete_pointer_drag()?;
         }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let vertex_kind = self.tool.vertex_kind.clone();

@@ -536,6 +536,31 @@ fn a_slide_placeholder_pasted_in_slide_master_view_stays_a_placeholder() {
     assert_eq!(resolved_look(&s, copy), want);
 }
 
+/// A Cameo belongs to a slide: pasting one in Slide Master or layout view is refused instead of
+/// creating a Cameo that PPTX export/import would silently turn into an ordinary picture.
+#[test]
+fn a_cameo_pasted_in_slide_master_view_is_refused() {
+    let mut s = session();
+    let id = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.select", &json!({"id": id})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    for view in [json!({"master": 0}), json!({"master": 0, "layout": 0})] {
+        s.execute("view.slideMaster", &view).unwrap();
+        let before = s.doc().unwrap().shapes().len();
+        let rev = s.doc().unwrap().revision;
+        for paste in ["edit.paste", "edit.pasteSpecial"] {
+            let err = s.execute(paste, &json!({"as": "keepSource"})).unwrap_err();
+            assert!(err.to_string().contains("Cameo"), "{paste} in {view}: {err}");
+            assert_eq!(s.doc().unwrap().shapes().len(), before, "{paste} in {view} pasted nothing");
+            assert_eq!(s.doc().unwrap().revision, rev, "{paste} in {view} changed nothing");
+        }
+        s.execute("view.closeMaster", &json!({})).unwrap();
+    }
+    // On a slide the paste still works.
+    s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().iter().filter(|sh| sh.is_cameo()).count(), 2);
+}
+
 /// The resolved fill, line and effects of shape `id` on the current slide, with their style colours.
 fn resolved_box(s: &Session, id: ShapeId) -> String {
     use deckcraft_model::resolve;

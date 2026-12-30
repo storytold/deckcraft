@@ -55,10 +55,67 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
 #[cfg(test)]
 mod alt_text_tests {
     use deckcraft_engine::Session;
+    use deckcraft_model::ShapeId;
+    use egui::accesskit::Role;
     use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
 
     use crate::{Services, SlideApp};
+
+    /// Camera Format ▸ Accessibility opens the shared Alt Text dialog on a Cameo; confirming
+    /// writes `shape.altText` as one undo step, and decorative is a separate flag in the same
+    /// dialog. (The pane this tab used to open was never registered; the dialog is the UI.)
+    #[test]
+    fn the_camera_format_button_opens_the_dialog_and_writes_a_cameo_description() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let id = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let mut h = crate::test_harness::harness_with(
+            s,
+            Services::default(),
+            Harness::builder().with_size(egui::vec2(3400.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |_| {},
+        );
+        h.state_mut().ui.tab = "Camera Format".into();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, "Alt Text").click();
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let opening = crate::dialogs::inspect(&ctx);
+        let fields = &opening.as_array().unwrap().iter().find(|dialog| dialog["key"] == "altText").unwrap()["fields"];
+        assert_eq!(fields["text"], json!("Camera preview"));
+        assert_eq!(fields["decorative"], json!(false));
+        crate::dialogs::control(
+            h.state_mut(),
+            &ctx,
+            "ui.dialog.set",
+            &json!({"dialog": "top", "field": "text", "value": "A webcam view of the speaker"}),
+        )
+        .unwrap()
+        .unwrap();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+        h.run_steps(3);
+        let shape_id = ShapeId(u32::try_from(id).unwrap());
+        assert_eq!(h.state().session.doc().unwrap().shape(shape_id).unwrap().descr, "A webcam view of the speaker");
+        h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(h.state().session.doc().unwrap().shape(shape_id).unwrap().descr, "Camera preview");
+
+        // Marking the Cameo decorative keeps its description and is one undo step.
+        h.state_mut().open_dialog("altText", json!({}));
+        h.run_steps(2);
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "decorative", "value": true}))
+            .unwrap()
+            .unwrap();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+        h.run_steps(3);
+        let shape = h.state().session.doc().unwrap().shape(shape_id).unwrap().clone();
+        assert!(shape.decorative);
+        assert_eq!(shape.descr, "Camera preview", "ticking decorative keeps the description for when it is unticked");
+        h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+        assert!(!h.state().session.doc().unwrap().shape(shape_id).unwrap().decorative);
+    }
 
     #[test]
     fn ok_leaves_a_mixed_description_alone_and_applies_the_decorative_flag() {

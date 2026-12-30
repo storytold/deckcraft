@@ -308,8 +308,9 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
     // frame or an inherited shadow.
     let resolved = {
         let doc = s.doc()?;
-        let slide = doc.doc.slides.get(doc.selection.slide).ok_or_else(|| bad("camera.applyToAll", "no slide"))?;
-        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide).ok_or_else(|| bad("camera.applyToAll", "no master"))?;
+        // Resolve in the source's own editing context: the source Cameo can live in a layout or
+        // master whose theme differs from the current slide's master.
+        let ctx = super::text::ctx_for(&doc.doc, &doc.selection).ok_or_else(|| bad("camera.applyToAll", "no master"))?;
         let (mut line, line_ph) = deckcraft_model::resolve::line(&ctx, &source);
         if let Some(fill) = &mut line.fill {
             substitute_fill(fill, line_ph);
@@ -621,6 +622,49 @@ mod tests {
         let sh = second.expect("cameo after second import");
         assert_eq!(sh.geom, deckcraft_model::Geom::preset("hexagon"));
         assert_eq!(super::style_of(&sh), Some("centerShadowHexagon"));
+    }
+
+    /// `applyToAll` resolves the source Cameo's theme-derived frame in the source's own editing
+    /// context: a Cameo in a second master must not take the current slide's master's width.
+    #[test]
+    fn apply_to_all_resolves_the_source_in_its_own_master() {
+        use deckcraft_model::{LayoutId, MasterId};
+        use std::sync::Arc;
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).expect("blank layout");
+        let cameo = s.execute("insert.cameo", &json!({})).expect("cameo")["id"].as_u64().expect("id");
+        let master_cameo = s
+            .edit(|doc, _| {
+                let mut m = (*doc.masters[0]).clone();
+                m.id = MasterId(doc.alloc_id().expect("master id"));
+                for l in &mut m.layouts {
+                    l.id = LayoutId(doc.alloc_id().expect("layout id"));
+                }
+                for line in &mut m.theme.format.lines {
+                    line.width = Some(7.0);
+                }
+                let m0 = Arc::make_mut(&mut doc.masters[0]);
+                for line in &mut m0.theme.format.lines {
+                    line.width = Some(3.0);
+                }
+                let mut sh = deckcraft_model::find_shape(&doc.slides[0].shapes, deckcraft_model::ShapeId(cameo as u32)).expect("slide cameo").clone();
+                sh.id = deckcraft_model::ShapeId(doc.alloc_id().expect("shape id"));
+                let id = sh.id;
+                m.shapes.push(sh);
+                doc.masters.push(Arc::new(m));
+                Ok(id)
+            })
+            .expect("second master");
+        s.execute("view.slideMaster", &json!({"master": 1})).expect("master view");
+        s.execute("edit.select", &json!({"ids": [master_cameo.0]})).expect("select source cameo");
+        s.execute("shape.quickStyle", &json!({"index": 1})).expect("theme-derived outline");
+        s.execute("camera.applyToAll", &json!({})).expect("apply to all");
+        let styled = cameo_shapes(&s).into_iter().find(|sh| sh.id.0 == cameo as u32).expect("slide cameo");
+        assert_eq!(
+            styled.line.as_ref().and_then(|l| l.width),
+            Some(7.0),
+            "the source master's frame width is copied, not the current slide's master's"
+        );
     }
 
     /// #1836 review: the preview toggle reports an empty selection distinctly, so the UI

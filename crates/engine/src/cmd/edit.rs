@@ -371,6 +371,18 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         });
     }
     if !clip.shapes.is_empty() {
+        // A Cameo belongs to a slide (the only place import/export and `insert.cameo` keep it):
+        // pasting one into a layout or master would lose its live feed on the next PPTX round
+        // trip, so refuse it in the same place `insert.cameo` refuses a master view.
+        if s.doc()?.selection.target != crate::Target::Slides {
+            let mut cameo = false;
+            for sh in &clip.shapes {
+                deckcraft_model::walk(std::slice::from_ref(sh), &mut |sh, _| cameo |= sh.is_cameo());
+            }
+            if cameo {
+                return Err(bad("edit.paste", "a Cameo goes on a slide: paste it in Normal view"));
+            }
+        }
         s.clipboard.pastes += 1;
         let off = s.prefs.duplicate_offset * s.clipboard.pastes as f64;
         // Pasting on another slide keeps the position; on the same slide it offsets.
@@ -960,6 +972,27 @@ mod batch_tests {
         assert!(err.to_string().contains("10,000"), "{err}");
         assert_eq!(s.doc().unwrap().revision, before, "nothing ran before the refusal");
         assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "no slide was added");
+    }
+
+    /// A malformed batch is refused before the command settles an active text composition, so
+    /// a rejected request does not commit it; a valid batch still settles it as usual.
+    #[test]
+    fn a_rejected_batch_keeps_the_active_composition() {
+        let mut s = Session::with_new();
+        let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.compose_text("ㄱ", None).unwrap();
+        let settles = s.composition_settles();
+        let undo = s.doc().unwrap().history.undo.len();
+        let err = s.execute("edit.batch", &json!({"commands": [{}]})).unwrap_err();
+        assert!(err.to_string().contains("each command needs an `id`"), "{err}");
+        assert!(s.doc().unwrap().composition.is_some(), "the rejected batch must not settle the composition");
+        assert_eq!(s.composition_settles(), settles);
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+        s.execute("edit.batch", &json!({"commands": []})).unwrap();
+        assert!(s.doc().unwrap().composition.is_none(), "a valid batch settles the composition");
+        assert_eq!(s.composition_settles(), settles + 1);
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
     }
 
     /// Every entry needs an `id`: the old `command` alias is not read.

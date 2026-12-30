@@ -319,17 +319,28 @@ fn check_media_budget(s: &Session, cmd: &str, bytes: usize) -> Result<()> {
     Ok(())
 }
 
-/// Background replacement media ids on the targeted Cameos before they are overwritten.
+/// Background replacement media ids on the targeted Cameos before they are overwritten. The
+/// edited tree can be a slide, a layout or a master (and the notes/handout masters hold shapes
+/// too), so every shape tree is checked before media is dropped.
 fn old_background_media(doc: &deckcraft_model::Presentation, wanted: &[ShapeId]) -> Vec<MediaId> {
-    let mut out = Vec::new();
-    for slide in &doc.slides {
-        deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+    fn collect(shapes: &[Shape], wanted: &[ShapeId], out: &mut Vec<MediaId>) {
+        deckcraft_model::walk(shapes, &mut |sh, _| {
             if wanted.contains(&sh.id)
                 && let Some(id) = sh.cameo.as_ref().and_then(|c| c.background.as_ref()).and_then(|b| b.image)
             {
                 out.push(id);
             }
         });
+    }
+    let mut out = Vec::new();
+    for slide in &doc.slides {
+        collect(&slide.shapes, wanted, &mut out);
+    }
+    for master in doc.masters.iter().chain(doc.notes_master.iter()).chain(doc.handout_master.iter()) {
+        collect(&master.shapes, wanted, &mut out);
+        for layout in &master.layouts {
+            collect(&layout.shapes, wanted, &mut out);
+        }
     }
     out
 }
@@ -1155,6 +1166,38 @@ mod tests {
         let err = s.execute("cameo.background", &json!({"mode": "blur", "all": true, "id": id})).expect_err("conflicting targets");
         assert!(err.to_string().contains("all"), "{err}");
         assert!(s.execute("cameo.background", &json!({"mode": "blur", "all": true, "ids": [id]})).is_err());
+    }
+
+    /// Replacing the background of a Cameo in a master drops the old image from `doc.media`:
+    /// the cleanup scan must cover the edited tree, not only slides.
+    #[test]
+    fn replacing_a_master_cameo_background_removes_the_old_image() {
+        let mut s = with_cameo();
+        let slide_id = s.doc().expect("doc").selected_shapes().first().expect("cameo").id;
+        let master_id = s
+            .edit(|doc, _| {
+                let mut sh = deckcraft_model::find_shape(&doc.slides[0].shapes, slide_id).expect("slide cameo").clone();
+                sh.id = deckcraft_model::ShapeId(doc.alloc_id().expect("shape id"));
+                let id = sh.id;
+                std::sync::Arc::make_mut(&mut doc.masters[0]).shapes.push(sh);
+                Ok(id)
+            })
+            .expect("put a cameo on the master");
+        s.execute("view.slideMaster", &json!({"master": 0})).expect("master view");
+        s.execute("cameo.background", &json!({"mode": "custom", "imageData": png(4, 4, [9, 8, 7, 255]), "id": master_id.0}))
+            .expect("first master background");
+        let first = s
+            .doc()
+            .expect("doc")
+            .shape(master_id)
+            .and_then(|sh| sh.cameo.as_ref())
+            .and_then(|c| c.background.as_ref())
+            .and_then(|b| b.image)
+            .expect("first image");
+        assert!(s.doc().expect("doc").doc.media(first).is_some());
+        s.execute("cameo.background", &json!({"mode": "custom", "imageData": png(4, 4, [1, 2, 3, 255]), "id": master_id.0}))
+            .expect("second master background");
+        assert!(s.doc().expect("doc").doc.media(first).is_none(), "the replaced master image is dropped from doc.media");
     }
 
     #[test]

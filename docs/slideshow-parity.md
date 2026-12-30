@@ -60,7 +60,7 @@ ready** (estimated), **10–16 h** to parity.
 |---|---|---|
 | Rehearse Timings, keep timings | yes | yes |
 | Record Slide Show (narration, ink, laser, camera; Cameo) | yes | partial: narration, timings and ink record (the laser is drawn live but its samples are not yet retained); camera-track recording and screen capture are not supported; a Cameo shows the live camera in the show through the desktop host behind `CameraIn` |
-| Clear timing / narration | yes | timings only |
+| Clear timing / narration | yes | yes: clear timings and recorded narration on the current slide or all slides (`show.clearTimings`/`show.clearTimingsAll` and `show.clearNarration`/`show.clearNarrationAll`), keeping other audio |
 | Export the recorded show to video | yes | no (see [file-format-parity.md](file-format-parity.md)) |
 
 ## Reading View
