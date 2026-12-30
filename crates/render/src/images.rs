@@ -476,19 +476,23 @@ pub(crate) fn gif_pixmap(bytes: &Arc<Vec<u8>>, adj: &PictureAdjust, t: f64) -> O
     a.frames.get(a.at(t).0).cloned()
 }
 
-pub(crate) fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
-    let sat = a.saturation.unwrap_or(1.0);
-    if a.brightness == 0.0
+/// Whether `a` leaves every pixel unchanged (the default adjustment table).
+pub(crate) fn adjust_is_default(a: &PictureAdjust) -> bool {
+    a.brightness == 0.0
         && a.contrast == 0.0
-        && sat == 1.0
+        && a.saturation.unwrap_or(1.0) == 1.0
         && !a.grayscale
         && a.clear_color.is_none()
         && a.duotone.is_none()
         && a.bilevel.is_none()
         && !a.alpha_inv
-    {
+}
+
+pub(crate) fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
+    if adjust_is_default(a) {
         return;
     }
+    let sat = a.saturation.unwrap_or(1.0);
     let duo = duotone_rgb(a);
     let b = a.brightness.clamp(-1.0, 1.0) * 255.0;
     let c = a.contrast.clamp(-1.0, 1.0);

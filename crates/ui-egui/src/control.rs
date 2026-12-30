@@ -616,55 +616,6 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     }
     let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
     let previous_revision = session_revision(app, owner_uid);
-    let mut undo_prefix: Option<Value> = None;
-    let mut prefix_start_error: Option<String> = None;
-    let mut split_undo: Option<SplitUndo> = None;
-    let mut split_wrapper = false;
-    let split_snapshot = app.session.active().map(|d| {
-        (
-            d.uid,
-            d.doc.clone(),
-            d.selection.clone(),
-            d.history.undo.len(),
-            app.session.tool.vertex_kind.clone(),
-            d.history.undo.iter().map(|entry| entry.doc.clone()).collect::<Vec<_>>(),
-        )
-    });
-    if id == "edit.batch"
-        && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
-        && let Some(commands) = batch_commands(&params).cloned()
-        && valid_batch_commands(&commands)
-        && let Some(split) = split_at_settlement(&commands)
-        && !split.prefix.is_empty()
-        && split.prefix.iter().any(command_has_undo)
-    {
-        app.queued_start_error = None;
-        match app.run("edit.batch", json!({"commands": &split.prefix})) {
-            Ok(mut value) => {
-                if let Some(message) = value.get("drainError").and_then(Value::as_str).map(str::to_string) {
-                    if let Some(map) = value.as_object_mut() {
-                        map.remove("drainError");
-                    }
-                    prefix_start_error = Some(message);
-                }
-                undo_prefix = Some(value);
-            }
-            Err(error) => return err(error.to_string()),
-        }
-        apply_show_provenance(app, false, owner_uid, previous_revision);
-        if prefix_start_error.is_none() {
-            prefix_start_error = app.queued_start_error.take();
-        } else {
-            let _ = app.queued_start_error.take();
-        }
-        if let Some((uid, before, selection, before_len, vertex_kind, before_undo)) = split_snapshot {
-            let current = app.session.documents().iter().find(|d| d.uid == uid);
-            let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
-            split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, before_undo, prefix_changed });
-        }
-        split_wrapper = split.duplicate_wrapper;
-        params["commands"] = json!(split.rest);
-    }
     if serializing_command(id, &params) {
         crate::panels::flush_alt_text(app);
         crate::show::record::flush_record_notes(app);
@@ -674,17 +625,18 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
                 let owns_take = target.settle_take && target.uid.is_some_and(|uid| show_take_on_document(app, uid));
                 if !top_batch || owns_take {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
-                    collapse_split_undo(app, split_undo.take());
-                    return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
+                    return err(message);
                 }
                 continue;
             }
-            if target.settle_take
+            // A batch settles its own take inside `run` (after any undo prefix); only direct
+            // commands need the preflight settlement here.
+            if id != "edit.batch"
+                && target.settle_take
                 && let Err(message) = settle_before_command(app, &target)
             {
                 apply_show_provenance(app, false, owner_uid, previous_revision);
-                collapse_split_undo(app, split_undo.take());
-                return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
+                return err(message);
             }
         }
     }
@@ -694,39 +646,8 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     // app.run drains queued StartShow requests, so queued-show provenance must be set first.
     app.next_show_from_control = starts_show && !direct_show;
     app.queued_start_error = None;
-    let result = app.run(id, params);
-    let mut result = if let Some(prefix) = undo_prefix {
-        match result {
-            Ok(Value::Object(mut map)) => {
-                let mut ran = map.get("ran").and_then(Value::as_u64).unwrap_or(0);
-                let mut failed = match map.remove("failed") {
-                    Some(Value::Array(items)) => items,
-                    _ => vec![],
-                };
-                if let Value::Object(mut prefix_map) = prefix {
-                    ran += prefix_map.get("ran").and_then(Value::as_u64).unwrap_or(0);
-                    if split_wrapper {
-                        ran = ran.saturating_sub(1);
-                    }
-                    if let Some(Value::Array(mut prefix_failed)) = prefix_map.remove("failed") {
-                        prefix_failed.append(&mut failed);
-                        failed = prefix_failed;
-                    }
-                }
-                map.insert("ran".into(), json!(ran));
-                map.insert("failed".into(), Value::Array(failed));
-                Ok(Value::Object(map))
-            }
-            other => other,
-        }
-    } else {
-        result
-    };
+    let mut result = app.run(id, params);
     app.next_show_from_control = false;
-    collapse_split_undo(app, split_undo.take());
-    if prefix_start_error.is_some() {
-        app.queued_start_error = prefix_start_error;
-    }
     let created = starts_show && direct_show && app.show_instance != previous_instance;
     apply_show_provenance(app, created, owner_uid, previous_revision);
     let drain_error = if let Ok(Value::Object(map)) = &mut result {
@@ -754,17 +675,17 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     wrap(result)
 }
 
-struct SplitUndo {
-    uid: u64,
-    before: Arc<deckcraft_model::Presentation>,
-    selection: Selection,
-    vertex_kind: Option<(deckcraft_model::ShapeId, usize, usize, String)>,
-    before_len: usize,
-    before_undo: Vec<Arc<deckcraft_model::Presentation>>,
-    prefix_changed: bool,
+pub(crate) struct SplitUndo {
+    pub(crate) uid: u64,
+    pub(crate) before: Arc<deckcraft_model::Presentation>,
+    pub(crate) selection: Selection,
+    pub(crate) vertex_kind: Option<(deckcraft_model::ShapeId, usize, usize, String)>,
+    pub(crate) before_len: usize,
+    pub(crate) before_undo: Vec<Arc<deckcraft_model::Presentation>>,
+    pub(crate) prefix_changed: bool,
 }
 
-fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
+pub(crate) fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
     let Some(state) = state else { return };
     if state.prefix_changed {
         if !app.session.truncate_undo_after_doc(state.uid, &state.before) {
@@ -790,7 +711,7 @@ fn apply_show_provenance(app: &mut SlideApp, created: bool, owner_uid: Option<u6
     }
 }
 
-fn command_has_undo(command: &Value) -> bool {
+pub(crate) fn command_has_undo(command: &Value) -> bool {
     match command.get("id").and_then(Value::as_str) {
         Some("edit.undo" | "edit.redo") => true,
         Some("edit.batch") => command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(command_has_undo)),
@@ -1039,15 +960,15 @@ fn check_serializing_write_paths_inner(app: &SlideApp, id: &str, params: &Value,
     Ok(())
 }
 
-struct BatchSplit {
-    prefix: Vec<Value>,
-    rest: Vec<Value>,
-    duplicate_wrapper: bool,
+pub(crate) struct BatchSplit {
+    pub(crate) prefix: Vec<Value>,
+    pub(crate) rest: Vec<Value>,
+    pub(crate) duplicate_wrapper: bool,
 }
 
 /// Split a (possibly nested) batch at its first take-settling command, keeping earlier
 /// commands in the undo prefix and the settling command with its successors in the rest.
-fn split_at_settlement(commands: &[Value]) -> Option<BatchSplit> {
+pub(crate) fn split_at_settlement(commands: &[Value]) -> Option<BatchSplit> {
     for (i, command) in commands.iter().enumerate() {
         let id = command.get("id").and_then(Value::as_str).unwrap_or("");
         let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -1103,7 +1024,7 @@ fn settle_before_command(app: &mut SlideApp, target: &PreflightTarget) -> Result
     app.commit_take_before_save(target.uid)
 }
 
-fn check_pending_take_save(app: &SlideApp, target: Option<u64>) -> Result<(), String> {
+pub(crate) fn check_pending_take_save(app: &SlideApp, target: Option<u64>) -> Result<(), String> {
     let Some(owner) = staged_take_owner(app) else { return Ok(()) };
     if target == Some(owner) && app.document_save_pending(owner) {
         return Err("A save of this presentation is still waiting".into());
@@ -1450,7 +1371,7 @@ fn batch_preview_changes_capture(command: &Value) -> bool {
     }
 }
 
-fn batch_commands(params: &Value) -> Option<&Vec<Value>> {
+pub(crate) fn batch_commands(params: &Value) -> Option<&Vec<Value>> {
     params.get("commands").and_then(Value::as_array)
 }
 
@@ -2292,6 +2213,48 @@ mod tests {
         assert_eq!(empty.session.active().expect("deck").history.undo.len(), 1, "the batch leaves one undo step");
         empty.session.execute("edit.undo", &json!({})).expect("undo");
         assert_eq!(empty.session.active().expect("deck").doc.slides.len(), 1, "one undo restores the pre-batch presentation");
+        let _ = std::fs::remove_file(save_path);
+    }
+
+    /// The Quick Access Toolbar and other direct callers share the split: a batch that undoes an
+    /// edit before saving must not let its own undo revert the newly committed take.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_direct_batch_runs_its_undo_before_the_take_settles() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let rect = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 80, 40]})).expect("shape")["id"]
+            .as_u64()
+            .expect("id") as u32;
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-direct-split-{}.deckcraft", std::process::id()));
+        let batch = json!({"commands": [
+            {"id": "edit.undo"},
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "slide.new", "params": {}}
+        ]});
+        let reply = app.run("edit.batch", batch).expect("batch");
+        assert_eq!(reply["ran"], 3, "{reply}");
+        assert!(reply["failed"].as_array().is_some_and(Vec::is_empty), "{reply}");
+        // The undo ran before the take committed: the saved deck has no rect and carries the
+        // committed take timing instead of the undo reverting the take commit.
+        let bytes = std::fs::read(&save_path).expect("saved deck");
+        let saved = deckcraft_engine::cmd::file::loaded_file("saved.deckcraft", &bytes).expect("load saved").doc;
+        assert_eq!(saved.slides.len(), 1, "the save ran before slide.new");
+        assert!(!saved.slides[0].shapes.iter().any(|s| s.id.0 == rect), "the batch undo removed the rect before saving");
+        assert_eq!(
+            saved.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+            Some(1000),
+            "the take committed after the undo and before the save"
+        );
+        let live = app.session.active().expect("deck").doc.clone();
+        assert_eq!(live.slides.len(), 2, "the suffix after the save still ran");
+        assert_eq!(live.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(1000));
         let _ = std::fs::remove_file(save_path);
     }
 

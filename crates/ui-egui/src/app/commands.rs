@@ -1,9 +1,13 @@
+use std::sync::Arc;
+
 use super::catalog::{START_SCREEN, edit_command_of, is_ui_command};
 use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
-use crate::control::valid_batch_commands;
+use crate::control::{
+    SplitUndo, batch_commands, check_pending_take_save, collapse_split_undo, command_has_undo, split_at_settlement, valid_batch_commands,
+};
 use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
@@ -55,13 +59,64 @@ fn settles_take(id: &str, params: &Value) -> bool {
 impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
-    pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+    pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         if !is_ui_command(id) {
             crate::panels::flush_alt_text(self);
         }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
+        // A batch that undoes an edit before settling a recording take must run the undo first:
+        // committing the take up front would let the batch's own undo revert the new take. The
+        // control channel shares this split through the helpers in `control`.
+        let mut prefix_result: Option<Value> = None;
+        let mut prefix_start_error: Option<String> = None;
+        let mut split_undo: Option<SplitUndo> = None;
+        let mut split_wrapper = false;
+        if id == "edit.batch"
+            && self.show.as_ref().is_some_and(|show| show.has_unsaved_take())
+            && let Some(commands) = batch_commands(&params).cloned()
+            && valid_batch_commands(&commands)
+            && let Some(split) = split_at_settlement(&commands)
+            && !split.prefix.is_empty()
+            && split.prefix.iter().any(command_has_undo)
+        {
+            let snapshot = self.session.active().map(|d| {
+                (
+                    d.uid,
+                    d.doc.clone(),
+                    d.selection.clone(),
+                    d.history.undo.len(),
+                    self.session.tool.vertex_kind.clone(),
+                    d.history.undo.iter().map(|entry| entry.doc.clone()).collect::<Vec<_>>(),
+                )
+            });
+            self.queued_start_error = None;
+            match self.run("edit.batch", json!({"commands": &split.prefix})) {
+                Ok(mut value) => {
+                    if let Some(message) = value.get("drainError").and_then(Value::as_str).map(str::to_string) {
+                        if let Some(map) = value.as_object_mut() {
+                            map.remove("drainError");
+                        }
+                        prefix_start_error = Some(message);
+                    }
+                    prefix_result = Some(value);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+            if prefix_start_error.is_none() {
+                prefix_start_error = self.queued_start_error.take();
+            } else {
+                let _ = self.queued_start_error.take();
+            }
+            if let Some((uid, before_doc, selection, before_len, vertex_kind, before_undo)) = snapshot {
+                let current = self.session.documents().iter().find(|d| d.uid == uid);
+                let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before_doc, &d.doc));
+                split_undo = Some(SplitUndo { uid, before: before_doc, selection, vertex_kind, before_len, before_undo, prefix_changed });
+            }
+            split_wrapper = split.duplicate_wrapper;
+            params["commands"] = json!(split.rest);
+        }
         let mut r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none_or(Value::is_null) {
@@ -81,10 +136,39 @@ impl SlideApp {
         } else {
             if settles_take(id, &params) {
                 let uid = self.session.active().map(|doc| doc.uid);
-                self.commit_take_before_save(uid)?;
+                if let Err(error) = check_pending_take_save(self, uid).and_then(|()| self.commit_take_before_save(uid)) {
+                    collapse_split_undo(self, split_undo.take());
+                    return Err(error);
+                }
             }
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
+        if let Some(prefix) = prefix_result {
+            r = match r {
+                Ok(Value::Object(mut map)) => {
+                    let mut ran = map.get("ran").and_then(Value::as_u64).unwrap_or(0);
+                    let mut failed = match map.remove("failed") {
+                        Some(Value::Array(items)) => items,
+                        _ => vec![],
+                    };
+                    if let Value::Object(mut prefix_map) = prefix {
+                        ran += prefix_map.get("ran").and_then(Value::as_u64).unwrap_or(0);
+                        if split_wrapper {
+                            ran = ran.saturating_sub(1);
+                        }
+                        if let Some(Value::Array(mut prefix_failed)) = prefix_map.remove("failed") {
+                            prefix_failed.append(&mut failed);
+                            failed = prefix_failed;
+                        }
+                    }
+                    map.insert("ran".into(), json!(ran));
+                    map.insert("failed".into(), Value::Array(failed));
+                    Ok(Value::Object(map))
+                }
+                other => other,
+            };
+        }
+        collapse_split_undo(self, split_undo.take());
         match &r {
             Ok(v) if matches!(id, "comment.next" | "comment.prev") => {
                 if let (Some(slide), Some(index)) = (
@@ -100,7 +184,7 @@ impl SlideApp {
             Err(e) => self.set_status(e.clone()),
         }
         self.drain_requests();
-        if let Some(message) = self.queued_start_error.take() {
+        if let Some(message) = self.queued_start_error.take().or(prefix_start_error) {
             if id == "edit.batch"
                 && let Ok(Value::Object(map)) = &mut r
             {

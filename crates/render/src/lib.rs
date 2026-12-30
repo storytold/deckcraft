@@ -90,6 +90,9 @@ pub use text_draw::{draw_layout, draw_layout_with, draw_text, text_transform, te
 
 /// Apply the picture adjustments (colour corrections) from `PictureFill::adjust` to packed RGBA pixels.
 pub fn adjust_rgba(rgba: &mut [u8], width: u32, height: u32, adjust: &deckcraft_model::style::PictureAdjust) {
+    if images::adjust_is_default(adjust) {
+        return;
+    }
     let Some(mut img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else { return };
     images::apply_adjust(&mut img, adjust);
     rgba.copy_from_slice(&img);

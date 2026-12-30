@@ -656,8 +656,16 @@ pub fn has_cameo(s: &Session) -> std::result::Result<(), String> {
 /// always be stopped, even after its Cameo was deselected or deleted.
 pub fn has_cameo_or_preview(s: &Session) -> std::result::Result<(), String> {
     // Only an open (or opening) preview counts: Denied, Lost, Busy and Unsupported are errors,
-    // and a toggle in those states would just ask the camera to start again.
-    if s.camera_status.is_on() {
+    // and a toggle in those states would just ask the camera to start again. Requests queued
+    // earlier in the same batch count as applied, so a start followed by a stop still reaches
+    // the host after its Cameo is deselected.
+    let mut preview_on = s.camera_status.is_on();
+    for request in &s.ui_requests {
+        if let crate::UiRequest::CameraPreview { on, .. } = request {
+            preview_on = on.unwrap_or(!preview_on);
+        }
+    }
+    if preview_on {
         return Ok(());
     }
     // The selection exemption (`NOTHING_SELECTED`) means "no explicit `ids`", not "a preview
@@ -906,5 +914,35 @@ mod tests {
         let s = Session::with_new();
         assert_eq!(super::has_cameo(&s).unwrap_err(), NOTHING_SELECTED, "the shared exemption stays for the other commands");
         assert_eq!(super::has_cameo_or_preview(&s).unwrap_err(), "no Cameo selected", "the preview toggle stays disabled");
+    }
+
+    /// A batch that starts the preview, deselects its Cameo and stops the preview must let the
+    /// stop through so the queued start cannot leave the camera on.
+    #[test]
+    fn a_queued_start_lets_a_stop_through_after_deselect() {
+        let mut s = Session::with_new();
+        s.execute("insert.cameo", &json!({})).expect("cameo");
+        let result = s
+            .execute(
+                "edit.batch",
+                &json!({"commands": [
+                    {"id": "cameo.preview", "params": {"on": true}},
+                    {"id": "edit.deselect"},
+                    {"id": "cameo.preview", "params": {"on": false}},
+                ]}),
+            )
+            .expect("batch");
+        assert_eq!(result["ran"], 3, "the stop runs after the queued start: {result}");
+        assert!(result["failed"].as_array().is_some_and(Vec::is_empty), "{result}");
+        let mut on = false;
+        let mut requests = 0;
+        for request in &s.ui_requests {
+            if let crate::UiRequest::CameraPreview { on: requested, .. } = request {
+                requests += 1;
+                on = requested.unwrap_or(!on);
+            }
+        }
+        assert_eq!(requests, 2, "the start and the stop both reached the host");
+        assert!(!on, "the batch leaves the camera off");
     }
 }

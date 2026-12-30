@@ -827,7 +827,12 @@ fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
         let Some(v0) = mesh.vertices.get(tri[0] as usize).copied() else { continue };
         let Some(v1) = mesh.vertices.get(tri[1] as usize).copied() else { continue };
         let Some(v2) = mesh.vertices.get(tri[2] as usize).copied() else { continue };
-        feather_triangle(&mut out, v0, v1, v2, 3, &distance, radius);
+        // Subdivide fine enough that leaf edges are short next to the feather radius, so small
+        // soft edges still sample interior vertices inside the falloff band instead of carrying
+        // one uniform opaque interior step. Capped so a tiny radius cannot explode the mesh.
+        let longest = (v0.pos - v1.pos).length().max((v1.pos - v2.pos).length()).max((v2.pos - v0.pos).length());
+        let depth = if radius > 0.0 && longest.is_finite() { (longest / (radius * 0.5)).log2().ceil().clamp(0.0, 6.0) as u8 } else { 3 };
+        feather_triangle(&mut out, v0, v1, v2, depth, &distance, radius);
     }
     out
 }
@@ -1405,6 +1410,28 @@ mod tests {
         let refreshed = host.texture_for(&ctx, &darker).expect("refreshed frame");
         assert_ne!(refreshed.id(), first.id(), "a new frame invalidates old adjusted copies");
         assert_eq!(host.adjusted.len(), 1);
+    }
+
+    /// A smaller feather radius subdivides finer and produces a different falloff from a wider
+    /// one; a fixed depth made radii 1 and 10 identical on a 200×100 cameo.
+    #[test]
+    fn feather_subdivision_follows_the_radius() {
+        let quad = |w: f32, h: f32| {
+            let mut mesh = Mesh::default();
+            for pos in [pos2(0.0, 0.0), pos2(w, 0.0), pos2(w, h), pos2(0.0, h)] {
+                mesh.vertices.push(egui::epaint::Vertex { pos, uv: Pos2::ZERO, color: Color32::WHITE });
+            }
+            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            mesh
+        };
+        let mesh = quad(200.0, 100.0);
+        let contours = vec![vec![pos2(0.0, 0.0), pos2(200.0, 0.0), pos2(200.0, 100.0), pos2(0.0, 100.0)]];
+        let one = feather_mesh(&mesh, &contours, 1.0);
+        let ten = feather_mesh(&mesh, &contours, 10.0);
+        let wide = feather_mesh(&mesh, &contours, 50.0);
+        let alphas = |m: &Mesh| m.vertices.iter().map(|v| v.color.a()).collect::<Vec<_>>();
+        assert_ne!(alphas(&one), alphas(&ten), "radii 1 and 10 produce different vertex alpha values");
+        assert!(one.vertices.len() > wide.vertices.len(), "a wide feather subdivides less: {} vs {}", one.vertices.len(), wide.vertices.len());
     }
 
     #[test]
