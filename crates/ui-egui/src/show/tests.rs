@@ -4,7 +4,7 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{overlay_skip, render_frame};
+use super::render::{band_skip, base_skip, overlay_skip, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -64,6 +64,76 @@ fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
     let upper = overlay_skip(&doc, 0, &live, ids[3]).expect("content above the upper frame");
     assert!(upper.contains(&ids[0]) && upper.contains(&ids[1]) && upper.contains(&ids[2]) && upper.contains(&ids[3]), "{upper:?}");
     assert!(!upper.contains(&ids[4]), "the shape above the top frame stays in its overlay: {upper:?}");
+}
+
+/// The base picture leaves out everything stacked above the lowest live layer; each band after
+/// a live layer carries the shapes between it and the next live layer (the next layer's own
+/// shape included), so translucent content above a fading frame composites once in stack order.
+#[test]
+fn live_layer_bands_split_stacked_content_out_of_the_base() {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..5 {
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
+    }
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 5;
+    slide.shapes.drain(..keep);
+    let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
+    let live = [ids[1], ids[3]];
+    // Shapes stacked above the lowest live layer leave the base picture.
+    assert_eq!(base_skip(&doc, 0, &live), vec![ids[2], ids[3], ids[4]]);
+    // The lower band paints the shapes between the two frames and the upper live shape's own
+    // decorations; the lower live shape, the shapes below it and the top band stay out.
+    assert_eq!(band_skip(&doc, 0, &live, 0), Some(vec![ids[0], ids[1], ids[4]]));
+    // The top band paints only what is above the top live layer.
+    assert_eq!(band_skip(&doc, 0, &live, 1), Some(vec![ids[0], ids[1], ids[2], ids[3]]));
+    // With no live layers the base keeps the whole slide; a live layer on top has no band.
+    assert!(base_skip(&doc, 0, &[]).is_empty());
+    assert_eq!(band_skip(&doc, 0, &[ids[4]], 0), None);
+}
+
+/// A stacked shape above a live Cameo is not in the base frame texture, so a translucent frame
+/// cannot show a second copy of it through itself; it is painted once in the band after the cameo.
+#[test]
+fn stacked_content_above_a_live_cameo_is_not_composited_in_the_base() {
+    use deckcraft_media::camera::testing::FakeCamera;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    let cameo = session.execute("insert.cameo", &json!({})).expect("cameo");
+    let cameo_id = ShapeId(cameo["id"].as_u64().expect("id") as u32);
+    let rect = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 960.0, 540.0]})).expect("rect");
+    let rect_id = ShapeId(rect["id"].as_u64().expect("id") as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        slide.shape_mut(rect_id).expect("the rect").fill =
+            Some(deckcraft_model::Fill::Solid { color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)) });
+    }
+    let doc = std::sync::Arc::new(doc);
+    let fake = FakeCamera::default().sized(32, 32);
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(fake.clone())));
+    camera.set_preview(true);
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera provides a live frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(160.0, 90.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.0, &[], room);
+    show.frames.run_inline(16);
+    let base = show.frames.current_source(ctx).expect("the base frame");
+    let (w, _h) = base.image.size;
+    // The red rect covered the whole slide above the cameo, but must not be in the base texture;
+    // the corner is outside the cameo, so only the slide background should be there.
+    let p = base.image.pixels[2 * w + 2];
+    assert!(!(p.r() > 180 && p.g() < 80 && p.b() < 80), "stacked content leaked into the base picture: {p:?}");
+    assert_eq!(base_skip(&doc, 0, &[cameo_id]), vec![rect_id]);
+    let band = band_skip(&doc, 0, &[cameo_id], 0).expect("the stacked rect forms a band after the cameo");
+    assert!(!band.contains(&rect_id), "the band keeps the stacked rect: {band:?}");
+    assert!(band.contains(&cameo_id), "the band skips the cameo itself: {band:?}");
 }
 
 /// A take is saved into the presentation it was recorded in, even when another deck is active
@@ -943,7 +1013,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], &[], 0, &[], &[], None, None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -994,8 +1064,8 @@ fn recording_preview_reveals_recorded_ink_on_the_slide_clock() {
     show.frames.run_inline(16);
     let got = show.frames.current_source(ctx).expect("frame");
     let tl = ShowState::timeline(&doc, 0);
-    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(500));
-    let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(5000));
+    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], &[], 0, &[], &[], None, Some(500));
+    let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], &[], 0, &[], &[], None, Some(5000));
     assert_ne!(early.pixels, late.pixels, "the cutoff must change ink visibility");
     assert_eq!(got.image.pixels, early.pixels, "the 5 s stroke is hidden at 0.5 s");
     let _ = prepare(&mut show, &doc, &media, &mut crate::camera::CameraHost::default(), ctx, 5.0, &[], room);
@@ -1050,8 +1120,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back), None);
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], &[], 0, &[], &[], Some(&back), None);
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();

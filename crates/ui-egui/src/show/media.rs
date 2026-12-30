@@ -56,17 +56,17 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
         app.media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
     }
     if let Some(i) = cur {
-        for (id, _, clip) in crate::media::slide_media(doc, i) {
-            if !super::play_on_enter(&clip, show.without_narration(doc)) || keep.contains(&id) {
+        for m in crate::media::slide_media(doc, i) {
+            if !super::play_on_enter(&m.clip, show.without_narration(doc)) || keep.contains(&m.id) {
                 continue;
             }
-            show.media_origin.insert(id, doc.slides[i].id);
-            match clip.start_delay_ms.unwrap_or(0) {
+            show.media_origin.insert(m.id, doc.slides[i].id);
+            match m.clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
-                delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id, clip.media)),
+                delay if delay > 0 => show.pending_media.push((m.id, now + f64::from(delay) / 1000.0, doc.slides[i].id, m.clip.media)),
                 _ => {
-                    app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show);
-                    app.media.mark_voice_slide_in(doc_uid, id, doc.slides[i].id);
+                    app.media.play(doc_uid, doc, m.id, &m.clip, None, crate::media::Owner::Show);
+                    app.media.mark_voice_slide_in(doc_uid, m.id, doc.slides[i].id);
                 }
             }
         }
@@ -185,11 +185,12 @@ pub(super) fn slide_media_bars(
     crate::media::slide_media(doc, slide)
         .into_iter()
         // A recorded Cameo plays as the picture it is: PowerPoint gives it no media bar.
-        .filter(|(id, ..)| !crate::media::is_recorded_cameo(doc, slide, *id))
-        .map(|(id, x, clip)| {
+        .filter(|m| !crate::media::is_recorded_cameo(doc, slide, m.id))
+        .map(|m| {
+            let x = m.xfrm;
             let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
             let bar = media_bar_rect(r, bar_height);
-            (id, clip, r, bar)
+            (m.id, m.clip, r, bar)
         })
         .collect()
 }
@@ -220,7 +221,8 @@ pub(super) fn media_bar_target(
 /// keeps its own click.
 pub(super) fn media_hit(show: &mut Show, doc: &Presentation, at: Point, under: Option<&Under>) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
     let slide = show.state.slide;
-    for (id, x, clip) in crate::media::slide_media(doc, slide).into_iter().rev() {
+    for m in crate::media::slide_media(doc, slide).into_iter().rev() {
+        let (id, x, clip) = (m.id, m.xfrm, m.clip);
         // A click on an autoplaying recorded Cameo keeps advancing the show, as on any picture; one
         // that waits for a click plays its recording.
         let cameo = crate::media::is_recorded_cameo(doc, slide, id);

@@ -95,7 +95,7 @@ impl SlideApp {
         }
         if let Some((active_uid, doc, slide, target)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.selection.target)) {
             let here: Vec<deckcraft_model::ShapeId> =
-                if target == deckcraft_engine::Target::Slides { media::slide_media(&doc, slide).into_iter().map(|m| m.0).collect() } else { vec![] };
+                if target == deckcraft_engine::Target::Slides { media::slide_media(&doc, slide).into_iter().map(|m| m.id).collect() } else { vec![] };
             let current_slide = doc.slides.get(slide).map(|s| s.id);
             let gone: Vec<_> = self
                 .media

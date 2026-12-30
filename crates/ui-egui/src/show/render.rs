@@ -48,6 +48,7 @@ pub(super) fn render_frame(
     t: f64,
     size: (u32, u32),
     hidden: Vec<ShapeId>,
+    skip: &[ShapeId],
     times: &[(ShapeId, f64)],
     threads: u16,
     plays: &[TriggerPlay],
@@ -66,6 +67,7 @@ pub(super) fn render_frame(
         scale: size.0 as f64 / doc.slide_size.width.max(1.0),
         size: Some(size),
         state: Some(&f),
+        skip,
         gif_times: times,
         threads,
         ink_until_ms,
@@ -191,9 +193,65 @@ pub(crate) fn overlay_skip(doc: &Presentation, idx: usize, live: &[ShapeId], tar
     Some(skip)
 }
 
+/// The skip list for the base frame when live layers are present: everything stacked strictly
+/// above the lowest live layer moves to the band textures painted after their own layer, so a
+/// translucent live frame never shows the same stacked content through itself and again in its
+/// overlay. The lowest live layer's own shape stays in the base (its poster/decorations render
+/// under the live frame; translucent ones are hidden by the state's `shape_hidden`).
+pub(crate) fn base_skip(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Vec<ShapeId> {
+    let Some(&lowest) = live.first() else { return vec![] };
+    let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    if !has_shape(&slide.shapes, lowest) {
+        return vec![];
+    }
+    let mut above = std::collections::HashSet::new();
+    collect_above(&slide.shapes, lowest, &mut above);
+    let mut skip = Vec::new();
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+        if above.contains(&sh.id) {
+            skip.push(sh.id);
+        }
+    });
+    skip
+}
+
+/// The skip list for the band painted after live layer `i`: the shapes stacked above layer `i` but
+/// not above live layer `i + 1` (or everything above the top layer for the last one), with their
+/// ancestor groups kept so the renderer can reach them. `None` when the band is empty.
+pub(crate) fn band_skip(doc: &Presentation, idx: usize, live: &[ShapeId], i: usize) -> Option<Vec<ShapeId>> {
+    let slide = doc.slides.get(idx)?;
+    let target = *live.get(i)?;
+    if !has_shape(&slide.shapes, target) {
+        return None;
+    }
+    let mut above = std::collections::HashSet::new();
+    collect_above(&slide.shapes, target, &mut above);
+    if let Some(next) = live.get(i + 1) {
+        let mut above_next = std::collections::HashSet::new();
+        collect_above(&slide.shapes, *next, &mut above_next);
+        above.retain(|id| !above_next.contains(id));
+    }
+    if above.is_empty() {
+        return None;
+    }
+    let mut keep = above.clone();
+    let mut ancestors = std::collections::HashSet::new();
+    for id in &above {
+        collect_ancestors(&slide.shapes, *id, &mut ancestors);
+    }
+    keep.extend(ancestors);
+    let mut skip = Vec::new();
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+        if !keep.contains(&sh.id) {
+            skip.push(sh.id);
+        }
+    });
+    Some(skip)
+}
+
 /// Media on slide `idx` hidden until it plays, as it is when the slide is entered.
 pub(crate) fn hidden_on_entry(doc: &Presentation, idx: usize) -> Vec<ShapeId> {
-    crate::media::slide_media(doc, idx).into_iter().filter(|(_, _, clip)| clip.hide_while_not_playing).map(|m| m.0).collect()
+    crate::media::slide_media(doc, idx).into_iter().filter(|m| m.clip.hide_while_not_playing).map(|m| m.id).collect()
 }
 
 /// Makes the first-frame render job shared by navigation prefetch and presenter previews.
@@ -207,7 +265,7 @@ pub(super) fn prefetch_job(
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
         let tl = ShowState::timeline(&doc, next);
-        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None, None)
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], &[], threads, &[], &[], None, None)
     }
 }
 

@@ -151,9 +151,39 @@ fn list_formats(device: Option<&str>) -> Result<Vec<CameraFormat>, CameraError> 
     Ok(capabilities.formats.iter().map(camera_format).collect())
 }
 
+/// The platform capture camera: our interruptible V4L2 session on Linux, `cameras` elsewhere.
+#[cfg(target_os = "linux")]
+type CaptureCamera = super::linux::Camera;
+#[cfg(not(target_os = "linux"))]
+type CaptureCamera = cameras::Camera;
+
+/// The platform's raw captured frame.
+#[cfg(target_os = "linux")]
+type PlatformFrame = super::linux::Frame;
+#[cfg(not(target_os = "linux"))]
+type PlatformFrame = cameras::Frame;
+
+#[cfg(target_os = "linux")]
+fn capture_open(device: &cameras::Device, config: cameras::StreamConfig) -> Result<CaptureCamera, cameras::Error> {
+    super::linux::open(device, config)
+}
+#[cfg(not(target_os = "linux"))]
+fn capture_open(device: &cameras::Device, config: cameras::StreamConfig) -> Result<CaptureCamera, cameras::Error> {
+    cameras::open(device, config)
+}
+
+#[cfg(target_os = "linux")]
+fn capture_next(camera: &CaptureCamera, wait: Duration) -> Result<PlatformFrame, cameras::Error> {
+    camera.next_frame(wait)
+}
+#[cfg(not(target_os = "linux"))]
+fn capture_next(camera: &CaptureCamera, wait: Duration) -> Result<PlatformFrame, cameras::Error> {
+    cameras::next_frame(camera, wait)
+}
+
 /// One open stream and its event channel.
 struct Running {
-    camera: cameras::Camera,
+    camera: CaptureCamera,
     events: SyncSender<CameraEvent>,
     device: CameraDesc,
     fps: f32,
@@ -168,7 +198,7 @@ fn run(commands: Receiver<Command>) {
     let mut running: Option<Running> = None;
     loop {
         if let Some(current) = running.as_mut() {
-            match cameras::next_frame(&current.camera, FRAME_WAIT) {
+            match capture_next(&current.camera, FRAME_WAIT) {
                 Ok(frame) => {
                     if !deliver(current, frame) {
                         running = None;
@@ -290,7 +320,7 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
         Some(found) => cameras::StreamConfig { resolution: found.resolution, framerate: wanted.framerate, pixel_format: found.pixel_format },
         None => wanted,
     };
-    let camera = match cameras::open(device, config) {
+    let camera = match capture_open(device, config) {
         Ok(camera) => camera,
         Err(error) => {
             send_terminal(&events, CameraEvent::Failed(map_error(error)));
@@ -315,7 +345,8 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
 }
 
 /// Convert and forward one frame. Returns false when the UI dropped the session.
-fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
+#[cfg(not(target_os = "linux"))]
+fn deliver(running: &mut Running, mut frame: PlatformFrame) -> bool {
     let (width, height) = (frame.width, frame.height);
     let source_format = pixel_format(frame.pixel_format);
     let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
@@ -348,6 +379,35 @@ fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
     if rgba.len() != pixels * 4 {
         return true;
     }
+    finish_deliver(running, width, height, source_format, source_t, rgba)
+}
+
+/// Convert and forward one Linux frame. Returns false when the UI dropped the session.
+#[cfg(target_os = "linux")]
+fn deliver(running: &mut Running, frame: PlatformFrame) -> bool {
+    let (width, height) = (frame.width, frame.height);
+    let source_format = pixel_format(frame.pixel_format);
+    let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
+    let Some(pixels) = frame_pixels(width, height) else { return true };
+    if frame.pixel_format == cameras::PixelFormat::Mjpeg && jpeg_dimensions(&frame.plane_primary).is_none_or(|(w, h)| frame_pixels(w, h).is_none()) {
+        return true;
+    }
+    // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
+    let Ok(rgba) = super::linux::to_rgba8(&frame) else { return true };
+    if rgba.len() != pixels * 4 {
+        return true;
+    }
+    finish_deliver(running, width, height, source_format, source_t, rgba)
+}
+
+fn finish_deliver(
+    running: &mut Running,
+    width: u32,
+    height: u32,
+    source_format: PixelFormat,
+    source_t: Option<std::time::Duration>,
+    rgba: Vec<u8>,
+) -> bool {
     if !running.opened {
         running.opened = true;
         let info =

@@ -136,7 +136,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             }));
         }
         // A translucent recorded Cameo must not blend its decoded frame over the retained poster.
-        for (id, _, clip) in crate::media::slide_media(&doc, index) {
+        for m in crate::media::slide_media(&doc, index) {
+            let (id, clip) = (m.id, &m.clip);
             if clip.video
                 && crate::media::is_recorded_cameo(&doc, index, id)
                 && app.media.texture_in(uid, id).is_some()

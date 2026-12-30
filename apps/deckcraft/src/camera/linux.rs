@@ -1,0 +1,345 @@
+//! Interruptible V4L2 capture for Linux.
+//!
+//! The `cameras` 0.3.2 Linux backend joins its worker in `Drop`, and that worker blocks in
+//! `v4l::io::mmap::Stream::next()` without a timeout. A camera that stopped producing frames
+//! therefore made stopping or replacing it hang the command worker forever. This module keeps the
+//! same `cameras` types above it, but polls the V4L stream with a timeout and recovers the stream
+//! after a timeout, so `Drop` joins within one poll interval and `Stop`/`Start` stay responsive.
+//!
+//! Only Linux builds this module (`cameras` still handles enumeration, probing and negotiation).
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use cameras::{Device, Error, PixelFormat, Resolution, StreamConfig};
+use v4l::buffer::Type as BufferType;
+use v4l::device::Device as V4lDevice;
+use v4l::format::{Format as V4lFormat, FourCC};
+use v4l::io::mmap::stream::Stream as MmapStream;
+use v4l::io::traits::CaptureStream;
+use v4l::video::Capture;
+
+/// How long a frame read waits before the worker checks its shutdown flag.
+const POLL_TIMEOUT: Duration = Duration::from_millis(100);
+/// Frames buffered for the consumer: the same depth as the `cameras` backend.
+const FRAME_CAPACITY: usize = 3;
+/// Mapped device buffers requested for the stream.
+const BUFFER_COUNT: u32 = 4;
+
+/// One captured V4L2 frame: raw planes in the negotiated pixel format, plus its timestamp.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub timestamp: std::time::Duration,
+    pub pixel_format: PixelFormat,
+    pub plane_primary: Bytes,
+    pub plane_secondary: Bytes,
+}
+
+/// Convert a raw frame to tightly packed RGBA8, honouring stride and the negotiated format.
+pub fn to_rgba8(frame: &Frame) -> Result<Vec<u8>, Error> {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    match frame.pixel_format {
+        PixelFormat::Rgba8 => {
+            let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
+            for row in rows(&frame.plane_primary, width * 4, height, frame.stride as usize) {
+                for px in row.chunks_exact(4) {
+                    out.extend_from_slice(px);
+                }
+            }
+            Ok(out)
+        }
+        PixelFormat::Rgb8 => {
+            let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
+            for row in rows(&frame.plane_primary, width * 3, height, frame.stride as usize) {
+                for px in row.chunks_exact(3) {
+                    out.extend_from_slice(&[px[0], px[1], px[2], 0xFF]);
+                }
+            }
+            Ok(out)
+        }
+        PixelFormat::Bgra8 => {
+            let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
+            for row in rows(&frame.plane_primary, width * 4, height, frame.stride as usize) {
+                for px in row.chunks_exact(4) {
+                    out.extend_from_slice(&[px[2], px[1], px[0], 0xFF]);
+                }
+            }
+            Ok(out)
+        }
+        PixelFormat::Yuyv => {
+            let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
+            for row in rows(&frame.plane_primary, width * 2, height, frame.stride as usize) {
+                for px in row.chunks_exact(4) {
+                    let (r0, g0, b0) = yuv_to_rgb(px[0] as i32, px[1] as i32 - 128, px[3] as i32 - 128);
+                    out.extend_from_slice(&[r0, g0, b0, 0xFF]);
+                    let (r1, g1, b1) = yuv_to_rgb(px[2] as i32, px[1] as i32 - 128, px[3] as i32 - 128);
+                    out.extend_from_slice(&[r1, g1, b1, 0xFF]);
+                }
+            }
+            Ok(out)
+        }
+        PixelFormat::Nv12 => {
+            let mut out = vec![0u8; width.saturating_mul(height).saturating_mul(4)];
+            let y_stride = if frame.stride == 0 { width } else { frame.stride as usize };
+            for row in 0..height {
+                for col in 0..width {
+                    let y = frame.plane_primary.get(row.saturating_mul(y_stride).saturating_add(col)).copied().unwrap_or(0) as i32;
+                    let uv_row = row / 2;
+                    let uv_col = (col / 2) * 2;
+                    let uv = uv_row.saturating_mul(y_stride).saturating_add(uv_col);
+                    let u = frame.plane_secondary.get(uv).copied().unwrap_or(128) as i32 - 128;
+                    let v = frame.plane_secondary.get(uv + 1).copied().unwrap_or(128) as i32 - 128;
+                    let (r, g, b) = yuv_to_rgb(y, u, v);
+                    let base = (row * width + col) * 4;
+                    out[base] = r;
+                    out[base + 1] = g;
+                    out[base + 2] = b;
+                    out[base + 3] = 0xFF;
+                }
+            }
+            Ok(out)
+        }
+        PixelFormat::Mjpeg => {
+            let image = image::load_from_memory(&frame.plane_primary).map_err(|error| Error::MjpegDecode(error.to_string()))?;
+            Ok(image.to_rgba8().into_raw())
+        }
+        _ => Err(Error::Backend { platform: "linux", message: "unsupported pixel format".into() }),
+    }
+}
+
+/// Rows of a raw frame, clipped to the bytes actually delivered, honouring a padded stride.
+fn rows(data: &[u8], row_bytes: usize, height: usize, stride: usize) -> impl Iterator<Item = &[u8]> {
+    let stride = if stride == 0 { row_bytes } else { stride };
+    (0..height).filter_map(move |row| data.get(row.saturating_mul(stride)..row.saturating_mul(stride).saturating_add(row_bytes)))
+}
+
+fn yuv_to_rgb(y: i32, u: i32, v: i32) -> (u8, u8, u8) {
+    let c = y - 16;
+    let r = ((298 * c + 409 * v + 128) >> 8).clamp(0, 255) as u8;
+    let g = ((298 * c - 100 * u - 208 * v + 128) >> 8).clamp(0, 255) as u8;
+    let b = ((298 * c + 516 * u + 128) >> 8).clamp(0, 255) as u8;
+    (r, g, b)
+}
+
+/// An open V4L2 stream that can be dropped without waiting for a frame.
+pub struct Camera {
+    /// The configuration actually applied to the stream.
+    pub config: StreamConfig,
+    frame_rx: Receiver<Result<Frame, Error>>,
+    shutdown: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Camera {
+    /// Block for the next frame up to `timeout` (the same contract as `cameras::next_frame`).
+    pub fn next_frame(&self, timeout: Duration) -> Result<Frame, Error> {
+        match self.frame_rx.recv_timeout(timeout) {
+            Ok(frame) => frame,
+            Err(RecvTimeoutError::Timeout) => Err(Error::Timeout),
+            Err(RecvTimeoutError::Disconnected) => Err(Error::StreamEnded),
+        }
+    }
+}
+
+/// Open the V4L2 device behind `device` with `config`, starting a worker that pushes frames.
+pub fn open(device: &Device, config: StreamConfig) -> Result<Camera, Error> {
+    let v4l_device = V4lDevice::with_path(&device.id.0).map_err(map_io)?;
+    let requested = V4lFormat::new(config.resolution.width, config.resolution.height, fourcc(config.pixel_format));
+    let applied = v4l_device.set_format(&requested).map_err(map_io)?;
+    let pixel_format = from_fourcc(&applied.fourcc);
+    let (width, height, stride) = (applied.width, applied.height, applied.stride);
+    let applied = StreamConfig { resolution: Resolution { width, height }, framerate: config.framerate, pixel_format };
+    let (frame_tx, frame_rx) = mpsc::sync_channel(FRAME_CAPACITY);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let worker_shutdown = Arc::clone(&shutdown);
+    let worker = thread::Builder::new()
+        .name("deckcraft-v4l".into())
+        .spawn(move || capture(v4l_device, frame_tx, worker_shutdown, pixel_format, width, height, stride))
+        .map_err(|error| Error::Backend { platform: "linux", message: error.to_string() })?;
+    Ok(Camera { config: applied, frame_rx, shutdown, worker: Some(worker) })
+}
+
+/// Drive the mapped stream until shutdown, sending each frame (or one terminal error).
+fn capture(
+    device: V4lDevice,
+    sender: SyncSender<Result<Frame, Error>>,
+    shutdown: Arc<AtomicBool>,
+    pixel_format: PixelFormat,
+    width: u32,
+    height: u32,
+    stride: u32,
+) {
+    let mut stream = match MmapStream::with_buffers(&device, BufferType::VideoCapture, BUFFER_COUNT) {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = sender.try_send(Err(map_io(error)));
+            return;
+        }
+    };
+    stream.set_timeout(POLL_TIMEOUT);
+    pump(&shutdown, &sender, || next_frame(&mut stream, &shutdown, pixel_format, width, height, stride));
+    // `stream` drops here, before the device, on the worker thread.
+    drop(stream);
+}
+
+/// Loop until shutdown, sending `Frame`s; a disconnect returns immediately.
+fn pump(shutdown: &AtomicBool, sender: &SyncSender<Result<Frame, Error>>, mut next: impl FnMut() -> Result<Option<Frame>, Error>) {
+    while !shutdown.load(Ordering::Relaxed) {
+        match next() {
+            Ok(Some(frame)) => {
+                if matches!(sender.try_send(Ok(frame)), Err(TrySendError::Disconnected(_))) {
+                    return;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = sender.try_send(Err(error));
+                return;
+            }
+        }
+    }
+}
+
+/// One frame read with the shutdown flag observed between poll timeouts.
+///
+/// `v4l::io::mmap::Stream::next` queues the previous buffer before polling; when its poll times
+/// out it returns before dequeuing, leaving that buffer queued. Calling `next` again would
+/// re-queue it and fail, so after a timeout the queued buffer is consumed with `dequeue` before
+/// `next` is used again. A recovered frame is dropped: it is stale by the time the timeout was
+/// noticed, and the next `next` returns the fresh one.
+fn next_frame(
+    stream: &mut MmapStream<'_>,
+    shutdown: &AtomicBool,
+    pixel_format: PixelFormat,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> Result<Option<Frame>, Error> {
+    match stream.next() {
+        Ok((buffer, _meta)) => Ok(Some(frame(buffer, pixel_format, width, height, stride))),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => loop {
+            if shutdown.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            match CaptureStream::dequeue(stream) {
+                Ok(_index) => return Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                Err(error) => return Err(map_io(error)),
+            }
+        },
+        Err(error) => Err(map_io(error)),
+    }
+}
+
+fn frame(buffer: &[u8], pixel_format: PixelFormat, width: u32, height: u32, stride: u32) -> Frame {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let (plane_primary, plane_secondary) = split_planes(buffer, pixel_format, width, height, stride);
+    Frame { width, height, stride, timestamp, pixel_format, plane_primary, plane_secondary }
+}
+
+/// Split NV12's Y and interleaved UV planes; other formats copy the whole buffer.
+fn split_planes(buffer: &[u8], pixel_format: PixelFormat, width: u32, height: u32, stride: u32) -> (Bytes, Bytes) {
+    if pixel_format == PixelFormat::Nv12 {
+        let y_stride = if stride == 0 { width } else { stride } as usize;
+        let y_size = y_stride.saturating_mul(height as usize);
+        if buffer.len() >= y_size {
+            return (Bytes::copy_from_slice(&buffer[..y_size]), Bytes::copy_from_slice(&buffer[y_size..]));
+        }
+    }
+    (Bytes::copy_from_slice(buffer), Bytes::new())
+}
+
+fn fourcc(format: PixelFormat) -> FourCC {
+    match format {
+        PixelFormat::Mjpeg => FourCC::new(b"MJPG"),
+        PixelFormat::Yuyv => FourCC::new(b"YUYV"),
+        PixelFormat::Nv12 => FourCC::new(b"NV12"),
+        PixelFormat::Rgb8 => FourCC::new(b"RGB3"),
+        PixelFormat::Rgba8 => FourCC::new(b"AB24"),
+        PixelFormat::Bgra8 => FourCC::new(b"BA24"),
+        _ => FourCC::new(b"MJPG"),
+    }
+}
+
+fn from_fourcc(fourcc: &FourCC) -> PixelFormat {
+    match &fourcc.repr {
+        b"MJPG" | b"JPEG" => PixelFormat::Mjpeg,
+        b"YUYV" | b"YUY2" => PixelFormat::Yuyv,
+        b"NV12" => PixelFormat::Nv12,
+        b"RGB3" | b"RGB\0" => PixelFormat::Rgb8,
+        b"BGR3" => PixelFormat::Bgra8,
+        b"AB24" | b"RGBA" => PixelFormat::Rgba8,
+        b"BA24" | b"BGRA" => PixelFormat::Bgra8,
+        _ => PixelFormat::Mjpeg,
+    }
+}
+
+fn map_io(error: io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Error::PermissionDenied,
+        io::ErrorKind::NotFound => Error::DeviceNotFound(error.to_string()),
+        _ => Error::Backend { platform: "linux", message: error.to_string() },
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_stalled_source_still_stops_when_shutdown_is_set() {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (tx, _rx) = mpsc::sync_channel(FRAME_CAPACITY);
+        let flag = Arc::clone(&shutdown);
+        let (done_tx, done_rx) = channel();
+        let worker = thread::spawn(move || {
+            let (stall_tx, stall_rx) = channel::<()>();
+            pump(&flag, &tx, || {
+                // A frame read that times out without a frame, like a V4L poll timeout.
+                let _ = stall_rx.recv_timeout(POLL_TIMEOUT);
+                Ok(None)
+            });
+            drop(stall_tx);
+            done_tx.send(()).expect("signal");
+        });
+        thread::sleep(Duration::from_millis(20));
+        shutdown.store(true, Ordering::Relaxed);
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("the worker stops after a timeout, not only when a frame arrives");
+        worker.join().expect("worker thread");
+    }
+
+    #[test]
+    fn a_closed_receiver_ends_the_pump() {
+        let shutdown = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel::<Result<Frame, Error>>(FRAME_CAPACITY);
+        drop(rx);
+        pump(&shutdown, &tx, || Err(Error::Backend { platform: "linux", message: "device gone".into() }));
+    }
+
+    #[test]
+    fn an_nv12_plane_split_keeps_the_uv_plane() {
+        let buffer: Vec<u8> = (0..12).collect();
+        let (primary, secondary) = split_planes(&buffer, PixelFormat::Nv12, 2, 2, 2);
+        assert_eq!(&primary[..], &buffer[..4]);
+        assert_eq!(&secondary[..], &buffer[4..]);
+    }
+}

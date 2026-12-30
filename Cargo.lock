@@ -2464,6 +2464,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "deckcraft"
 version = "0.20.0"
 dependencies = [
+ "bytes",
  "cameras",
  "chrono",
  "cpal",
@@ -2480,6 +2481,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "thiserror 2.0.21",
+ "v4l",
  "web-time",
  "winit",
  "winresource",

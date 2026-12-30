@@ -236,6 +236,9 @@ struct Key {
     doc: usize,
     /// Media hidden while not playing.
     hidden: Vec<ShapeId>,
+    /// Shapes left out of the base frame because they stack above the lowest live layer; they are
+    /// painted in a band texture at their own stack position instead.
+    skip: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.

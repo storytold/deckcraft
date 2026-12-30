@@ -11,5 +11,7 @@
 //! backend is injected, so the UI disables the camera buttons instead of offering a camera that
 //! always reports `Unsupported`.
 
+#[cfg(target_os = "linux")]
+mod linux;
 mod native;
 pub use native::SystemCamera;

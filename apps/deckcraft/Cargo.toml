@@ -43,6 +43,13 @@ cpal = "0.16"
 # `discover` and `analysis` are not used.
 cameras = { version = "=0.3.2", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Direct V4L2 capture: the `cameras` 0.3.2 Linux drop joins a worker blocked in an untimed read,
+# which could stall the camera command worker forever when a device stops producing frames. See
+# `src/camera/linux.rs`.
+v4l = "0.14"
+bytes = "1"
+
 [target.'cfg(windows)'.dependencies]
 # An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
 winsafe = { version = "0.0.29", features = ["user", "shell"] }

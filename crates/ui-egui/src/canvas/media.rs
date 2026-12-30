@@ -31,10 +31,19 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     let cameos = crate::camera::preview_layers(app, ui.ctx(), &space.view);
     let cameo_ids: Vec<deckcraft_model::ShapeId> = cameos.iter().map(|(id, _)| *id).collect();
     let mut cameo_layers: Vec<Vec<egui::Shape>> = cameos.into_iter().map(|(_, shapes)| shapes).collect();
-    let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip, Rect, Option<[f64; 4]>, f64)> = Vec::new();
+    let mut videos: Vec<(
+        deckcraft_model::ShapeId,
+        deckcraft_geom::Xfrm,
+        deckcraft_model::MediaClip,
+        Rect,
+        Option<[f64; 4]>,
+        f64,
+        Option<crate::media::CameoPlacement>,
+    )> = Vec::new();
     if app.media.any_active() {
-        for (id, x, clip) in crate::media::slide_media(&doc, slide) {
-            if clip.video && app.media.texture_in(uid, id).is_some() {
+        for m in crate::media::slide_media(&doc, slide) {
+            let id = m.id;
+            if m.clip.video && app.media.texture_in(uid, id).is_some() {
                 let recorded = crate::media::is_recorded_cameo(&doc, slide, id);
                 let state = anim.as_ref().and_then(|(timeline, time)| {
                     recorded.then(|| crate::camera::effective_shape_state(timeline, &doc.slides[slide].shapes, id, *time))
@@ -44,8 +53,13 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
                     continue;
                 }
                 let reveal = state.as_ref().and_then(|state| state.clip);
-                let placed = state.as_ref().map_or(x, |state| crate::show::frames::animated_placement(x, state));
-                videos.push((id, placed, clip, screen_rect(space, &placed), reveal, opacity));
+                let default = deckcraft_render::ShapeState::default();
+                let cameo = recorded.then(|| crate::media::CameoPlacement {
+                    screen: space.view.affine() * crate::media::animated_affine(m.affine, m.local, state.as_ref().unwrap_or(&default)),
+                    size: m.local,
+                });
+                let rect = if let Some(cameo) = &cameo { cameo.screen_rect() } else { screen_rect(space, &m.xfrm) };
+                videos.push((id, m.xfrm, m.clip, rect, reveal, opacity, cameo));
             }
         }
     }
@@ -74,10 +88,10 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
             shapes.extend(layer);
             cameo_ids[*i]
         } else {
-            let (id, x, clip, rect, reveal, opacity) = &videos[*i];
+            let (id, x, clip, rect, reveal, opacity, cameo) = &videos[*i];
             let mut frame = Vec::new();
-            if crate::media::paint_clip_clipped(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect), clip, *reveal) {
-                if let Some(mask) = crate::media::cameo_clip_mask_clipped(&doc, slide, *id, *x, *rect, clip.crop, *reveal) {
+            if crate::media::paint_clip_clipped(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect, *cameo), clip, *reveal) {
+                if let Some(mask) = cameo.and_then(|c| crate::media::cameo_clip_mask_clipped(&doc, slide, *id, c, clip.crop, *reveal)) {
                     meshes.push(mask);
                 } else {
                     rects.push(*rect);
@@ -127,15 +141,16 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
     // through the Camera Format tab, not the media control bar.
     let media: Vec<_> = crate::media::slide_media(&d.doc, d.selection.slide)
         .into_iter()
-        .filter(|(id, ..)| !crate::media::is_recorded_cameo(&d.doc, d.selection.slide, *id))
+        .filter(|m| !crate::media::is_recorded_cameo(&d.doc, d.selection.slide, m.id))
         .collect();
-    let pick = media.iter().find(|(id, _, _)| d.selection.shapes.len() == 1 && d.selection.shapes[0] == *id).or_else(|| {
-        media.iter().find(|(id, x, _)| {
-            let r = screen_rect(space, x);
-            app.media.status_in(d.uid, *id).is_some() || pointer.is_some_and(|p| r.expand2(vec2(0.0, 40.0)).contains(p))
+    let pick = media.iter().find(|m| d.selection.shapes.len() == 1 && d.selection.shapes[0] == m.id).or_else(|| {
+        media.iter().find(|m| {
+            let r = screen_rect(space, &m.xfrm);
+            app.media.status_in(d.uid, m.id).is_some() || pointer.is_some_and(|p| r.expand2(vec2(0.0, 40.0)).contains(p))
         })
     });
-    let Some((id, x, clip)) = pick.cloned() else { return };
+    let Some(pick) = pick.cloned() else { return };
+    let (id, x, clip) = (pick.id, pick.xfrm, pick.clip);
     let Some(shape) = d.doc.slides[d.selection.slide].shape(id) else { return };
     let name = shape.name.clone();
     let (uid, doc) = (d.uid, d.doc.clone());

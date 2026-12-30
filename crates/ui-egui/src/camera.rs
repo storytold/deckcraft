@@ -696,28 +696,6 @@ pub(crate) fn masked_overlay(
     (!mesh.is_empty()).then(|| egui::Shape::mesh(mesh))
 }
 
-/// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
-pub(crate) fn cameo_mask_with_clip(shape: &Shape, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
-    let fills = cameo_fills(shape, x.w, x.h);
-    let crop = match &shape.kind {
-        deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
-        _ => [0.0; 4],
-    };
-    let mut mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen);
-    if crop.iter().any(|v| v.is_finite() && *v < 0.0) {
-        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h), crop);
-        let quad = [
-            to_screen(Point::new(dest.x0, dest.y0)),
-            to_screen(Point::new(dest.x1, dest.y0)),
-            to_screen(Point::new(dest.x1, dest.y1)),
-            to_screen(Point::new(dest.x0, dest.y1)),
-        ];
-        mesh = crate::media::clip_mesh_to_quad(&mesh, quad);
-    }
-    let mesh = clip_live_mesh(&mesh, x, clip, to_screen);
-    (!mesh.is_empty()).then_some(mesh)
-}
-
 fn clip_live_mesh(mesh: &egui::Mesh, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
     let Some([l, t, r, b]) = clip else { return mesh.clone() };
     if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
