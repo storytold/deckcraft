@@ -1825,8 +1825,16 @@ mod tests {
         };
         let x = Xfrm::new(0.0, 0.0, 100.0, 100.0);
         let to_screen = |p: Point| egui::pos2(p.x as f32, p.y as f32);
-        let mesh =
-            cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, Some([0.25, 0.0, 0.75, 1.0]), &to_screen);
+        let mesh = cameo_mesh(
+            &cameo_fills(&shape, x.w, x.h),
+            x,
+            [0.0; 4],
+            egui::TextureId::Managed(0),
+            [1, 1],
+            Color32::WHITE,
+            Some([0.25, 0.0, 0.75, 1.0]),
+            &to_screen,
+        );
         assert!(!mesh.indices.is_empty(), "the reveal keeps part of the ellipse");
         for v in &mesh.vertices {
             assert!(v.pos.x >= 25.0 - 0.01 && v.pos.x <= 75.0 + 0.01, "{:?} outside the reveal", v.pos);

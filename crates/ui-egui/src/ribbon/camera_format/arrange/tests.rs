@@ -97,14 +97,16 @@ fn bring_forward_steps_once_and_the_menu_brings_to_front() {
         &[0],
     );
     let (a, b, c) = (order(&h)[0], order(&h)[1], order(&h)[2]);
-    h.get_by_label("Bring Forward").click();
+    // The stacked split button's main face is the icon above the label; a pointer click at its centre
+    // lands on the arrow part, so activate the main button through accesskit like a keyboard press.
+    h.get_by_label("Bring Forward").click_accesskit();
     h.run_steps(2);
     assert_eq!(order(&h), vec![b, a, c], "one step forward");
     pick(&mut h, "Bring Forward options", "Bring to Front");
     assert_eq!(order(&h), vec![b, c, a], "the menu brings the cameo to the front");
     // Already at the front: no change and no undo step.
     let undo = undos(&h);
-    h.get_by_label("Bring Forward").click();
+    h.get_by_label("Bring Forward").click_accesskit();
     h.run_steps(2);
     assert_eq!(order(&h), vec![b, c, a]);
     assert_eq!(undos(&h), undo);
@@ -122,14 +124,14 @@ fn send_backward_steps_once_and_the_menu_sends_to_back() {
         &[2],
     );
     let (a, b, c) = (order(&h)[0], order(&h)[1], order(&h)[2]);
-    h.get_by_label("Send Backward").click();
+    h.get_by_label("Send Backward").click_accesskit();
     h.run_steps(2);
     assert_eq!(order(&h), vec![a, c, b], "one step back");
     pick(&mut h, "Send Backward options", "Send to Back");
     assert_eq!(order(&h), vec![c, a, b], "the menu sends the cameo to the back");
     // Already at the back: no change and no undo step.
     let undo = undos(&h);
-    h.get_by_label("Send Backward").click();
+    h.get_by_label("Send Backward").click_accesskit();
     h.run_steps(2);
     assert_eq!(order(&h), vec![c, a, b]);
     assert_eq!(undos(&h), undo);

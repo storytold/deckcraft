@@ -54,7 +54,13 @@ pub fn arrange_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
     Divider::horizontal().show(ui);
     MenuItem::heading(tl!("Position Objects")).show(ui);
     Menu::submenu_row(ui, tl!("Align"), |ui, cx| align_menu(app, ui, cx));
-    Menu::submenu_row(ui, tl!("Rotate"), |ui, _| command_rows(ui, &ROTATE));
+    Menu::submenu_row(ui, tl!("Rotate"), |ui, _| {
+        command_rows(ui, &ROTATE);
+        Divider::horizontal().show(ui);
+        MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "format", "tab": "size"})))
+            .label(tl!("More Rotation Options…"))
+            .show(ui);
+    });
     MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "selection"}))).label(tl!("Selection Pane…")).show(ui);
 }
 
@@ -146,7 +152,14 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             for (id, label, icon, options) in
                 [("arrange.group", "Group", Icon::Group, GROUP.as_slice()), ("arrange.rotateRight", "Rotate", Icon::Rotate, ROTATE.as_slice())]
             {
-                let choices = entries(ui, options);
+                let mut choices = entries(ui, options);
+                if id == "arrange.rotateRight" {
+                    // PowerPoint's Rotate gallery ends on More Rotation Options, which opens the
+                    // Size and Position pane where the angle can be typed.
+                    let enabled = commands::resolve(ui.ctx(), CommandRef::new("view.pane")).enabled;
+                    let command = CommandRef::with_params("view.pane", json!({"pane": "format", "tab": "size"}));
+                    choices.push(Entry::new(command, tl!("More Rotation Options…")).enabled(enabled));
+                }
                 let out = SplitButton::command(id, SplitMenu::Entries(&choices))
                     .label(tl!(label))
                     .icon(icon.id())

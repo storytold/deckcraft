@@ -1898,12 +1898,7 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
 
 /// Keep a take that could not be written: as a recovery file in the session or temp directory if
 /// possible, otherwise in the in-memory pending list. Returns the clause appended to the status.
-fn preserve_take(
-    app: &mut SlideApp,
-    show: &mut Show,
-    commands: &[serde_json::Value],
-    memory_note: impl FnOnce(usize) -> String,
-) -> String {
+fn preserve_take(app: &mut SlideApp, show: &mut Show, commands: &[serde_json::Value], memory_note: impl FnOnce(usize) -> String) -> String {
     let recovery_dir = app.session.recovery_dir.clone();
     for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
         if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, commands) {
