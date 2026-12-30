@@ -22,18 +22,23 @@ const GAP: u32 = 100_000;
 const MAX_SCORED: usize = 1_000_000;
 
 /// Give the slides, objects, layouts and media of `rev` the ids of their match in `cur`, and the ones
-/// without a match ids of their own.
-pub fn align(cur: &Presentation, rev: &mut Presentation) {
-    let mut ids = Fresh(cur.next_id.max(rev.next_id).saturating_add(GAP));
-    let layouts = layout_ids(cur, rev, &mut ids);
-    let media = share_media(cur, rev, &mut ids);
-    let pairs = slide_pairs(cur, rev);
-    let slides: HashMap<SlideId, SlideId> = rev
-        .slides
-        .iter()
-        .enumerate()
-        .map(|(j, s)| (s.id, pairs.get(&j).and_then(|i| cur.slides.get(*i)).map_or_else(|| SlideId(ids.next()), |s| s.id)))
-        .collect();
+/// without a match ids of their own. Returns whether the slides matched by what they hold; when none
+/// did they match by position. `None` when there are no ids left to give.
+pub fn align(cur: &Presentation, rev: &mut Presentation) -> Option<bool> {
+    let mut ids = Fresh(cur.next_id.max(rev.next_id).checked_add(GAP)?);
+    let layouts = layout_ids(cur, rev, &mut ids)?;
+    let media = share_media(cur, rev, &mut ids)?;
+    let pairs = slide_pairs(cur, rev, &media);
+    let related = pairs.is_some();
+    let pairs = pairs.unwrap_or_else(|| (0..cur.slides.len().min(rev.slides.len())).map(|i| (i, i)).collect());
+    let mut slides: HashMap<SlideId, SlideId> = HashMap::new();
+    for (j, s) in rev.slides.iter().enumerate() {
+        let id = match pairs.get(&j).and_then(|i| cur.slides.get(*i)) {
+            Some(open) => open.id,
+            None => SlideId(ids.next()?),
+        };
+        slides.insert(s.id, id);
+    }
     for (j, slide) in rev.slides.iter_mut().enumerate() {
         let slide = Arc::make_mut(slide);
         follow(&mut slide.id, &slides);
@@ -42,12 +47,19 @@ pub fn align(cur: &Presentation, rev: &mut Presentation) {
         if let Some(open) = pairs.get(&j).and_then(|i| cur.slides.get(*i)) {
             pair_shapes(&open.shapes, &slide.shapes, &mut shapes, 0);
         }
+        let mut left = vec![];
         walk(&slide.shapes, &mut |s, _| {
-            shapes.entry(s.id).or_insert_with(|| ShapeId(ids.next()));
+            if !shapes.contains_key(&s.id) {
+                left.push(s.id);
+            }
         });
+        for id in left {
+            shapes.insert(id, ShapeId(ids.next()?));
+        }
         rename(&mut slide.shapes, &shapes, 0);
         crate::cmd::reuse::remap_connectors(&mut slide.shapes, &shapes, 0);
         crate::cmd::reuse::relink_shapes(None, &mut slide.shapes, &slides, &mut 0, 0);
+        crate::cmd::reuse::relink_text(&mut slide.notes, &[], false, &slides, &mut 0);
         for a in &mut slide.animations {
             follow(&mut a.shape, &shapes);
             if let Some(t) = &mut a.trigger {
@@ -62,14 +74,15 @@ pub fn align(cur: &Presentation, rev: &mut Presentation) {
         }
     }
     rev.next_id = ids.0;
+    Some(related)
 }
 
 struct Fresh(u32);
 
 impl Fresh {
-    fn next(&mut self) -> u32 {
-        self.0 = self.0.saturating_add(1);
-        self.0
+    fn next(&mut self) -> Option<u32> {
+        self.0 = self.0.checked_add(1)?;
+        Some(self.0)
     }
 }
 
@@ -78,7 +91,7 @@ fn follow<T: Copy + Eq + Hash>(id: &mut T, map: &HashMap<T, T>) {
 }
 
 /// Layouts match by name, in order. Renames them in `rev` and returns the new ids.
-fn layout_ids(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> HashMap<LayoutId, LayoutId> {
+fn layout_ids(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> Option<HashMap<LayoutId, LayoutId>> {
     let mut by_name: HashMap<&str, Vec<LayoutId>> = HashMap::new();
     for l in cur.masters.iter().rev().flat_map(|m| m.layouts.iter().rev()) {
         by_name.entry(l.name.as_str()).or_default().push(l.id);
@@ -86,17 +99,20 @@ fn layout_ids(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> Ha
     let mut out = HashMap::new();
     for m in &mut rev.masters {
         for l in &mut Arc::make_mut(m).layouts {
-            let id = by_name.get_mut(l.name.as_str()).and_then(Vec::pop).unwrap_or_else(|| LayoutId(ids.next()));
+            let id = match by_name.get_mut(l.name.as_str()).and_then(Vec::pop) {
+                Some(id) => id,
+                None => LayoutId(ids.next()?),
+            };
             out.insert(l.id, id);
             l.id = id;
         }
     }
-    out
+    Some(out)
 }
 
 /// The same picture or file goes by the same id in both, so objects that show it are equal.
 /// Returns the first copy of each one in `cur`.
-fn share_media(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> HashMap<MediaId, MediaId> {
+fn share_media(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> Option<HashMap<MediaId, MediaId>> {
     let mut open: HashMap<(&[u8], Option<&str>), MediaId> = HashMap::new();
     let mut first = HashMap::new();
     for m in &cur.media {
@@ -104,7 +120,10 @@ fn share_media(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> H
     }
     let mut map = HashMap::new();
     for m in &mut rev.media {
-        let id = open.get(&(m.data.as_slice(), m.link.as_deref())).copied().unwrap_or_else(|| MediaId(ids.next()));
+        let id = match open.get(&(m.data.as_slice(), m.link.as_deref())) {
+            Some(id) => *id,
+            None => MediaId(ids.next()?),
+        };
         map.entry(m.id).or_insert(id);
         m.id = id;
     }
@@ -122,16 +141,19 @@ fn share_media(cur: &Presentation, rev: &mut Presentation, ids: &mut Fresh) -> H
     for e in &mut rev.embedded_fonts {
         visit_mut::font(e, f);
     }
-    first
+    // An object that settles as its match names the copy that one shows, so `rev` has them all.
+    let shared: HashSet<MediaId> = rev.media.iter().map(|m| m.id).collect();
+    let copies = cur.media.iter().filter(|m| first.get(&m.id).is_some_and(|f| *f != m.id && shared.contains(f)));
+    rev.media.extend(copies.cloned());
+    Some(first)
 }
 
 /// The open slide (index) of each compared one: first the slides with the same contents, then the
-/// most alike; among equals, the nearest. None when only empty slides match: the two are unrelated.
-fn slide_pairs(cur: &Presentation, rev: &Presentation) -> HashMap<usize, usize> {
-    let ours: Vec<_> = cur.slides.iter().map(|s| contents(cur, s)).collect();
-    let theirs: Vec<_> = rev.slides.iter().map(|s| contents(rev, s)).collect();
-    let related =
-        |pairs: HashMap<usize, usize>| if pairs.keys().any(|j| theirs.get(*j).is_some_and(|w| !w.is_empty())) { pairs } else { HashMap::new() };
+/// most alike; among equals, the nearest. `None` when only empty slides match: the two are unrelated.
+fn slide_pairs(cur: &Presentation, rev: &Presentation, media: &HashMap<MediaId, MediaId>) -> Option<HashMap<usize, usize>> {
+    let ours: Vec<_> = cur.slides.iter().map(|s| contents(s, media)).collect();
+    let theirs: Vec<_> = rev.slides.iter().map(|s| contents(s, media)).collect();
+    let related = |pairs: HashMap<usize, usize>| pairs.keys().any(|j| theirs.get(*j).is_some_and(|w| !w.is_empty())).then_some(pairs);
     let mut pairs = HashMap::new();
     let mut taken = HashSet::new();
     let mut same: HashMap<&[String], Vec<usize>> = HashMap::new();
@@ -197,8 +219,9 @@ fn slide_pairs(cur: &Presentation, rev: &Presentation) -> HashMap<usize, usize> 
     related(pairs)
 }
 
-/// The words, pictures, charts and other objects of a slide, sorted.
-fn contents(p: &Presentation, slide: &Slide) -> Vec<String> {
+/// The words, pictures, charts and other objects of a slide, sorted. `media` gives the first copy of
+/// each repeated picture, so equal ones have one name.
+fn contents(slide: &Slide, media: &HashMap<MediaId, MediaId>) -> Vec<String> {
     let mut words = vec![];
     let mut pictures = vec![];
     let mut add = |t: &TextBody| words.extend(t.text().split_whitespace().map(str::to_lowercase));
@@ -206,7 +229,7 @@ fn contents(p: &Presentation, slide: &Slide) -> Vec<String> {
         s.text.iter().for_each(&mut add);
         match &s.kind {
             ShapeKind::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| add(&c.text)),
-            ShapeKind::Picture { fill } => pictures.push(format!("picture {}", p.media(fill.media).map_or(0, |m| m.data.len()))),
+            ShapeKind::Picture { fill } => pictures.push(format!("picture {}", media.get(&fill.media).unwrap_or(&fill.media).0)),
             ShapeKind::Chart(_) | ShapeKind::Opaque { .. } => pictures.push(format!("{} {}", s.kind_name(), s.name)),
             _ => {}
         }

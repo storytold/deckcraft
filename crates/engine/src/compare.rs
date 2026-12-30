@@ -106,8 +106,12 @@ pub struct Change {
     pub only_in: Option<&'static str>,
     /// Index in the revised deck (none for deleted).
     pub revised: Option<usize>,
-    /// What differs, readable: `Title 1: text`, `Picture 3 inserted`, `notes`…
+    /// What differs, readable: `Title 1: text`, `Picture 3 inserted`, `notes`, `moved` (elsewhere in
+    /// the order)…
     pub details: Vec<String>,
+    /// For a slide in both that is elsewhere in the order: its index in the open deck once accepted.
+    #[serde(skip)]
+    to: Option<usize>,
 }
 
 const MAX_DETAILS: usize = 50;
@@ -121,17 +125,63 @@ fn pairs(cur: &Presentation, rev: &Presentation, by_position: bool) -> Vec<(usiz
     cur.slides.iter().enumerate().filter_map(|(i, s)| rev_ids.get(&s.id).map(|j| (i, *j))).collect()
 }
 
+/// The matched open slides that are elsewhere in the revised order, with the index each one goes to:
+/// the fewest that explain it, so the longest run of slides in the same order stays. A moved slide
+/// goes after the one of those that comes before it in the revised deck.
+fn moves(pairs: &[(usize, usize)]) -> HashMap<usize, usize> {
+    let mut seen = HashSet::new();
+    let pairs: Vec<_> = pairs.iter().copied().filter(|p| seen.insert(p.1)).collect();
+    // For each length, the run of it that ends lowest, by its last pair; and the pair before each.
+    let mut ends: Vec<(usize, usize)> = vec![];
+    let mut before: HashMap<usize, usize> = HashMap::new();
+    for (i, j) in &pairs {
+        let at = ends.partition_point(|e| e.1 < *j);
+        if let Some(e) = at.checked_sub(1).and_then(|k| ends.get(k)) {
+            before.insert(*i, e.0);
+        }
+        ends.truncate(ends.len().max(at));
+        match ends.get_mut(at) {
+            Some(e) => *e = (*i, *j),
+            None => ends.push((*i, *j)),
+        }
+    }
+    let mut stay = HashSet::new();
+    let mut last = ends.last().map(|e| e.0);
+    while let Some(i) = last {
+        stay.insert(i);
+        last = before.get(&i).copied();
+    }
+    let mut revised = pairs;
+    revised.sort_by_key(|p| p.1);
+    let mut out = HashMap::new();
+    let mut at = 0;
+    for (i, _) in revised {
+        if stay.contains(&i) {
+            at = i + 1;
+        } else {
+            // Taking it out first brings the ones after it forward.
+            out.insert(i, if i < at { at - 1 } else { at });
+        }
+    }
+    out
+}
+
 pub fn diff(cur: &Presentation, rev: &Presentation, by_position: bool) -> Vec<Change> {
     let pairs = pairs(cur, rev, by_position);
     let cur_matched: HashSet<usize> = pairs.iter().map(|p| p.0).collect();
     let rev_matched: HashSet<usize> = pairs.iter().map(|p| p.1).collect();
     let mut out = vec![];
     let mut media = Media::new(cur, rev);
+    let moves = if by_position { HashMap::new() } else { moves(&pairs) };
     for (i, j) in &pairs {
         let (Some(a), Some(b)) = (cur.slides.get(*i), rev.slides.get(*j)) else { continue };
-        let details = slide_details(cur, a, rev, b, &mut media);
+        let mut details = slide_details(cur, a, rev, b, &mut media);
+        let to = moves.get(i).copied();
+        if to.is_some() {
+            details.insert(0, "moved".into());
+        }
         if !details.is_empty() {
-            out.push(Change { kind: ChangeKind::Changed, slide: *i, number: i.saturating_add(1), only_in: None, revised: Some(*j), details });
+            out.push(Change { kind: ChangeKind::Changed, slide: *i, number: i.saturating_add(1), only_in: None, revised: Some(*j), details, to });
         }
     }
     for (i, s) in cur.slides.iter().enumerate() {
@@ -143,6 +193,7 @@ pub fn diff(cur: &Presentation, rev: &Presentation, by_position: bool) -> Vec<Ch
                 only_in: Some("deck"),
                 revised: None,
                 details: vec![slide_title(s)],
+                to: None,
             });
         }
     }
@@ -165,6 +216,7 @@ pub fn diff(cur: &Presentation, rev: &Presentation, by_position: bool) -> Vec<Ch
                 only_in: Some("file"),
                 revised: Some(j),
                 details: vec![slide_title(s)],
+                to: None,
             });
         }
     }
@@ -513,7 +565,12 @@ pub fn accept(doc: &mut Presentation, rev: &Presentation, change: &Change) -> cr
             let sl = adopt(doc, rev, &b, Some(id))?;
             let Some(slot) = doc.slides.get_mut(change.slide) else { return Ok(None) };
             *slot = Arc::new(sl);
-            Ok(Some(change.slide))
+            let Some(to) = change.to else { return Ok(Some(change.slide)) };
+            let moved = doc.slides.remove(change.slide);
+            let at = to.min(doc.slides.len());
+            doc.slides.insert(at, moved);
+            crate::cmd::slide::reassign_sections(doc, &[id], at);
+            Ok(Some(at))
         }
         ChangeKind::Inserted => {
             let Some(b) = change.revised.and_then(|r| rev.slides.get(r)).cloned() else { return Ok(None) };
@@ -618,6 +675,105 @@ mod tests {
         s.execute("review.accept", &json!({"all": true})).unwrap();
         assert_eq!(s.execute("review.revisions", &json!({})).unwrap()["changes"], json!([]));
         assert_eq!(s.doc().unwrap().doc.slides.iter().map(|x| x.title()).collect::<Vec<_>>(), ["Welcome", "Water", "Calendar", "What to plant now"]);
+    }
+
+    #[test]
+    fn slides_in_another_order_are_moved() {
+        use crate::cmd::base64_encode;
+
+        let mut s = Session::new();
+        let titles = ["Water", "Sun", "Calendar", "Tools"];
+        s.execute("file.openBytes", &json!({"name": "open.pptx", "data": base64_encode(&pptx(&titles))})).unwrap();
+        let ids = |s: &Session| s.doc().unwrap().doc.slides.iter().map(|x| x.id).collect::<Vec<_>>();
+        let before = ids(&s);
+        for order in [["Sun", "Calendar", "Water", "Tools"], ["Tools", "Water", "Sun", "Calendar"], ["Tools", "Calendar", "Sun", "Water"]] {
+            let other = base64_encode(&pptx(&order));
+            let v = s.execute("review.compare", &json!({"name": "other.pptx", "data": other})).unwrap();
+            let changes = v["changes"].as_array().unwrap();
+            assert!(!changes.is_empty() && changes.iter().all(|c| c["kind"] == "changed" && c["details"] == json!(["moved"])), "{v}");
+            s.execute("review.accept", &json!({"all": true})).unwrap();
+            assert_eq!(s.execute("review.revisions", &json!({})).unwrap()["changes"], json!([]));
+            assert_eq!(s.doc().unwrap().doc.slides.iter().map(|x| x.title()).collect::<Vec<_>>(), order);
+        }
+        let mut after = ids(&s);
+        after.sort();
+        assert_eq!(after, before, "the slides themselves stay");
+    }
+
+    /// A file opened twice has nothing to review, whatever its slides hold: pictures it has twice,
+    /// links from one slide to another, in the notes too, and slides without any text.
+    #[test]
+    fn a_file_compared_with_itself_has_no_changes() {
+        use std::sync::Arc;
+
+        use deckcraft_model::style::PictureFill;
+        use deckcraft_model::text::{Action, Hyperlink, TextBody};
+        use deckcraft_model::{MediaId, MediaItem, Shape, ShapeId, ShapeKind, SlideId, defaults};
+
+        let mut cur = defaults::new_presentation(None);
+        let first = cur.add_media("a.png", "image/png", vec![7; 64]).unwrap();
+        let copy = MediaId(cur.alloc_id().unwrap());
+        let twin = MediaItem { id: copy, ..cur.media(first).unwrap().clone() };
+        cur.media.push(twin);
+        let base = (*cur.slides[0]).clone();
+        cur.slides.clear();
+        for i in 0..2 {
+            let mut sl = base.clone();
+            sl.id = SlideId(cur.alloc_id().unwrap());
+            sl.shapes = vec![Shape { id: ShapeId(cur.alloc_id().unwrap()), name: "Box".into(), ..Default::default() }];
+            if i == 1 {
+                sl.shapes[0].kind = ShapeKind::Picture { fill: PictureFill { media: copy, ..Default::default() } };
+            }
+            cur.slides.push(Arc::new(sl));
+        }
+        let link = |id: SlideId| {
+            Some(Hyperlink {
+                action: Action::Slide { slide: id },
+                tooltip: String::new(),
+                highlight_click: false,
+                sound: None,
+                stop_sound: false,
+                zoom_return: None,
+            })
+        };
+        let (one, two) = (cur.slides[0].id, cur.slides[1].id);
+        Arc::make_mut(&mut cur.slides[0]).shapes[0].click = link(two);
+        let mut notes = TextBody::from_text("See the other one");
+        notes.paragraphs[0].runs[0].props.link = link(one);
+        Arc::make_mut(&mut cur.slides[1]).notes = notes;
+        // The same file under other ids, as another opening of it gives.
+        let other = |cur: &deckcraft_model::Presentation| {
+            let mut rev = cur.clone();
+            let far = |id: SlideId| SlideId(id.0 + 1000);
+            let map = rev.slides.iter().map(|s| (s.id, far(s.id))).collect();
+            for sl in &mut rev.slides {
+                let sl = Arc::make_mut(sl);
+                sl.id = far(sl.id);
+                crate::cmd::reuse::relink_shapes(None, &mut sl.shapes, &map, &mut 0, 0);
+                crate::cmd::reuse::relink_text(&mut sl.notes, &[], false, &map, &mut 0);
+                sl.shapes[0].id.0 += 1000;
+            }
+            rev.next_id += 2000;
+            rev
+        };
+        for slides in [2, 1] {
+            cur.slides.truncate(slides);
+            if slides == 1 {
+                Arc::make_mut(&mut cur.slides[0]).shapes[0].click = None;
+            }
+            let mut rev = other(&cur);
+            let related = super::align(&cur, &mut rev).unwrap();
+            assert_eq!(related, slides == 2, "a slide without words or pictures says nothing");
+            assert_eq!(super::diff(&cur, &rev, !related), []);
+            assert_eq!(rev.slides, cur.slides);
+        }
+        cur.next_id = u32::MAX - 50_000;
+        let mut rev = other(&{
+            let mut p = cur.clone();
+            p.next_id = 5000;
+            p
+        });
+        assert_eq!(super::align(&cur, &mut rev), None, "no ids left");
     }
 
     #[test]

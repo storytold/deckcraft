@@ -256,7 +256,7 @@ fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lo
 /// Relink a text body's click and hover links. `shared` holds the imported styles it inherits
 /// from, nearest first, as they were before relinking. With `prompt`, a link the text has only
 /// from its own list style is relinked but not counted.
-fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+pub(crate) fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let inherited = |of: fn(&RunProps) -> &Option<Hyperlink>| -> Vec<Option<Hyperlink>> {
         (0..9).map(|level| shared.iter().filter_map(|l| l.level(level)).find_map(|l| of(&l.run).clone())).collect()
     };

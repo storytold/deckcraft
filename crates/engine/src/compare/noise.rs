@@ -37,7 +37,9 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
         (Value::Number(x), Value::Number(y)) => {
             let (Some(x), Some(y)) = (x.as_f64(), y.as_f64()) else { return false };
             let turn = (x - y).rem_euclid(360.0);
-            (x - y).abs() < 1e-3 || (key == "rot" && turn.min(360.0 - turn) < 1e-3)
+            // Below 1 are fractions and other small amounts, where a thousandth is an edit.
+            let rounding = if x.abs().max(y.abs()) < 1.0 { 1e-4 } else { 1e-3 };
+            (x - y).abs() < rounding || (key == "rot" && turn.min(360.0 - turn) < 1e-3)
         }
         (Value::String(x), Value::String(y)) if matches!(key, "raw" | "xml") => markup(x).eq(markup(y)),
         // The plain grid by its name in a presentation and by its id in a .pptx.
@@ -47,6 +49,10 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
         (Value::Array(x), Value::Array(y)) => {
             // `parts` of a kept object: relationship id, type, content.
             let from = usize::from(key == "part" && x.len() == 3);
+            // A chart's data is written in full.
+            if matches!(key, "values" | "xValues" | "sizes") {
+                return false;
+            }
             if key != "parts" {
                 return x.len() == y.len() && x.iter().zip(y).skip(from).all(|(x, y)| same(x, y, ""));
             }
@@ -77,13 +83,15 @@ fn preview(part: &Value) -> bool {
     part.get(1).and_then(Value::as_str).is_some_and(|t| t.ends_with("/image"))
 }
 
-/// The parts a chart or object brings along, whatever they are called in each file.
+/// The parts a chart or object brings along, whatever they are called in each file. What a link out
+/// of the file points at is not such a name.
 fn kept(a: Option<&Value>, b: Option<&Value>) -> bool {
     let list = |v: Option<&Value>| -> Vec<Value> {
         let mut v = v.and_then(Value::as_array).cloned().unwrap_or_default();
         for o in v.iter_mut().filter_map(Value::as_object_mut) {
-            for name in ["name", "part", "target", "id"] {
-                o.remove(name);
+            let external = o.get("external").and_then(Value::as_bool) == Some(true);
+            for name in ["name", "part", "target", "id"].iter().filter(|n| !external || **n != "target") {
+                o.remove(*name);
             }
         }
         v
@@ -92,21 +100,91 @@ fn kept(a: Option<&Value>, b: Option<&Value>) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same(a, b, ""))
 }
 
-/// The pieces of an XML part, without its declaration, the picture it is shown with and the ids that only hold within a file.
+/// The tags, attributes and texts of an XML part, without its declaration, the picture it is shown
+/// with, the ids that only hold within a file and the white space that only sets it out.
 fn markup(xml: &str) -> impl Iterator<Item = &str> {
-    let body = xml.trim_start_matches('\u{feff}').trim_start();
-    let body = if body.starts_with("<?xml") { body.split_once("?>").map_or(body, |(_, b)| b) } else { body };
+    let mut rest = xml.trim_start_matches('\u{feff}');
+    let mut out = vec![];
     let mut picture = false;
-    body.split_inclusive('>')
-        .filter(move |t| {
-            picture |= t.starts_with("<p:pic>");
-            let keep = !picture;
-            picture &= !t.ends_with("</p:pic>");
-            keep
-        })
-        .flat_map(|t| t.split_ascii_whitespace())
-        .map(|t| t.trim_end_matches(['>', '/']))
-        .filter(|t| !t.is_empty() && !t.starts_with("r:") && !t.starts_with("spid="))
+    let mut opened = false;
+    while !rest.is_empty() {
+        let (text, tag) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
+        let end = tag_end(tag);
+        let (tag, after) = tag.split_at(end);
+        rest = after;
+        // White space alone is a text only when it is all an element holds.
+        if !picture && (!text.trim_ascii().is_empty() || (!text.is_empty() && opened && tag.starts_with("</"))) {
+            out.push(text);
+        }
+        opened = false;
+        if tag.starts_with("<?") {
+            continue;
+        }
+        if tag.starts_with("<!") {
+            if !picture {
+                out.push(tag);
+            }
+            continue;
+        }
+        let inside = tag.trim_start_matches('<').trim_end_matches('>');
+        let closed = inside.ends_with('/');
+        let mut parts = attributes(inside.trim_end_matches('/'));
+        let name = parts.next().unwrap_or_default();
+        match name {
+            "p:pic" if !closed => picture = true,
+            "/p:pic" => picture = false,
+            "p:pic" => {}
+            _ if picture => {}
+            _ => {
+                out.push(name);
+                out.extend(parts.filter(|t| !t.starts_with("r:") && !t.starts_with("spid=")));
+                if closed {
+                    out.push("/");
+                } else if name.starts_with('/') {
+                    out.pop();
+                    out.push("/");
+                } else {
+                    opened = true;
+                }
+            }
+        }
+    }
+    out.into_iter()
+}
+
+/// Where the markup that `s` starts with ends: a `>` inside a quoted value, a comment or a CDATA
+/// section doesn't end it.
+fn tag_end(s: &str) -> usize {
+    for (open, close) in [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")] {
+        if s.starts_with(open) {
+            return s.find(close).map_or(s.len(), |i| i + close.len());
+        }
+    }
+    let mut quote = None;
+    for (i, c) in s.char_indices() {
+        match quote {
+            Some(q) if q == c => quote = None,
+            Some(_) => {}
+            None if c == '>' => return i + 1,
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None => {}
+        }
+    }
+    s.len()
+}
+
+/// The name of a tag and its attributes, split at the white space outside quotes.
+fn attributes(tag: &str) -> impl Iterator<Item = &str> {
+    let mut quote = None;
+    tag.split(move |c: char| {
+        match quote {
+            Some(q) if q == c => quote = None,
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            _ => {}
+        }
+        quote.is_none() && c.is_ascii_whitespace()
+    })
+    .filter(|t| !t.is_empty())
 }
 
 enum Step<'a> {
@@ -156,6 +234,11 @@ mod tests {
             (ole(" spid=\"_x0000_s92162\"", "rId4", ""), ole("", "rId3", picture)),
             (json!({"parts": [["rId4", object, 7]]}), json!({"parts": [["rId3", object, 7], ["rId4", image, 8]]})),
             (json!({"raw": "<?xml version=\"1.0\"?>\r\n<c:chart/>"}), json!({"raw": "<?xml version=\"1.0\"?>\n<c:chart/>"})),
+            (json!({"xml": "<a:p>\n  <a:r  b=\"1\"></a:r>\n</a:p>"}), json!({"xml": "<a:p><a:r b=\"1\"/></a:p>"})),
+            (
+                json!({"kept": {"rels": [{"id": "rId1", "target": "../embeddings/a.xlsx", "external": false}]}}),
+                json!({"kept": {"rels": [{"id": "rId2", "target": "../embeddings/b.xlsx", "external": false}]}}),
+            ),
             (
                 json!({"kept": {"parts": [{"name": "ppt/charts/colors1.xml", "data": "x"}]}}),
                 json!({"kept": {"parts": [{"name": "ppt/charts/kept2.xml", "data": "x"}]}}),
@@ -167,6 +250,8 @@ mod tests {
 
     #[test]
     fn an_edit_is_a_change() {
+        let ole = |space: &str| json!({"xml": format!("<p:oleObj name=\"A {space}B\"/>")});
+        let after_picture = |pic: &str, name: &str| json!({"xml": format!("<p:oleObj>{pic}<p:blipFill/></p:pic ><p:x name=\"{name}\"/></p:oleObj>")});
         for (a, b) in [
             (json!({"rot": 10.0}), json!({"rot": 350.0})),
             (json!({"insetL": 5.4}), json!({"insetL": 365.4})),
@@ -175,6 +260,17 @@ mod tests {
             (json!({"parts": [["rId4", "x/oleObject", 7]]}), json!({"parts": [["rId4", "x/oleObject", 8]]})),
             (json!({"kept": {"parts": [{"name": "a", "data": "x"}]}}), json!({"kept": {"parts": [{"name": "a", "data": "y"}]}})),
             (json!({"anchor": null}), json!({"anchor": "middle"})),
+            (json!({"alpha": 0.0005}), json!({"alpha": 0.0012})),
+            (json!({"values": [10.0005]}), json!({"values": [10.0012]})),
+            (ole(""), ole(" ")),
+            (json!({"xml": "<a:t>A B</a:t>"}), json!({"xml": "<a:t>A  B</a:t>"})),
+            (json!({"xml": "<a:t></a:t>"}), json!({"xml": "<a:t> </a:t>"})),
+            (after_picture("<p:pic>", "A"), after_picture("<p:pic>", "B")),
+            (after_picture("\n<p:pic a=\">\">", "A"), after_picture("\n<p:pic a=\">\">", "B")),
+            (
+                json!({"kept": {"rels": [{"id": "rId1", "target": "https://example.com/a", "external": true}]}}),
+                json!({"kept": {"rels": [{"id": "rId1", "target": "https://example.com/b", "external": true}]}}),
+            ),
         ] {
             assert!(!same(&a, &b, ""), "{a}\n{b}");
         }
