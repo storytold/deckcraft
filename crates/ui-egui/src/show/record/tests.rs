@@ -104,24 +104,28 @@ fn view_kind_resizes_the_notes_and_reserves_the_next_strip() {
     assert!(presenter.next.unwrap().max.y <= presenter.notes.max.y);
 }
 
-fn app_with(slides: usize) -> SlideApp {
+fn session_with(slides: usize) -> deckcraft_engine::Session {
     let mut session = deckcraft_engine::Session::with_new();
     for _ in 1..slides {
         session.execute("slide.new", &json!({})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    session
+}
+
+fn app_with(slides: usize) -> SlideApp {
+    let mut app = crate::test_harness::test_app(session_with(slides), crate::Services::default());
     app.ui.presenter_view = false;
     app
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    )
+fn harness(session: deckcraft_engine::Session, services: crate::Services) -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_app(session, services, Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05), |app| {
+        app.ui.presenter_view = false
+    })
+}
+
+fn shell(slides: usize) -> Harness<'static, SlideApp> {
+    harness(session_with(slides), crate::Services::default())
 }
 
 fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
@@ -132,7 +136,7 @@ fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
 
 #[test]
 fn record_and_stop_are_wired_to_show_record() {
-    let mut h = harness(app_with(2));
+    let mut h = shell(2);
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Idle);
     h.get_by_label("Record").click();
@@ -147,7 +151,7 @@ fn record_and_stop_are_wired_to_show_record() {
 
 #[test]
 fn pause_and_resume_are_buttons_on_the_top_bar() {
-    let mut h = harness(app_with(1));
+    let mut h = shell(1);
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(3);
@@ -161,7 +165,7 @@ fn pause_and_resume_are_buttons_on_the_top_bar() {
 
 #[test]
 fn pausing_and_navigating_in_one_pass_keeps_the_outgoing_slide_timing() {
-    let mut h = harness(app_with(2));
+    let mut h = shell(2);
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(4);
@@ -185,7 +189,7 @@ fn pausing_and_navigating_in_one_pass_keeps_the_outgoing_slide_timing() {
 
 #[test]
 fn record_and_pause_in_one_frame_after_an_idle_slide_edit_keeps_the_take() {
-    let mut h = harness(app_with(1));
+    let mut h = shell(1);
     open_record(&mut h, 0);
     // The deck changes while the view is idle: the take must snapshot it when capture starts.
     h.state_mut().session.execute("slide.new", &json!({})).unwrap();
@@ -227,7 +231,7 @@ fn record_and_pause_in_one_frame_after_an_idle_slide_edit_keeps_the_take() {
 
 #[test]
 fn the_bottom_chevrons_navigate_the_show() {
-    let mut h = harness(app_with(3));
+    let mut h = shell(3);
     open_record(&mut h, 0);
     h.get_by_label("Next slide").click();
     h.run_steps(3);
@@ -243,9 +247,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
     session.execute("slide.notes", &json!({"index": 0, "text": "Open with the market chart"})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.notes", &json!({"index": 1, "text": "Then the roadmap"})).unwrap();
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness(session, crate::Services::default());
     open_record(&mut h, 0);
     // The script is the editor's value; its accessible label is only the empty-state hint.
     let script = |h: &Harness<'static, SlideApp>| h.get_by_role(egui::accesskit::Role::MultilineTextInput).value().unwrap_or_default();
@@ -262,7 +264,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
 
 #[test]
 fn the_ink_bar_selects_tools_and_colours() {
-    let mut h = harness(app_with(1));
+    let mut h = shell(1);
     open_record(&mut h, 0);
     h.get_by_label("Highlighter").click();
     h.run_steps(2);
@@ -283,7 +285,7 @@ fn the_ink_bar_selects_tools_and_colours() {
 
 #[test]
 fn the_views_menu_switches_layouts() {
-    let mut h = harness(app_with(2));
+    let mut h = shell(2);
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
     h.get_by_label("Views").click();
@@ -297,7 +299,7 @@ fn the_views_menu_switches_layouts() {
 
 #[test]
 fn devices_report_unavailable_instead_of_faking_success() {
-    let mut h = harness(app_with(1));
+    let mut h = shell(1);
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.devices.camera.status, devices::DeviceStatus::Unavailable);
     // The buttons are disabled without a host, so a click cannot turn a missing camera on.
@@ -308,7 +310,7 @@ fn devices_report_unavailable_instead_of_faking_success() {
 
 #[test]
 fn a_shell_snapshot() {
-    let mut h = harness(app_with(3));
+    let mut h = shell(3);
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }
@@ -530,9 +532,7 @@ fn a_microphone_failure_during_the_take_is_reported_while_recording() {
     let mic = FailingMic { samples: vec![0.5; 16], failed: failed.clone() };
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, crate::Services { mic: Some(Box::new(mic)), ..Default::default() });
-    app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness(session, crate::Services { mic: Some(Box::new(mic)), ..Default::default() });
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(3);
@@ -549,7 +549,7 @@ fn a_microphone_failure_during_the_take_is_reported_while_recording() {
 
 #[test]
 fn the_capture_clock_is_exposed_to_screen_readers() {
-    let mut h = harness(app_with(1));
+    let mut h = shell(1);
     open_record(&mut h, 0);
     let clock = h.get_by_role_and_label(egui::accesskit::Role::Label, "00:00 / 00:00");
     assert!(clock.rect().width() > 0.0, "the clock label occupies the painted text");
@@ -557,7 +557,7 @@ fn the_capture_clock_is_exposed_to_screen_readers() {
 
 #[test]
 fn the_wheel_over_record_chrome_keeps_the_slide() {
-    let mut h = harness(app_with(3));
+    let mut h = shell(3);
     open_record(&mut h, 0);
     let doc = h.state().session.active().unwrap().doc.clone();
     let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 1000.0));

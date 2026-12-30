@@ -722,45 +722,158 @@ impl craft_drawingml::part::Source for SvgBlipSrc<'_, '_> {
 /// The shared reader follows only the blip's own `r:embed`, so a vector placeholder — whose image
 /// lives in the blip's `asvg:svgBlip` extension and nowhere else — reads as a shape with no fill.
 /// Read those fills here from the extension, so the picture and its adjustments survive.
+///
+/// The reader also reallocates raw file ids outside `2..1<<30` (and duplicates), so this follows
+/// the resolved raw slide tree and the imported shapes together: each element the reader turned
+/// into a shape consumes the next shape of its group, and the fill is attached to that shape's
+/// model id instead of the raw `cNvPr` id.
 fn svg_blip_fills(
     pkg: &mut craft_opc::LazyPackage<'_>,
     part: &str,
-    slide: &craft_xml::El,
+    raw: &craft_xml::El,
+    shapes: &[Shape],
     pres: &mut Presentation,
 ) -> Vec<(u32, deckcraft_model::style::PictureFill)> {
     let Ok(rels) = pkg.rels(part) else { return Vec::new() };
+    // The shared reader resolves markup-compatibility branches before reading the slide: keep the
+    // 3-D model alternates it keeps, and take the active branch for everything else.
+    let mut active = raw.clone();
+    {
+        let keep = |ac: &craft_xml::El| ac.children(craft_xml::Local("Choice")).any(|ch| has_model3d(ch, &rels));
+        craft_drawingml::xmlx::resolve_mc_keeping(&mut active, &keep);
+    }
+    let Some(tree) = active.child(craft_xml::Local("cSld")).and_then(|c| c.child(craft_xml::Local("spTree"))) else {
+        return Vec::new();
+    };
     let mut src = SvgBlipSrc { pkg, rels, pres };
     let mut out = Vec::new();
-    for pic in slide.find_all(craft_xml::Local("pic")).take(10_000) {
-        let Some(id) = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id")) else {
-            continue;
-        };
-        let Some(fill) = pic.child(craft_xml::Local("blipFill")) else { continue };
-        let Some(blip) = fill.child(craft_xml::Local("blip")) else { continue };
-        // Only a blip that names no image of its own; one with an `r:embed` was already read.
-        if blip.attr_local("r:embed").is_some_and(|v| !v.is_empty()) || blip.attr_local("r:link").is_some_and(|v| !v.is_empty()) {
-            continue;
-        }
-        let Some(rid) = blip
-            .child(craft_xml::Local("extLst"))
-            .and_then(|exts| {
-                exts.elements()
-                    .filter(|e| e.is(craft_xml::Local("ext")) && e.attr_local("uri") == Some(SVG_BLIP_URI))
-                    .find_map(|e| e.child(craft_xml::Local("svgBlip")).and_then(|s| s.attr_local("r:embed")).filter(|v| !v.is_empty()))
-            })
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        let mut el = fill.clone();
-        if let Some(b) = el.child_mut(craft_xml::Local("blip")) {
-            b.attrs.push(("r:embed".to_string(), rid));
-        }
-        if let Some(pf) = craft_drawingml::read::blip_fill(&mut src, &el) {
-            out.push((id, convert::picture_fill_from(pf)));
+    walk_svg_pics(tree, shapes, &mut src, &mut out, 0);
+    out
+}
+
+fn walk_svg_pics(
+    parent: &craft_xml::El,
+    shapes: &[Shape],
+    src: &mut SvgBlipSrc<'_, '_>,
+    out: &mut Vec<(u32, deckcraft_model::style::PictureFill)>,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    let mut next = 0usize;
+    for e in parent.elements() {
+        match e.local() {
+            "sp" | "cxnSp" | "graphicFrame" => next += 1,
+            "pic" => {
+                if let Some(shape) = shapes.get(next)
+                    && let Some(fill) = svg_blip_fill(src, e)
+                {
+                    out.push((shape.id.0, fill));
+                }
+                next += 1;
+            }
+            "grpSp" => {
+                if let Some(shape) = shapes.get(next)
+                    && let ShapeKind::Group { children, .. } = &shape.kind
+                {
+                    walk_svg_pics(e, children, src, out, depth + 1);
+                }
+                next += 1;
+            }
+            "contentPart" => {
+                if content_part_is_model3d(e, src) {
+                    next += 1;
+                }
+            }
+            "AlternateContent" => {
+                if let Some(content) = e.children(craft_xml::Local("Choice")).find_map(find_content_part)
+                    && content_part_is_model3d(content, src)
+                {
+                    next += 1;
+                } else if let Some(p) = fallback_pic(e)
+                    && let Some(shape) = shapes.get(next)
+                {
+                    if let Some(fill) = svg_blip_fill(src, p) {
+                        out.push((shape.id.0, fill));
+                    }
+                    next += 1;
+                }
+            }
+            _ => {}
         }
     }
-    out
+}
+
+/// The `p:pic` a kept 3-D-model alternate falls back to, as the shared reader reads it.
+fn fallback_pic(ac: &craft_xml::El) -> Option<&craft_xml::El> {
+    ac.child(craft_xml::Local("Fallback")).and_then(|fb| fb.elements().find(|c| c.is(craft_xml::Local("pic"))))
+}
+
+/// The first `p:contentPart` under `el`, bounded as the shared reader bounds it.
+fn find_content_part(el: &craft_xml::El) -> Option<&craft_xml::El> {
+    fn rec(el: &craft_xml::El, depth: usize) -> Option<&craft_xml::El> {
+        if depth > 16 {
+            return None;
+        }
+        if el.is(craft_xml::Local("contentPart")) {
+            return Some(el);
+        }
+        el.elements().find_map(|c| rec(c, depth + 1))
+    }
+    rec(el, 0)
+}
+
+/// A relationship to an embedded 3-D model (`.glb`), as the shared reader recognizes one.
+fn is_model3d_rel(rel: &craft_opc::Rel) -> bool {
+    !rel.external && (rel.kind() == "model3d" || rel.target.to_ascii_lowercase().ends_with(".glb"))
+}
+
+/// Does any `p:contentPart` under `el` name a readable 3-D model?
+fn has_model3d(el: &craft_xml::El, rels: &craft_opc::Rels) -> bool {
+    fn rec(el: &craft_xml::El, rels: &craft_opc::Rels, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        if el.is(craft_xml::Local("contentPart"))
+            && let Some(id) = el.attr_local("r:id").filter(|s| !s.is_empty())
+            && rels.by_id(id).is_some_and(is_model3d_rel)
+        {
+            return true;
+        }
+        el.elements().any(|c| rec(c, rels, depth + 1))
+    }
+    rec(el, rels, 0)
+}
+
+/// Did the shared reader import `el` as a 3-D model shape?
+fn content_part_is_model3d(el: &craft_xml::El, src: &SvgBlipSrc<'_, '_>) -> bool {
+    let Some(id) = el.attr_local("r:id").filter(|s| !s.is_empty()) else { return false };
+    let Some(rel) = src.rels.by_id(id) else { return false };
+    is_model3d_rel(rel) && src.pkg.has(&rel.target)
+}
+
+/// A picture's fill read from its `asvg:svgBlip` extension, when its blip names no image itself.
+fn svg_blip_fill(src: &mut SvgBlipSrc<'_, '_>, pic: &craft_xml::El) -> Option<deckcraft_model::style::PictureFill> {
+    let fill = pic.child(craft_xml::Local("blipFill"))?;
+    let blip = fill.child(craft_xml::Local("blip"))?;
+    // Only a blip that names no image of its own; one with an `r:embed` was already read.
+    if blip.attr_local("r:embed").is_some_and(|v| !v.is_empty()) || blip.attr_local("r:link").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let rid = blip
+        .child(craft_xml::Local("extLst"))
+        .and_then(|exts| {
+            exts.elements()
+                .filter(|e| e.is(craft_xml::Local("ext")) && e.attr_local("uri") == Some(SVG_BLIP_URI))
+                .find_map(|e| e.child(craft_xml::Local("svgBlip")).and_then(|s| s.attr_local("r:embed")).filter(|v| !v.is_empty()))
+        })?
+        .to_string();
+    let mut el = fill.clone();
+    if let Some(b) = el.child_mut(craft_xml::Local("blip")) {
+        b.attrs.push(("r:embed".to_string(), rid));
+    }
+    craft_drawingml::read::blip_fill(src, &el).map(convert::picture_fill_from)
 }
 
 fn apply_picture_fills(shapes: &mut [deckcraft_model::Shape], fills: Vec<(u32, deckcraft_model::style::PictureFill)>) {
@@ -772,7 +885,14 @@ fn apply_picture_fills(shapes: &mut [deckcraft_model::Shape], fills: Vec<(u32, d
 fn set_picture_fill_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, fill: deckcraft_model::style::PictureFill) -> bool {
     for s in shapes.iter_mut() {
         if s.id.0 == id {
-            s.kind = ShapeKind::Picture { fill };
+            match &mut s.kind {
+                // A poster is only the clip's picture: keep the clip and its playback settings.
+                ShapeKind::Media(clip) => {
+                    clip.poster = Some(fill.media);
+                    clip.crop = fill.crop;
+                }
+                _ => s.kind = ShapeKind::Picture { fill },
+            }
             return true;
         }
         if let ShapeKind::Group { children, .. } = &mut s.kind
@@ -1150,8 +1270,7 @@ fn read_slide_laser_from<'a>(
     best.and_then(|i| scan.lasers[i].1.clone())
 }
 
-/// Read the presentation-level DeckCraft extension: the show's laser colour and the original
-/// media item names behind the generated part filenames.
+/// Read the presentation-level DeckCraft extension: the show's laser colour.
 fn apply_show_ext(pres_el: &craft_xml::El, pres: &mut Presentation) {
     let Some(ext) = pres_el.child(craft_xml::Local("extLst")) else { return };
     for node in ext.children(craft_xml::Local("ext")) {
@@ -1159,21 +1278,32 @@ fn apply_show_ext(pres_el: &craft_xml::El, pres: &mut Presentation) {
             continue;
         }
         for child in node.descendants() {
-            match child.local() {
-                "laser" => {
-                    let ch = |key: &str| child.attr_local(key).and_then(craft_xml::value::to_u32_lossy).map(|v| v.min(255) as u8);
-                    if let (Some(r), Some(g), Some(b)) = (ch("r"), ch("g"), ch("b")) {
-                        pres.show.laser_color = deckcraft_color::Rgba { r, g, b, a: ch("a").unwrap_or(255) };
-                    }
+            if child.local() == "laser" {
+                let ch = |key: &str| child.attr_local(key).and_then(craft_xml::value::to_u32_lossy).map(|v| v.min(255) as u8);
+                if let (Some(r), Some(g), Some(b)) = (ch("r"), ch("g"), ch("b")) {
+                    pres.show.laser_color = deckcraft_color::Rgba { r, g, b, a: ch("a").unwrap_or(255) };
                 }
-                "media" => {
-                    if let (Some(part), Some(name)) = (child.attr_local("p"), child.attr_local("n"))
-                        && let Some(item) = pres.media.iter_mut().find(|m| m.name == part)
-                    {
-                        item.name = name.to_string();
-                    }
-                }
-                _ => {}
+            }
+        }
+    }
+}
+
+/// Restore the original media item names saved in the presentation extension. Run after every
+/// pass that can register media (the shared reader, SVG-only fills, OLE previews): a name
+/// restored before those passes would not apply to media they add, while restoring twice could
+/// match a renamed item against another part's generated name.
+fn restore_media_names(pres_el: &craft_xml::El, pres: &mut Presentation) {
+    let Some(ext) = pres_el.child(craft_xml::Local("extLst")) else { return };
+    for node in ext.children(craft_xml::Local("ext")) {
+        if node.attr_local("uri") != Some(SHOW_EXT_URI) {
+            continue;
+        }
+        for child in node.descendants() {
+            if child.local() == "media"
+                && let (Some(part), Some(name)) = (child.attr_local("p"), child.attr_local("n"))
+                && let Some(item) = pres.media.iter_mut().find(|m| m.name == part)
+            {
+                item.name = name.to_string();
             }
         }
     }
@@ -1203,6 +1333,7 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
     apply_show_ext(&pres_el, pres);
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
+        restore_media_names(&pres_el, pres);
         return;
     };
     // Mirror the shared importer's retained slide list: it drops unreadable parts and repeated
@@ -1225,8 +1356,15 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
         // A vector placeholder's blip names no image of its own (the shared reader drops its
-        // fill): read the fill from the `asvg:svgBlip` extension.
-        let fills = if sb.windows(7).any(|w| w == b"svgBlip") { svg_blip_fills(&mut pkg, &target, &se, pres) } else { Vec::new() };
+        // fill): read the fill from the `asvg:svgBlip` extension. Clone the slide handle (an
+        // `Arc`, not the shapes) so the fill pass can compare the imported shapes with the raw
+        // tree while it registers their media on the presentation.
+        let slide = pres.slides.get(i).cloned();
+        let fills = if sb.windows(7).any(|w| w == b"svgBlip") {
+            slide.as_ref().map(|slide| svg_blip_fills(&mut pkg, &target, &se, &slide.shapes, pres)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         if need_cameo {
             apply_cameo(&sb, &mut std::sync::Arc::make_mut(slide_arc).shapes);
@@ -1262,6 +1400,7 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
             fold_slide_paragraph_builds(std::sync::Arc::make_mut(slide_arc), &info);
         }
     }
+    restore_media_names(&pres_el, pres);
 }
 
 fn span_ms(a: &deckcraft_model::anim::Animation) -> u32 {
@@ -1427,16 +1566,19 @@ fn media_needs_timing(clip: &deckcraft_model::MediaClip) -> bool {
 }
 
 fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) {
+    // The shared reader keeps file ids in `2..MAX_KEPT_ID` and reallocates anything else, so the
+    // writer must not emit an id the reader would hand to a different shape.
+    const MAX_KEPT_ID: u32 = 1 << 30;
     let mut used = std::collections::HashSet::new();
     let mut max = 1u32;
     deckcraft_model::walk(shapes, &mut |s, _| {
-        if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 {
+        if s.id.0 >= 2 && s.id.0 < MAX_KEPT_ID {
             max = max.max(s.id.0);
         }
     });
     let mut next = max;
     deckcraft_model::walk(shapes, &mut |s, _| {
-        let spid = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
+        let spid = if s.id.0 >= 2 && s.id.0 < MAX_KEPT_ID && !used.contains(&s.id.0) {
             s.id.0
         } else {
             next = next.saturating_add(1);

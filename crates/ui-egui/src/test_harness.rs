@@ -84,6 +84,22 @@ pub(crate) fn harness_with(
     builder.build_eframe(move |cc| window(cc, session, services, adjust))
 }
 
+/// Builds the production window on the harness's own context and lets the test adjust the window
+/// before its first pass. Runs the app's real frame callbacks, so `raw_input_hook` installs the
+/// frame input and command catalogue every layout pass reads.
+pub(crate) fn harness_app(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<SlideApp>,
+    adjust: impl FnOnce(&mut SlideApp),
+) -> egui_kittest::Harness<'static, SlideApp> {
+    builder.build_eframe(move |cc| {
+        let mut app = window(cc, session, services, |_| {});
+        adjust(&mut app);
+        app
+    })
+}
+
 fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {
     {
         let host =
