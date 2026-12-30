@@ -135,6 +135,161 @@ fn a_held_show_hides_its_bar_by_the_held_clock() {
     assert!(harness.query_by_label("Slide show controls").is_none(), "held past the idle time, the bar hides");
 }
 
+/// Fullscreen slide content stays clear of the bar until the pointer reaches its corner.
+#[test]
+fn fullscreen_controls_reveal_at_the_corner_and_stay_while_hovered() {
+    use egui_kittest::kittest::Queryable;
+    let session = deckcraft_engine::Session::with_new();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_none(), "moving over the slide does not reveal the bar");
+    harness.hover_at(pos2(20.0, 680.0));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_some(), "the lower-left corner reveals the bar");
+    harness.hover_at(pos2(200.0, 680.0));
+    harness.run_steps(2);
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(3.0 * super::POINTER_IDLE));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_some(), "the pointer can stay over the controls");
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(!show.hides_idle_cursor(show.clock(0.0)), "the cursor remains visible over the controls");
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.run_steps(2);
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(5.0 * super::POINTER_IDLE));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_none(), "leaving the bar lets it hide again");
+}
+
+/// Keyboard focus keeps the actual toolbar mounted until Tab moves it elsewhere.
+#[test]
+fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(1, false);
+    harness.run_steps(2);
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(0.0));
+    harness.run_steps(2);
+    // The first Tab focuses the slide; the next enters the toolbar at Previous.
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Tab);
+        harness.run_steps(2);
+    }
+    assert!(harness.query_by_role_and_label(Role::Button, "Previous").is_some_and(|button| button.is_focused()), "Tab focuses the Previous command");
+    assert!(harness.state().show.as_ref().unwrap().control_focused, "the toolbar owns roving focus");
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.run_steps(2);
+    assert!(harness.state().show.as_ref().unwrap().control_focused, "roving focus survives the corner timeout and slide-area movement");
+    assert!(
+        harness.query_by_role_and_label(Role::Button, "Previous").is_some_and(|button| button.is_focused()),
+        "pointer movement does not move keyboard focus from Previous"
+    );
+    assert!(harness.query_by_role_and_label(Role::Toolbar, "Slide show controls").is_some(), "the toolbar stays open while a command has focus");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the focused Previous command remains operable");
+    for _ in 0..24 {
+        if !harness.state().show.as_ref().unwrap().control_focused {
+            break;
+        }
+        harness.key_press(egui::Key::Tab);
+        harness.run_steps(2);
+    }
+    assert!(!harness.state().show.as_ref().unwrap().control_focused, "Tab moves focus outside the toolbar");
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_role_and_label(Role::Toolbar, "Slide show controls").is_none(),
+        "the toolbar hides after focus leaves and the timer has expired"
+    );
+    let slide = harness.state().show.as_ref().unwrap().state.slide;
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, slide + 1, "arrows navigate the show after toolbar focus leaves");
+}
+
+/// The fullscreen toolbar stays keyboard-accessible after it times out with the pointer away.
+#[test]
+fn keyboard_reveals_the_hidden_fullscreen_controls() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(Role::Toolbar, "Slide show controls").is_none(), "the toolbar has timed out");
+
+    harness.key_press(egui::Key::F8);
+    harness.run_steps(3);
+    assert!(
+        harness.query_by_role_and_label(Role::Button, "Previous").is_some_and(|button| button.is_focused()),
+        "the shortcut focuses the first toolbar button"
+    );
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert!(harness.query_by_role_and_label(Role::Button, "Next").is_some_and(|button| button.is_focused()), "Right moves focus to Next");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "moving focus does not change slides");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "Enter activates the focused Next button");
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_role_and_label(Role::Button, "Pen").is_some_and(|button| button.is_focused()),
+        "the arrow keys reach Pen in the revealed toolbar"
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.state().show.as_ref().unwrap().pen, "Enter activates Pen through its focused button");
+
+    harness.get_by_role_and_label(Role::Button, "Previous").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "clicking Previous still navigates while the toolbar has focus");
+}
+
+/// Browsed shows keep the windowed pointer-movement behavior.
+#[test]
+fn windowed_controls_still_reveal_on_pointer_movement() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    Arc::make_mut(&mut session.active_mut().unwrap().doc).show.show_type = "browsed".into();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+    harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
+    harness.run_steps(2);
+    harness.key_press(egui::Key::F8);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Slide show controls").is_none(), "the fullscreen shortcut does not reveal windowed controls");
+    harness.hover_at(pos2(500.0, 350.0));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Slide show controls").is_some(), "moving within a windowed show reveals the bar");
+}
+
 /// The bands a window of another shape leaves around the slide are black, as a projector shows them, not the editor's
 /// canvas surface.
 #[test]

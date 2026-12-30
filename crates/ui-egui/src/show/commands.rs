@@ -66,6 +66,9 @@ pub(crate) enum ShowCommands {
     /// Arm a zoom click or return to the whole slide.
     #[command(label = "Zoom", default = "Z")]
     Zoom,
+    /// Reveal and focus the audience's fullscreen toolbar.
+    #[command(label = "Focus Slide Show Controls", default = "F8")]
+    FocusControls,
     /// Pause or resume the presenter timer.
     #[command(label = "Pause or resume timer", default = "T")]
     Timer,
@@ -218,6 +221,8 @@ pub(crate) fn run_command(
             show.zoom_key(zoom);
             None
         }
+        // The audience page handles this focus request when it draws its toolbar.
+        FocusControls => None,
         Timer => {
             show.timer.toggle(now);
             None

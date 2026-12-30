@@ -10,6 +10,9 @@ ready** (estimated), **10–16 h** to parity.
 
 ## Running the show
 
+In a fullscreen slide show, press F8 to reveal the controls and focus the first button. Use the
+arrow keys to move between buttons, Enter to activate one, and Tab to leave the controls.
+
 | Feature | PowerPoint | DeckCraft | Notes |
 |---|---|---|---|
 | Play from Start / from Current Slide (F5, Shift+F5, Cmd+Enter) | yes | yes | |
