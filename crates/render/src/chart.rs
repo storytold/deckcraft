@@ -692,6 +692,11 @@ fn listed_backwards(c: &Chart) -> bool {
     match c.kind {
         ChartType::StackedColumn | ChartType::PercentColumn => true,
         ChartType::Bar => !c.cat_reversed,
+        // The bars of a combo chart decide its direction, as when it is drawn.
+        ChartType::Combo => {
+            let bars = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
+            bars == Some(ChartType::Bar) && !c.cat_reversed
+        }
         _ => false,
     }
 }

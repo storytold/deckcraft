@@ -3637,7 +3637,9 @@ fn series_follow_the_direction_of_the_category_axis() {
     // Where the red and the blue ink are, on average, in columns `from..to`.
     let height = |kind: ChartType, reversed: bool, legend: Option<&str>, (from, to): (u32, u32)| {
         let ink = |r, g, b| Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(r, g, b))));
-        let one = |fill| deckcraft_model::chart::Series { name: "s".into(), values: [Some(1.0)].into(), fill, ..Default::default() };
+        // The series of a combo chart are bars here.
+        let bars = (kind == ChartType::Combo).then_some(ChartType::Bar);
+        let one = |fill| deckcraft_model::chart::Series { name: "s".into(), values: [Some(1.0)].into(), fill, kind: bars, ..Default::default() };
         let c = Chart {
             kind,
             title: None,
@@ -3662,9 +3664,14 @@ fn series_follow_the_direction_of_the_category_axis() {
     assert!(second > first + 20.0, "a reversed axis: {first} {second}");
     // The legend's keys, right of the plot.
     let keys = (345, 400);
-    for (kind, reversed, up) in
-        [(ChartType::Bar, false, true), (ChartType::Bar, true, false), (ChartType::StackedColumn, false, true), (ChartType::Column, false, false)]
-    {
+    for (kind, reversed, up) in [
+        (ChartType::Bar, false, true),
+        (ChartType::Bar, true, false),
+        (ChartType::StackedColumn, false, true),
+        (ChartType::Column, false, false),
+        (ChartType::Combo, false, true),
+        (ChartType::Combo, true, false),
+    ] {
         let [first, second] = height(kind, reversed, Some("r"), keys);
         assert_eq!(first > second, up, "{kind:?} {reversed}: {first} {second}");
     }
