@@ -242,19 +242,18 @@ impl Service {
         let size = meta.len();
         let sampled = crate::model::RtenSegmenter::sampled_identity(path).rotate_left(41);
         #[cfg(unix)]
-        {
+        let marker = {
             use std::os::unix::fs::MetadataExt;
-            let marker = meta.ino() ^ (meta.ctime() as u64).rotate_left(17) ^ meta.ctime_nsec() as u64 ^ sampled;
-            return Some(FileIdentity { modified, size, marker });
-        }
+            meta.ino() ^ (meta.ctime() as u64).rotate_left(17) ^ meta.ctime_nsec() as u64 ^ sampled
+        };
         #[cfg(windows)]
-        {
+        let marker = {
             use std::os::windows::fs::MetadataExt;
-            let marker = meta.creation_time() ^ sampled;
-            return Some(FileIdentity { modified, size, marker });
-        }
+            meta.creation_time() ^ sampled
+        };
         #[cfg(not(any(unix, windows)))]
-        Some(FileIdentity { modified, size, marker: sampled })
+        let marker = sampled;
+        Some(FileIdentity { modified, size, marker })
     }
 
     /// Create the worker, if there is not one. The model is loaded on the worker's own thread: a
@@ -272,7 +271,7 @@ impl Service {
         // reading must not be recorded as the identity of the old bytes' failure.
         let worker_identity = Self::file_identity(&path);
         let worker_path = path.to_string_lossy().into_owned();
-        let target = PathBuf::from(path);
+        let target = path;
         let worker = MatteWorker::with_loader(
             Box::new(move || RtenSegmenter::load(&target).map(|s| Box::new(s) as Box<dyn Segmenter>).map_err(MatteError::Unavailable)),
             self.interval,

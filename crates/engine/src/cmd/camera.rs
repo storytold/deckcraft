@@ -539,7 +539,7 @@ mod tests {
         s.execute("shape.quickStyle", &json!({"index": 1})).expect("quick style");
         s.execute("camera.applyToAll", &json!({})).expect("apply");
         for sh in cameo_shapes(&s) {
-            assert!(sh.line.as_ref().is_some_and(|l| !matches!(l.fill, None)), "the theme outline is explicit on every Cameo: {:?}", sh.line);
+            assert!(sh.line.as_ref().is_some_and(|l| l.fill.is_some()), "the theme outline is explicit on every Cameo: {:?}", sh.line);
             assert!(sh.effects.is_some(), "effects are explicit so a target style cannot add one");
         }
     }
