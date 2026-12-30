@@ -102,9 +102,40 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         s.clipboard = crate::Clipboard { slides, media, plain: plain.clone(), ..Default::default() };
         return Ok(plain);
     }
-    // Selected table cells copy as their text: a tab between cells and a paragraph per row.
+    // Selected table cells copy as their text: a tab between cells and a paragraph per row. The
+    // cells also ride along as a table of the range, so a paste makes cells rather than text.
     if let Some(plain) = super::table::selected_cells_text(st).filter(|_| p.get("id").is_none() && p.get("ids").is_none()) {
-        s.clipboard = crate::Clipboard { text: Some(TextBody::from_text(&plain)), plain: plain.clone(), ..Default::default() };
+        // The range as a table shape, treated like a copy of its table: its box and id, the
+        // frame fitted to the copied cells.
+        let mut shapes: Vec<Shape> = Vec::new();
+        if let (Some((id, ..)), Some(table)) = (st.selection.cells, super::table::selected_cells_table(st))
+            && let Some(mut sh) = st.shape(id).cloned()
+        {
+            let (w, h) = (table.width(), table.height());
+            sh.kind = deckcraft_model::ShapeKind::Table(table);
+            let mut x = sh.xfrm.unwrap_or_else(|| xfrm_of(&st.doc, &st.selection, &sh));
+            x.w = w;
+            x.h = h;
+            sh.xfrm = Some(x);
+            shapes.push(sh);
+        }
+        // A shape in a group is copied with the box it is drawn in, so it pastes where it was seen.
+        for sh in &mut shapes {
+            if let Some(x) = sh.xfrm.and_then(|x| box_on_slide(&st.doc, &st.selection, st.shapes(), sh.id, &x)) {
+                sh.xfrm = Some(x);
+            }
+        }
+        detach_on_slide(&st.doc, &st.selection, &mut shapes);
+        let mids = crate::media_refs::shapes_media(&shapes);
+        let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
+        // The theme of what is being edited: a slide's or layout's colour map, else the master's.
+        let source_theme = super::text::ctx_for(&st.doc, &st.selection).map(|ctx| crate::SourceTheme {
+            colors: ctx.master.theme.colors.clone(),
+            color_map: ctx.color_map.clone(),
+            fonts: ctx.master.theme.fonts.clone(),
+        });
+        s.clipboard =
+            crate::Clipboard { shapes, media, text: Some(TextBody::from_text(&plain)), plain: plain.clone(), source_theme, ..Default::default() };
         return Ok(plain);
     }
     let mut shapes: Vec<Shape> = st
