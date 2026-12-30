@@ -3683,6 +3683,48 @@ fn line_chart_value_labels_are_drawn_above_their_points() {
     }
 }
 
+/// #2463: each marker symbol of the file (`c:marker/c:symbol`) draws its own shape, on the points of
+/// line and radar series and in the legend; without one the marker is a circle.
+#[test]
+fn series_markers_draw_their_own_symbol() {
+    let ink = |kind: ChartType, legend: bool, marker: Option<&str>| {
+        let mut c = Chart::sample(kind);
+        c.title = None;
+        c.legend = legend.then(|| "r".to_string());
+        c.series.truncate(1);
+        // Without points only the legend key is left to carry the marker.
+        c.series[0].values = vec![(!legend).then_some(3.0); c.categories.len()];
+        c.series[0].marker = marker.map(String::from);
+        c.series[0].line = Some(deckcraft_model::style::Line::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 255)), 0.25));
+        let sh = Shape { id: ShapeId(635), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        magenta_pixels(&render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 4.0, ..Default::default() }))
+    };
+    let symbols = ["circle", "square", "diamond", "triangle", "dash", "dot", "plus", "x", "star"];
+    for m in symbols {
+        assert!(
+            kurbo::Shape::area(&crate::chart::marker_path(m, kurbo::Point::ZERO, 3.5)).abs() > 1.0,
+            "{m} has a shape of its own, whatever line is drawn under it"
+        );
+    }
+    let scatter = ChartType::Scatter;
+    for (kind, legend) in
+        [(ChartType::LineMarkers, false), (ChartType::LineMarkers, true), (ChartType::Radar, false), (scatter, false), (scatter, true)]
+    {
+        let inks = symbols.map(|m| ink(kind, legend, Some(m)));
+        for (i, a) in inks.iter().enumerate() {
+            assert!(!a.is_empty(), "{kind:?}, legend {legend}: {} is drawn", symbols[i]);
+            for (j, b) in inks.iter().enumerate().skip(i + 1) {
+                assert!(a != b, "{kind:?}, legend {legend}: {} and {} look the same", symbols[i], symbols[j]);
+            }
+        }
+        assert!(
+            inks[1].len() > inks[0].len() && inks[0].len() > inks[2].len(),
+            "{kind:?}, legend {legend}: a circle fits in the square and holds the diamond"
+        );
+    }
+    assert_eq!(ink(ChartType::LineMarkers, false, None), ink(ChartType::LineMarkers, false, Some("circle")));
+}
+
 /// The magenta pixels the labels add to a line chart of two series, only the second labelled,
 /// with the chart's text magenta (no series, gridline or axis line is): its axis labels are
 /// magenta too, so they are what the unlabelled chart has.
