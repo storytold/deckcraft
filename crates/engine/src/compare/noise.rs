@@ -41,7 +41,11 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
             let rounding = if x.abs().max(y.abs()) < 1.0 { 1e-4 } else { 1e-3 };
             (x - y).abs() < rounding || (key == "rot" && turn.min(360.0 - turn) < 1e-3)
         }
-        (Value::String(x), Value::String(y)) if matches!(key, "raw" | "xml") => markup(x).eq(markup(y)),
+        (Value::String(x), Value::String(y)) if matches!(key, "raw" | "xml") => {
+            // Reading XML makes every line end one line feed.
+            let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+            markup(&lines(x)).eq(markup(&lines(y)))
+        }
         // The plain grid by its name in a presentation and by its id in a .pptx.
         (Value::String(x), Value::String(y)) if key == "style" => {
             [x, y].iter().all(|s| matches!(s.as_str(), "grid" | "{5940675A-B579-460E-94D1-54222C63F5DA}"))
@@ -235,6 +239,7 @@ mod tests {
             (json!({"parts": [["rId4", object, 7]]}), json!({"parts": [["rId3", object, 7], ["rId4", image, 8]]})),
             (json!({"raw": "<?xml version=\"1.0\"?>\r\n<c:chart/>"}), json!({"raw": "<?xml version=\"1.0\"?>\n<c:chart/>"})),
             (json!({"xml": "<a:p>\n  <a:r  b=\"1\"></a:r>\n</a:p>"}), json!({"xml": "<a:p><a:r b=\"1\"/></a:p>"})),
+            (json!({"raw": "<c:v>Dec\r\n2016</c:v><c:v>\r\n</c:v>"}), json!({"raw": "<c:v>Dec\n2016</c:v><c:v>\n</c:v>"})),
             (
                 json!({"kept": {"rels": [{"id": "rId1", "target": "../embeddings/a.xlsx", "external": false}]}}),
                 json!({"kept": {"rels": [{"id": "rId2", "target": "../embeddings/b.xlsx", "external": false}]}}),
