@@ -246,17 +246,18 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
 /// wheel navigation does not turn the page a second time.
 fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out) {
     // Record chrome owns the wheel over it: a notch over long notes scrolls the notes, and one
-    // over the teleprompter band stays there. Only the slide canvas turns pages.
-    if show.record
+    // over the teleprompter band stays there. Only the slide canvas turns pages; the line events
+    // are still taken out so the canvas's own wheel navigation cannot turn the page, while the
+    // notes pane's scroll area reads the frame's scroll delta.
+    let over_chrome = show.record
         && !show.recording_preview
-        && let Some(pos) = ctx.input(|i| i.pointer.hover_pos())
-        && show.record_view.chrome_contains(ctx.content_rect(), pos)
-    {
-        return;
+        && ctx.input(|i| i.pointer.hover_pos()).is_some_and(|pos| show.record_view.chrome_contains(ctx.content_rect(), pos));
+    if over_chrome {
+        show.wheel_carry = 0.0;
     }
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
-    let act = !ctx.will_discard();
+    let act = !ctx.will_discard() && !over_chrome;
     let mut steps = Vec::new();
     let mut handled = false;
     ctx.input_mut(|input| {

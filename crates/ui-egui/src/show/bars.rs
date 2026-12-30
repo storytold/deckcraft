@@ -21,6 +21,11 @@ pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
 
 /// Shows command-bound audience controls and the document's Reading View slide count; `now` is the show's clock.
 pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now: f64) {
+    // The Record shell draws its own top, notes, bottom and ink bars over the slide; the
+    // audience's reading strip and floating controls would duplicate them.
+    if show.record && !show.recording_preview {
+        return;
+    }
     if show.reading {
         let rect = Rect::from_min_max(pos2(room.min.x, slide_room(room, true).max.y), room.max);
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.reading.bar").max_rect(rect));

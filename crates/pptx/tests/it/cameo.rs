@@ -415,3 +415,157 @@ fn an_svg_cameo_blip_extension_points_at_its_image_part() {
     assert!(tail[ts..te].ends_with("image1.svg"), "the relationship names the SVG part: {}", &tail[ts..te]);
     assert!(entries(&bytes).iter().any(|(name, _)| name == "ppt/media/image1.svg"), "the SVG part is in the package");
 }
+
+/// Add one image part and its relationship to slide 1, returning the new package and the new
+/// relationship id.
+fn add_slide_media(bytes: &[u8], name: &str, data: &[u8], content_type: &str) -> (Vec<u8>, String) {
+    let mut es = entries(bytes);
+    let ext = name.rsplit_once('.').map(|(_, e)| e).expect("extension");
+    let ct_at = es.iter().position(|(n, _)| n == "[Content_Types].xml").expect("content types");
+    let ct = String::from_utf8(es[ct_at].1.clone()).expect("utf8");
+    if !ct.contains(&format!("Extension=\"{ext}\"")) {
+        let insert = format!("<Default Extension=\"{ext}\" ContentType=\"{content_type}\"/>");
+        let at = ct.find("</Types>").expect("types close");
+        es[ct_at].1 = format!("{}{}{}", &ct[..at], insert, &ct[at..]).into_bytes();
+    }
+    es.push((name.to_string(), data.to_vec()));
+    let rels_name = "ppt/slides/_rels/slide1.xml.rels";
+    let rels_at = es.iter().position(|(n, _)| n == rels_name).expect("slide rels");
+    let rels = String::from_utf8(es[rels_at].1.clone()).expect("utf8");
+    let mut n = 1u32;
+    while rels.contains(&format!("Id=\"rId{n}\"")) {
+        n += 1;
+    }
+    let rid = format!("rId{n}");
+    let file = name.rsplit('/').next().expect("file");
+    let rel = format!(
+        "<Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/{file}\"/>"
+    );
+    let at = rels.rfind("</Relationships>").expect("rels close");
+    es[rels_at].1 = format!("{}{}{}", &rels[..at], rel, &rels[at..]).into_bytes();
+    (rezip(&es), rid)
+}
+
+/// Move the first blip's `r:embed` into the `asvg:svgBlip` extension form PowerPoint writes for a
+/// vector placeholder.
+fn blip_to_svg_extension(xml: &str) -> String {
+    let bl = xml.find("<a:blip r:embed=\"").expect("an embedded blip");
+    let start = bl + "<a:blip r:embed=\"".len();
+    let end = xml[start..].find('"').map(|o| start + o).expect("rid closes");
+    let rid = &xml[start..end];
+    let tail = end + 1 + if xml[end + 1..].starts_with("/>") { 2 } else { 1 };
+    let replacement = format!(
+        "<a:blip><a:extLst><a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"{rid}\"/></a:ext></a:extLst></a:blip>"
+    );
+    format!("{}{}{}", &xml[..bl], replacement, &xml[tail..])
+}
+
+/// The presentation extension stores the original file name of every media part the writer
+/// renames. A vector placeholder's SVG is registered by the SVG-blip fill pass, so the name must
+/// be restored after that pass, or the imported item keeps the generated `imageN.svg`.
+#[test]
+fn a_saved_media_name_survives_an_svg_blip_import() {
+    let p = deck("cameo-placeholder.svg", svg());
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let pres = part(&bytes, "ppt/presentation.xml");
+    assert!(pres.contains("n=\"cameo-placeholder.svg\""), "the original name is saved: {pres}");
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    assert!(
+        q.media.iter().any(|m| m.name == "cameo-placeholder.svg"),
+        "the saved name survives: {:?}",
+        q.media.iter().map(|m| &m.name).collect::<Vec<_>>()
+    );
+}
+
+/// The shared reader reallocates raw ids at or above `1<<30`, and the SVG-blip fill pass must key
+/// its fill by the imported model id, not the raw `cNvPr` id, or the placeholder loses its fill.
+#[test]
+fn an_svg_cameo_with_a_high_raw_id_keeps_its_fill() {
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if matches!(sh.kind, ShapeKind::Picture { .. }) {
+                sh.id = ShapeId(1 << 30);
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<asvg:svgBlip"), "the placeholder is SVG-only: {xml}");
+    assert!(!xml.contains("<a:blip r:embed"), "the blip carries no image of its own: {xml}");
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let sh = q.slides[0].shapes.iter().find(|s| matches!(s.kind, ShapeKind::Picture { .. })).expect("picture");
+    let ShapeKind::Picture { fill } = &sh.kind else { panic!("picture: {:?}", sh.kind) };
+    assert_eq!(q.media(fill.media).map(|m| m.content_type.as_str()), Some("image/svg+xml"));
+}
+
+/// A `p:pic` carrying a video and an SVG-only poster blip imports as a media clip; restoring the
+/// poster fill must keep the clip and its playback data rather than replace it with a picture.
+#[test]
+fn a_media_clip_keeps_its_clip_when_its_poster_is_svg_only() {
+    let mut p = defaults::new_presentation(None);
+    let video = p.add_media("clip.mp4", "video/mp4", b"not-really-a-video".to_vec()).expect("video");
+    let poster = p.add_media("poster.svg", "image/svg+xml", svg()).expect("poster");
+    let id = ShapeId(p.alloc_id().expect("id"));
+    let clip = deckcraft_model::MediaClip {
+        media: video,
+        video: true,
+        poster: Some(poster),
+        crop: [0.1, 0.2, 0.05, 0.15],
+        ..Default::default()
+    };
+    let shape = Shape {
+        id,
+        name: "Film".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 240.0, 135.0)),
+        kind: ShapeKind::Media(clip),
+        geom: Geom::preset("rect"),
+        ..Default::default()
+    };
+    if let Some(s) = p.slides.first_mut() {
+        std::sync::Arc::make_mut(s).shapes.push(shape);
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let bytes = rewrite_part(&bytes, "ppt/slides/slide1.xml", |xml| blip_to_svg_extension(xml));
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let sh = q.slides[0].shapes.iter().find(|s| s.name == "Film").expect("film");
+    let ShapeKind::Media(kept) = &sh.kind else { panic!("the media clip is kept: {:?}", sh.kind) };
+    assert!(kept.video);
+    assert_eq!(q.media(kept.media).map(|m| m.content_type.as_str()), Some("video/mp4"));
+    let poster = kept.poster.expect("the SVG poster is restored");
+    assert_eq!(q.media(poster).map(|m| m.content_type.as_str()), Some("image/svg+xml"));
+}
+
+/// The shared reader keeps the `mc:Fallback` when the `mc:Choice` requires `asvg`. The SVG fill
+/// pass must resolve markup compatibility the same way: the fallback raster fill stays, instead of
+/// the inactive choice's vector placeholder overwriting it.
+#[test]
+fn an_alternate_content_svg_choice_keeps_the_fallback_raster_fill() {
+    let bytes = deckcraft_pptx::export(&deck("still.png", png())).expect("export");
+    let (bytes, rid) = add_slide_media(&bytes, "ppt/media/vector.svg", &svg(), "image/svg+xml");
+    let bytes = rewrite_part(&bytes, "ppt/slides/slide1.xml", |xml| {
+        let start = xml.find("<p:pic>").expect("picture");
+        let end = xml[start..].find("</p:pic>").map(|o| start + o + "</p:pic>".len()).expect("picture end");
+        let fallback = &xml[start..end];
+        let bl = fallback.find("<a:blip r:embed=\"").expect("an embedded blip");
+        let bstart = bl + "<a:blip r:embed=\"".len();
+        let bend = fallback[bstart..].find('"').map(|o| bstart + o).expect("rid closes");
+        let tail = bend + 1 + if fallback[bend + 1..].starts_with("/>") { 2 } else { 1 };
+        let replacement = format!(
+            "<a:blip><a:extLst><a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"{rid}\"/></a:ext></a:extLst></a:blip>"
+        );
+        let choice = format!("{}{}{}", &fallback[..bl], replacement, &fallback[tail..]);
+        let wrapped = format!(
+            "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"asvg\">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+        );
+        format!("{}{}{}", &xml[..start], wrapped, &xml[end..])
+    });
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let sh = q.slides[0].shapes.iter().find(|s| s.is_cameo()).expect("cameo");
+    let ShapeKind::Picture { fill } = &sh.kind else { panic!("picture: {:?}", sh.kind) };
+    assert_eq!(
+        q.media(fill.media).map(|m| m.content_type.as_str()),
+        Some("image/png"),
+        "the fallback raster fill is kept, not the inactive SVG choice"
+    );
+}

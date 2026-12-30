@@ -157,6 +157,11 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.grid {
             return ToolAction::Ignored;
         }
+        // Record shell chrome owns its pointer: a click on a control or the notes pane must not
+        // also turn the page or leave ink on the slide beneath it.
+        if self.show.record && !self.show.recording_preview && self.show.record_view.chrome_contains(cx.rect, pointer.pos) {
+            return ToolAction::Ignored;
+        }
         if !self.show.pen && self.show.ink_mode() == super::InkMode::Eraser && pointer.button == PointerButton::Primary {
             let at = self.show.view.to_doc(pointer.pos);
             if self.slide_point(at) {

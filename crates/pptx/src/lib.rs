@@ -1566,19 +1566,19 @@ fn media_needs_timing(clip: &deckcraft_model::MediaClip) -> bool {
 }
 
 fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) {
-    // The shared reader keeps file ids in `2..MAX_KEPT_ID` and reallocates anything else, so the
-    // writer must not emit an id the reader would hand to a different shape.
-    const MAX_KEPT_ID: u32 = 1 << 30;
+    // Must mirror `craft_pptx::write::IdMap`, which keeps model ids in `2..i32::MAX`: the patches
+    // below find a shape by the `p:cNvPr` id the writer emitted for it. The reader's own remap of
+    // raw ids at or above `1<<30` is handled where fills and markers are matched to shapes.
     let mut used = std::collections::HashSet::new();
     let mut max = 1u32;
     deckcraft_model::walk(shapes, &mut |s, _| {
-        if s.id.0 >= 2 && s.id.0 < MAX_KEPT_ID {
+        if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 {
             max = max.max(s.id.0);
         }
     });
     let mut next = max;
     deckcraft_model::walk(shapes, &mut |s, _| {
-        let spid = if s.id.0 >= 2 && s.id.0 < MAX_KEPT_ID && !used.contains(&s.id.0) {
+        let spid = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
             s.id.0
         } else {
             next = next.saturating_add(1);
