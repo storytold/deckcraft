@@ -27,7 +27,9 @@ pub(crate) struct State {
     /// The presentation the draft was written in. New presentations reuse slide ids, so the id
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
-    draft: Draft,
+    /// The draft itself, read by the pane to show a draft that belongs to another document
+    /// without entering the editor.
+    pub(super) draft: Draft,
 }
 
 impl State {

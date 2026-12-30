@@ -896,10 +896,10 @@ fn read_slide_laser_from<'a>(
                 .filter_map(|pt| {
                     let key = std::ptr::from_ref(pt) as usize;
                     if let Some(cached) = scan.points.get(&key) {
-                        return *cached;
+                        return cached.clone();
                     }
                     let parsed = parse_pt(pt);
-                    scan.points.insert(key, parsed);
+                    scan.points.insert(key, parsed.clone());
                     parsed
                 })
                 .collect();

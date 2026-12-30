@@ -665,6 +665,7 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
 
 /// An enclosing group of a Cameo: its animation state and the affine mapping the group's own
 /// box (where its animation clip is measured) into slide space.
+#[derive(Clone)]
 pub(crate) struct CameoAncestor {
     pub id: ShapeId,
     pub xfrm: Xfrm,
