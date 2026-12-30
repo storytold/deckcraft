@@ -9,7 +9,8 @@
 // - wasm-bindgen 0.2.129 on PATH (`cargo install wasm-bindgen-cli --version 0.2.129 --locked`);
 // - a wasm build: `cargo build --target wasm32-unknown-unknown -p deckcraft-web --release`
 //   (DECKCRAFT_WASM overrides the path);
-// - Playwright: DECKCRAFT_PLAYWRIGHT names its package directory, else `playwright` must resolve.
+// - Playwright: DECKCRAFT_PLAYWRIGHT names its package directory, else `playwright` must resolve,
+//   with a Chromium installed for it (or DECKCRAFT_CHROMIUM names an executable).
 //
 // Run: node apps/deckcraft-web/tests/host_bridge/run.mjs (from the repository root).
 
@@ -25,7 +26,7 @@ const root = resolve(here, "../../../..");
 const outDir = join(root, "target", "host-bridge-test");
 const wasmPath = process.env.DECKCRAFT_WASM || join(root, "target/wasm32-unknown-unknown/release/deckcraft-web.wasm");
 const REQUIRED_BINDGEN = "0.2.129";
-const ACK_DEADLINE_MS = 30_000; // SAVE_ACK_TIMEOUT_MS in src/bridge.rs
+const ACK_DEADLINE_MS = 30_000; // SAVE_ACK_TIMEOUT_MS in src/save_acks.rs
 const SKIP = (why) => {
   console.log(`SKIP host-bridge browser test: ${why}`);
   process.exit(0);
@@ -122,8 +123,9 @@ const waitFor = async (pred, ms, what) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-// The cached headless shell (Playwright 1228); DECKCRAFT_CHROMIUM overrides it.
-const executablePath = process.env.DECKCRAFT_CHROMIUM || join(process.env.HOME, "Library/Caches/ms-playwright/chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell");
+// The Chromium Playwright selects by default (`npx playwright install chromium`); DECKCRAFT_CHROMIUM
+// names another browser executable instead.
+const executablePath = process.env.DECKCRAFT_CHROMIUM || undefined;
 const browser = await playwright.chromium.launch({ headless: true, executablePath, args: ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"] });
 let exitCode = 0;
 try {
@@ -153,7 +155,7 @@ try {
   let from = await count("deckcraft:save");
   await page.keyboard.press("Control+s");
   const save = await nextMessage("deckcraft:save", from, 30_000, "deckcraft:save");
-  check("Save posts deckcraft:save with an id and a .deckcraft name", Number.isInteger(save.id) && /\.deckcraft$/.test(save.name), JSON.stringify({ id: save.id, name: save.name }));
+  check("Save posts deckcraft:save with an id and a .deckcraft name", /^\d+$/.test(String(save.id)) && /\.deckcraft$/.test(save.name), JSON.stringify({ id: save.id, name: save.name }));
   check("deckcraft:save carries the bytes", save.bytes > 0, `${save.bytes} bytes`);
   const cleanBefore = (await dirtyStates()).length;
   await page.evaluate((id) => window.confirmSave(id), save.id);
