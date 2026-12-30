@@ -42,9 +42,7 @@ impl SlideApp {
         if id == "file.close" {
             // A close drops the presentation like a switch does: an unsaved take is refused so
             // the capture is not discarded with the deck it was made in.
-            if let Err(msg) = self.take_close_guard() {
-                return Err(msg);
-            }
+            self.take_close_guard()?;
         } else if document_switch && let Err(msg) = self.take_guard("switching presentations") {
             return Err(msg);
         }
