@@ -562,6 +562,10 @@ pub(crate) fn prepare(
     // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
     // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.
     let ink_until_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0) as u32);
+    let wake = match (wake, show.next_ink_wake(doc, now)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     let mut texture = (!animating && ink_until_ms.is_none()).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
     if texture.is_none()
         && !animating
