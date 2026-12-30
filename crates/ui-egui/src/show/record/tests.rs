@@ -399,10 +399,7 @@ fn an_asynchronous_microphone_start_pads_narration_to_the_slide_clock() {
 
     // A slide change while the device is still opening moves the segment origin: only the part
     // of the delay after the new slide's entry is padded.
-    let mut mic: MicSlot = Some(Box::new(DelayedMic {
-        delay: Some(0.25),
-        takes: std::collections::VecDeque::from([Vec::new(), vec![0.5; 16]]),
-    }));
+    let mut mic: MicSlot = Some(Box::new(DelayedMic { delay: Some(0.25), takes: std::collections::VecDeque::from([Vec::new(), vec![0.5; 16]]) }));
     show.begin_recording_with_mic(&mut mic, true, 2.0);
     assert_eq!(show.mic_startup_at, Some(2.0));
     take_narration(mic.as_deref_mut(), &mut show, 0);

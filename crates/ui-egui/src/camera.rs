@@ -891,11 +891,7 @@ fn inner_shadow_coverage(fills: &[(Vec<Vec<Pos2>>, bool)], p: Pos2, delta: Pos2,
     } else {
         -nearest
     };
-    if sigma <= 1e-3 {
-        if signed > 0.0 { 0.0 } else { 1.0 }
-    } else {
-        1.0 - (0.5 + signed / (2.0 * sigma)).clamp(0.0, 1.0)
-    }
+    if sigma <= 1e-3 { if signed > 0.0 { 0.0 } else { 1.0 } } else { 1.0 - (0.5 + signed / (2.0 * sigma)).clamp(0.0, 1.0) }
 }
 
 /// The inner-shadow mesh: the cameo mesh's triangles subdivided where the shadow band crosses
@@ -951,7 +947,8 @@ fn inner_shadow_mesh(
     }
     let origin = to_screen(Point::new(0.0, 0.0));
     let angle = shadow.dir.to_radians();
-    let delta = to_screen(Point::new(angle.cos() * shadow.dist, angle.sin() * shadow.dist)) - origin;
+    let d = to_screen(Point::new(angle.cos() * shadow.dist, angle.sin() * shadow.dist)) - origin;
+    let delta = pos2(d.x, d.y);
     let sigma = (to_screen(Point::new((shadow.blur / 3.0).max(0.0), 0.0)) - origin).length();
     if !delta.x.is_finite() || !delta.y.is_finite() || !sigma.is_finite() {
         return None;
@@ -960,14 +957,7 @@ fn inner_shadow_mesh(
         .iter()
         .map(|fill| (fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect()).collect(), fill.even_odd))
         .collect();
-    let style = InnerShadow {
-        delta,
-        sigma,
-        r: resolved.r,
-        g: resolved.g,
-        b: resolved.b,
-        a: f32::from(resolved.a) * f32::from(tint.a()) / 255.0,
-    };
+    let style = InnerShadow { delta, sigma, r: resolved.r, g: resolved.g, b: resolved.b, a: f32::from(resolved.a) * f32::from(tint.a()) / 255.0 };
     let mut out = Mesh::default();
     for tri in mesh.indices.as_chunks::<3>().0 {
         let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize].pos);
@@ -1019,11 +1009,8 @@ fn cameo_shapes(
         }
         None => mesh,
     };
-    let shadow = shape
-        .effects
-        .as_ref()
-        .and_then(|e| e.inner_shadow.as_ref())
-        .and_then(|sh| inner_shadow_mesh(&mesh, &fills, to_screen, sh, scheme, tint));
+    let shadow =
+        shape.effects.as_ref().and_then(|e| e.inner_shadow.as_ref()).and_then(|sh| inner_shadow_mesh(&mesh, &fills, to_screen, sh, scheme, tint));
     let mut shapes = Vec::new();
     if !opaque {
         // A dark backing over the same triangles, so a frame that arrives with transparency or not at

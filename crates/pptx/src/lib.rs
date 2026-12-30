@@ -702,7 +702,8 @@ fn insert_pres_ext(xml: &mut String, uri: &str, ext: &str) {
     {
         let open_end = start + open_end + 1;
         let self_closing = xml[..open_end].ends_with("/>");
-        let end = if self_closing { open_end } else { xml[open_end..].find("</p:ext>").map_or(open_end, |close| open_end + close + "</p:ext>".len()) };
+        let end =
+            if self_closing { open_end } else { xml[open_end..].find("</p:ext>").map_or(open_end, |close| open_end + close + "</p:ext>".len()) };
         xml.replace_range(start..end, ext);
         return;
     }

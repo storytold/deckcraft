@@ -131,9 +131,7 @@ impl SlideApp {
             self.set_status(error.clone());
             return Err(error);
         }
-        if snapshot_save_command(id, &params, self.host.files().saves_to_page())
-            && self.show.as_ref().is_some_and(|show| show.has_unsaved_take())
-        {
+        if snapshot_save_command(id, &params, self.host.files().saves_to_page()) && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
             // Saving a document snapshot does not persist the staged Show take.
             let error = "finish the recorded take before saving the presentation".to_string();
             self.set_status(error.clone());
@@ -645,7 +643,10 @@ mod slide_guard_tests {
             ("file.save", json!({})),
             ("file.saveAs", json!({"path": "/nonexistent-deckcraft-test/should-not-write.pptx"})),
             ("file.saveTemplate", json!({"path": "/nonexistent-deckcraft-test/should-not-write.thmx"})),
-            ("edit.batch", json!({"commands": [{"id": "slide.new"}, {"id": "file.saveAs", "params": {"path": "/nonexistent-deckcraft-test/x.pptx"}}]})),
+            (
+                "edit.batch",
+                json!({"commands": [{"id": "slide.new"}, {"id": "file.saveAs", "params": {"path": "/nonexistent-deckcraft-test/x.pptx"}}]}),
+            ),
         ] {
             let err = app.run(id, params).unwrap_err();
             assert!(err.contains("finish the recorded take before saving"), "{id}: {err}");
