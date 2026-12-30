@@ -365,6 +365,7 @@ mod tests {
     #[test]
     fn mark_during_composition_snapshots_pre_gesture_state() {
         let mut s = Session::with_new();
+        s.execute("text.autocorrect", &json!({"on": false})).unwrap();
         let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 200, 80]})).unwrap()["id"].as_u64().unwrap();
         s.execute("text.edit", &json!({"id": id})).unwrap();
         let shape_id = s.doc().unwrap().selection.text.as_ref().unwrap().shape;
