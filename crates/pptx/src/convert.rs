@@ -1163,7 +1163,7 @@ fn series_to(s: &dm_chart::Series) -> cd_chart::Series {
         x_values: s.x_values.clone(),
         sizes: s.sizes.clone(),
         fill: s.fill.as_ref().map(fill_to),
-        line: s.line.as_ref().map(series_line_to),
+        line: s.line.as_ref().map(line_to),
         point_fills: s.point_fills.iter().map(|(i, f)| (*i, fill_to(f))).collect(),
         data_labels: s.data_labels,
         smooth: s.smooth,
@@ -1196,12 +1196,6 @@ fn series_to(s: &dm_chart::Series) -> cd_chart::Series {
         }),
         refs: cd_chart::SeriesRefs::default(),
     }
-}
-
-/// A series' line as the shared chart reader sees it, without the dash and cap that
-/// `apply_series_dashes` adds: an unchanged chart then still matches its original part.
-fn series_line_to(l: &dm_style::Line) -> cd_style::Line {
-    cd_style::Line { dash: None, cap: None, ..line_to(l) }
 }
 
 fn series_from(s: cd_chart::Series) -> dm_chart::Series {
@@ -1344,6 +1338,12 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         verbatim: c.verbatim,
         kept: chart_kept_to(&c.kept),
     };
+    if c.raw.as_ref().is_some_and(|raw| has_original_dashes(raw, &c.series)) {
+        // The shared reader skips them, and compares with the original part to keep it.
+        for line in out.series.iter_mut().filter_map(|s| s.line.as_mut()) {
+            (line.dash, line.cap) = (None, None);
+        }
+    }
     if !c.verbatim
         && let Some(raw) = &c.raw
         && let Some(mut parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
@@ -1390,24 +1390,60 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
+/// The plot groups the shared reader knows; it skips the series of any other.
+const PLOT_GROUPS: [&str; 16] = [
+    "barChart",
+    "bar3DChart",
+    "lineChart",
+    "line3DChart",
+    "areaChart",
+    "area3DChart",
+    "pieChart",
+    "pie3DChart",
+    "ofPieChart",
+    "doughnutChart",
+    "scatterChart",
+    "bubbleChart",
+    "radarChart",
+    "stockChart",
+    "surfaceChart",
+    "surface3DChart",
+];
+/// How many series of a plot group the shared reader takes.
+const MAX_GROUP_SERIES: usize = 1000;
+
 /// The `c:ser` elements of a chart part, in the order the shared reader lists the series.
 fn series_elements(root: &craft_xml::El) -> impl Iterator<Item = &craft_xml::El> {
     let plot_area = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")]);
-    plot_area.into_iter().flat_map(|pa| pa.elements()).flat_map(|group| group.children(craft_xml::Local("ser")))
+    let groups = plot_area.into_iter().flat_map(|pa| pa.elements()).filter(|group| PLOT_GROUPS.contains(&group.local()));
+    groups.flat_map(|group| group.children(craft_xml::Local("ser")).take(MAX_GROUP_SERIES))
 }
 
-/// Adds the dash and cap of each series' line (`c:ser/c:spPr/a:ln`), which the shared reader skips.
-fn apply_series_dashes(raw: &str, series: &mut [dm_chart::Series]) {
-    let Ok(mut root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else { return };
+/// The dash and cap of each series' line (`c:ser/c:spPr/a:ln`), which the shared reader skips.
+fn series_dashes(raw: &str) -> Vec<(Option<dm_style::Dash>, Option<dm_style::LineCap>)> {
+    let Ok(mut root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else { return vec![] };
     craft_drawingml::xmlx::resolve_mc(&mut root);
-    for (ser_el, s) in series_elements(&root).zip(series) {
-        let ln = ser_el.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")]);
-        if let (Some(ln), Some(line)) = (ln, &mut s.line) {
-            let read = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
-            line.dash = read.dash;
-            line.cap = read.cap;
+    let dash = |ser: &craft_xml::El| {
+        let Some(ln) = ser.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")]) else { return (None, None) };
+        let line = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
+        (line.dash, line.cap)
+    };
+    series_elements(&root).map(dash).collect()
+}
+
+fn apply_series_dashes(raw: &str, series: &mut [dm_chart::Series]) {
+    for ((dash, cap), s) in series_dashes(raw).into_iter().zip(series) {
+        if let Some(line) = &mut s.line {
+            (line.dash, line.cap) = (dash, cap);
         }
     }
+}
+
+/// Whether the lines of `series` have the dashes and caps of the original part `raw`.
+fn has_original_dashes(raw: &str, series: &[dm_chart::Series]) -> bool {
+    let original = series_dashes(raw);
+    original.len() == series.len()
+        && original.iter().zip(series).all(|((dash, cap), s)| s.line.as_ref().is_none_or(|line| (&line.dash, &line.cap) == (dash, cap)))
 }
 
 fn read_chart_line(raw: &str) -> Option<dm_style::Line> {

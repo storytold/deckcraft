@@ -63,3 +63,33 @@ fn series_dashes_are_read_and_an_unchanged_chart_keeps_them() {
         assert!(xml.contains(DASHED) && xml.contains(CUSTOM), "{kind:?}: the original chart part is written back");
     }
 }
+
+#[test]
+fn a_changed_dash_or_cap_is_not_undone_on_saving() {
+    let solid = |line: &mut Line| line.dash = Some(Dash::Preset { name: "solid".into() });
+    let flat = |line: &mut Line| line.cap = Some(LineCap::Flat);
+    let edits: [&dyn Fn(&mut Line); 2] = [&solid, &flat];
+    for edit in edits {
+        let mut chart = chart_of(&file_with_dashes(ChartType::Line)).clone();
+        edit(chart.series[0].line.as_mut().expect("the series' line"));
+        let saved = saved_and_opened(&deck(chart));
+        let line = chart_of(&saved).series[0].line.as_ref().expect("the series' line");
+        assert_eq!((&line.dash, line.cap), (&None, None), "the file's dash with round caps is gone");
+    }
+}
+
+#[test]
+fn a_plot_group_the_reader_skips_gives_no_dashes_to_the_next() {
+    let mut chart = chart_of(&file_with_dashes(ChartType::Line)).clone();
+    let xml = chart.raw.take().expect("the chart's XML");
+    let (start, end) = (xml.find("<c:lineChart>").expect("the lines"), xml.find("</c:lineChart>").expect("their end"));
+    let dashed = xml[start..end].replace("<c:lineChart>", "<c:waveChart>") + "</c:waveChart>";
+    let solid = xml.replace(DASHED, "").replace(CUSTOM, "");
+    chart.raw = Some(solid.replacen("<c:lineChart>", &format!("{dashed}<c:lineChart>"), 1));
+    chart.verbatim = true;
+    let opened = saved_and_opened(&deck(chart));
+    let chart = chart_of(&opened);
+    assert!(chart.raw.as_deref().is_some_and(|xml| xml.contains("waveChart")), "the file has the unknown group");
+    assert_eq!(chart.series.len(), 3);
+    assert!(chart.series.iter().all(|s| s.line.as_ref().is_some_and(|line| line.dash.is_none())), "the drawn lines are solid");
+}

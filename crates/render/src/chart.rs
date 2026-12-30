@@ -12,7 +12,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::RenderContext;
 
 use crate::color;
-use crate::stroke::series_stroke;
+use crate::stroke::stroke_series;
 
 const SLOTS: [SchemeSlot; 6] =
     [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6];
@@ -108,8 +108,7 @@ fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
             p.line_to((r.x1, mid));
             ctx.set_transform(m);
             ctx.set_paint(color(*c, 1.0));
-            ctx.set_stroke(series_stroke(dashed.as_ref(), &p, width.min(r.height() * 0.4)));
-            ctx.stroke_path(&p);
+            stroke_series(ctx, dashed.as_ref(), &p, width.min(r.height() * 0.4));
             if *marker {
                 ctx.fill_path(&kurbo::Circle::new(((r.x0 + r.x1) / 2.0, mid), r.height() * 0.3).to_path(0.1));
             }
@@ -1065,8 +1064,7 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         } else if kind != ChartType::Scatter {
             let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
             ctx.set_paint(color(col, 1.0));
-            ctx.set_stroke(series_stroke(s.line.as_ref(), &p, lw));
-            ctx.stroke_path(&p);
+            stroke_series(ctx, s.line.as_ref(), &p, lw);
         }
         if matches!(kind, ChartType::LineMarkers | ChartType::Scatter | ChartType::Bubble) {
             ctx.set_paint(color(col, 1.0));
