@@ -36,6 +36,8 @@ pub(super) fn changes_slide_layout(id: &str, params: &Value, active: Option<&dec
         | "file.new"
         | "file.open"
         | "file.openBytes"
+        | "file.adopt"
+        | "file.recovery.open"
         | "file.revert"
         | "file.close"
         | "file.save"
@@ -61,6 +63,22 @@ pub(super) fn changes_slide_layout(id: &str, params: &Value, active: Option<&dec
                 (matches!(id, "edit.delete" | "edit.cut") && !command.get("params").and_then(|p| p.get("ids")).is_some_and(Value::is_array))
                     || changes_slide_layout(id, command.get("params").unwrap_or(&Value::Null), active)
             })
+        }),
+        _ => false,
+    }
+}
+
+/// Whether the command writes the document snapshot through the engine instead of the
+/// `save_document` path that flushes pending Record notes first. `file.save` on the web host
+/// without a path goes through `save_document`; every other save entry is engine-dispatched.
+fn native_save_command(id: &str, params: &Value, saves_to_page: bool) -> bool {
+    match id {
+        "file.save" => !(saves_to_page && params.get("path").is_none()),
+        "file.saveAs" | "file.saveTemplate" => true,
+        "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+            commands
+                .iter()
+                .any(|command| matches!(command.get("id").and_then(Value::as_str), Some("file.save" | "file.saveAs" | "file.saveTemplate")))
         }),
         _ => false,
     }
@@ -95,6 +113,14 @@ impl SlideApp {
         }
         if id == "file.close" && self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
             let error = "finish the notes edit before closing the presentation".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
+        if self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes())
+            && native_save_command(id, &params, self.host.files().saves_to_page())
+        {
+            // A native save would write the snapshot without the focused notes draft.
+            let error = "finish the notes edit before saving the presentation".to_string();
             self.set_status(error.clone());
             return Err(error);
         }
@@ -321,6 +347,9 @@ impl SlideApp {
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
                 if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name)).is_none() {
+                        return Err(format!("custom show `{name}` has no playable slides"));
+                    }
                     if !self.start_custom_show(name, false) {
                         return Err("the staged recording must be saved or discarded first".into());
                     }
@@ -566,6 +595,28 @@ mod slide_guard_tests {
 
     #[test]
     fn revert_is_a_layout_change_during_a_take() {
-        assert!(changes_slide_layout("file.revert", &json!({}), None));
+        for id in ["file.revert", "file.adopt", "file.recovery.open"] {
+            assert!(changes_slide_layout(id, &json!({}), None), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_unavailable_custom_show_is_not_reported_as_a_staged_recording() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let err = app.run("show.start", json!({"custom": "missing"})).unwrap_err();
+        assert!(err.contains("has no playable slides"), "{err}");
+        assert!(!err.contains("staged recording"), "an absent custom show does not talk about a take: {err}");
+    }
+
+    #[test]
+    fn native_save_commands_are_guarded_by_pending_notes() {
+        assert!(native_save_command("file.save", &json!({}), false), "desktop Save goes to the engine");
+        assert!(!native_save_command("file.save", &json!({}), true), "the web host Save flushes notes itself");
+        assert!(native_save_command("file.save", &json!({"path": "deck.pptx"}), true), "an explicit path is native");
+        assert!(native_save_command("file.saveAs", &json!({"path": "deck.pptx"}), false));
+        assert!(native_save_command("file.saveTemplate", &json!({"path": "deck.thmx"}), false));
+        let batch = json!({"commands": [{"id": "slide.new"}, {"id": "file.saveAs", "params": {"path": "x"}}]});
+        assert!(native_save_command("edit.batch", &batch, false));
+        assert!(!native_save_command("edit.batch", &json!({"commands": [{"id": "slide.new"}]}), false));
     }
 }

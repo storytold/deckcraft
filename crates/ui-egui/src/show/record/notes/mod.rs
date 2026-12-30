@@ -166,9 +166,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let start = if following { rec.teleprompter.offset } else { rec.notes_scroll };
     rec.notes_scroll = scroll::pane(&mut body, start, body_rect, |ui| {
         if draft_elsewhere {
-            // The retained draft belongs to another document; show it but do not let the active
-            // document's editor mutate or replace it.
-            ui.add_enabled_ui(false, |ui| edit::ui(app, ui, rec, doc, slide));
+            // The retained draft belongs to another document: draw it read-only without entering
+            // `edit::ui`, which would replace a draft whose slide id differs from this slide's.
+            let mut body = rec.notes_edit.draft.body.clone();
+            deckcraft_model::edit::replace_text(&mut body, &rec.notes_edit.draft.text);
+            display::script(ui, &body, rec.notes_px);
         } else {
             edit::ui(app, ui, rec, doc, slide);
         }

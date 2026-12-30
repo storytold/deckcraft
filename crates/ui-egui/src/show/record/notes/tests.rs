@@ -165,6 +165,57 @@ fn teleprompter_speed_and_overlay_are_controls() {
 }
 
 #[test]
+fn a_native_save_is_refused_while_notes_have_a_pending_edit() {
+    let mut h = harness(app_with(&["Keep this"]));
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    assert!(view(&h).has_pending_notes());
+    for (id, params) in [
+        ("file.save", json!({})),
+        ("file.saveAs", json!({"path": "/nonexistent-deckcraft-test/should-not-write.pptx"})),
+        ("file.saveTemplate", json!({"path": "/nonexistent-deckcraft-test/should-not-write.thmx"})),
+        ("edit.batch", json!({"commands": [{"id": "file.saveAs", "params": {"path": "/nonexistent-deckcraft-test/x.pptx"}}]})),
+    ] {
+        let err = h.state_mut().run(id, params).unwrap_err();
+        assert!(err.contains("finish the notes edit before saving"), "{id}: {err}");
+    }
+    assert!(view(&h).has_pending_notes(), "a refused save leaves the draft pending");
+}
+
+#[test]
+fn a_foreign_draft_survives_rendering_another_document() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.notes", &json!({"index": 0, "text": "Doc A script"})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("window.next", &json!({"index": 0})).unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.ui.presenter_view = false;
+
+    let mut h = harness(app);
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    let owner = view(&h).notes_doc_uid();
+    assert!(view(&h).has_pending_notes());
+
+    h.state_mut().run("window.next", json!({"index": 1})).unwrap();
+    // The active document's displayed slide has a different id than the draft's slide.
+    h.state_mut().show.as_mut().unwrap().state.slide = 1;
+    h.run_steps(3);
+
+    let rec = view(&h);
+    assert!(rec.has_pending_notes(), "the retained draft must not be replaced by the other document's slide");
+    assert_eq!(rec.notes_doc_uid(), owner, "the draft still belongs to its own document");
+    assert_eq!(rec.notes_edit.draft.text, "Doc A script edit", "the typed edit is kept");
+}
+
+#[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(app_with(&["Keep this"]));
     open_record(&mut h, 0);
