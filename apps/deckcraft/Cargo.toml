@@ -48,6 +48,7 @@ cameras = { version = "=0.3.2", default-features = false }
 # which could stall the camera command worker forever when a device stops producing frames. See
 # `src/camera/linux.rs`.
 v4l = "0.14"
+libc = "0.2"
 bytes = "1"
 
 [target.'cfg(windows)'.dependencies]

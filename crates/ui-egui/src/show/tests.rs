@@ -81,16 +81,57 @@ fn live_layer_bands_split_stacked_content_out_of_the_base() {
     slide.shapes.drain(..keep);
     let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
     let live = [ids[1], ids[3]];
+    let split = |_: &deckcraft_model::Shape| true;
     // Shapes stacked above the lowest live layer leave the base picture.
-    assert_eq!(base_skip(&doc, 0, &live), vec![ids[2], ids[3], ids[4]]);
+    assert_eq!(base_skip(&doc, 0, &live, &split), vec![ids[2], ids[3], ids[4]]);
     // The lower band paints the shapes between the two frames and the upper live shape's own
     // decorations; the lower live shape, the shapes below it and the top band stay out.
-    assert_eq!(band_skip(&doc, 0, &live, 0), Some(vec![ids[0], ids[1], ids[4]]));
+    assert_eq!(band_skip(&doc, 0, &live, 0, &split), Some(vec![ids[0], ids[1], ids[4]]));
     // The top band paints only what is above the top live layer.
-    assert_eq!(band_skip(&doc, 0, &live, 1), Some(vec![ids[0], ids[1], ids[2], ids[3]]));
+    assert_eq!(band_skip(&doc, 0, &live, 1, &split), Some(vec![ids[0], ids[1], ids[2], ids[3]]));
     // With no live layers the base keeps the whole slide; a live layer on top has no band.
-    assert!(base_skip(&doc, 0, &[]).is_empty());
-    assert_eq!(band_skip(&doc, 0, &[ids[4]], 0), None);
+    assert!(base_skip(&doc, 0, &[], &split).is_empty());
+    assert_eq!(band_skip(&doc, 0, &[ids[4]], 0, &split), None);
+}
+
+/// A translucent group is drawn as its own opacity layer, so its children are not split around a
+/// live child: the whole group stays in the base (overlapping siblings inside it composite in one
+/// layer instead of showing through each other), while shapes outside the group above it still
+/// paint in the band over the live frame.
+#[test]
+fn a_translucent_group_is_not_split_around_its_live_child() {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..3 {
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
+    }
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 3;
+    slide.shapes.drain(..keep);
+    let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
+    let group_id = ShapeId(700);
+    let children = slide.shapes.clone();
+    slide.shapes = vec![
+        deckcraft_model::Shape {
+            id: group_id,
+            xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Group { children, child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            ..Default::default()
+        },
+        deckcraft_model::Shape { id: ShapeId(701), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() },
+    ];
+    let live = [ids[1]];
+    // Opaque group: the sibling after the live child inside the group joins the outer shape in the
+    // band above the live layer.
+    let opaque = |_: &deckcraft_model::Shape| true;
+    assert_eq!(base_skip(&doc, 0, &live, &opaque), vec![ids[2], ShapeId(701)]);
+    // Translucent group: only the shape outside the group is split off; the group's children stay
+    // in the base frame together.
+    let translucent = |shape: &deckcraft_model::Shape| shape.id != group_id;
+    assert_eq!(base_skip(&doc, 0, &live, &translucent), vec![ShapeId(701)]);
+    let band = band_skip(&doc, 0, &live, 0, &translucent).expect("the outer shape above the group still forms a band");
+    assert!(!band.contains(&ids[2]), "the group's later child stays in the base: {band:?}");
+    assert!(!band.contains(&group_id), "the group is not re-rendered in the band: {band:?}");
 }
 
 /// A stacked shape above a live Cameo is not in the base frame texture, so a translucent frame
@@ -130,10 +171,126 @@ fn stacked_content_above_a_live_cameo_is_not_composited_in_the_base() {
     // the corner is outside the cameo, so only the slide background should be there.
     let p = base.image.pixels[2 * w + 2];
     assert!(!(p.r() > 180 && p.g() < 80 && p.b() < 80), "stacked content leaked into the base picture: {p:?}");
-    assert_eq!(base_skip(&doc, 0, &[cameo_id]), vec![rect_id]);
-    let band = band_skip(&doc, 0, &[cameo_id], 0).expect("the stacked rect forms a band after the cameo");
+    let split = |_: &deckcraft_model::Shape| true;
+    assert_eq!(base_skip(&doc, 0, &[cameo_id], &split), vec![rect_id]);
+    let band = band_skip(&doc, 0, &[cameo_id], 0, &split).expect("the stacked rect forms a band after the cameo");
     assert!(!band.contains(&rect_id), "the band keeps the stacked rect: {band:?}");
     assert!(band.contains(&cameo_id), "the band skips the cameo itself: {band:?}");
+}
+
+/// A recorded Cameo hidden by its entrance animation is not painted as a live layer, so it must
+/// not own a band: the static content stacked above it stays in the base frame instead of
+/// disappearing behind a band that is never painted.
+#[test]
+fn a_hidden_recorded_cameo_leaves_the_foreground_in_the_base() {
+    use crate::media::{MediaHost, Owner, slide_media};
+    let fixture = include_bytes!("../../../media/tests/fixtures/clip-h264.mp4");
+    let mut doc = Presentation::default();
+    let clip_media = doc.add_media("take.mp4", "video/mp4", fixture.to_vec()).expect("take");
+    let poster = doc.add_media("poster.png", "image/png", vec![0u8; 8]).expect("poster");
+    let cameo_id = ShapeId(41);
+    let rect_id = ShapeId(42);
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        slide.shapes.clear();
+        slide.shapes.push(deckcraft_model::Shape {
+            id: cameo_id,
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 200.0, 150.0)),
+            kind: deckcraft_model::ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: poster, ..Default::default() } },
+            geom: deckcraft_model::Geom::Preset { name: "rect".into(), adj: vec![] },
+            cameo: Some(deckcraft_model::Cameo::recorded(clip_media)),
+            ..Default::default()
+        });
+        slide.shapes.push(deckcraft_model::Shape {
+            id: rect_id,
+            xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 960.0, 540.0)),
+            kind: deckcraft_model::ShapeKind::Shape,
+            fill: Some(deckcraft_model::Fill::Solid { color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)) }),
+            ..Default::default()
+        });
+        slide.animations.push(deckcraft_model::Animation {
+            shape: cameo_id,
+            start: deckcraft_model::AnimStart::WithPrevious,
+            ..Default::default()
+        });
+    }
+    let doc = std::sync::Arc::new(doc);
+    let tl = ShowState::timeline(&doc, 0);
+    assert!(!state_for(&tl, cameo_id, 0, 0.0, &[], &[]).visible, "the entrance hides the Cameo on the first frame");
+    let clip = slide_media(&doc, 0).into_iter().find(|m| m.id == cameo_id).expect("the recorded Cameo plays").clip;
+    let h = harness(deckcraft_engine::Session::with_new(), Services::default());
+    let ctx = &h.ctx;
+    let mut host = MediaHost::new(None);
+    host.play(0, &doc, cameo_id, &clip, None, Owner::Show);
+    let mut clock_session = deckcraft_engine::Session::with_new();
+    let mut now = 0.0;
+    for _ in 0..600 {
+        host.tick_clock(now, &mut clock_session);
+        host.sync_video_textures(ctx);
+        if host.texture_in(0, cameo_id).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        now += 0.005;
+    }
+    assert!(host.texture_in(0, cameo_id).is_some(), "the take decoded a frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let room = vec2(160.0, 90.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &host, &mut crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
+    show.frames.run_inline(16);
+    let base = show.frames.current_source(ctx).expect("the base frame");
+    let w = base.image.size[0];
+    let p = base.image.pixels[2 * w + 2];
+    assert!(p.r() > 180 && p.g() < 80 && p.b() < 80, "the foreground rect above the hidden Cameo is missing from the base: {p:?}");
+}
+
+/// During a transition the incoming layer is the complete slide: foreground content that the
+/// split base moves into a band above a live Cameo stays visible through the transition instead
+/// of popping in when it ends.
+#[test]
+fn a_transition_incoming_image_keeps_the_band_above_a_live_cameo() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.go", &json!({"index": 1})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1})).unwrap();
+    session.execute("insert.cameo", &json!({})).expect("cameo");
+    let rect = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 960.0, 540.0]})).expect("rect");
+    let rect_id = ShapeId(rect["id"].as_u64().expect("id") as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        slide.shape_mut(rect_id).expect("the rect").fill =
+            Some(deckcraft_model::Fill::Solid { color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)) });
+    }
+    let doc = std::sync::Arc::new(doc);
+    let fake = FakeCamera::default().sized(32, 32);
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(fake.clone())));
+    camera.set_preview(true);
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera provides a live frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(160.0, 90.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.0, &[], room);
+    let enter = show.state.goto(&doc, 1);
+    assert_eq!(enter, ShowAction::Slide(1));
+    assert!(show.apply(enter, &doc, 0.0));
+    assert!(show.trans.is_some(), "the fade plays");
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.1, &[], room);
+    show.frames.run_inline(16);
+    let base = show.frames.current_source(ctx).expect("the split base");
+    let w = base.image.size[0];
+    let p = base.image.pixels[2 * w + 2];
+    assert!(!(p.r() > 180 && p.g() < 80 && p.b() < 80), "the foreground rect is in a band, not the split base: {p:?}");
+    let incoming = show.frames.incoming_source(ctx).expect("the transition's incoming slide image");
+    let w = incoming.image.size[0];
+    let p = incoming.image.pixels[2 * w + 2];
+    assert!(p.r() > 180 && p.g() < 80 && p.b() < 80, "the transition's incoming image keeps the foreground rect: {p:?}");
 }
 
 /// A take is saved into the presentation it was recorded in, even when another deck is active

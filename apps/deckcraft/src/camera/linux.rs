@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use cameras::{Device, Error, PixelFormat, Resolution, StreamConfig};
 use v4l::buffer::Type as BufferType;
-use v4l::device::Device as V4lDevice;
+use v4l::device::{Device as V4lDevice, Handle};
 use v4l::format::{Format as V4lFormat, FourCC};
 use v4l::io::mmap::stream::Stream as MmapStream;
 use v4l::io::traits::CaptureStream;
@@ -193,8 +193,20 @@ fn capture(
             return;
         }
     };
-    stream.set_timeout(POLL_TIMEOUT);
-    pump(&shutdown, &sender, || next_frame(&mut stream, &shutdown, pixel_format, width, height, stride));
+    let handle = stream.handle();
+    match start_stream(&mut stream, &handle, &shutdown, pixel_format, width, height, stride) {
+        Ok(Some(first)) => {
+            if matches!(sender.try_send(Ok(first)), Err(TrySendError::Disconnected(_))) {
+                return;
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = sender.try_send(Err(error));
+            return;
+        }
+    }
+    pump(&shutdown, &sender, || next_frame(&mut stream, &handle, &shutdown, pixel_format, width, height, stride));
     // `stream` drops here, before the device, on the worker thread.
     drop(stream);
 }
@@ -217,34 +229,85 @@ fn pump(shutdown: &AtomicBool, sender: &SyncSender<Result<Frame, Error>>, mut ne
     }
 }
 
-/// One frame read with the shutdown flag observed between poll timeouts.
+/// First frame of a freshly opened stream, bounded by `POLL_TIMEOUT` so a stalled camera can still
+/// be dropped.
 ///
-/// `v4l::io::mmap::Stream::next` queues the previous buffer before polling; when its poll times
-/// out it returns before dequeuing, leaving that buffer queued. Calling `next` again would
-/// re-queue it and fail, so after a timeout the queued buffer is consumed with `dequeue` before
-/// `next` is used again. A recovered frame is dropped: it is stale by the time the timeout was
-/// noticed, and the next `next` returns the fresh one.
-fn next_frame(
+/// `v4l::io::mmap::Stream::next` queues every buffer and starts streaming on its first call, so it
+/// is the only way to initialize the stream. When that first call times out, all buffers stay
+/// queued and another `next` would re-queue buffer 0 and fail: poll the handle interruptibly and
+/// dequeue the frame that arrives, which costs that one startup frame but leaves `next` a free
+/// buffer index to reuse for every later frame.
+fn start_stream(
     stream: &mut MmapStream<'_>,
+    handle: &Handle,
     shutdown: &AtomicBool,
     pixel_format: PixelFormat,
     width: u32,
     height: u32,
     stride: u32,
 ) -> Result<Option<Frame>, Error> {
-    match stream.next() {
-        Ok((buffer, _meta)) => Ok(Some(frame(buffer, pixel_format, width, height, stride))),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => loop {
-            if shutdown.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            match CaptureStream::dequeue(stream) {
-                Ok(_index) => return Ok(None),
-                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-                Err(error) => return Err(map_io(error)),
-            }
-        },
-        Err(error) => Err(map_io(error)),
+    stream.set_timeout(POLL_TIMEOUT);
+    let first = match stream.next() {
+        Ok((buffer, _meta)) => Some(frame(buffer, pixel_format, width, height, stride)),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
+        Err(error) => return Err(map_io(error)),
+    };
+    stream.clear_timeout();
+    if let Some(first) = first {
+        return Ok(Some(first));
+    }
+    loop {
+        if !wait_readable(handle, shutdown)? {
+            return Ok(None);
+        }
+        match CaptureStream::dequeue(stream) {
+            Ok(_index) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+            Err(error) => return Err(map_io(error)),
+        }
+    }
+}
+
+/// One frame read after the device handle reports a filled buffer.
+///
+/// `Stream::next` queues the previous buffer and then polls; if that poll timed out the buffer
+/// stays queued and the frame that arrived next could never be read (another `next` would
+/// re-queue it and fail). Polling the handle in `POLL_TIMEOUT` slices instead keeps shutdown
+/// interruptible while `Stream` itself never times out, so a slow camera delivers every frame.
+fn next_frame(
+    stream: &mut MmapStream<'_>,
+    handle: &Handle,
+    shutdown: &AtomicBool,
+    pixel_format: PixelFormat,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> Result<Option<Frame>, Error> {
+    if !wait_readable(handle, shutdown)? {
+        return Ok(None);
+    }
+    let (buffer, _meta) = stream.next().map_err(map_io)?;
+    Ok(Some(frame(buffer, pixel_format, width, height, stride)))
+}
+
+/// Poll `handle` in `POLL_TIMEOUT` slices until a filled buffer is ready (`true`) or shutdown is
+/// set (`false`).
+fn wait_readable(handle: &Handle, shutdown: &AtomicBool) -> Result<bool, Error> {
+    wait_polled(|timeout| handle.poll(libc::POLLIN, timeout), shutdown)
+}
+
+/// [`wait_readable`] over a raw poll function, so a slow camera can be simulated without a device.
+fn wait_polled(mut poll: impl FnMut(i32) -> io::Result<i32>, shutdown: &AtomicBool) -> Result<bool, Error> {
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        match poll(POLL_TIMEOUT.as_millis() as i32) {
+            Ok(0) => {}
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(map_io(error)),
+        }
     }
 }
 
@@ -333,6 +396,60 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel::<Result<Frame, Error>>(FRAME_CAPACITY);
         drop(rx);
         pump(&shutdown, &tx, || Err(Error::Backend { platform: "linux", message: "device gone".into() }));
+    }
+
+    /// A camera below 10 fps leaves the 100 ms poll timing out several times before each frame;
+    /// the frame that arrives after those timeouts is still delivered.
+    #[test]
+    fn a_slow_camera_delivers_its_frame_after_poll_timeouts() {
+        let shutdown = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel::<Result<Frame, Error>>(FRAME_CAPACITY);
+        let mut polls = 0;
+        let mut sent = false;
+        pump(&shutdown, &tx, || {
+            if sent {
+                shutdown.store(true, Ordering::Relaxed);
+                return Ok(None);
+            }
+            let ready = wait_polled(
+                |_| {
+                    polls += 1;
+                    Ok(i32::from(polls > 2))
+                },
+                &shutdown,
+            )?;
+            if !ready {
+                return Ok(None);
+            }
+            sent = true;
+            Ok(Some(Frame {
+                width: 1,
+                height: 1,
+                stride: 0,
+                timestamp: Duration::ZERO,
+                pixel_format: PixelFormat::Rgba8,
+                plane_primary: Bytes::from_static(&[0, 0, 0, 0xFF]),
+                plane_secondary: Bytes::new(),
+            }))
+        });
+        let received = rx.recv_timeout(Duration::from_secs(2)).expect("the slow frame is delivered");
+        assert!(received.is_ok(), "the delivered slow frame is not an error");
+        assert_eq!(polls, 3, "poll timed out twice before the frame was ready");
+    }
+
+    /// Shutdown is observed between poll slices even when no frame ever arrives.
+    #[test]
+    fn a_stalled_poll_stops_on_shutdown() {
+        let shutdown = AtomicBool::new(false);
+        let ready = wait_polled(
+            |_| {
+                shutdown.store(true, Ordering::Relaxed);
+                Ok(0)
+            },
+            &shutdown,
+        )
+        .expect("shutdown is not an error");
+        assert!(!ready, "shutdown wins over the pending frame");
     }
 
     #[test]

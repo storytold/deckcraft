@@ -854,6 +854,12 @@ fn recorded_clip_mesh(
         let q = placement.screen * p;
         pos2(q.x as f32, q.y as f32)
     };
+    // Build the outline at its effective size on the slide, as the poster renderer does
+    // (`Renderer::scaled_geometry`): a nonuniformly stretched group scales the Camera Shape's
+    // box, and its rounded corners must stay round instead of becoming ellipses. The geometry is
+    // then mapped back to shape-local space so the full placement affine and UVs stay unchanged.
+    let (gw, gh, local) = effective_geometry(placement);
+    let to_screen_geometry = |p: Point| to_screen(local * p);
     let pad = crop.iter().any(|v| v.is_finite() && *v < 0.0);
     if pad {
         let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, w, h), crop);
@@ -863,7 +869,8 @@ fn recorded_clip_mesh(
             let v = ((p.y - dest.y0) / dh) as f32;
             pos2(region.min.x + u * region.width(), region.min.y + v * region.height())
         };
-        let mesh = crate::camera::cameo_mesh_with(shape, w, h, tex, tint, &to_screen, &uv_at);
+        let uv_geometry = |p: Point| uv_at(local * p);
+        let mesh = crate::camera::cameo_mesh_with(shape, gw, gh, tex, tint, &to_screen_geometry, &uv_geometry);
         let quad = [
             to_screen(Point::new(dest.x0, dest.y0)),
             to_screen(Point::new(dest.x1, dest.y0)),
@@ -871,7 +878,7 @@ fn recorded_clip_mesh(
             to_screen(Point::new(dest.x0, dest.y1)),
         ];
         let mesh = clip_mesh_to_quad(&mesh, quad);
-        let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, w, h, &to_screen);
+        let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry);
         return clip_reveal_mesh(mesh, w, h, reveal, &to_screen);
     }
     let crop = crop_uv(crop);
@@ -882,9 +889,26 @@ fn recorded_clip_mesh(
         let cv = crop.min.y + v * crop.height();
         pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
     };
-    let mesh = crate::camera::cameo_mesh_with(shape, w, h, tex, tint, &to_screen, &uv_at);
-    let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, w, h, &to_screen);
+    let uv_geometry = |p: Point| uv_at(local * p);
+    let mesh = crate::camera::cameo_mesh_with(shape, gw, gh, tex, tint, &to_screen_geometry, &uv_geometry);
+    let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry);
     clip_reveal_mesh(mesh, w, h, reveal, &to_screen)
+}
+
+/// The size a recorded Cameo's outline is built at and the map back to shape-local space: the
+/// effective size on the slide when `placement` stretches the shape nonuniformly (the same
+/// normalization `Renderer::scaled_geometry` applies to grouped shapes), or the local size and
+/// identity otherwise.
+fn effective_geometry(placement: CameoPlacement) -> (f64, f64, Affine) {
+    let (w, h) = (placement.size.0.max(1e-6), placement.size.1.max(1e-6));
+    let c = placement.screen.as_coeffs();
+    let (sx, sy) = (c[0].hypot(c[1]), c[2].hypot(c[3]));
+    let ok = |k: f64| k.is_finite() && k > 1e-9;
+    let (gw, gh) = (w * sx, h * sy);
+    if !ok(sx) || !ok(sy) || !gw.is_finite() || !gh.is_finite() || ((sx - 1.0).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9) {
+        return (w, h, Affine::IDENTITY);
+    }
+    (gw, gh, Affine::scale_non_uniform(1.0 / sx, 1.0 / sy))
 }
 
 fn clip_reveal_mesh(mesh: egui::Mesh, w: f64, h: f64, reveal: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
@@ -1600,6 +1624,44 @@ mod tests {
         assert!(
             mask.vertices.iter().any(|v| v.pos.distance(corner) < 0.05),
             "the mask follows the composed group affine, not the collapsed child_to_parent box: expected a vertex at {corner:?}"
+        );
+    }
+
+    /// A recorded Cameo inside a group stretched 4x across keeps its rounded corners circular,
+    /// matching the poster renderer's scaled geometry (#1083), instead of stretching them into
+    /// ellipses with the local-size outline.
+    #[test]
+    fn a_recorded_cameo_in_a_stretched_group_keeps_round_corners() {
+        let (doc, id, _) = cameo_deck(false, true);
+        let mut inner = doc.slides[0].shape(id).expect("cameo").clone();
+        inner.xfrm = Some(Xfrm::new(0.0, 0.0, 100.0, 100.0));
+        inner.geom = deckcraft_model::Geom::Preset { name: "roundRect".into(), adj: vec![16667.0] };
+        let mut grouped = Presentation::default();
+        std::sync::Arc::make_mut(&mut grouped.slides[0]).shapes = vec![Shape {
+            id: ShapeId(91),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 100.0)),
+            kind: ShapeKind::Group { children: vec![inner.clone()], child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            ..Default::default()
+        }];
+        let m = slide_media(&grouped, 0).into_iter().find(|m| m.id == id).expect("the nested Cameo is listed");
+        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let mask = cameo_clip_mask(&grouped, 0, id, placement, [0.0; 4]).expect("a round Camera Shape clips its playing frame");
+        let geo = deckcraft_render::shape_geometry(&inner, 400.0, 100.0);
+        let mut outline = Vec::new();
+        for path in geo.paths.iter().filter(|p| p.fill != deckcraft_geom::preset::FillMode::None) {
+            deckcraft_geom::preset_flatten(&path.path, &mut |el| match el {
+                deckcraft_geom::PathEl::MoveTo(p) | deckcraft_geom::PathEl::LineTo(p) => outline.push(p),
+                _ => {}
+            });
+        }
+        // The slide mapping of this group is the identity on the effective 400x100 outline, so a
+        // point on the top-right round corner must appear as a mask vertex there. The local-size
+        // outline would sit 4x farther from the right edge at that height.
+        let corner = outline.iter().copied().filter(|p| p.x > 390.0 && p.y > 1.0 && p.y < 8.0).max_by(|a, b| a.x.total_cmp(&b.x));
+        let corner = corner.expect("the roundRect outline has a point on its top-right corner arc");
+        assert!(
+            mask.vertices.iter().any(|v| (v.pos.x as f64 - corner.x).abs() < 1e-3 && (v.pos.y as f64 - corner.y).abs() < 1e-3),
+            "the mask is missing the effective-size corner vertex {corner:?}"
         );
     }
 

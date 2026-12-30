@@ -128,7 +128,17 @@ fn has_shape(shapes: &[deckcraft_model::Shape], target: ShapeId) -> bool {
 
 /// IDs of the shapes stacked strictly above `target`, including siblings after a live-bearing
 /// group's live child and every shape after the containing path at each ancestor level.
-fn collect_above(shapes: &[deckcraft_model::Shape], target: ShapeId, above: &mut std::collections::HashSet<ShapeId>) -> bool {
+///
+/// A group `split` rejects (a translucent group, which the renderer draws as its own opacity
+/// layer) is not split at the live child: its children stay on one side of the live layer instead
+/// of being composited in two separate opacity layers, where overlapping siblings would show
+/// through each other.
+fn collect_above(
+    shapes: &[deckcraft_model::Shape],
+    target: ShapeId,
+    above: &mut std::collections::HashSet<ShapeId>,
+    split: &dyn Fn(&deckcraft_model::Shape) -> bool,
+) -> bool {
     let mut found = false;
     for s in shapes {
         if found {
@@ -142,8 +152,10 @@ fn collect_above(shapes: &[deckcraft_model::Shape], target: ShapeId, above: &mut
             continue;
         }
         if has_shape(std::slice::from_ref(s), target) {
-            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-                collect_above(children, target, above);
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
+                && split(s)
+            {
+                collect_above(children, target, above, split);
             }
             found = true;
         }
@@ -178,7 +190,7 @@ pub(crate) fn overlay_skip(doc: &Presentation, idx: usize, live: &[ShapeId], tar
         return None;
     }
     let mut above = std::collections::HashSet::new();
-    collect_above(&slide.shapes, target, &mut above);
+    collect_above(&slide.shapes, target, &mut above, &|_| true);
     if !above.iter().any(|id| !live.contains(id)) {
         return None;
     }
@@ -197,15 +209,16 @@ pub(crate) fn overlay_skip(doc: &Presentation, idx: usize, live: &[ShapeId], tar
 /// above the lowest live layer moves to the band textures painted after their own layer, so a
 /// translucent live frame never shows the same stacked content through itself and again in its
 /// overlay. The lowest live layer's own shape stays in the base (its poster/decorations render
-/// under the live frame; translucent ones are hidden by the state's `shape_hidden`).
-pub(crate) fn base_skip(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Vec<ShapeId> {
+/// under the live frame; translucent ones are hidden by the state's `shape_hidden`). `split` says
+/// whether a group may be split at a live child (see [`collect_above`]).
+pub(crate) fn base_skip(doc: &Presentation, idx: usize, live: &[ShapeId], split: &dyn Fn(&deckcraft_model::Shape) -> bool) -> Vec<ShapeId> {
     let Some(&lowest) = live.first() else { return vec![] };
     let Some(slide) = doc.slides.get(idx) else { return vec![] };
     if !has_shape(&slide.shapes, lowest) {
         return vec![];
     }
     let mut above = std::collections::HashSet::new();
-    collect_above(&slide.shapes, lowest, &mut above);
+    collect_above(&slide.shapes, lowest, &mut above, split);
     let mut skip = Vec::new();
     deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
         if above.contains(&sh.id) {
@@ -218,17 +231,23 @@ pub(crate) fn base_skip(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Vec
 /// The skip list for the band painted after live layer `i`: the shapes stacked above layer `i` but
 /// not above live layer `i + 1` (or everything above the top layer for the last one), with their
 /// ancestor groups kept so the renderer can reach them. `None` when the band is empty.
-pub(crate) fn band_skip(doc: &Presentation, idx: usize, live: &[ShapeId], i: usize) -> Option<Vec<ShapeId>> {
+pub(crate) fn band_skip(
+    doc: &Presentation,
+    idx: usize,
+    live: &[ShapeId],
+    i: usize,
+    split: &dyn Fn(&deckcraft_model::Shape) -> bool,
+) -> Option<Vec<ShapeId>> {
     let slide = doc.slides.get(idx)?;
     let target = *live.get(i)?;
     if !has_shape(&slide.shapes, target) {
         return None;
     }
     let mut above = std::collections::HashSet::new();
-    collect_above(&slide.shapes, target, &mut above);
+    collect_above(&slide.shapes, target, &mut above, split);
     if let Some(next) = live.get(i + 1) {
         let mut above_next = std::collections::HashSet::new();
-        collect_above(&slide.shapes, *next, &mut above_next);
+        collect_above(&slide.shapes, *next, &mut above_next, split);
         above.retain(|id| !above_next.contains(id));
     }
     if above.is_empty() {

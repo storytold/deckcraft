@@ -119,6 +119,9 @@ struct PaintFrame {
     /// layer `k + 1`, or above the top layer), rendered with a transparent background and painted
     /// over the whole slide at its stack position, so translucent static content composites once.
     overlays: Vec<(ShapeId, Option<FrameKey>)>,
+    /// The complete image of the incoming slide while a transition plays, so its bands are not
+    /// lost beneath the transition layers.
+    incoming: Option<FrameKey>,
     morph: Option<FrameKey>,
     old: Option<FrameKey>,
     parts: [Option<FrameKey>; 4],
@@ -330,6 +333,13 @@ impl ShowFrames {
         self.store.as_ref()?.source(ctx, key, key.revision())
     }
 
+    /// Retained incoming pixels of a transition, including the bands the split base leaves out.
+    #[cfg(test)]
+    pub(crate) fn incoming_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
+        let key = self.prepared.as_ref()?.incoming.as_ref()?;
+        self.store.as_ref()?.source(ctx, key, key.revision())
+    }
+
     /// Retained preview pixels for the wanted identity, if the store still owns them.
     pub(crate) fn next_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
         let key = &self.next.as_ref()?.0;
@@ -530,8 +540,33 @@ pub(crate) fn prepare(
             .map(|m| m.id),
     );
     let media_uid = show.doc_uid;
-    let framed: Vec<_> =
-        clips.iter().filter(|m| m.clip.video && !hidden.contains(&m.id) && media.texture_in(media_uid, m.id).is_some()).map(|m| m.id).collect();
+    let clip_states: Vec<(ShapeId, ShapeState)> = clips
+        .iter()
+        .filter(|m| crate::media::is_recorded_cameo(doc, slide, m.id))
+        .map(|m| {
+            let mut state = anim(m.id);
+            for ancestor in ancestors_of(&doc.slides[slide].shapes, m.id) {
+                let parent = anim(ancestor);
+                state.visible &= parent.visible && !hidden.contains(&ancestor);
+                state.opacity *= parent.opacity;
+            }
+            (m.id, state)
+        })
+        .collect();
+    let clip_state = |id: ShapeId| clip_states.iter().find(|(state_id, _)| *state_id == id).map(|(_, state)| state);
+    // A recorded Cameo the animation hides (or fades fully out) is not painted as a live layer, so
+    // it must not own a band either: the band would never paint, and the static content above it
+    // moved out of the base would disappear.
+    let framed: Vec<_> = clips
+        .iter()
+        .filter(|m| {
+            m.clip.video
+                && !hidden.contains(&m.id)
+                && media.texture_in(media_uid, m.id).is_some()
+                && clip_state(m.id).is_none_or(|state| state.visible && state.opacity > 0.0)
+        })
+        .map(|m| m.id)
+        .collect();
     let full_screen = clips.iter().any(|m| {
         framed.contains(&m.id)
             && m.clip.full_screen
@@ -551,19 +586,6 @@ pub(crate) fn prepare(
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the band.
     let has_camera = camera.texture().is_some();
-    let clip_states: Vec<(ShapeId, ShapeState)> = clips
-        .iter()
-        .filter(|m| crate::media::is_recorded_cameo(doc, slide, m.id))
-        .map(|m| {
-            let mut state = anim(m.id);
-            for ancestor in ancestors_of(&doc.slides[slide].shapes, m.id) {
-                let parent = anim(ancestor);
-                state.visible &= parent.visible && !hidden.contains(&ancestor);
-                state.opacity *= parent.opacity;
-            }
-            (m.id, state)
-        })
-        .collect();
     let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState, egui::TextureHandle)> = if full_screen || !has_camera {
         vec![]
     } else {
@@ -595,7 +617,11 @@ pub(crate) fn prepare(
     }
     let top_order = |id: ShapeId| paint.iter().position(|&x| x == id).unwrap_or(usize::MAX);
     live_order.sort_by_key(|id| top_order(*id));
-    let frame_skip = if full_screen { vec![] } else { base_skip(doc, slide, &live_order) };
+    // A group the animation makes translucent is drawn as its own opacity layer; splitting its
+    // children around a live child would apply that opacity twice and let overlapping siblings
+    // show through each other, so its split stops at the group.
+    let split = |shape: &deckcraft_model::Shape| anim(shape.id).opacity >= 0.999;
+    let frame_skip = if full_screen { vec![] } else { base_skip(doc, slide, &live_order, &split) };
     let key = Key {
         slide,
         step: show.state.step,
@@ -608,6 +634,37 @@ pub(crate) fn prepare(
         ink: ink_until_ms.map(|cutoff| visible_ink_count(doc, slide, cutoff)),
     };
     let back_key = BackKey { slide, size, doc: key.doc };
+    // A transition's incoming layer is the complete slide: the split base leaves the bands above
+    // the lowest live layer out, and those bands paint beneath the transition layers, so using it
+    // would drop foreground text above a live Cameo until the transition ends.
+    let transiting = show.trans.as_ref().is_some_and(|tr| tr.kind != "morph" && now - tr.start < tr.dur.max(0.01));
+    let incoming = if transiting {
+        let mut full = key.clone();
+        full.skip = Vec::new();
+        let full = FrameKey::Frame(full);
+        if animating || store.state(ctx, &full, full.revision()).shown().is_none() {
+            let image = render_frame(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                shape_hidden.clone(),
+                &[],
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                None,
+                ink_until_ms,
+            );
+            put_frame(&store, ctx, full.clone(), doc.clone(), image);
+        }
+        Some(full)
+    } else {
+        None
+    };
     let frame_key = FrameKey::Frame(key.clone());
     let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
     if texture.is_none()
@@ -650,7 +707,7 @@ pub(crate) fn prepare(
     show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
     let mut overlays = Vec::with_capacity(live_order.len());
     for (i, &target) in live_order.iter().enumerate() {
-        let skip = if full_screen { None } else { band_skip(doc, slide, &live_order, i) };
+        let skip = if full_screen { None } else { band_skip(doc, slide, &live_order, i, &split) };
         let Some(skip) = skip else {
             overlays.push((target, None));
             continue;
@@ -677,8 +734,18 @@ pub(crate) fn prepare(
         overlays.push((target, Some(overlay)));
     }
     let live = (!cameos.is_empty()).then_some(CameraLayer { cameos });
-    let mut prepared =
-        PaintFrame { key: key.clone(), hidden, live, clip_states, overlays, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+    let mut prepared = PaintFrame {
+        key: key.clone(),
+        hidden,
+        live,
+        clip_states,
+        overlays,
+        incoming,
+        morph: None,
+        old: None,
+        parts: [None, None, None, None],
+        layers: vec![],
+    };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared, ink_until_ms);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
@@ -915,9 +982,9 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
         for layer in &frame.layers {
             let key = match layer.source {
                 Source::Old => frame.old.as_ref(),
-                Source::New => frames.current.as_ref().map(|(key, _)| key),
+                Source::New => frame.incoming.as_ref().or_else(|| frames.current.as_ref().map(|(key, _)| key)),
                 Source::OldBack => frame.parts[0].as_ref().or(frame.old.as_ref()),
-                Source::NewBack => frame.parts[2].as_ref().or_else(|| frames.current.as_ref().map(|(key, _)| key)),
+                Source::NewBack => frame.parts[2].as_ref().or_else(|| frame.incoming.as_ref()).or_else(|| frames.current.as_ref().map(|(key, _)| key)),
                 Source::OldContent => frame.parts[1].as_ref(),
                 Source::NewContent => frame.parts[3].as_ref(),
                 Source::Black | Source::White => None,

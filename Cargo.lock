@@ -2477,6 +2477,7 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "libc",
  "log",
  "rfd",
  "serde_json",
