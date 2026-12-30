@@ -521,6 +521,19 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The outlines of the placeholders of a slide's layout.
+fn outlines(doc: &Presentation, index: usize) -> Vec<(deckcraft_model::Placeholder, deckcraft_model::Geom)> {
+    let layout = doc.slides.get(index).and_then(|sl| doc.layout(sl.layout));
+    layout.map(|(_, l)| l.shapes.iter().filter_map(|s| Some((s.ph.clone()?, s.geom.clone()))).collect()).unwrap_or_default()
+}
+
+fn outline_of<'a>(
+    outlines: &'a [(deckcraft_model::Placeholder, deckcraft_model::Geom)],
+    ph: &deckcraft_model::Placeholder,
+) -> Option<&'a deckcraft_model::Geom> {
+    outlines.iter().find(|(q, _)| q.kind == ph.kind && q.idx == ph.idx).map(|(_, g)| g)
+}
+
 /// Re-map a slide's placeholders onto a new layout (content kept, matched by type/index).
 pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> Result<()> {
     let lay_shapes: Vec<deckcraft_model::Shape> =
@@ -536,12 +549,7 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
         })
         .unwrap_or_default();
     // The outlines the slide's placeholders have from the old layout: those follow the new one.
-    let old_geoms: Vec<_> = doc
-        .slides
-        .get(index)
-        .and_then(|sl| doc.layout(sl.layout))
-        .map(|(_, l)| l.shapes.iter().filter_map(|s| Some((s.ph.as_ref()?.clone(), s.geom.clone()))).collect())
-        .unwrap_or_default();
+    let old_geoms = outlines(doc, index);
     let mut fresh = vec![];
     for ls in lay_shapes.iter().filter(|x| x.ph.as_ref().is_some_and(|p| !p.kind.is_footer_kind())) {
         let id = deckcraft_model::ShapeId(doc.alloc_id().ok_or_else(|| bad("slide.layout", NO_ID_SPACE))?);
@@ -565,7 +573,7 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
             Some(k) => {
                 let mut o = old.remove(k);
                 if let Some(p) = o.ph.as_mut() {
-                    if old_geoms.iter().any(|(q, g)| q.kind == p.kind && q.idx == p.idx && *g == o.geom) {
+                    if outline_of(&old_geoms, p) == Some(&o.geom) {
                         o.geom = ls.geom.clone();
                     }
                     p.kind = lph.kind;
@@ -627,16 +635,17 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|doc, sel| {
         let layout = doc.slides.get(i).map(|x| x.layout).unwrap_or_default();
         apply_layout(doc, i, layout)?;
+        let outlines = outlines(doc, i);
         if let Some(sl) = doc.slides.get_mut(i) {
             let sl = Arc::make_mut(sl);
             sl.background = None;
             for sh in &mut sl.shapes {
-                if sh.ph.is_some() {
+                if let Some(ph) = &sh.ph {
+                    sh.geom = outline_of(&outlines, ph).cloned().unwrap_or_default();
                     sh.xfrm = None;
                     sh.fill = None;
                     sh.line = None;
                     sh.effects = None;
-                    sh.geom = Default::default();
                     if let Some(t) = sh.text.as_mut() {
                         t.body = Default::default();
                         t.list_style = Default::default();
@@ -1469,6 +1478,11 @@ mod tests {
         assert_eq!(round(&s), 0, "back to a plain one");
         s.execute("slide.layout", &json!({"layout": "pictureWithCaption"})).expect("layout");
         assert_eq!(round(&s), 1, "a layout applied");
+        s.execute("slide.reset", &json!({})).expect("reset");
+        assert_eq!(round(&s), 1, "the slide reset");
+        let plain = deckcraft_pptx::export(&Session::with_new().doc().expect("doc").doc).expect("export");
+        s.execute("design.browseTheme", &json!({"name": "plain.pptx", "data": crate::cmd::base64_encode(&plain)})).expect("theme");
+        assert_eq!(round(&s), 0, "a theme whose layout is plain");
     }
 
     #[test]

@@ -391,13 +391,13 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         let moves: Vec<(usize, deckcraft_model::LayoutId)> =
             doc.slides.iter().enumerate().filter_map(|(i, sl)| old.layout(sl.layout).and_then(|l| matching_layout(&m, l)).map(|l| (i, l))).collect();
         let layouts = m.layouts.len();
-        if old.preserve {
-            doc.masters.insert(mi, Arc::new(m));
-        } else if let Some(slot) = doc.masters.get_mut(mi) {
-            *slot = Arc::new(m);
-        }
+        doc.masters.insert(mi, Arc::new(m));
         for (i, l) in &moves {
             super::slide::apply_layout(doc, *i, *l)?;
+        }
+        // Kept until here: what the slides had from their old layouts follows the new ones.
+        if !old.preserve {
+            doc.masters.remove(mi + 1);
         }
         if let Target::Layout { master, .. } = sel.target {
             sel.target = Target::Master { master };
