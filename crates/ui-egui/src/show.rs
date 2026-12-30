@@ -1501,6 +1501,60 @@ fn laser_commands(show: &Show, doc: &Presentation) -> Vec<serde_json::Value> {
     }
     out
 }
+/// The commands that write a take into the deck: the timings of every visited slide, the
+/// recorded ink, narration and laser, and the setup that turns the timings on. Returns the
+/// commands with the number of narration slides that were cut and the number of narrations
+/// that were written.
+fn take_commands(show: &Show, doc: &Presentation) -> (Vec<serde_json::Value>, usize, usize) {
+    let mut commands: Vec<serde_json::Value> = Vec::new();
+    if show.record {
+        let mut touched: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
+        touched.extend(show.recorded.iter().map(|(i, ..)| *i));
+        touched.extend(show.narration.iter().map(|(i, ..)| *i));
+        touched.extend(show.laser_saved.iter().map(|(i, _)| *i));
+        touched.sort_unstable();
+        touched.dedup();
+        for i in touched {
+            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
+        }
+    }
+    // A slide revisited during rehearsal has several timing entries; only the last one is
+    // meaningful, and one command per revisit would blow the 10,000-command batch limit.
+    let mut timings = std::collections::BTreeMap::new();
+    for (i, secs) in &show.timings {
+        timings.insert(*i, *secs);
+    }
+    for (i, secs) in timings {
+        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+        commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
+    }
+    let mut cut = 0usize;
+    let mut recorded_narration = 0usize;
+    if show.record {
+        for (i, pts, mode, color, width, at_ms) in &show.recorded {
+            let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
+            commands.push(json!({"id": "ink.stroke", "params": {
+                "index": i,
+                "points": points,
+                "width": width,
+                "color": [color.r, color.g, color.b],
+                "highlighter": *mode == InkMode::Highlighter,
+                "at": at_ms,
+            }}));
+        }
+        for (i, rate, samples) in &show.narration {
+            let Some(wav) = narration_wav(*rate, samples) else { continue };
+            cut += usize::from(wav.cut);
+            recorded_narration = recorded_narration.saturating_add(1);
+            commands.push(json!({"id": "show.narration", "params": {
+                "index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
+            }}));
+        }
+        commands.extend(laser_commands(show, doc));
+        commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
+    }
+    (commands, cut, recorded_narration)
+}
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
@@ -1561,53 +1615,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
         show.take_sealed = true;
     }
-    let mut commands: Vec<serde_json::Value> = Vec::new();
-    if show.record {
-        let mut touched: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
-        touched.extend(show.recorded.iter().map(|(i, ..)| *i));
-        touched.extend(show.narration.iter().map(|(i, ..)| *i));
-        touched.extend(show.laser_saved.iter().map(|(i, _)| *i));
-        touched.sort_unstable();
-        touched.dedup();
-        for i in touched {
-            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
-        }
-    }
-    // A slide revisited during rehearsal has several timing entries; only the last one is
-    // meaningful, and one command per revisit would blow the 10,000-command batch limit.
-    let mut timings = std::collections::BTreeMap::new();
-    for (i, secs) in &show.timings {
-        timings.insert(*i, *secs);
-    }
-    for (i, secs) in timings {
-        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
-        commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
-    }
-    let mut cut = 0usize;
-    let mut recorded_narration = 0usize;
-    if show.record {
-        for (i, pts, mode, color, width, at_ms) in &show.recorded {
-            let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
-            commands.push(json!({"id": "ink.stroke", "params": {
-                "index": i,
-                "points": points,
-                "width": width,
-                "color": [color.r, color.g, color.b],
-                "highlighter": *mode == InkMode::Highlighter,
-                "at": at_ms,
-            }}));
-        }
-        for (i, rate, samples) in &show.narration {
-            let Some(wav) = narration_wav(*rate, samples) else { continue };
-            cut += usize::from(wav.cut);
-            recorded_narration = recorded_narration.saturating_add(1);
-            commands.push(json!({"id": "show.narration", "params": {
-                "index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
-            }}));
-        }
-        commands.extend(laser_commands(show, doc));
-        commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
-    }
+    let (commands, cut, recorded_narration) = take_commands(show, doc);
     let mut failed: Vec<String> = Vec::new();
     if !commands.is_empty() {
         if commands.len() > 10_000 {

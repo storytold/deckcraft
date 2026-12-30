@@ -74,11 +74,9 @@ impl SlideApp {
             return self.open_path(path);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match self.opening_jobs.submit(path, &self.host) {
-            Ok(key) => {
-                self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key, identity: same_file_key(path) });
-            }
-            Err(error) => return Err(error),
+        {
+            let key = self.opening_jobs.submit(path, &self.host)?;
+            self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key, identity: same_file_key(path) });
         }
         Ok(())
     }

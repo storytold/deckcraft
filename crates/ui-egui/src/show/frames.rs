@@ -529,7 +529,7 @@ pub(crate) fn prepare(
                 let (x, parent, affine) = (placement.x, placement.parent, placement.affine);
                 let turn = shape.effects.as_ref().and_then(|e| e.raw3d.as_deref()).and_then(|raw| deckcraft_render::camera_rotation(raw, x.w, x.h));
                 let mut state = anim(shape.id);
-                let (ancestor_opacity, ancestor_clip) = crate::camera::ancestor_state(&placement, |id| anim(id));
+                let (ancestor_opacity, ancestor_clip) = crate::camera::ancestor_state(&placement, &anim);
                 if ancestor_opacity <= 0.0 {
                     return None;
                 }

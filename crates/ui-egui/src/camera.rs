@@ -1468,7 +1468,8 @@ mod tests {
             kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
             ..Default::default()
         };
-        let placements = cameo_placements(&[group]);
+        let shapes = [group];
+        let placements = cameo_placements(&shapes);
         assert_eq!(placements.len(), 1);
         assert_eq!(placements[0].ancestors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ShapeId(1)]);
     }
@@ -1512,8 +1513,7 @@ mod tests {
         let ctx = egui::Context::default();
         let image = ColorImage::new([2, 1], vec![Color32::from_rgb(200, 30, 30); 2]);
         let base = ctx.load_texture("live", image, TextureOptions::NEAREST);
-        let mut host = CameraHost::default();
-        host.texture = Some((1, base));
+        let mut host = CameraHost { texture: Some((1, base)), ..Default::default() };
         let frame = |seq| {
             std::sync::Arc::new(CameraFrame {
                 seq,
@@ -1530,11 +1530,11 @@ mod tests {
             fill: Some(Fill::Picture(PictureFill { adjust: PictureAdjust { grayscale: true, ..Default::default() }, ..Default::default() })),
             ..Default::default()
         };
-        host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
-        host.cameo_texture(&shape(2), &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(2), &ctx).expect("corrected texture");
         assert_eq!(host.adjusted.borrow().len(), 2);
         host.frame = Some(frame(2));
-        host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
         let cache = host.adjusted.borrow();
         assert!(
             cache.iter().all(|(_, s, ..)| *s == 2),
@@ -2187,16 +2187,18 @@ mod tests {
         let ctx = egui::Context::default();
         let image = ColorImage::new([2, 1], vec![Color32::from_rgb(200, 30, 30); 2]);
         let base = ctx.load_texture("live", image, egui::TextureOptions::NEAREST);
-        let mut host = CameraHost::default();
-        host.texture = Some((1, base.clone()));
-        host.frame = Some(std::sync::Arc::new(CameraFrame {
-            seq: 1,
-            at: web_time::Instant::now(),
-            source_t: None,
-            width: 2,
-            height: 1,
-            rgba: std::sync::Arc::from(vec![200u8, 30, 30, 255, 200, 30, 30, 255]),
-        }));
+        let host = CameraHost {
+            texture: Some((1, base.clone())),
+            frame: Some(std::sync::Arc::new(CameraFrame {
+                seq: 1,
+                at: web_time::Instant::now(),
+                source_t: None,
+                width: 2,
+                height: 1,
+                rgba: std::sync::Arc::from(vec![200u8, 30, 30, 255, 200, 30, 30, 255]),
+            })),
+            ..Default::default()
+        };
         let shape =
             |id, adjust| Shape { id: ShapeId(id), fill: Some(Fill::Picture(PictureFill { adjust, ..Default::default() })), ..Default::default() };
         let gray = shape(1, PictureAdjust { grayscale: true, ..Default::default() });

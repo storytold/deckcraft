@@ -910,7 +910,7 @@ fn paragraph_animations_follow_the_order_their_triggers_were_clicked() {
 #[test]
 fn a_show_starts_with_the_presentation_pen_color() {
     let pen = deckcraft_model::Rgba::rgb(0x12, 0x34, 0x56);
-    let mut s = deckcraft_engine::Session::with_new();
+    let s = deckcraft_engine::Session::with_new();
     let mut doc = (*s.active().unwrap().doc).clone();
     doc.show.pen_color = pen;
     let mut show = Show::new(&doc, 0, false, false);

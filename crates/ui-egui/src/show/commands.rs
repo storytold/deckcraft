@@ -182,11 +182,7 @@ pub(crate) fn run_command(
             {
                 // Escape over the confirmation means Keep, not a second close request that
                 // leaves the question up forever.
-                if show.record_view.close_confirm {
-                    show.record_view.close_confirm = false;
-                } else {
-                    show.record_view.close_confirm = true;
-                }
+                show.record_view.close_confirm = !show.record_view.close_confirm;
                 return true;
             }
             if !handled {
