@@ -1681,6 +1681,17 @@ fn an_unreadable_picture_is_marked_in_its_own_place() {
     for (x, y) in [(50, 30), (350, 280), (290, 330), (420, 330)] {
         assert_eq!(img.pixel(x, y)[..3], [255, 255, 255], "{x} {y}");
     }
+    // Called with another transform left over from what was drawn before.
+    let mut ctx = vello_cpu::RenderContext::new(100, 100);
+    ctx.set_transform(kurbo::Affine::translate((50.0, 50.0)));
+    let fill = PictureFill { media, ..Default::default() };
+    let drawn = crate::paint::picture(&mut ctx, &p, &fill, kurbo::Rect::new(0.0, 0.0, 20.0, 20.0), kurbo::Affine::translate((10.0, 10.0)), None);
+    assert!(!drawn);
+    ctx.flush();
+    let mut px = vec![0u8; 100 * 100 * 4];
+    ctx.render(vello_cpu::PixmapMut::new(100, 100, &mut px).unwrap(), &mut vello_cpu::Resources::new());
+    let grey = |x: usize, y: usize| px[(y * 100 + x) * 4 + 3] > 0;
+    assert!(grey(20, 14) && !grey(60, 54), "in its own place");
 }
 
 #[test]
