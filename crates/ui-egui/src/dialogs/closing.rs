@@ -200,17 +200,32 @@ impl SlideApp {
     }
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
+    /// The approval covers the document states it was given for: a document changed since its
+    /// answer (a recording inserted after a Stop held the close) needs its own question.
     pub(crate) fn quit_allowed(&self) -> bool {
-        !self.session.documents().iter().any(|doc| doc.is_dirty())
-            || self
-                .dialogs
-                .closing
-                .as_ref()
-                .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled())
+        if !self.session.documents().iter().any(|doc| doc.is_dirty()) {
+            return true;
+        }
+        let Some(closing) = self.dialogs.closing.as_ref() else { return false };
+        closing.scope == CloseScope::Quit
+            && closing.guard.is_finished()
+            && !closing.guard.is_cancelled()
+            && self
+                .session
+                .documents()
+                .iter()
+                .filter(|doc| doc.is_dirty())
+                .all(|doc| closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
     }
 }
 
 impl Closing {
+    /// Whether the guard finished asking; its approval may no longer cover a document edited
+    /// since it was given.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.guard.is_finished()
+    }
+
     /// Records the matching save's terminal outcome once for the closing pump.
     pub(crate) fn settle(&mut self, uid: u64, outcome: SaveOutcome) {
         if self.pending_uid == Some(uid) && self.completion.is_none() && !matches!(outcome, SaveOutcome::Pending) {

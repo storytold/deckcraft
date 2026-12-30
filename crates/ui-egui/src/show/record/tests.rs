@@ -29,7 +29,7 @@ fn control_stop_and_pause_finalize_without_a_visible_pass() {
     let mut show = Show::new(&doc, 0, false, false);
     show.doc_uid = Some(uid);
     show.record = true;
-    show.slide_id = Some(doc.slides[0].id);
+    show.slide = Some(super::super::RecordedSlide::from_id(&doc, doc.slides[0].id).expect("the slide is in the presentation"));
     show.record_view.devices.mic.status = devices::DeviceStatus::Off;
     let mut rec = std::mem::take(&mut show.record_view);
     rec.start(&mut show, 0.0);
@@ -141,7 +141,7 @@ fn control_times_follow_the_show_hold_clock() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.started = true;
-    show.slide_id = Some(doc.slides[0].id);
+    show.slide = Some(super::super::RecordedSlide::from_id(&doc, doc.slides[0].id).expect("the slide is in the presentation"));
     show.record_view.devices.mic.status = devices::DeviceStatus::Off;
     let mut rec = std::mem::take(&mut show.record_view);
     rec.start(&mut show, 0.5);
@@ -480,15 +480,24 @@ fn a_microphone_failure_is_reported_even_after_a_retry() {
 fn a_retained_rejected_take_cannot_be_overwritten_by_record() {
     let mut h = harness(app_with(1));
     open_record(&mut h, 0);
-    let slide = h.state().session.active().unwrap().doc.slides[0].id;
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let recorded = super::super::RecordedSlide::from_id(&doc, slide).expect("the slide is in the presentation");
     {
         let show = h.state_mut().show.as_mut().unwrap();
         show.begin_recording(0.0);
         show.record = true;
         show.record_view.captured = true;
-        show.slide_id = Some(slide);
-        show.timings.push((slide, 2.0));
-        show.recorded.push((slide, vec![(0.1, 0.1), (0.2, 0.2)], crate::show::InkMode::Pen, deckcraft_color::Rgba::rgb(255, 0, 0), 2.0, 0));
+        show.slide = Some(recorded);
+        show.timings.push((recorded, 2.0));
+        show.recorded.push(crate::show::RecordedStroke {
+            slide: recorded,
+            points: vec![(0.1, 0.1), (0.2, 0.2)],
+            mode: crate::show::InkMode::Pen,
+            color: deckcraft_color::Rgba::rgb(255, 0, 0),
+            width: 2.0,
+            at_ms: 0,
+        });
         show.narration_cut = true;
         show.record_view.awaiting_retry = true;
         show.record_view.status = RecordStatus::Idle;
@@ -618,7 +627,7 @@ fn automation_cannot_interrupt_a_users_live_microphone_take() {
     let mut show = Show::new(&doc, 0, false, false);
     show.doc_uid = Some(uid);
     show.record = true;
-    show.slide_id = Some(doc.slides[0].id);
+    show.slide = Some(super::super::RecordedSlide::from_id(&doc, doc.slides[0].id).expect("the slide is in the presentation"));
     show.record_view.devices.mic.status = devices::DeviceStatus::On;
     let mut rec = std::mem::take(&mut show.record_view);
     rec.start(&mut show, 0.0);

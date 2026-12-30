@@ -6658,6 +6658,16 @@ fn shape_geometry_commands_limit_size_and_position() {
     s.execute("shape.resize", &json!({"w": 30000, "lockAspect": true})).unwrap();
     let x = xfrm(&s);
     assert!((x.w / x.h - 2.0).abs() < 1e-9 && x.h > 0.0, "a width-limited resize keeps the ratio too: {x:?}");
+    // An extreme locked request caps the pair from the ratio instead of overflowing to a
+    // NaN or a zero side: height-driven and width-driven overflow both land on the capped size.
+    s.execute("shape.setBounds", &json!({"x": 0, "y": 0, "w": 324, "h": 162})).unwrap();
+    s.execute("shape.resize", &json!({"h": 1e308, "lockAspect": true})).unwrap();
+    let x = xfrm(&s);
+    assert!((x.w - 15_840.0).abs() < 1e-6 && (x.h - 7_920.0).abs() < 1e-6, "a height-driven overflow lands on the capped ratio: {x:?}");
+    s.execute("shape.setBounds", &json!({"x": 0, "y": 0, "w": 162, "h": 324})).unwrap();
+    s.execute("shape.resize", &json!({"w": 1e308, "lockAspect": true})).unwrap();
+    let x = xfrm(&s);
+    assert!((x.w - 7_920.0).abs() < 1e-6 && (x.h - 15_840.0).abs() < 1e-6, "a width-driven overflow lands on the capped ratio: {x:?}");
     s.execute("shape.move", &json!({"x": 1e100, "y": -1e100})).unwrap();
     let x = xfrm(&s);
     assert!(within(&s), "move stored {x:?}");

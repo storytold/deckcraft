@@ -74,7 +74,7 @@ pub(crate) struct RecordedSlide {
 }
 
 impl RecordedSlide {
-    pub(crate) fn of(slide: &Slide) -> Self {
+    pub(crate) fn of(slide: &std::sync::Arc<Slide>) -> Self {
         RecordedSlide { id: slide.id, instance: slide.instance_id() }
     }
 

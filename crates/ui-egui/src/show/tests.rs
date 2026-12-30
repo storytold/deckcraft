@@ -18,6 +18,12 @@ use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
 use std::sync::Arc;
 
+/// The recorded slide identity for `id` in `doc`: the id and the instance of the slide it
+/// names now, so a take can tell it from a replacement that reuses the id.
+fn recorded_slide(doc: &Presentation, id: deckcraft_model::SlideId) -> super::RecordedSlide {
+    super::RecordedSlide::from_id(doc, id).expect("the slide is in the presentation")
+}
+
 /// #1005: shapes stacked above a playing video must be drawn over its frame; the video, what
 /// is below it and other videos stay out of that overlay.
 #[test]
@@ -1873,7 +1879,7 @@ fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late()
     let mut show = Show::new(&doc, 0, false, false);
     show.begin_recording(0.0);
     show.record = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.slide_visit = 1;
     show.mic_ok = true;
     show.slide_start = 10.0;
@@ -1946,9 +1952,10 @@ fn a_preview_reveal_cutoff_tracks_recorded_stroke_times() {
 #[test]
 fn an_audible_short_segment_keeps_the_whole_captured_duration_checked() {
     let session = deckcraft_engine::Session::with_new();
-    let slide = session.active().unwrap().doc.slides[0].id;
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
     let rate = 8_000u32;
-    let mut entry = super::NarrationTake::new(slide, 1, rate);
+    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, rate);
     let mut cut = false;
     super::push_narration(&mut entry, 0, vec![0.05f32; rate as usize / 10], &mut cut);
     let paused_at = entry.samples.len();
@@ -1960,9 +1967,10 @@ fn an_audible_short_segment_keeps_the_whole_captured_duration_checked() {
 #[test]
 fn captured_silence_after_speech_does_not_discard_the_narration() {
     let session = deckcraft_engine::Session::with_new();
-    let slide = session.active().unwrap().doc.slides[0].id;
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
     let rate = 8_000u32;
-    let mut entry = super::NarrationTake::new(slide, 1, rate);
+    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, rate);
     let mut speech = vec![0.05f32; rate as usize];
     speech.extend(vec![0.0f32; 59 * rate as usize]);
     let mut cut = false;
@@ -1979,14 +1987,14 @@ fn laser_segments_of_one_visit_combine() {
     let doc = session.active().unwrap().doc.clone();
     let slide = doc.slides[0].id;
     let mut show = Show::new(&doc, 0, false, false);
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.begin_recording(0.0);
     show.laser_live = vec![(1.0, 1.0, 0)];
     show.stash_laser(&doc, true);
     show.laser_live = vec![(2.0, 2.0, 100)];
     show.stash_laser(&doc, true);
     assert_eq!(show.laser_saved.len(), 1, "two segments in one visit make one trace");
-    assert_eq!(show.laser_saved[0].2.len(), 2);
+    assert_eq!(show.laser_saved[0].points.len(), 2);
     show.slide_visit = show.slide_visit.wrapping_add(1);
     show.laser_live = vec![(3.0, 3.0, 200)];
     show.stash_laser(&doc, true);
@@ -1995,14 +2003,14 @@ fn laser_segments_of_one_visit_combine() {
     // A merged visit larger than the parser's 4096-sample limit is downsampled, not truncated
     // to the first segment.
     let mut big = Show::new(&doc, 0, false, false);
-    big.slide_id = Some(slide);
+    big.slide = Some(recorded_slide(&doc, slide));
     big.begin_recording(0.0);
     big.laser_live = (0..4096).map(|i| (i as f64, 0.0, i as u32)).collect();
     big.stash_laser(&doc, true);
     big.laser_live = (0..100).map(|i| (5000.0 + i as f64, 0.0, 5000 + i as u32)).collect();
     big.stash_laser(&doc, true);
-    assert_eq!(big.laser_saved[0].2.len(), 4096, "the merged trace stays within the parser limit");
-    assert_eq!(big.laser_saved[0].2.last().map(|p| p.2), Some(5000 + 99), "the last sample of the visit survives the downsample");
+    assert_eq!(big.laser_saved[0].points.len(), 4096, "the merged trace stays within the parser limit");
+    assert_eq!(big.laser_saved[0].points.last().map(|p| p.2), Some(5000 + 99), "the last sample of the visit survives the downsample");
 }
 
 /// A pen drag spanning a stop and restart only records the points collected after the restart.
@@ -2012,7 +2020,7 @@ fn restarting_a_take_clears_captured_flags_on_live_strokes() {
     let doc = session.active().unwrap().doc.clone();
     let slide = doc.slides[0].id;
     let mut show = Show::new(&doc, 0, false, false);
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.record = true;
     show.begin_recording(0.0);
     show.strokes.push(super::LiveStroke {
@@ -2029,9 +2037,10 @@ fn restarting_a_take_clears_captured_flags_on_live_strokes() {
 #[test]
 fn narration_padding_does_not_hide_captured_speech() {
     let session = deckcraft_engine::Session::with_new();
-    let slide = session.active().unwrap().doc.slides[0].id;
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
     let rate = 8_000u32;
-    let mut entry = super::NarrationTake::new(slide, 1, rate);
+    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, rate);
     let pad = 50 * rate as usize;
     let speech = vec![0.05f32; rate as usize / 2];
     let mut cut = false;
@@ -2039,7 +2048,7 @@ fn narration_padding_does_not_hide_captured_speech() {
     assert!(!cut);
     let wav = super::narration_wav(&entry).expect("quiet speech after long padding is audible");
     assert!(wav.wav.len() > pad * 2, "the zeros are kept in the WAV for alignment");
-    let mut silent = super::NarrationTake::new(slide, 2, rate);
+    let mut silent = super::NarrationTake::new(recorded_slide(&doc, slide), 2, rate);
     super::push_narration(&mut silent, pad, vec![0.0f32; rate as usize * 2], &mut cut);
     assert!(super::narration_wav(&silent).is_none(), "pure silence is skipped");
 }
@@ -2057,10 +2066,10 @@ fn save_take_requires_window_authority_before_committing_a_stopped_take() {
     show.begin_recording(0.0);
     show.doc_uid = Some(uid);
     show.record = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.record_view.captured = true;
     show.record_view.status = super::record::RecordStatus::Idle;
-    show.timings.push((slide, 1.5));
+    show.timings.push((recorded_slide(&doc, slide), 1.5));
     let before = app.session.active().unwrap().doc.clone();
     let problem = match super::save_take(&mut app, &mut show, 2.0) {
         super::SaveOutcome::Retry(problem) => problem,
@@ -2094,9 +2103,16 @@ fn a_rejected_take_is_kept_for_a_retry() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(slide);
-    show.timings.push((slide, 1.5));
-    show.recorded.push((slide, vec![(f64::NAN, 1.0), (2.0, 3.0)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(255, 0, 0), 2.0, 0));
+    show.slide = Some(recorded_slide(&doc, slide));
+    show.timings.push((recorded_slide(&doc, slide), 1.5));
+    show.recorded.push(super::RecordedStroke {
+        slide: recorded_slide(&doc, slide),
+        points: vec![(f64::NAN, 1.0), (2.0, 3.0)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(255, 0, 0),
+        width: 2.0,
+        at_ms: 0,
+    });
     let problem = match super::save_take(&mut app, &mut show, 2.0) {
         super::SaveOutcome::Retry(problem) => problem,
         _ => panic!("the bad stroke rejects the take"),
@@ -2156,9 +2172,9 @@ fn a_take_targets_the_slide_it_recorded_after_a_slide_move() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(recorded);
+    show.slide = Some(recorded_slide(&doc, recorded));
     show.slide_start = 0.0;
-    show.timings.push((recorded, 3.0));
+    show.timings.push((recorded_slide(&doc, recorded), 3.0));
     app.session.execute("slide.move", &json!({"from": 0, "to": 1})).unwrap();
     let moved_to = app.session.active().unwrap().doc.slide_index(recorded).unwrap();
     assert_eq!(moved_to, 1, "the recorded slide is now second");
@@ -2205,8 +2221,8 @@ fn a_deleted_slide_is_reported_before_the_take_is_consumed() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(gone);
-    show.timings.push((gone, 2.0));
+    show.slide = Some(recorded_slide(&doc, gone));
+    show.timings.push((recorded_slide(&doc, gone), 2.0));
     app.session.execute("slide.delete", &json!({"index": 1})).unwrap();
     let problem = match super::save_take(&mut app, &mut show, 2.0) {
         super::SaveOutcome::Retry(problem) => problem,
@@ -2234,11 +2250,11 @@ fn a_retried_rehearsal_keeps_its_frozen_timings() {
     let mut show = Show::new(&doc, 1, false, false);
     show.doc_uid = Some(uid);
     show.rehearse = true;
-    show.slide_id = Some(second);
+    show.slide = Some(recorded_slide(&doc, second));
     show.slide_start = 0.0;
     app.session.execute("slide.delete", &json!({"index": 1})).unwrap();
     assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Retry(_)));
-    assert_eq!(show.timings, vec![(second, 5.0)], "the first end samples the timing once");
+    assert_eq!(show.timings, vec![(recorded_slide(&doc, second), 5.0)], "the first end samples the timing once");
     app.session.execute("edit.undo", &json!({})).unwrap();
     assert!(matches!(super::save_take(&mut app, &mut show, 15.0), super::SaveOutcome::Saved), "the retry saves after restoring the slide");
     let doc = app.session.active().unwrap().doc.clone();
@@ -2263,8 +2279,8 @@ fn an_invalid_show_start_keeps_the_recording_take_running() {
         show.doc_uid = Some(uid);
         show.record = true;
         show.record_view.captured = true;
-        show.slide_id = Some(slide);
-        show.timings.push((slide, 2.0));
+        show.slide = Some(recorded_slide(&doc, slide));
+        show.timings.push((recorded_slide(&doc, slide), 2.0));
     }
     assert!(app.run("show.start", json!({"from": -1})).is_err());
     {
@@ -2292,8 +2308,8 @@ fn a_replacement_start_does_not_finalize_an_open_take() {
         show.doc_uid = Some(app.session.active().unwrap().uid);
         show.record = true;
         show.record_view.captured = true;
-        show.slide_id = Some(slide);
-        show.timings.push((slide, 1.0));
+        show.slide = Some(recorded_slide(&doc, slide));
+        show.timings.push((recorded_slide(&doc, slide), 1.0));
     }
     app.start_show(0, false);
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the refusal is reported: {:?}", app.status);
@@ -2335,7 +2351,7 @@ fn a_show_keeps_capturing_its_own_deck_after_a_tab_switch() {
     h.run_steps(2);
     let show = h.state().show.as_ref().expect("the show stays on its own deck");
     assert_eq!(show.state.slide, 1, "navigation uses the show's two-slide deck, not the active single-slide deck");
-    assert_eq!(show.timings.first().map(|(id, _)| *id), Some(a_first), "the timing belongs to the show's slide");
+    assert_eq!(show.timings.first().map(|(id, _)| id.id), Some(a_first), "the timing belongs to the show's slide");
     assert_eq!(h.state().session.active_index(), Some(b_index), "the user's active tab is not changed");
 }
 
@@ -2347,7 +2363,7 @@ fn a_pen_drag_is_recorded_and_saved() {
     let mut show = Show::new(&doc, 0, false, false);
     show.begin_recording(0.0);
     show.record = true;
-    show.slide_id = Some(doc.slides[0].id);
+    show.slide = Some(recorded_slide(&doc, doc.slides[0].id));
     show.set_ink_mode(super::InkMode::Pen);
     let stroke = [craft::behavior::kurbo::Point::new(10.0, 10.0), craft::behavior::kurbo::Point::new(80.0, 60.0)];
     show.record_ink(&doc, &stroke, 1.0);
@@ -2407,8 +2423,8 @@ fn a_close_decision_saves_the_open_take_before_the_quit_guard() {
         show.doc_uid = Some(uid);
         show.record = true;
         show.record_view.captured = true;
-        show.slide_id = Some(slide);
-        show.timings.push((slide, 2.0));
+        show.slide = Some(recorded_slide(&doc, slide));
+        show.timings.push((recorded_slide(&doc, slide), 2.0));
     }
     assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold), "the dirty saved deck holds for the dialog");
     assert!(
@@ -2432,8 +2448,15 @@ fn a_rejected_close_save_keeps_the_show_for_a_retry() {
         show.doc_uid = Some(uid);
         show.record = true;
         show.record_view.captured = true;
-        show.slide_id = Some(slide);
-        show.recorded.push((slide, vec![(f64::NAN, 1.0)], super::InkMode::Pen, deckcraft_color::Rgba::BLACK, 2.0, 0));
+        show.slide = Some(recorded_slide(&doc, slide));
+        show.recorded.push(super::RecordedStroke {
+            slide: recorded_slide(&doc, slide),
+            points: vec![(f64::NAN, 1.0)],
+            mode: super::InkMode::Pen,
+            color: deckcraft_color::Rgba::BLACK,
+            width: 2.0,
+            at_ms: 0,
+        });
     }
     assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold));
     let show = app.show.as_ref().expect("the refused take's show stays");
@@ -2441,7 +2464,7 @@ fn a_rejected_close_save_keeps_the_show_for_a_retry() {
     // The user restores the bad stroke and requests close again: the fresh request retries.
     {
         let show = app.show.as_mut().unwrap();
-        show.recorded[0].1 = vec![(1.0, 1.0), (2.0, 2.0)];
+        show.recorded[0].points = vec![(1.0, 1.0), (2.0, 2.0)];
         app.close_take_refused = false;
     }
     assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold), "the saved deck holds for the quit dialog");
@@ -2468,8 +2491,15 @@ fn starting_another_show_never_finalizes_an_open_take() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(slide);
-    show.recorded.push((slide, vec![(f64::NAN, 1.0)], super::InkMode::Pen, deckcraft_color::Rgba::BLACK, 2.0, 0));
+    show.slide = Some(recorded_slide(&doc, slide));
+    show.recorded.push(super::RecordedStroke {
+        slide: recorded_slide(&doc, slide),
+        points: vec![(f64::NAN, 1.0)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::BLACK,
+        width: 2.0,
+        at_ms: 0,
+    });
     app.start_show(0, false);
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the playback start is refused: {:?}", app.status);
     let show = app.show.as_ref().unwrap();
@@ -2486,12 +2516,13 @@ fn starting_another_show_never_finalizes_an_open_take() {
 #[test]
 fn a_capped_microphone_buffer_keeps_its_real_slide_offset() {
     let session = deckcraft_engine::Session::with_new();
-    let slide = session.active().unwrap().doc.slides[0].id;
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
     let rate = 8_000u32;
-    let mut show = Show::new(&session.active().unwrap().doc, 0, false, false);
+    let mut show = Show::new(&doc, 0, false, false);
     show.begin_recording(0.0);
     show.record = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.slide_visit = 1;
     show.mic_ok = true;
     show.slide_start = 0.0;
@@ -2543,9 +2574,9 @@ fn a_new_visit_without_samples_supersedes_the_earlier_pending_narration() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(first);
+    show.slide = Some(recorded_slide(&doc, first));
     show.slide_visit = 1;
-    let mut entry = super::NarrationTake::new(first, 1, 8_000);
+    let mut entry = super::NarrationTake::new(recorded_slide(&doc, first), 1, 8_000);
     let mut cut = false;
     super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
     show.narration.push(entry);
@@ -2555,8 +2586,8 @@ fn a_new_visit_without_samples_supersedes_the_earlier_pending_narration() {
     let to_first = show.state.goto(&doc, 0);
     assert!(show.apply_with_mic(to_first, &doc, 3.0, &mut mic));
     show.slide_start = 3.0;
-    assert!(show.narration.iter().all(|n| n.slide != first), "the earlier visit's pending narration is gone");
-    assert_eq!(show.timings.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![first, second], "timings stay bound to their slides");
+    assert!(show.narration.iter().all(|n| n.slide.id != first), "the earlier visit's pending narration is gone");
+    assert_eq!(show.timings.iter().map(|(id, _)| id.id).collect::<Vec<_>>(), vec![first, second], "timings stay bound to their slides");
     assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Saved));
     let doc = app.session.active().unwrap().doc.clone();
     assert!(
@@ -2576,10 +2607,10 @@ fn returning_to_the_same_slide_during_a_pause_counts_as_a_new_visit_on_resume() 
     let mut show = Show::new(&doc, 0, false, false);
     show.begin_recording(0.0);
     show.record = true;
-    show.slide_id = Some(first);
+    show.slide = Some(recorded_slide(&doc, first));
     show.slide_visit = 1;
     show.slide_start = 0.0;
-    let mut entry = super::NarrationTake::new(first, 1, 8_000);
+    let mut entry = super::NarrationTake::new(recorded_slide(&doc, first), 1, 8_000);
     let mut cut = false;
     super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
     show.narration.push(entry);
@@ -2591,10 +2622,10 @@ fn returning_to_the_same_slide_during_a_pause_counts_as_a_new_visit_on_resume() 
     assert!(show.apply_with_mic(to_first, &doc, 8.0, &mut mic));
     show.resume_recording(10.0);
     assert!((show.slide_start - 10.0).abs() < 1e-9, "a new visit resets the slide clock even on the same slide index");
-    assert!(show.narration.iter().all(|n| n.slide != first), "the paused visit's pending narration is superseded");
+    assert!(show.narration.iter().all(|n| n.slide.id != first), "the paused visit's pending narration is superseded");
     show.end_take_timing(12.0);
     let (slide, secs) = *show.timings.last().expect("the resumed visit records a timing");
-    assert_eq!(slide, first);
+    assert_eq!(slide.id, first);
     assert!((secs - 2.0).abs() < 1e-9, "the timing is measured from resume, not negative: {secs}");
 }
 
@@ -2813,19 +2844,22 @@ fn leaving_a_slide_flushes_the_active_captured_stroke() {
     let mut show = Show::new(&doc, 0, false, false);
     show.begin_recording(0.0);
     show.record = true;
-    show.slide_id = Some(first);
+    show.slide = Some(recorded_slide(&doc, first));
     show.set_ink_mode(super::InkMode::Pen);
     show.strokes.push(super::LiveStroke {
         points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
         in_take: vec![true, true, true],
         at_ms: vec![100, 200, 300],
         recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::BLACK,
+        width: 2.0,
     });
     assert!(show.apply(super::ShowAction::Slide(1), &doc, 1.0));
     assert!(show.strokes.is_empty(), "the slide change clears live ink");
     assert_eq!(show.recorded.len(), 1, "the active captured stroke joined the take before the clear");
-    assert_eq!(show.recorded[0].0, first, "the stroke belongs to the slide it was drawn on");
-    assert_eq!(show.recorded[0].1.len(), 3);
+    assert_eq!(show.recorded[0].slide.id, first, "the stroke belongs to the slide it was drawn on");
+    assert_eq!(show.recorded[0].points.len(), 3);
 }
 
 /// A pen drag still held when the show saves is part of the take, and a later release cannot
@@ -2839,13 +2873,16 @@ fn saving_before_release_keeps_the_active_stroke_once() {
     show.begin_recording(0.0);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.set_ink_mode(super::InkMode::Pen);
     show.strokes.push(super::LiveStroke {
         points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0)],
         in_take: vec![true, true],
         at_ms: vec![100, 200],
         recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::BLACK,
+        width: 2.0,
     });
     let mut app = crate::test_harness::test_app(session, Services::default());
     app.session.set_ui_caller(true);
@@ -2911,13 +2948,16 @@ fn captured_ink_keeps_its_collection_time_across_a_pause() {
     let mut show = Show::new(&doc, 0, false, false);
     show.begin_recording(0.0);
     show.record = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.set_ink_mode(super::InkMode::Pen);
     let stroke = super::LiveStroke {
         points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
         in_take: vec![true, true, false],
         at_ms: vec![100, 200, 5_000],
         recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::BLACK,
+        width: 2.0,
     };
     show.record_live_stroke(&doc, &stroke, 5.0);
     assert_eq!(show.ink_strokes.len(), 1);
@@ -2935,13 +2975,16 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
     show.begin_recording(0.0);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.set_ink_mode(super::InkMode::Pen);
     let stroke = super::LiveStroke {
         points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
         in_take: vec![true, true, false],
         at_ms: vec![100, 200, 300],
         recorded: 0,
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::BLACK,
+        width: 2.0,
     };
     show.record_live_stroke(&doc, &stroke, 1.0);
     show.pause_recording(1.0);
@@ -2970,9 +3013,9 @@ fn saved_narration_is_not_kept_in_the_command_journal() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
-    show.slide_id = Some(slide);
+    show.slide = Some(recorded_slide(&doc, slide));
     show.slide_visit = 1;
-    let mut entry = super::NarrationTake::new(slide, 1, 8_000);
+    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, 8_000);
     let mut cut = false;
     super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
     show.narration.push(entry);

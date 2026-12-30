@@ -379,6 +379,7 @@ pub fn has_cameo_or_preview(s: &Session) -> std::result::Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use deckcraft_model::{ColorRef, Effects, Fill, Geom, Shape};
     use serde_json::json;
 
     use crate::Session;

@@ -224,18 +224,17 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
             let (cx, cy) = (x.x + x.w / 2.0, x.y + x.h / 2.0);
             match (w, h, lock) {
                 (Some(w), _, true) => {
-                    let h = if ar > 0.0 { w / ar } else { x.h };
                     // Cap both sides proportionally: clamping each independently would distort
-                    // the locked aspect ratio at the size limit.
-                    let scale = (w.max(h) / size::MAX_PT).max(1.0);
-                    x.w = w / scale;
-                    x.h = h / scale;
+                    // the locked aspect ratio at the size limit. The scale is derived from the
+                    // ratio and the limit, so an extreme request cannot overflow into a NaN.
+                    let (nw, nh) = if ar > 0.0 { locked_pair(w, ar, true) } else { scaled_pair(w, x.h) };
+                    x.w = nw;
+                    x.h = nh;
                 }
                 (None, Some(h), true) => {
-                    let w = h * ar;
-                    let scale = (w.max(h) / size::MAX_PT).max(1.0);
-                    x.w = w / scale;
-                    x.h = h / scale;
+                    let (nw, nh) = if ar > 0.0 { locked_pair(h, ar, false) } else { scaled_pair(h * ar, h) };
+                    x.w = nw;
+                    x.h = nh;
                 }
                 _ => {
                     x.w = w.unwrap_or(x.w);
@@ -252,6 +251,41 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })
+}
+
+/// Both sides scaled down by one factor so the larger reaches the size limit: the fallback
+/// for a shape with no width to take a ratio from.
+fn scaled_pair(w: f64, h: f64) -> (f64, f64) {
+    let scale = (w.max(h) / size::MAX_PT).max(1.0);
+    (w / scale, h / scale)
+}
+
+/// The two sides a locked-aspect resize stores: `given` is the requested side and `ar` the
+/// shape's width/height ratio; `width` says which side `given` is. One proportional scale caps
+/// both sides at the limit so the ratio survives it, and the cap is decided from the ratio
+/// (`MAX_PT * ar`, `MAX_PT / ar`) rather than from a product that could overflow to infinity.
+fn locked_pair(given: f64, ar: f64, width: bool) -> (f64, f64) {
+    let max = size::MAX_PT;
+    let given = given.max(0.0);
+    if width {
+        // Height follows the width through the ratio.
+        if ar >= 1.0 {
+            // The width is the longer side.
+            if given > max { (max, max / ar) } else { (given, given / ar) }
+        } else if given > max * ar {
+            // The height is the longer side: cap it and keep the width in ratio.
+            (max * ar, max)
+        } else {
+            (given, given / ar)
+        }
+    } else if ar >= 1.0 {
+        // The width is the longer side: cap it and keep the height in ratio.
+        if given > max / ar { (max, max / ar) } else { (given * ar, given) }
+    } else if given > max {
+        (max * ar, max)
+    } else {
+        (given * ar, given)
+    }
 }
 
 fn set_bounds(s: &mut Session, p: &Value) -> Result<Value> {

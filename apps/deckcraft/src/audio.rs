@@ -66,17 +66,23 @@ mod tests {
         let state = CaptureState::default();
         state.buf.lock().unwrap().rate = 48_000;
         let cap = max_samples_for(48_000);
+        // Frames captured before the boundary are already in the buffer.
+        state.publish(&[0.75; 4], 1, cap);
         // Callback A fails `try_lock` while a segment boundary holds the buffer: it parks frames.
         let g = state.buf.lock().unwrap();
         state.publish(&[0.25; 8], 1, cap);
         drop(g);
-        // Callback B fills the reset buffer; it must not absorb A's parked frames.
+        // Callback B fills the reset buffer; it keeps its own place after the parked frames.
         state.publish(&[0.5; 8], 1, cap);
-        assert_eq!(state.pending.lock().unwrap().len(), 8, "parked frames stay with the segment that parked them");
+        let parked: usize = state.pending.lock().unwrap().iter().map(|chunk| chunk.frames.len()).sum();
+        assert_eq!(parked, 8, "parked frames stay with the segment that parked them");
         let (rate, samples, written, dropped) = state.take_segment();
         assert_eq!(rate, 48_000);
-        assert_eq!(samples.len(), 16);
-        assert_eq!(written, 16);
+        assert_eq!(written, 20);
+        assert_eq!(samples.len(), 20);
+        assert_eq!(&samples[..4], &[0.75; 4], "frames captured before the parked ones come first");
+        assert_eq!(&samples[4..12], &[0.25; 8], "the parked frames keep their capture order");
+        assert_eq!(&samples[12..], &[0.5; 8], "the frames captured later come after them");
         assert!(!dropped);
         assert!(state.take_segment().1.is_empty(), "the reset buffer is empty after the boundary");
     }
@@ -121,10 +127,20 @@ fn max_samples_for(rate: u32) -> usize {
     (rate as usize).saturating_mul(60 * 10)
 }
 
+/// One callback's mono frames with the order the callback was given, so frames that parked while
+/// a buffer reader held the lock merge back into the session in capture order.
+struct Chunk {
+    seq: u64,
+    frames: Vec<f32>,
+}
+
 #[derive(Default)]
 struct Capture {
     rate: u32,
-    samples: Vec<f32>,
+    /// The buffered frames in capture order.
+    chunks: Vec<Chunk>,
+    /// Mono frames in `chunks`.
+    len: usize,
     /// Mono frames received since the buffer (re)started or was last taken, including those
     /// dropped after the cap: the buffer's real duration for slide-relative alignment.
     written: usize,
@@ -138,7 +154,9 @@ struct CaptureState {
     /// Frames a realtime callback could not publish because a segment boundary held `buf`. They
     /// are claimed only by a segment boundary (`publish` never moves them into the buffer), so
     /// they stay with the slide they were captured on instead of entering the next segment.
-    pending: Mutex<Vec<f32>>,
+    pending: Mutex<Vec<Chunk>>,
+    /// Orders callbacks so a parked chunk keeps its place ahead of the frames after it.
+    next_seq: AtomicU64,
     /// When the stream reported a terminal error, so buffered speech keeps its real offset.
     ended_at: Mutex<Option<std::time::Instant>>,
     error: ErrorSlot,
@@ -153,16 +171,27 @@ impl CaptureState {
     /// buffer; when a segment boundary holds it, the frames park in `pending` for that boundary.
     /// Parked frames are never moved into the buffer here: only a boundary claims them.
     fn publish(&self, interleaved: &[f32], channels: usize, cap: usize) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let mut chunk = Vec::new();
+        push_mono(&mut chunk, interleaved, channels, usize::MAX);
+        if chunk.is_empty() {
+            return;
+        }
         if let Ok(mut g) = self.buf.try_lock() {
             let frames = interleaved.len() / channels.max(1);
-            if g.samples.len() + frames > cap {
+            if g.len + frames > cap {
                 self.dropped.store(true, Ordering::Relaxed);
             }
             g.written = g.written.saturating_add(frames);
-            push_mono(&mut g.samples, interleaved, channels, cap);
+            let room = cap.saturating_sub(g.len);
+            chunk.truncate(room);
+            g.len += chunk.len();
+            if !chunk.is_empty() {
+                g.chunks.push(Chunk { seq, frames: chunk });
+            }
         } else {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-            push_mono(&mut pending, interleaved, channels, usize::MAX);
+            pending.push(Chunk { seq, frames: chunk });
         }
     }
 
@@ -173,19 +202,29 @@ impl CaptureState {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = g.rate;
-        let mut samples = std::mem::take(&mut g.samples);
+        let mut chunks = std::mem::take(&mut g.chunks);
+        g.len = 0;
         let mut written = std::mem::take(&mut g.written);
         let mut dropped = self.dropped.swap(false, Ordering::Relaxed);
         let parked = std::mem::take(&mut *pending);
         drop(pending);
-        if !parked.is_empty() && rate > 0 {
-            let cap = max_samples_for(rate);
-            if samples.len() + parked.len() > cap {
+        if !parked.is_empty() {
+            if rate > 0 {
+                written = written.saturating_add(parked.iter().map(|chunk| chunk.frames.len()).sum::<usize>());
+                chunks.extend(parked);
+            }
+            // Parked frames were captured before the frames that followed them into the buffer:
+            // merging by capture order keeps the segment in the order the device produced it.
+            chunks.sort_by_key(|chunk| chunk.seq);
+        }
+        let cap = if rate > 0 { max_samples_for(rate) } else { usize::MAX };
+        let mut samples = Vec::new();
+        for chunk in chunks {
+            let room = cap.saturating_sub(samples.len());
+            if chunk.frames.len() > room {
                 dropped = true;
             }
-            written = written.saturating_add(parked.len());
-            let room = cap.saturating_sub(samples.len());
-            samples.extend(parked.into_iter().take(room));
+            samples.extend(chunk.frames.into_iter().take(room));
         }
         drop(g);
         (rate, samples, written, dropped)
@@ -398,7 +437,7 @@ impl MicIn for CpalIn {
     }
 
     fn captured(&self) -> usize {
-        self.state.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.len()
+        self.state.buf.lock().unwrap_or_else(PoisonError::into_inner).len
     }
 
     fn dropped(&self) -> bool {
@@ -448,7 +487,8 @@ impl MicIn for CpalIn {
         self.report();
         {
             let mut g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
-            g.samples.clear();
+            g.chunks.clear();
+            g.len = 0;
             g.written = 0;
         }
     }

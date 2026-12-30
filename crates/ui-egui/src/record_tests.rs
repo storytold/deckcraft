@@ -258,8 +258,8 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
 /// and a window close holds until the user chooses Stop or Cancel in the window.
 #[test]
 fn standalone_audio_is_window_only_for_start_stop_cancel_and_close() {
-    let mut s = Session::with_new();
-    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    // A clean presentation, so the final close is only held by the audio lifecycle.
+    let s = Session::with_new();
     let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
     let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
     app.session.set_ui_caller(false);

@@ -275,7 +275,9 @@ impl SlideApp {
         }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
-            if self.dialogs.closing.is_none() {
+            // A finished guard whose approval no longer covers the documents as they are now (a
+            // recording inserted after the answer) gets a fresh question about them.
+            if self.dialogs.closing.as_ref().is_none_or(|closing| closing.is_finished()) {
                 self.show = None;
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
