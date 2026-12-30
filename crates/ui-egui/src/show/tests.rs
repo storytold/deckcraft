@@ -254,6 +254,7 @@ fn presenter_buttons_work_or_are_disabled_while_all_slides_is_open() {
 
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.first", &json!({})).unwrap();
     let doc = session.active().unwrap().doc.clone();
     let mut h = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
     h.state_mut().show = Some(Show::new(&doc, 0, false, true));
@@ -282,16 +283,19 @@ fn presenter_buttons_work_or_are_disabled_while_all_slides_is_open() {
         click(&mut h, label);
         assert_eq!(h.state().show.as_ref().unwrap().blank, Some(blank), "{label}");
     }
-    let slide = h.state().session.active().unwrap().selection.slide;
-    h.key_press(egui::Key::PageDown);
-    h.run_steps(2);
-    assert_eq!(h.state().session.active().unwrap().selection.slide, slide, "the editor behind the show takes no keys");
+    let page_down = |h: &mut egui_kittest::Harness<'_, SlideApp>| {
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(2);
+        h.state().session.active().unwrap().selection.slide
+    };
+    assert_eq!(page_down(&mut h), 0, "the editor behind the show takes no keys");
     assert!(h.state().show.as_ref().unwrap().presenter_grid, "none of them closes the grid");
     click(&mut h, "All slides");
     assert_eq!(blocked(&h), [false; 3], "back with the slide");
     click(&mut h, "All slides");
     click(&mut h, "End Show");
     assert!(h.state().show.is_none(), "End Show");
+    assert_eq!(page_down(&mut h), 1, "the editor takes the key without the show");
 }
 
 /// The All slides cells the control channel reports are the tiles the sheet draws, padding and heading included, so a
