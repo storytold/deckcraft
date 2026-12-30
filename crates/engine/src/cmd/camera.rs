@@ -586,7 +586,7 @@ mod tests {
             style: Some(ShapeStyle {
                 line_ref: (2, ColorRef::scheme(SchemeSlot::Accent1)),
                 fill_ref: (1, ColorRef::scheme(SchemeSlot::Accent1)),
-                effect_ref: (1, ColorRef::scheme(SchemeSlot::Accent1)),
+                effect_ref: (3, ColorRef::scheme(SchemeSlot::Accent1)),
                 font_ref: ("minor".into(), None),
             }),
             ..Default::default()
