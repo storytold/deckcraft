@@ -1,5 +1,5 @@
 use super::hit::table_rows;
-use super::*;
+use super::{Drag, Guide, HistoryEntry, Point, Rect, Result, Session, Shape, ShapeId, ShapeKind, ToolKind, Value, Vec2, Xfrm, cmd, json, xfrm_of};
 
 impl Session {
     /// End the freeform being drawn: create the shape (if it has at least two points).
@@ -51,7 +51,13 @@ impl Session {
         self.edit(|doc, sel| {
             let list = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("tool", "no slide"))?;
             if let Some(sh) = deckcraft_model::find_shape_mut(list, id) {
-                sh.xfrm = Some(x);
+                // A resize past the opposite edge does not flip a table or chart: a .pptx file keeps no flip for them.
+                let (flip_h, flip_v) = if cmd::shape::holds_table_or_chart(sh) {
+                    sh.xfrm.map_or((false, false), |old| (old.flip_h, old.flip_v))
+                } else {
+                    (x.flip_h, x.flip_v)
+                };
+                sh.xfrm = Some(Xfrm { flip_h, flip_v, ..x });
                 if let ShapeKind::Table(t) = &mut sh.kind {
                     // Tables resize their columns and rows proportionally.
                     let heights: Vec<f64> = match &drawn {
@@ -101,6 +107,7 @@ impl Session {
             let list = cmd::current_shapes(doc, sel).cloned().unwrap_or_default();
             let mut copies: Vec<Shape> = list.iter().filter(|x| ids.contains(&x.id)).cloned().collect();
             let boxes: Vec<Xfrm> = copies.iter().map(|c| xfrm_of(doc, sel, c)).collect();
+            cmd::edit::detach_on_slide(doc, sel, &mut copies);
             cmd::edit::reid("edit.duplicate", doc, &mut copies)?;
             for (c, b) in copies.iter_mut().zip(boxes) {
                 c.xfrm = Some(b);
@@ -112,22 +119,6 @@ impl Session {
             sel.shapes = new_ids;
             Ok(())
         })
-    }
-
-    /// The drawing guide within `tol` of `p` (only while guides are shown).
-    pub fn guide_at(&self, p: Point, tol: f64) -> Option<usize> {
-        if !self.tool.guides_visible {
-            return None;
-        }
-        let st = self.active()?;
-        st.doc
-            .guides
-            .iter()
-            .enumerate()
-            .map(|(i, g)| (i, if g.vertical { (p.x - g.pos).abs() } else { (p.y - g.pos).abs() }))
-            .filter(|(_, d)| *d <= tol.max(2.0))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
     }
 
     /// Smart guides: snap `r` edges/centres to the slide and other shapes. Returns the offset to
@@ -228,7 +219,7 @@ impl Session {
     }
 
     /// Snap the edges that resize handle `handle` drags in the resized box `x` to the smart guides.
-    pub(super) fn snap_resize(&mut self, x: Xfrm, _orig: &Xfrm, handle: u8, id: ShapeId, tol: f64) -> Xfrm {
+    pub(super) fn snap_resize(&mut self, x: Xfrm, handle: u8, exclude: &[ShapeId], tol: f64) -> Xfrm {
         if x.rot != 0.0 {
             self.tool.guides.clear();
             return x;
@@ -241,7 +232,7 @@ impl Session {
         let (top, bottom) = (matches!(handle, 0..=2), matches!(handle, 4..=6));
         let (moves_left, moves_right) = if x.flip_h { (right, left) } else { (left, right) };
         let (moves_top, moves_bottom) = if x.flip_v { (bottom, top) } else { (top, bottom) };
-        let (off, guides) = self.snap_edges(r, &[id], tol * 1.5, true, [moves_left, false, moves_right], [moves_top, false, moves_bottom]);
+        let (off, guides) = self.snap_edges(r, exclude, tol * 1.5, true, [moves_left, false, moves_right], [moves_top, false, moves_bottom]);
         let mut nx = x;
         if moves_left {
             nx.x += off.x;

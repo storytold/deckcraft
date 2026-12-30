@@ -1,6 +1,13 @@
-use super::*;
+use super::{
+    Arc, ColorScheme, FontScheme, Result, Session, Value, bad, bool_or, builtin_color_schemes, builtin_font_schemes, builtin_format_schemes, json,
+    master_index, ok, str_param,
+};
 
 pub(super) fn colors(s: &mut Session, p: &Value) -> Result<Value> {
+    if bool_or(p, "opened", false) {
+        let colors = opened_schemes(s, "design.colors")?.0.clone();
+        return apply_colors(s, colors);
+    }
     let name_v = p.get("name");
     let colors_v = p.get("colors");
     if name_v.is_none() && colors_v.is_none() {
@@ -22,7 +29,11 @@ pub(super) fn colors(s: &mut Session, p: &Value) -> Result<Value> {
     let slots = parse_color_slots(colors_v)?;
     let current = current_colors(s)?;
     let next = next_scheme(&current, given.as_deref(), slots.as_deref())?;
-    if next == current {
+    apply_colors(s, next)
+}
+
+fn apply_colors(s: &mut Session, next: ColorScheme) -> Result<Value> {
+    if s.doc()?.design_master().is_some_and(|m| m.theme.colors == next) {
         return ok();
     }
     s.edit(|doc, sel| {
@@ -128,6 +139,10 @@ fn next_scheme(
 }
 
 pub(super) fn fonts(s: &mut Session, p: &Value) -> Result<Value> {
+    if bool_or(p, "opened", false) {
+        let fonts = opened_schemes(s, "design.fonts")?.1.clone();
+        return apply_fonts(s, fonts);
+    }
     let name_v = p.get("name");
     let major_v = p.get("major");
     let minor_v = p.get("minor");
@@ -151,7 +166,11 @@ pub(super) fn fonts(s: &mut Session, p: &Value) -> Result<Value> {
     let minor = face_param("minor", minor_v)?;
     let current = current_fonts(s)?;
     let next = next_font_scheme(&current, given.as_deref(), major.as_deref(), minor.as_deref())?;
-    if next == current {
+    apply_fonts(s, next)
+}
+
+fn apply_fonts(s: &mut Session, next: FontScheme) -> Result<Value> {
+    if s.doc()?.design_master().is_some_and(|m| m.theme.fonts == next) {
         return ok();
     }
     s.edit(|doc, sel| {
@@ -160,6 +179,10 @@ pub(super) fn fonts(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     ok()
+}
+
+fn opened_schemes<'a>(s: &'a Session, command: &str) -> Result<(&'a ColorScheme, &'a FontScheme)> {
+    s.doc()?.opened_design_schemes().ok_or_else(|| bad(command, "no opened theme schemes for this master"))
 }
 
 fn current_fonts(s: &Session) -> Result<deckcraft_model::theme::FontScheme> {

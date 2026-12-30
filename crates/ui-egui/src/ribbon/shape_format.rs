@@ -1,61 +1,29 @@
 use super::arrange::{arrange_group, size_group};
-use super::galleries::{cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
-use super::*;
-
-// ---------- contextual tabs ----------
-
-/// Shape Format ▸ Text Effects ▸ Transform: No Transform, Follow Path, then the other presets.
-fn transform_gallery(app: &mut SlideApp, ui: &mut Ui) {
-    let current = selected_warp(app);
-    ui.label(egui::RichText::new("Transform").font(theme::bold(12.0)));
-    ui.label("Follow Path");
-    let mut picked = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        for p in deckcraft_geom::warp::CATALOG.iter().filter(|p| deckcraft_geom::warp::is_follow(p.id)) {
-            if warp_tile(ui, p.id, p.label, current.as_deref() == Some(p.id)) {
-                run(app, "format.textWarp", json!({"preset": p.id}));
-                picked = true;
-            }
-        }
-    });
-    ui.label("Warp");
-    egui::ScrollArea::vertical().max_height(220.0).id_salt("text_warp_gallery").show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            if warp_tile(ui, "", "No Transform", current.is_none()) {
-                run(app, "format.textWarp", json!({"preset": "none"}));
-                picked = true;
-            }
-            for p in deckcraft_geom::warp::CATALOG.iter().filter(|p| !deckcraft_geom::warp::is_follow(p.id)) {
-                if warp_tile(ui, p.id, p.label, current.as_deref() == Some(p.id)) {
-                    run(app, "format.textWarp", json!({"preset": p.id}));
-                    picked = true;
-                }
-            }
-        });
-    });
-    if picked {
-        ui.close();
-    }
-}
+use super::galleries::{apply_fill, apply_line_answer, cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery};
+use super::{Icon, SlideApp, Ui, json};
+use crate::panels::color_row::{color_menu, take_color_answer};
+use craft::behavior::{Selection, SelectionChange};
+use craft::keymap::CommandRef;
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::contract::{
+    Bind, BodyCx, CollectionEvent, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, TooltipSpec,
+    Trigger,
+};
+use craft::ui::controls::disclosure::DisclosureGlyph;
+use craft::ui::display::Divider;
+use craft::ui::form::SliderField;
+use craft::ui::layout_components::Stack;
+use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::{commands, env::UnitKind};
+use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
+use egui::{Color32, Rect, Stroke, pos2};
 
 fn selected_warp(app: &SlideApp) -> Option<String> {
     let doc = app.session.active()?;
     let id = doc.selection.text.as_ref().map(|t| t.shape).or_else(|| doc.selection.shapes.first().copied())?;
     doc.shape(id)?.text.as_ref()?.body.warp.clone()
-}
-
-fn warp_tile(ui: &mut Ui, preset: &str, label: &str, selected: bool) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 28.0), Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, CornerRadius::same(3), t.selected);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(3), t.hover);
-    }
-    paint_warp_icon(ui.painter(), rect.shrink(4.0), (!preset.is_empty()).then_some(preset), t.text);
-    resp.on_hover_text(label).clicked()
 }
 
 /// The preset's guides, or two straight lines for No Transform.
@@ -103,130 +71,219 @@ fn stroke_guide(p: &egui::Painter, g: &deckcraft_geom::warp::Guide, color: Color
     }
 }
 
-/// Render the Shape Format tab's shape, fill, outline, effects, text, arrange, and size controls.
-pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
-    let sc = scheme(app);
-    let sel = enabled(app, "shape.fill");
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Shapes, "Shapes", true);
-        egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = shapes_gallery(ui) {
-                app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
+/// Opens shape, text, accessibility, arrangement and size controls.
+pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    // Answers outlive their popup bodies. Taking each keyed answer outside group measurement
+    // removes it once, so a second pass cannot reapply it.
+    if let Some(pick) = take_color_answer(app, "ribbon.shapeFormat.shapeFill") {
+        apply_fill(app, pick);
+    }
+    apply_line_answer(app, "ribbon.shapeFormat.shapeOutline");
+    for (key, command) in [("ribbon.shapeFormat.textFill", "format.color"), ("ribbon.shapeFormat.textOutline", "format.textOutline")] {
+        if let Some(pick) = take_color_answer(app, key) {
+            apply_text_color(app, command, pick);
+        }
+    }
+    row.group(RibbonGroup::new("shapeFormat.insert", "Insert Shapes", Icon::Shapes.id().into()), |ui| {
+        let response = Button::new(tl!("Shapes"))
+            .icon(Icon::Shapes.id())
+            .arrangement(Arrangement::Stacked)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(tl!("Shapes")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
+            if let Some(preset) = shapes_gallery(ui, cx) {
+                let _ = app.run("tool.set", json!({"kind": "shape", "preset": preset}));
             }
         });
-        big(app, ui, Icon::TextBox, "Text\nBox", "insert.textBox", json!({}));
-        let r = big_button(ui, Icon::EditShape, "Edit\nShape", sel);
-        egui::Popup::menu(&r).show(|ui| {
-            ui.label("Change Shape");
-            if let Some(p) = shapes_gallery(ui) {
-                run(app, "shape.change", json!({"preset": p}));
+        Button::command("insert.textBox").icon(Icon::TextBox.id()).label(tl!("Text Box")).arrangement(Arrangement::Stacked).show(ui);
+        let response = Button::new(crate::i18n::t_flat("Edit Shape"))
+            .icon(Icon::EditShape.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(crate::i18n::t_flat("Edit Shape")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
+            MenuItem::heading(tl!("Change Shape")).show(ui);
+            if let Some(preset) = shapes_gallery(ui, cx) {
+                let _ = app.run("shape.change", json!({"preset": preset}));
             }
-            ui.separator();
-            if ui.add_enabled(enabled(app, "shape.editPoints"), egui::Button::new("Edit Points")).clicked() {
-                run(app, "shape.editPoints", json!({"on": true}));
-                ui.close();
-            }
-            ui.separator();
+            Divider::horizontal().show(ui);
+            MenuItem::command(CommandRef::with_params("shape.editPoints", json!({"on": true}))).label(tl!("Edit Points")).show(ui);
+            Divider::horizontal().show(ui);
             smooth_corners_row(app, ui);
         });
-        let can_merge = enabled(app, "shape.merge");
-        let r = big_button(ui, Icon::MergeShapes, "Merge\nShapes", can_merge).on_hover_text("Merge Shapes");
-        egui::Popup::menu(&r).show(|ui| {
+        let response = Button::new(tl!("Merge Shapes"))
+            .icon(Icon::MergeShapes.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "shape.merge").enabled)
+            .tooltip(TooltipSpec::new(tl!("Merge Shapes")))
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(tl!("Merge Shapes")).opened_by(&response.response, Trigger::Click).show(ui, |ui, _| {
             for (op, label) in deckcraft_engine::cmd::merge::OPS {
-                if ui.button(label).clicked() {
-                    run(app, "shape.merge", json!({"op": op}));
-                    ui.close();
-                }
+                MenuItem::command(CommandRef::with_params("shape.merge", json!({"op": op}))).label(label).show(ui);
             }
         });
     });
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::QuickStyles, "Shape\nStyles", sel);
-        egui::Popup::menu(&r).width(330.0).show(|ui| quick_styles(app, ui));
-        rows(ui, |ui| {
-            let (m, a) = small_button_ex(ui, Icon::ShapeFill, "Shape Fill", sel, false, true);
-            if m.clicked() {
-                let c = app.last_fill.clone();
-                run(app, "shape.fill", json!({"color": c}));
-            }
-            if let Some(a) = a {
-                widgets::color_popup(&a).show(|ui| {
-                    if let Some(c) = widgets::color_grid(ui, &sc, Some("No Fill")) {
-                        match c {
-                            Some(c) => {
-                                app.last_fill = cref_param(&c);
-                                run(app, "shape.fill", json!({"color": cref_param(&c)}));
-                            }
-                            None => run(app, "shape.fill", json!({"none": true})),
-                        }
+    row.group(RibbonGroup::new("shapeFormat.styles", "Shape Styles", Icon::QuickStyles.id().into()), |ui| {
+        let response = Button::new(crate::i18n::t_flat("Shape Styles"))
+            .icon(Icon::QuickStyles.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+            .trailing_icon(DisclosureGlyph::menu_button())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(crate::i18n::t_flat("Shape Styles")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| quick_styles(app, ui, cx));
+        Stack::new().show(ui, |ui, _| {
+            let command = CommandRef::with_params("shape.fill", json!({"color": app.last_fill.clone()}));
+            SplitButton::<String>::command(
+                command,
+                SplitMenu::Body(Box::new(|ui, cx| {
+                    if let Some(pick) = color_menu(app, ui, cx, "ribbon.shapeFormat.shapeFill", Some("No Fill")) {
+                        apply_fill(app, pick);
                     }
-                    if ui.button("Gradient…").clicked() {
-                        let _ = app.run("view.pane", json!({"pane": "format", "tab": "fill"}));
-                        ui.close();
-                    }
-                });
-            }
-            let (m, a) = small_button_ex(ui, Icon::ShapeOutline, "Shape Outline", sel, false, true);
-            if m.clicked() {
-                let c = app.last_outline.clone();
-                run(app, "shape.line", json!({"color": c}));
-            }
-            if let Some(a) = a {
-                widgets::color_popup(&a).show(|ui| outline_menu(app, ui, &sc));
-            }
-            let (main, arrow) = small_button_ex(ui, Icon::ShapeEffects, "Shape Effects", sel, false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_menu(&main, &arrow, |ui| effects_menu(app, ui));
-            }
+                    MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "format", "tab": "fill"})))
+                        .label(tl!("Gradient…"))
+                        .show(ui);
+                })),
+            )
+            .icon(Icon::ShapeFill.id())
+            .label(tl!("Shape Fill"))
+            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Fill"))]))
+            .show(ui);
+            let command = CommandRef::with_params("shape.line", json!({"color": app.last_outline.clone()}));
+            SplitButton::<String>::command(
+                command,
+                SplitMenu::Body(Box::new(|ui, cx| {
+                    outline_menu(app, ui, cx, "ribbon.shapeFormat.shapeOutline");
+                })),
+            )
+            .icon(Icon::ShapeOutline.id())
+            .label(tl!("Shape Outline"))
+            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Outline"))]))
+            .show(ui);
+            let response = Button::new(tl!("Shape Effects"))
+                .icon(Icon::ShapeEffects.id())
+                .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+                .trailing_icon(DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .show(ui);
+            Menu::new(tl!("Shape Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
         });
     });
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            let (main, arrow) = small_button_ex(ui, Icon::TextFill, "Text Fill", sel, false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_color_popup(&main, &arrow).show(|ui| {
-                    if let Some(Some(c)) = widgets::color_grid(ui, &sc, None) {
-                        run(app, "format.color", json!({"color": cref_param(&c)}));
-                    }
-                    if let Some(sh) = app.session.active().and_then(|d| d.selected_shapes().first().map(|s| (*s).clone())) {
-                        ui.separator();
-                        crate::panes::text_transparency_slider(app, ui, &sh);
-                    }
-                });
-            }
-            let (main, arrow) = small_button_ex(ui, Icon::TextOutline, "Text Outline", sel, false, true);
-            if let Some(arrow) = arrow {
-                widgets::split_color_popup(&main, &arrow).show(|ui| {
-                    if let Some(c) = widgets::color_grid(ui, &sc, Some("No Outline")) {
-                        run(app, "format.textOutline", json!({"color": c.map(|c| cref_param(&c))}));
-                    }
-                });
-            }
-            let r = small_button(ui, Icon::TextEffects, "Text Effects", sel, false);
-            egui::Popup::menu(&r).width(312.0).show(|ui| {
-                if ui.button("Shadow").clicked() {
-                    run(app, "format.textShadow", json!({}));
-                    ui.close();
+    row.group(RibbonGroup::new("shapeFormat.wordArt", "Decorative Text Styles", Icon::TextEffects.id().into()), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            let response = Button::new(tl!("Text Fill"))
+                .icon(Icon::TextFill.id())
+                .enabled(commands::resolve(ui.ctx(), "format.color").enabled)
+                .trailing_icon(DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .show(ui);
+            Menu::new(tl!("Text Fill")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
+                if let Some(pick) = color_menu(app, ui, cx, "ribbon.shapeFormat.textFill", None) {
+                    apply_text_color(app, "format.color", pick);
                 }
-                ui.separator();
-                transform_gallery(app, ui);
+                if let Some(sh) = app.session.active().and_then(|d| d.selected_shapes().first().map(|s| (*s).clone())) {
+                    Divider::horizontal().show(ui);
+                    crate::panes::text_transparency_slider(app, ui, &sh);
+                }
+            });
+            let response = Button::new(tl!("Text Outline"))
+                .icon(Icon::TextOutline.id())
+                .enabled(commands::resolve(ui.ctx(), "format.textOutline").enabled)
+                .trailing_icon(DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .show(ui);
+            Menu::new(tl!("Text Outline")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
+                if let Some(pick) = color_menu(app, ui, cx, "ribbon.shapeFormat.textOutline", Some("No Outline")) {
+                    apply_text_color(app, "format.textOutline", pick);
+                }
+            });
+            let response = Button::new(tl!("Text Effects"))
+                .icon(Icon::TextEffects.id())
+                .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
+                .trailing_icon(DisclosureGlyph::menu_button())
+                .popup(PopupKind::Menu)
+                .show(ui);
+            Menu::new(tl!("Text Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
+                MenuItem::command("format.textShadow").label(tl!("Shadow")).show(ui);
+                Divider::horizontal().show(ui);
+                MenuItem::heading(tl!("Transform")).show(ui);
+                let follow: Vec<_> =
+                    deckcraft_geom::warp::CATALOG.iter().filter(|p| deckcraft_geom::warp::is_follow(p.id)).map(|p| (p.id, p.label)).collect();
+                let warp: Vec<_> = std::iter::once(("none", "No Transform"))
+                    .chain(deckcraft_geom::warp::CATALOG.iter().filter(|p| !deckcraft_geom::warp::is_follow(p.id)).map(|p| (p.id, p.label)))
+                    .collect();
+                MenuItem::heading(tl!("Follow Path")).show(ui);
+                warp_grid(app, ui, cx, "Follow Path transforms", &follow, false);
+                MenuItem::heading(tl!("Warp")).show(ui);
+                warp_grid(app, ui, cx, "Warp transforms", &warp, true);
             });
         });
     });
-    group(ui, |ui| {
-        big(app, ui, Icon::AltText, "Alt\nText", "app.dialog", json!({"id": "altText"}));
+    row.group(RibbonGroup::new("shapeFormat.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText"})))
+            .icon(Icon::AltText.id())
+            .label(tl!("Alt Text"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
-    arrange_group(app, ui);
-    size_group(app, ui);
-    group(ui, |ui| {
-        big(app, ui, Icon::FormatBackground, "Format\nPane", "view.pane", json!({"pane": "format"}));
+    arrange_group(app, row);
+    size_group(app, row);
+    row.group(RibbonGroup::new("shapeFormat.format", "Format", Icon::FormatBackground.id().into()), |ui| {
+        Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
+            .icon(Icon::FormatBackground.id())
+            .label(crate::i18n::t_flat("Format Pane"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
 }
 
-/// Edit Shape ▸ Smooth Corners (#286): a slider that smooths a rectangle's corners into a
-/// squircle. The radius is taken from the rectangle when the slider is first used and kept (in egui
-/// memory, per shape) so later moves re-smooth the same corners.
-fn smooth_corners_row(app: &mut SlideApp, ui: &mut egui::Ui) {
+fn apply_text_color(app: &mut SlideApp, command: &str, pick: Option<deckcraft_model::ColorRef>) {
+    let _ = app.run(command, json!({"color": pick.as_ref().map(cref_param)}));
+}
+
+fn warp_grid(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, label: &str, presets: &[(&'static str, &'static str)], scroll: bool) {
+    let current = selected_warp(app);
+    let selection =
+        presets.iter().find(|(id, _)| *id == current.as_deref().unwrap_or("none")).map(|(id, _)| Selection::single(*id)).unwrap_or_default();
+    let source = craft::behavior::keyed(presets, |(id, _)| *id);
+    let grid = TileGrid::new(label.to_owned())
+        .select(SelectMode::Single)
+        .selection(Bind::given(selection))
+        .allow_empty(false)
+        .slow_click_rename(false)
+        .natural_height(!scroll)
+        .caption(CaptionPlace::None)
+        .thumb_size(ThumbSize::Small)
+        .aspect(34.0 / 28.0)
+        .card_columns(8)
+        .sizing(Sizing::FillWidth);
+    let grid = if scroll { grid.max_rows(7) } else { grid };
+    let output = grid.show_items(ui, &source, &mut |id, _| {
+        let name = presets.iter().find(|(key, _)| key == id).map_or(*id, |(_, name)| *name);
+        let preset = (*id != "none").then_some(*id);
+        Tile::new(name).thumb(ThumbAspect::new(34, 28), move |cx, rect| {
+            paint_warp_icon(&cx.painter, rect.shrink(4.0), preset, cx.ink());
+        })
+    });
+    // contract/items/lead.rs::click_pick reports Picked when a click leaves selection unchanged.
+    let picked = output.response.events.iter().find_map(|event| match event {
+        CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+        CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => Some(*key),
+        _ => None,
+    });
+    if let Some(preset) = picked {
+        let _ = app.run("format.textWarp", json!({"preset": preset}));
+        cx.request_close();
+    }
+}
+
+/// Retain a rectangle's radius so smoothing can be adjusted after it becomes a custom path.
+fn smooth_corners_row(app: &mut SlideApp, ui: &mut Ui) {
     let Some((id, radius)) = app.session.active().and_then(|d| {
         let id = *d.selection.shapes.first()?;
         let sh = d.shape(id)?;
@@ -243,24 +300,23 @@ fn smooth_corners_row(app: &mut SlideApp, ui: &mut egui::Ui) {
     }) else {
         return;
     };
-    let key = egui::Id::unique(("deckcraft-smooth-corners", id.0));
-    let mut state: (f64, f64) = ui.data(|d| d.get_temp(key)).unwrap_or((radius.unwrap_or(0.0), 0.0));
-    if let Some(r) = radius {
-        state.0 = r;
+    let mut state = app.smooth_corners.get(&id).copied().unwrap_or((radius.unwrap_or(0.0), 0.0));
+    if let Some(radius) = radius {
+        state.0 = radius;
     }
-    let usable = radius.is_some() || ui.data(|d| d.get_temp::<(f64, f64)>(key)).is_some();
-    ui.horizontal(|ui| {
-        let label = ui.label("Smooth Corners");
-        let mut pct = state.1;
-        let resp = ui.add_enabled(usable, egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").integer()).labelled_by(label.id);
-        let resp = if usable { resp } else { resp.on_disabled_hover_text("For rectangles and rounded rectangles") };
-        if resp.changed() {
-            state.1 = pct;
-            ui.data_mut(|d| d.insert_temp(key, state));
-        }
-        // One undo step per adjustment: apply when the drag ends (or on a click / keyboard step).
-        if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-            run(app, "shape.smoothCorners", json!({"smoothing": state.1, "radius": state.0}));
-        }
-    });
+    let usable = radius.is_some() || app.smooth_corners.contains_key(&id);
+    let output = SliderField::new(tl!("Smooth Corners"), Bind::given(state.1), 0.0..=100.0)
+        .unit_kind(UnitKind::Percent)
+        .step(1.0)
+        .enabled(usable)
+        .tooltip(TooltipSpec::new(tl!("Smooth Corners")).disabled_text(tl!("For rectangles and rounded rectangles")))
+        .show(ui);
+    if let Some(value) = output.edit.events.landed() {
+        state.1 = *value;
+        app.smooth_corners.insert(id, state);
+    }
+    // PLAN: plan error: Commit-only handling misses same-pass Set edits folded by behavior::EditEvents::push.
+    if let Some(smoothing) = output.edit.events.committed() {
+        let _ = app.run("shape.smoothCorners", json!({"smoothing": smoothing, "radius": state.0}));
+    }
 }

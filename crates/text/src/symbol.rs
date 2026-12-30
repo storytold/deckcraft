@@ -1,9 +1,9 @@
-use super::*;
+use super::{FontFace, UnicodeSegmentation};
 
 /// Is `family` a symbol font (characters at U+F000 + code)?
 pub(crate) fn is_symbol_font(family: &str) -> bool {
     let f = family.to_ascii_lowercase();
-    f.starts_with("wingdings") || f == "symbol" || f.starts_with("webdings") || f.starts_with("marlett")
+    f.starts_with("wingdings") || f == "symbol" || f.starts_with("webdings") || f.starts_with("marlett") || f.starts_with("monotype sorts")
 }
 
 /// Does `face` draw the symbol-font character `c` (a U+F0xx private-use code)? Either directly at
@@ -28,6 +28,31 @@ pub(crate) fn symbol_map_char(face: &FontFace, ch: char, sym: Option<&str>) -> O
         return None;
     }
     symbol_font_draw(face, code)
+}
+
+/// The Unicode look-alike that draws `ch`, a U+F0xx private-use code of the `a:sym` symbol font
+/// `sym`, when that font is not installed (or does not draw the code): the characters bullets use
+/// for these fonts. `None` when `ch` is not such a code, `sym` is not a symbol font, or a Symbol-font code
+/// has no standard Unicode character (its fragment glyphs); Wingdings and Webdings codes without a look-alike draw as a bullet.
+pub(crate) fn symbol_fallback_char(ch: char, sym: Option<&str>) -> Option<char> {
+    let code = ch as u32;
+    if !(0xF000..=0xF0FF).contains(&code) {
+        return None;
+    }
+    let sym = sym?;
+    if !is_symbol_font(sym) {
+        return None;
+    }
+    let low = code & 0xFF;
+    if low == 0x20 {
+        return Some(' ');
+    }
+    if sym.eq_ignore_ascii_case("symbol") {
+        // 0x60, the radical-extender fragment, is the one CUS fragment code inside the ASCII
+        // range: it has no look-alike, so it stays unmapped instead of drawing as '`'.
+        return symbol_unicode(low).or_else(|| ((0x21..=0x7E).contains(&low) && low != 0x60).then_some(low)).and_then(char::from_u32);
+    }
+    map_symbol_bullet(&ch.to_string(), Some(sym)).chars().next()
 }
 
 /// The real-Unicode character the Symbol font's code `code` (0x00–0xFF) maps to, in the Adobe
@@ -275,7 +300,13 @@ pub fn map_symbol_bullet(c: &str, font: Option<&str>) -> String {
         };
         return m.to_string();
     }
-    if f.contains("wingdings") || f.contains("symbol") || ('\u{f000}'..='\u{f0ff}').contains(&first) {
+    // Only the legacy symbol fonts: "Noto Sans Symbols" and the like are Unicode fonts whose
+    // characters (❑ ❖) are drawn as they are. Private-use codes are mapped only when no font is named.
+    if f.contains("wingdings")
+        || (f.starts_with("monotype sorts") && ((first as u32) < 0x100 || ('\u{f000}'..='\u{f0ff}').contains(&first)))
+        || f == "symbol"
+        || (font.is_none() && ('\u{f000}'..='\u{f0ff}').contains(&first))
+    {
         let code = (first as u32) & 0xff;
         // Wingdings 2 and 3 put different shapes at the same codes.
         if f.starts_with("wingdings 2") {
@@ -302,14 +333,20 @@ pub fn map_symbol_bullet(c: &str, font: Option<&str>) -> String {
             return m.to_string();
         }
         let m = match code {
+            0x6d if f.starts_with("monotype sorts") => '○',
+            0xf0 if f.contains("wingdings") => '⇨',
             0xa7 => '▪',
             0xd8 => '➢',
+            0xe8 => '➔',
             0xfc => '✓',
             0x76 => '❖',
             0x71 => '❑',
             0x6e => '■',
             0x6c => '●',
             0xa8 => '◆',
+            // The diamonds: black lozenges and diamonds of several sizes.
+            0x73..=0x75 | 0x77 => '◆',
+            0x6f => '□',
             0xb7 => '•',
             0x2d => '–',
             _ => '•',

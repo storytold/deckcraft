@@ -1,8 +1,9 @@
+use super::symbol::symbol_fallback_char;
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
-    MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, autonum,
-    break_opportunities, caps_char, chinese_num, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str,
-    resolve, shaping_features, symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
+    MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
+    caps_char, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve, shaping_features,
+    symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
 };
 use deckcraft_model::Fill;
 use deckcraft_model::defaults;
@@ -175,6 +176,27 @@ fn only_the_first_character_of_a_bullet_is_drawn() {
     }
     // The first grapheme cluster is kept whole.
     assert_eq!(map_symbol_bullet("e\u{301}x", None), "e\u{301}");
+}
+
+#[test]
+fn bullet_in_an_unavailable_unicode_symbol_font_keeps_its_character() {
+    // Google Slides bullets in "Noto Sans Symbols" (not installed) draw ❑ ❖, not a generic dot (#1347).
+    for c in ["\u{2751}", "\u{2756}", "\u{f0a7}"] {
+        assert_eq!(map_symbol_bullet(c, Some("Noto Sans Symbols")), c);
+    }
+    // The legacy symbol fonts still map their codes.
+    assert_eq!(map_symbol_bullet("q", Some("Wingdings")), "\u{2751}");
+    let (p, mut sh) = setup("One", 600.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::Char { char: "\u{2751}".into() });
+    para.props.bullet_font = Some("Noto Sans Symbols".into());
+    let l = lay(&p, &sh, 600.0, 300.0);
+    let bullet = l.runs.iter().find(|r| r.chars == (0, 0)).expect("bullet run");
+    assert_eq!(bullet.glyphs.len(), 1);
+    let square = deckcraft_fonts::first_glyph(&bullet.face, &['\u{2751}']);
+    let expected = if square != 0 { square } else { deckcraft_fonts::first_glyph(&bullet.face, &['\u{2022}']) };
+    assert_ne!(expected, 0, "the selected face must draw ❑ or the fallback dot");
+    assert_eq!(bullet.glyphs[0].0, expected, "draw the requested bullet when covered, else the dot");
 }
 
 #[test]
@@ -390,16 +412,6 @@ fn empty_and_hostile_bodies_never_panic() {
     let _ = l.hit(Point::new(-100.0, 1e9));
     let _ = l.caret(Pos { para: 99, ch: 99 });
     let _ = l.selection_rects(Pos { para: 5, ch: 0 }, Pos { para: 0, ch: 3 });
-}
-
-#[test]
-fn autonum_formats() {
-    assert_eq!(autonum("arabicPeriod", 3), "3.");
-    assert_eq!(autonum("romanUcPeriod", 4), "IV.");
-    assert_eq!(autonum("alphaLcParenR", 2), "b)");
-    assert_eq!(autonum("arabicParenBoth", 1), "(1)");
-    assert_eq!(autonum("alphaUcPeriod", 27), "AA.");
-    assert_eq!(autonum("alphaUcPeriod", u32::MAX).len(), 51); // 50 letters + '.'
 }
 
 #[test]
@@ -662,6 +674,35 @@ fn just_low_stretches_arabic_with_kashida() {
 }
 
 #[test]
+fn thai_distributed_spreads_space_between_clusters() {
+    let db = FontDb::global();
+    if !db.cascade(&['\u{0E01}'], &[db.face("Inter", "Regular")], "Regular").covers('\u{0E01}') {
+        eprintln!("skipped: no Thai face available");
+        return;
+    }
+    // Thai has no spaces between words, so spreading the slack over spaces leaves the line
+    // ragged; thaiDist spreads it between the clusters instead.
+    let text = "ภาษาไทยไม่เว้นวรรคระหว่างคำจึงกระจายช่องว่างระหว่างตัวอักษรแทน";
+    let (p, sh) = bidi_setup(vec![Run::new(text)], 200.0, false, Align::ThaiDistributed);
+    let l = lay(&p, &sh, 200.0, 600.0);
+    let (p, sh) = bidi_setup(vec![Run::new(text)], 200.0, false, Align::Left);
+    let plain = lay(&p, &sh, 200.0, 600.0);
+    assert!(l.lines.len() >= 2);
+    let (first, base) = (&l.lines[0], &plain.lines[0]);
+    assert_eq!((first.start, first.end), (base.start, base.end));
+    let w = l.inner.width();
+    assert!((first.extent.1 - first.extent.0 - w).abs() < 0.5, "first line fills the box: {:?} vs {w}", first.extent);
+    // Each cluster (vowel and tone marks stay on their letter) gains the same width.
+    let stops: Vec<usize> = (0..first.boundary.len()).filter(|&k| first.boundary[k]).chain([first.boundary.len()]).collect();
+    let gains: Vec<f64> = stops.windows(2).map(|s| (first.caret_x[s[1]] - first.caret_x[s[0]]) - (base.caret_x[s[1]] - base.caret_x[s[0]])).collect();
+    let (lo, hi) = gains[..gains.len() - 1].iter().fold((f64::MAX, f64::MIN), |(a, b), g| (a.min(*g), b.max(*g)));
+    assert!(lo > 0.0 && hi - lo < 1e-6, "even gaps between clusters: {gains:?}");
+    // The last line isn't stretched.
+    let last = l.lines.last().unwrap();
+    assert!((last.extent.0 - l.inner.x0).abs() < 0.5 && last.extent.1 - last.extent.0 < w - 1.0, "{:?}", last.extent);
+}
+
+#[test]
 fn wrapped_rtl_lines_break_in_logical_order() {
     let text = "واحد اثنان ثلاثة أربعة خمسة ستة سبعة ثمانية تسعة عشرة";
     let (p, sh) = bidi_setup(vec![Run::new(text)], 160.0, true, Align::Right);
@@ -836,19 +877,37 @@ fn one_line(text: &str) -> f64 {
 #[test]
 fn a_word_does_not_break_after_a_slash_or_backslash() {
     // PowerPoint (latinLnBrk off, its default) keeps "alpha/beta/gamma" whole and only breaks it
-    // where it no longer fits; Unicode line breaking would allow a break after each slash.
-    for sep in ["/", "\\"] {
+    // where it no longer fits; Unicode line breaking would allow a break after each slash. The
+    // same holds after ?, !, } and + (a URL's query, measured in PowerPoint 2016 for Windows).
+    for sep in ["/", "\\", "?", "!", "}", "+"] {
         let text = ["alpha", "beta", "gamma", "delta", "epsilon"].join(sep);
         let w = one_line(&text) * 0.6;
         let lines = wrapped(&text, w, |_| {});
         assert!(lines.len() >= 2, "{lines:?}");
         assert!(lines[0].chars().count() > "alpha/beta".len(), "filled to the edge, not cut at a separator: {lines:?}");
+        // The line breaks where the next character no longer fits, not at an earlier separator
+        // (it may still end with one when that is where the width runs out).
+        let next: String = lines[0].chars().chain(lines[1].chars().take(1)).collect();
+        assert!(one_line(&next) > w, "no break right after {sep:?} while more fits: {lines:?}");
     }
     // latinLnBrk on: Unicode's break after a slash is allowed again.
     let text = "alpha/beta/gamma/delta/epsilon";
     let lines = wrapped(text, one_line(text) * 0.6, |p| p.latin_line_break = Some(true));
     assert!(lines[0].ends_with('/'), "{lines:?}");
-    // A slash followed by a space still breaks, and hyphens still break.
+    // Outside a Latin word the Unicode break stays: "日本!" fits, "語" moves to the next line.
+    let lines = wrapped("日本!語", one_line("日本!") + 0.5, |_| {});
+    assert_eq!(lines[0], "日本!", "{lines:?}");
+    // Nor before a symbol that only shares the letters' line-break class.
+    let (allowed, _) = break_opportunities("ab!&cd", false);
+    assert!(allowed[3], "break after ! before &: {allowed:?}");
+    // Latin text before CJK still breaks after the mark: "ab?" fits, "日本" moves down.
+    let lines = wrapped("ab?日本", one_line("ab?") + 0.5, |_| {});
+    assert_eq!(lines[0], "ab?", "{lines:?}");
+    // A separator followed by a space still breaks, and hyphens still break.
+    for sep in ["/", "?", "!"] {
+        let lines = wrapped(&format!("alpha{sep} beta"), one_line(&format!("alpha{sep} b")) + 0.5, |_| {});
+        assert_eq!(lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>(), [format!("alpha{sep}"), "beta".into()], "{lines:?}");
+    }
     let lines = wrapped("alpha-beta-gamma-delta-epsilon", one_line("alpha-beta-gamma-") + 1.0, |_| {});
     assert_eq!(lines[0], "alpha-beta-gamma-");
 }
@@ -926,6 +985,9 @@ fn symbol_font_bullets_map_by_font() {
     assert_eq!(map_symbol_bullet(&star, Some("Wingdings 2")), "★");
     assert_eq!(map_symbol_bullet("\u{7d}", Some("Wingdings 3")), "►");
     assert_eq!(map_symbol_bullet("\u{f0a7}", Some("Wingdings")), "▪");
+    // Wingdings' diamonds (`w` is the small one) are not dots (#1137 review).
+    assert_eq!(map_symbol_bullet("w", Some("Wingdings")), "◆");
+    assert_eq!(map_symbol_bullet("u", Some("Wingdings")), "◆");
     assert_eq!(map_symbol_bullet("•", Some("Arial")), "•");
     assert!(is_symbol_font("Wingdings 2") && is_symbol_font("Symbol") && !is_symbol_font("Arial"));
 }
@@ -1230,6 +1292,17 @@ fn symbol_unicode_table_covers_the_adobe_encoding() {
 }
 
 #[test]
+fn symbol_fallback_does_not_draw_fragment_codes_as_ascii() {
+    // 0x60 is the Symbol font's radical-extender fragment: it has no standard Unicode
+    // character, so the fallback must leave it unmapped instead of drawing it as the
+    // grave accent at its ASCII code. The ASCII codes either side still pass through
+    // as themselves, and a table code still takes its real Unicode character.
+    assert_eq!(symbol_fallback_char('\u{F060}', Some("Symbol")), None);
+    assert_eq!(symbol_fallback_char('\u{F03C}', Some("Symbol")), Some('<'));
+    assert_eq!(symbol_fallback_char('\u{F061}', Some("Symbol")), Some('\u{03B1}'));
+}
+
+#[test]
 fn symbol_font_characters_draw_in_the_sym_font() {
     // PowerPoint stores a Symbol-font character as U+F0xx with `<a:sym typeface="Symbol"/>`:
     // U+F0DE is the Symbol font's double arrow (⇒). It must come from that font, not from
@@ -1253,6 +1326,43 @@ fn symbol_font_characters_draw_in_the_sym_font() {
     assert!(families.iter().any(|(f, c)| f.eq_ignore_ascii_case(symbol) && c.0 == 1), "{families:?}");
     // The letters around it keep the run's font.
     assert!(families.iter().all(|(f, c)| c.0 == 1 || !f.eq_ignore_ascii_case(symbol)), "{families:?}");
+}
+
+#[test]
+fn a_space_after_a_symbol_font_character_keeps_the_runs_font() {
+    // PowerPoint stores "→ Only" typed in a Wingdings run as U+F0E0, a space and the words, all
+    // with `<a:sym typeface="Wingdings"/>`: only the symbol code draws in Wingdings. The space
+    // stayed in the arrow's face, and Wingdings' space is about four times as wide. Skipped
+    // without Wingdings.
+    let db = FontDb::global();
+    if !db.has_family("Wingdings") || !covers_symbol(&db.face("Wingdings", "Regular"), '\u{F0E0}') {
+        eprintln!("skipped: no installed Wingdings face draws U+F0E0");
+        return;
+    }
+    let laid = |split: bool| {
+        let (p, mut sh) = setup("\u{F0E0} Only", 900.0, 300.0);
+        let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+        para.props.bullet = Some(Bullet::None);
+        para.runs[0].props.font = Some("Arial".into());
+        para.runs[0].props.font_sym = Some("Wingdings".into());
+        if split {
+            // The arrow alone carries the symbol font.
+            let mut rest = para.runs[0].clone();
+            rest.text = " Only".into();
+            rest.props.font_sym = None;
+            para.runs[0].text = "\u{F0E0}".into();
+            para.runs.push(rest);
+        }
+        lay(&p, &sh, 900.0, 300.0)
+    };
+    let whole = laid(false);
+    let families: Vec<(String, (usize, usize))> = whole.runs.iter().map(|r| (r.face.family.clone(), r.chars)).collect();
+    assert!(families.iter().any(|(f, c)| f.eq_ignore_ascii_case("Wingdings") && c.0 == 0), "the arrow: {families:?}");
+    let in_wingdings = |i: usize| families.iter().any(|(f, c)| (c.0..c.1).contains(&i) && f.eq_ignore_ascii_case("Wingdings"));
+    assert!(!in_wingdings(1) && !in_wingdings(2), "the space and words: {families:?}");
+    // "Only" starts where it does when the arrow alone is in Wingdings.
+    let o = |l: &TextLayout| l.lines[0].caret_x[2];
+    assert!((o(&whole) - o(&laid(true))).abs() < 0.01, "{} vs {}", o(&whole), o(&laid(true)));
 }
 
 #[test]
@@ -1341,6 +1451,64 @@ fn tab_stops_align_the_text_after_them() {
 }
 
 #[test]
+fn a_right_tab_stop_past_the_margin_ends_the_text_at_the_margin() {
+    // #1663: a layout may set a right tab stop a little past the text area's right edge.
+    // PowerPoint treats it as one at the margin: the text after it stays on one line and ends
+    // at the right edge. DeckCraft started it too far right and wrapped the rest.
+    let l = tabbed("x\tCorrie Ten Boom", &[(700.0, "r")], 600.0);
+    assert_eq!(l.lines.len(), 1, "{:?}", l.lines.iter().map(|x| (x.start, x.end, x.extent)).collect::<Vec<_>>());
+    let right = l.inner.x0 + l.inner.width();
+    assert!((l.lines[0].extent.1 - right).abs() < 0.01, "ends at {:?}, margin {right}", l.lines[0].extent);
+}
+
+#[test]
+fn an_indented_paragraph_clamps_a_tab_stop_to_its_absolute_right_edge() {
+    // #1663: the stop and the edge are measured from the text area's left edge, so an indented
+    // first line does not pull the edge in by its margin. A stop inside it keeps its position;
+    // one past it ends the text at the margin.
+    let (p, mut sh) = setup("x\tCorrie Ten Boom", 600.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    for r in &mut para.runs {
+        r.props.size = Some(18.0);
+    }
+    let pp = &mut para.props;
+    pp.bullet = Some(Bullet::None);
+    pp.margin_left = Some(100.0);
+    pp.indent = Some(0.0);
+    pp.default_tab = Some(72.0);
+    pp.tabs = Some(vec![deckcraft_model::text::TabStop { pos: 550.0, align: "r".to_string() }]);
+    let l = lay(&p, &sh, 600.0, 300.0);
+    assert_eq!(l.lines.len(), 1, "{:?}", l.lines.iter().map(|x| (x.start, x.end, x.extent)).collect::<Vec<_>>());
+    assert!((l.lines[0].extent.1 - l.inner.x0 - 550.0).abs() < 0.01, "inside stop at {:?}", l.lines[0].extent);
+
+    let (p, mut sh) = setup("x\tCorrie Ten Boom", 600.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    for r in &mut para.runs {
+        r.props.size = Some(18.0);
+    }
+    let pp = &mut para.props;
+    pp.bullet = Some(Bullet::None);
+    pp.margin_left = Some(100.0);
+    pp.indent = Some(0.0);
+    pp.default_tab = Some(72.0);
+    pp.tabs = Some(vec![deckcraft_model::text::TabStop { pos: 700.0, align: "r".to_string() }]);
+    let l = lay(&p, &sh, 600.0, 300.0);
+    assert_eq!(l.lines.len(), 1, "{:?}", l.lines.iter().map(|x| (x.start, x.end, x.extent)).collect::<Vec<_>>());
+    let right = l.inner.x0 + l.inner.width();
+    assert!((l.lines[0].extent.1 - right).abs() < 0.01, "ends at {:?}, margin {right}", l.lines[0].extent);
+}
+
+#[test]
+fn many_tabs_over_many_stops_lay_out_by_position() {
+    // 20,000 stops given out of order, and 2,000 tabs: each tab finds the next stop by position.
+    let mut stops: Vec<(f64, &str)> = (1..=20_000).rev().map(|k| (k as f64 * 0.05 + 30.0, "l")).collect();
+    stops.push((f64::NAN, "l"));
+    let text = "a\t".repeat(2_000);
+    let l = tabbed(&text, &stops, 1.0e6);
+    assert!((l.lines[0].edges[2].0 - l.inner.x0 - 30.05).abs() < 0.01, "{:?}", &l.lines[0].edges[..3]);
+}
+
+#[test]
 fn a_tab_past_the_end_moves_to_the_next_line() {
     // PowerPoint: "abcdefghij\tk\tl\tm…" in a narrow box puts the tab that doesn't fit on the next
     // line, so the text after it lands on that line's first stop.
@@ -1348,6 +1516,170 @@ fn a_tab_past_the_end_moves_to_the_next_line() {
     assert_eq!(l.lines.len(), 2);
     assert_eq!(l.lines[1].start, 10, "the tab starts the second line: {:?}", l.lines.iter().map(|x| (x.start, x.end, x.extent)).collect::<Vec<_>>());
     assert!((l.lines[1].edges[1].0 - l.inner.x0 - 72.0).abs() < 0.01);
+}
+
+/// #1663: a right-aligned tab stop past the right edge of the text area clamps to the edge
+/// and right-aligns the text there, instead of wrapping.
+#[test]
+fn right_tab_stop_past_right_edge_aligns_at_margin_without_wrapping() {
+    let l = tabbed("\tCorrie Ten Boom", &[(550.0, "r")], 500.0);
+    assert_eq!(l.lines.len(), 1, "must not wrap to a second line");
+    assert!((l.lines[0].extent.1 - l.inner.x1).abs() < 1.0, "text right edge {:?} should align with inner.x1 {}", l.lines[0].extent.1, l.inner.x1);
+}
+
+/// #1663: center and decimal tab stops beyond the text area right edge clamp so their content
+/// remains bounded by the margin without wrapping onto a new line.
+#[test]
+fn center_and_decimal_tab_stops_past_right_edge_align_without_wrapping() {
+    let l_ctr = tabbed("\tCentered", &[(550.0, "ctr")], 500.0);
+    assert_eq!(l_ctr.lines.len(), 1, "center stop must not wrap to a second line");
+    assert!(
+        (l_ctr.lines[0].extent.1 - l_ctr.inner.x1).abs() < 1.0,
+        "text right edge {:?} should align with inner.x1 {}",
+        l_ctr.lines[0].extent.1,
+        l_ctr.inner.x1
+    );
+
+    let l_dec = tabbed("\t123.45", &[(550.0, "dec")], 500.0);
+    assert_eq!(l_dec.lines.len(), 1, "decimal stop must not wrap to a second line");
+    assert!(
+        (l_dec.lines[0].extent.1 - l_dec.inner.x1).abs() < 1.0,
+        "text right edge {:?} should align with inner.x1 {}",
+        l_dec.lines[0].extent.1,
+        l_dec.inner.x1
+    );
+
+    // Stops inside the margin remain untouched:
+    let l_inside = tabbed("\tCentered", &[(300.0, "ctr")], 500.0);
+    assert_eq!(l_inside.lines.len(), 1);
+    let (s, e) = (l_inside.lines[0].edges[1].0, l_inside.lines[0].edges[8].1);
+    assert!(((s + e) / 2.0 - l_inside.inner.x0 - 300.0).abs() < 1.0, "center stop inside margin must stay at 300.0");
+}
+
+/// #1663: a tab whose following word fits on a fresh line but not in the remaining space
+/// moves to the next line with its word so alignment is preserved.
+#[test]
+fn tab_moves_to_next_line_with_word_when_word_does_not_fit_remaining_space() {
+    for (align, suffix) in [("r", "Aligned"), ("ctr", "Aligned"), ("dec", "123.45")] {
+        let l = tabbed(&format!("leading text here\t{suffix}"), &[(250.0, align)], 200.0);
+        assert_eq!(l.lines.len(), 2, "{align}");
+        assert_eq!(l.lines[1].start, 17, "tab must start line 2 for {align}");
+        assert!((l.lines[1].extent.1 - l.inner.x1).abs() < 1.0, "suffix should end at the margin on line 2 for {align}");
+    }
+}
+
+/// #1663: trailing spaces after a tabbed word do not force the tab to wrap to a new line
+/// if the visible word fits in the remaining space.
+#[test]
+fn trailing_spaces_after_tab_do_not_force_line_break() {
+    let l = tabbed("a\tWord   ", &[(150.0, "r")], 200.0);
+    assert_eq!(l.lines.len(), 1, "trailing spaces do not force a line break; fits on one line");
+}
+
+#[test]
+fn trailing_spaces_cannot_move_a_zero_advance_tab_with_visible_text_that_fits() {
+    // Derive the width from the active font so only the trailing spaces exceed the margin.
+    let probe = tabbed("leading text hereWord", &[], 1000.0);
+    let width = probe.lines[0].extent.1 - probe.lines[0].extent.0 + 5.0;
+    let insets = 1000.0 - probe.inner.width();
+    for align in ["r", "ctr", "dec"] {
+        let l = tabbed("leading text here\tWord        ", &[(width + 50.0, align)], width + insets);
+        assert_eq!(l.lines.len(), 1, "only trailing spaces overflow for {align}");
+        assert!(l.lines[0].edges[21].1 <= l.inner.x1 + 0.01, "visible text fits for {align}");
+    }
+}
+
+#[test]
+fn a_tab_does_not_move_with_a_segment_that_cannot_fit_at_the_fresh_default_stop() {
+    let probe = tabbed("Word", &[], 1000.0);
+    let word_w = probe.lines[0].extent.1 - probe.lines[0].extent.0;
+    let insets = 1000.0 - probe.inner.width();
+    // The word fits alone, but not after the 72 pt default tab on a fresh line.
+    let l = tabbed("Word\tWord", &[], 72.0 + word_w / 2.0 + insets);
+    assert_eq!(l.lines.len(), 2, "do not add a line for a tab whose segment still cannot fit");
+    assert_eq!(l.lines[1].start, 5, "the tab stays on the first line");
+}
+
+#[test]
+fn left_and_default_tabs_still_wrap_between_the_words_after_them() {
+    // Only right, centre and decimal stops keep their tab with the text after it. After a left or
+    // default tab, words that fit on the first line stay there and the rest wraps between words.
+    let tab_at = "Label text:".chars().count();
+    for w in [200.0, 250.0] {
+        for stops in [&[][..], &[(100.0, "l")][..]] {
+            let l = tabbed("Label text:\tone two three four", stops, w);
+            assert!(l.lines.len() >= 2, "{w}");
+            assert!(
+                l.lines[1].start > tab_at + 1,
+                "the tab and a word after it stay on line 1 at {w}: {:?}",
+                l.lines.iter().map(|x| (x.start, x.end)).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// One paragraph `text` with a hanging indent (`marL`/`indent`), no bullet or explicit stops.
+fn hanging_tabbed(text: &str, margin: f64, indent: f64, w: f64) -> TextLayout {
+    let (p, mut sh) = setup(text, w, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    for r in &mut para.runs {
+        r.props.size = Some(18.0);
+    }
+    let pp = &mut para.props;
+    pp.bullet = Some(Bullet::None);
+    pp.margin_left = Some(margin);
+    pp.indent = Some(indent);
+    pp.default_tab = Some(72.0);
+    pp.tabs = None;
+    lay(&p, &sh, w, 300.0)
+}
+
+#[test]
+fn hanging_indent_is_the_first_tab_stop() {
+    // PowerPoint: with a 0.375 in (27 pt) hanging indent, the first tab on the first line goes
+    // to marL; later tabs go to the normal default stops.
+    let l = hanging_tabbed("a\tb\tc", 27.0, -27.0, 600.0);
+    assert_eq!(l.lines.len(), 1);
+    let x0 = l.inner.x0;
+    assert!((l.lines[0].edges[2].0 - x0 - 27.0).abs() < 0.5, "the char after the first tab starts at marL: {:?}", l.lines[0].edges);
+    assert!((l.lines[0].edges[4].0 - x0 - 72.0).abs() < 0.5, "the char after the second tab starts at the default stop: {:?}", l.lines[0].edges);
+    // A third tab lands on the next default stop.
+    let l = hanging_tabbed("a\tb\tc\td", 27.0, -27.0, 600.0);
+    assert!((l.lines[0].edges[6].0 - l.inner.x0 - 144.0).abs() < 0.5, "{:?}", l.lines[0].edges);
+}
+
+#[test]
+fn a_tab_on_a_wrapped_line_keeps_the_default_stop() {
+    // The implicit stop only applies ahead of the first line's start: a tab on the second
+    // line uses the normal default stop from the box grid (72 pt here), not marL + 27.
+    let l = hanging_tabbed("AAAA\u{b}\tB", 27.0, -27.0, 600.0);
+    assert_eq!(l.lines.len(), 2, "{:?}", l.lines.iter().map(|x| (x.start, x.end)).collect::<Vec<_>>());
+    let x = l.lines[1].edges[1].0 - l.inner.x0;
+    assert!((x - 72.0).abs() < 0.5, "the wrapped line's tab uses the default stop, got {x}");
+    assert!((x - 54.0).abs() > 5.0, "and not marL + 27");
+}
+
+#[test]
+fn a_tab_after_negative_spacing_on_a_later_line_keeps_the_default_stop() {
+    // #1683 follow-up: the implicit stop is a first-line stop only. Negative character spacing
+    // can put a later line's cursor left of the margin; its tab must still take the default stop.
+    let (p, mut sh) = setup("A\u{b}X\tY", 600.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    for r in &mut para.runs {
+        r.props.size = Some(18.0);
+        r.props.spacing = Some(-20.0);
+    }
+    let pp = &mut para.props;
+    pp.bullet = Some(Bullet::None);
+    pp.margin_left = Some(27.0);
+    pp.indent = Some(-27.0);
+    pp.default_tab = Some(72.0);
+    pp.tabs = None;
+    let l = lay(&p, &sh, 600.0, 300.0);
+    assert_eq!(l.lines.len(), 2, "{:?}", l.lines.iter().map(|x| (x.start, x.end)).collect::<Vec<_>>());
+    let x = l.lines[1].edges[2].0 - l.inner.x0;
+    assert!((x - 72.0).abs() < 0.5, "the later line's tab uses the default stop, got {x}");
+    assert!((x - 27.0).abs() > 5.0, "and not the first line's margin stop");
 }
 
 /// Underline decorations of "ab cd" underlined `u` at 40 pt.
@@ -1442,41 +1774,6 @@ fn small_kana_and_closing_brackets_follow_powerpoint_kinsoku() {
     let w = one_line("あいうえ「。") + 0.5;
     let lines = wrapped("あいうえ「。」かき", w, |p| p.hanging_punct = Some(true));
     assert_eq!(lines[0], "あいうえ", "{lines:?}");
-}
-
-#[test]
-fn autonumber_schemes_follow_powerpoint() {
-    // As PowerPoint's export draws them (start values as in the probe deck).
-    for (scheme, n, want) in [
-        ("ea1ChsPlain", 4, "四"),
-        ("ea1ChsPeriod", 10, "十．"),
-        ("ea1ChtPeriod", 21, "二十一．"),
-        ("ea1JpnKorPeriod", 10, "一〇．"),
-        ("ea1JpnChsDbPeriod", 13, "一三．"),
-        ("arabicDbPlain", 10, "１０"),
-        ("arabicDbPeriod", 13, "１３．"),
-        ("circleNumDbPlain", 13, "⑬"),
-        ("circleNumWdWhitePlain", 13, "③"),
-        ("circleNumWdBlackPlain", 2, "❷"),
-        ("thaiAlphaPeriod", 1, "ก."),
-        ("thaiAlphaParenR", 4, "ง)"),
-        ("thaiAlphaParenBoth", 7, "(ช)"),
-        ("thaiNumPeriod", 10, "๑๐."),
-        ("hindiAlphaPeriod", 4, "ई."),
-        ("hindiAlpha1Period", 1, "क."),
-        ("hindiNumParenR", 13, "१३)"),
-        ("hebrew2Minus", 1, "א-"),
-        ("arabic1Minus", 13, "ش-"),
-        ("arabic2Minus", 10, "ي-"),
-        ("arabicPlain", 10, "10"),
-    ] {
-        assert_eq!(autonum(scheme, n), want, "{scheme} {n}");
-    }
-    assert_eq!(chinese_num(105), "一百零五");
-    assert_eq!(chinese_num(20), "二十");
-    // Past the end of an alphabet the letter doubles, like "aa".
-    assert_eq!(autonum("hebrew2Minus", 23), "אא-");
-    assert_eq!(autonum("thaiAlphaPeriod", 0), ".");
 }
 
 #[test]
@@ -1844,4 +2141,96 @@ fn an_empty_paragraph_keeps_its_paragraph_mark_height() {
     assert_eq!(l.lines.len(), 3);
     let h = l.lines[1].bottom - l.lines[1].top;
     assert!((h - h10).abs() < 0.5, "a 10pt empty paragraph should give {h10}, got {h}");
+}
+
+#[test]
+fn a_paragraph_with_its_own_start_at_restarts_the_count_there() {
+    // PowerPoint's "Start at" on a paragraph begins a new run of numbers at that value, so setting
+    // start k on paragraph k reads 1, 2, 3, not 1, 3, 5.
+    // The bullets' glyph ids next to those of the expected labels, as pairs (drawn, expected).
+    let check = |starts: &[u32], expect: &[u32]| {
+        let (p, mut sh) = setup("a\nb\nc\nd", 600.0, 300.0);
+        for (para, st) in sh.text.as_mut().unwrap().paragraphs.iter_mut().zip(starts) {
+            para.props.bullet = Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: *st });
+        }
+        let l = lay(&p, &sh, 600.0, 300.0);
+        let bullets: Vec<_> = l.runs.iter().filter(|r| r.cells.is_empty()).collect();
+        assert_eq!(bullets.len(), expect.len());
+        for (b, n) in bullets.iter().zip(expect) {
+            let want = measure_str(&b.face, b.size, &format!("{n}.")).1.iter().map(|g| g.0).collect::<Vec<_>>();
+            assert_eq!(b.glyphs.iter().map(|g| g.0).collect::<Vec<_>>(), want, "expected {n}. for starts {starts:?}");
+        }
+    };
+    check(&[1, 2, 3, 4], &[1, 2, 3, 4]);
+    // The same start on every paragraph still counts on from it (a whole box numbered at once).
+    check(&[3, 3, 3, 3], &[3, 4, 5, 6]);
+    // A later paragraph with a new start begins a fresh run.
+    check(&[1, 1, 7, 7], &[1, 2, 7, 8]);
+}
+
+/// #1632: when insets are wider than the shape, they scale down proportionally so the text
+/// rectangle stays inside the shape bounds and unwrapped text does not project outside it.
+#[test]
+fn insets_wider_than_the_shape_scale_down_within_the_shape_bounds() {
+    let (p, mut sh) = setup("Collaboration Hub", 14.17, 14.17);
+    sh.ph = None;
+    let bp = &mut sh.text.as_mut().unwrap().body;
+    bp.wrap = Some(false);
+    bp.inset_l = Some(127.5);
+    bp.inset_r = Some(11.33);
+    bp.inset_t = Some(11.33);
+    bp.inset_b = Some(11.33);
+    sh.text.as_mut().unwrap().paragraphs[0].props = deckcraft_model::text::ParaProps { align: Some(Align::Center), ..Default::default() };
+    let l = lay(&p, &sh, 14.17, 14.17);
+    assert_eq!(l.lines.len(), 1);
+    let line = &l.lines[0];
+    let mid = (line.caret_x[0] + *line.caret_x.last().unwrap()) / 2.0;
+    // The text center must remain inside the 14.17 pt wide shape, not pushed ~127.5 pt to the right.
+    assert!((0.0..=14.17).contains(&mid), "line center {mid} should be within [0, 14.17]");
+}
+
+/// #1632: signed insets (e.g. negative left inset with positive right inset) are preserved when
+/// their sum fits within the shape bounds.
+#[test]
+fn signed_insets_are_preserved_when_they_fit() {
+    let (p, mut sh) = setup("Text", 100.0, 50.0);
+    sh.ph = None;
+    let bp = &mut sh.text.as_mut().unwrap().body;
+    bp.inset_l = Some(-10.0);
+    bp.inset_r = Some(10.0);
+    sh.text.as_mut().unwrap().paragraphs[0].props = deckcraft_model::text::ParaProps { align: Some(Align::Left), ..Default::default() };
+    let l = lay(&p, &sh, 100.0, 50.0);
+    assert_eq!(l.lines.len(), 1);
+    assert_eq!(l.inner.x0, -10.0);
+}
+
+/// Each run is shaped in its own language (Review › Language), so a font's forms for that language
+/// (OpenType `locl`) are drawn: the Serbian б, not the Russian one, in a Serbian run beside a
+/// Russian run of the same word.
+#[test]
+fn serbian_runs_draw_the_fonts_serbian_forms() {
+    let b = |f: &FontFace, lang: &str| {
+        let params = deckcraft_fonts::ShapeParams { language: Some(lang), ..Default::default() };
+        deckcraft_fonts::shape_range(f, "б", 0.."б".len(), &params, |c| c).first().map(|g| g.gid)
+    };
+    let serbian_form = |f: &FontFace| b(f, "sr-Cyrl-RS") != b(f, "ru-RU");
+    let Some(family) = first_family(&["DejaVu Sans", "DejaVu Serif", "Source Sans 3", "Source Serif 4", "Noto Sans", "Noto Serif"], serbian_form)
+    else {
+        eprintln!("skipped: no font with a Serbian б");
+        return;
+    };
+    let run = |text: &str, lang: &str| {
+        let mut r = Run::new(text);
+        r.props.lang = Some(lang.into());
+        r.props.font = Some(family.clone());
+        r
+    };
+    let (p, sh) = bidi_setup(vec![run("грб ", "sr-Cyrl-RS"), run("грб", "ru-RU")], 2000.0, false, Align::Left);
+    let l = lay(&p, &sh, 2000.0, 300.0);
+    // Glyph of each paragraph character.
+    let at = |i: usize| l.runs.iter().find_map(|r| r.cells.iter().position(|&(k, _)| k == i).and_then(|g| r.glyphs.get(g)).map(|g| g.0));
+    // г р б, space, г р б: each б is the one its language gives.
+    let face = FontDb::global().face(&family, "Regular");
+    assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
+    assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
 }

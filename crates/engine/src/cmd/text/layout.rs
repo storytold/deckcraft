@@ -1,16 +1,25 @@
 use super::caret::cell_on_slide;
-use super::*;
+use super::{
+    Affine, Arc, AutoFit, Ctx, DocState, Point, Pos, Presentation, Rect, Result, Selection, Session, Shape, ShapeId, Target, TextBody, TextSel,
+    Value, resolve, xfrm_of,
+};
 
 /// Refit a shape after its text changed: remember the shrink-on-overflow scale the layout
 /// computes (#724), then grow/shrink an auto-sizing text box (Resize shape to fit text) to its
 /// text.
 pub fn fit_text_box(s: &mut Session, id: ShapeId) -> Result<()> {
-    fit_shrink_scale(s, id)?;
+    let selection = s.doc()?.selection.clone();
+    fit_text_box_in(s, id, &selection)
+}
+
+/// Refit a shape using its own slide's layout context without changing the visible selection.
+pub(crate) fn fit_text_box_in(s: &mut Session, id: ShapeId, selection: &Selection) -> Result<()> {
+    fit_shrink_scale(s, id, selection)?;
     let st = s.doc()?;
-    let Some(sh) = st.shape(id).cloned() else { return Ok(()) };
+    let Some(sh) = deckcraft_model::find_shape(crate::shapes_of(&st.doc, selection), id).cloned() else { return Ok(()) };
     let Some(body) = sh.text.clone() else { return Ok(()) };
     let doc = st.doc.clone();
-    let sel = st.selection.clone();
+    let sel = selection.clone();
     let Some(ctx) = ctx_for(&doc, &sel) else { return Ok(()) };
     let bp = resolve::body(&ctx, &sh);
     if bp.autofit != Some(AutoFit::Shape) {
@@ -33,7 +42,7 @@ pub fn fit_text_box(s: &mut Session, id: ShapeId) -> Result<()> {
     // Change the box in place without an extra undo step (it is part of the edit).
     let st = s.doc_mut()?;
     let mut d = (*st.doc).clone();
-    if let Some(list) = crate::shapes_mut(&mut d, &st.selection)
+    if let Some(list) = crate::shapes_mut(&mut d, &sel)
         && let Some(target) = deckcraft_model::find_shape_mut(list, id)
     {
         target.xfrm = Some(nx);
@@ -48,16 +57,16 @@ pub fn fit_text_box(s: &mut Session, id: ShapeId) -> Result<()> {
 /// change: a body with no meaningful saved scale — a file's bare `<a:normAutofit/>` (`None`) or
 /// the reset an edit leaves (`1.0`, no reduction) — is fitted afresh; a scale the file saved is
 /// left as it is, as PowerPoint draws it.
-fn fit_shrink_scale(s: &mut Session, id: ShapeId) -> Result<()> {
+fn fit_shrink_scale(s: &mut Session, id: ShapeId, selection: &Selection) -> Result<()> {
     let st = s.doc()?;
-    let Some(sh) = st.shape(id).cloned() else { return Ok(()) };
+    let Some(sh) = deckcraft_model::find_shape(crate::shapes_of(&st.doc, selection), id).cloned() else { return Ok(()) };
     let Some(body) = sh.text.clone() else { return Ok(()) };
     let Some(AutoFit::Shrink { font_scale, line_reduction }) = body.body.autofit else { return Ok(()) };
     if !(font_scale.is_none() || (font_scale == Some(1.0) && line_reduction == 0.0)) {
         return Ok(());
     }
     let doc = st.doc.clone();
-    let sel = st.selection.clone();
+    let sel = selection.clone();
     let Some(ctx) = ctx_for(&doc, &sel) else { return Ok(()) };
     let x = xfrm_of(&doc, &sel, &sh);
     let tr = deckcraft_render::shape_geometry(&sh, x.w, x.h).text_rect;
@@ -73,7 +82,7 @@ fn fit_shrink_scale(s: &mut Session, id: ShapeId) -> Result<()> {
     // Change the body in place without an extra undo step (it is part of the edit).
     let st = s.doc_mut()?;
     let mut d = (*st.doc).clone();
-    let stored = if let Some(list) = crate::shapes_mut(&mut d, &st.selection)
+    let stored = if let Some(list) = crate::shapes_mut(&mut d, &sel)
         && let Some(target) = deckcraft_model::find_shape_mut(list, id)
         && let Some(t) = target.text.as_mut()
         && let Some(AutoFit::Shrink { font_scale, line_reduction }) = &mut t.body.autofit
@@ -174,22 +183,6 @@ pub fn caret_line(st: &DocState, t: &TextSel) -> Option<(deckcraft_geom::Point, 
     let (cx, top, bot) = l.caret_drawn(deckcraft_text::Pos { para: t.caret.0, ch: t.caret.1 }, aff)?;
     let m = deckcraft_render::text_transform(x.affine(), geo.text_rect, l.rotation);
     Some((m * deckcraft_geom::Point::new(cx, top), m * deckcraft_geom::Point::new(cx, bot)))
-}
-
-/// The colour of text typed at the caret. The canvas draws the caret in it, so the caret shows
-/// wherever the text does: light on a dark slide, dark on a light one. `None` when that text
-/// has no fill to take a colour from.
-pub fn caret_color(st: &DocState, t: &TextSel) -> Option<deckcraft_color::Rgba> {
-    if t.notes || t.cell.is_some() {
-        return None;
-    }
-    let sh = st.shape(t.shape)?;
-    let body = sh.text.as_ref()?;
-    let ctx = ctx_for(&st.doc, &st.selection)?;
-    let blank = Paragraph::default();
-    let para = body.paragraphs.get(t.caret.0).unwrap_or(&blank);
-    let props = resolve::run(&ctx, sh, para, &ed::props_at(body, t.caret));
-    Some(resolve::text_color(&ctx, &props)).filter(|c| c.a > 0)
 }
 
 pub(super) fn pos_param(p: &Value, key: &str) -> Option<Pos> {

@@ -23,6 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("guide.move", "Move Guide", [], None, "{index, pos: pt}", has_doc, guide_move),
         cmd!("guide.delete", "Delete Guide", [], None, "{index}", has_doc, guide_delete),
+        cmd!("guide.set", "Set Guides", [], None, "{guides: [{vertical: bool, pos: pt}]} replaces all guides in one undo step", has_doc, guide_set),
         cmd!(query "guide.list", "Guides", [], None, "{} → [{vertical, pos}]", has_doc, guide_list),
         cmd!("arrange.bringToFront", "Bring to Front", ["Arrange"], Some("Cmd+Shift+]"), "{ids?}", has_selection, |s, p| order(s, p, 2)),
         cmd!("arrange.bringForward", "Bring Forward", ["Arrange"], Some("Cmd+]"), "{ids?}", has_selection, |s, p| order(s, p, 1)),
@@ -201,11 +202,12 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         if group_depth(&members) + 1 > MAX_GROUP_DEPTH {
             return Err(bad("arrange.group", format!("groups can be nested at most {MAX_GROUP_DEPTH} deep")));
         }
+        // Keep the look slide placeholders inherit before grouping breaks their layout links.
+        super::edit::detach_on_slide(doc, sel, &mut members);
         for m in &mut members {
             if m.xfrm.is_none() {
                 m.xfrm = Some(xfrm_of(doc, sel, m));
             }
-            // Placeholders lose their link when grouped (PowerPoint keeps them out of groups).
             m.ph = None;
         }
         let xs: Vec<Xfrm> = members.iter().filter_map(|m| m.xfrm).collect();
@@ -227,6 +229,98 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         sel.shapes = vec![id];
         Ok(json!({"id": id}))
     })
+}
+
+/// After an edit: refit every group whose children's geometry changed to the union of its
+/// children (PowerPoint keeps a group's box on its children, so moving one child grows or
+/// shrinks the group). The children keep their place on the slide: the group's box and its child
+/// space change together. `old` is the presentation before the edit; only slides the edit
+/// touched are looked at, and a group whose own box changed (it was moved or resized) is left to
+/// that edit.
+pub(crate) fn refit_groups(old: &deckcraft_model::Presentation, new: &mut deckcraft_model::Presentation) {
+    // Each slide, master and layout is compared with its own earlier state, found by id: a move,
+    // insertion or deletion shifts the indices, and shape ids repeat across slides.
+    let old_slides: std::collections::HashMap<_, _> = old.slides.iter().map(|s| (s.id, s)).collect();
+    for slide in new.slides.iter_mut() {
+        let Some(before) = old_slides.get(&slide.id) else { continue };
+        if std::sync::Arc::ptr_eq(before, slide) {
+            continue;
+        }
+        let shapes = &mut std::sync::Arc::make_mut(slide).shapes;
+        refit_list(Some(&before.shapes), shapes, 0);
+    }
+    // A child edited in Slide Master, layout, notes or handout view refits its group there too.
+    for master in new.masters.iter_mut() {
+        if let Some(before) = old.masters.iter().find(|m| m.id == master.id)
+            && !std::sync::Arc::ptr_eq(before, master)
+        {
+            refit_master(before, std::sync::Arc::make_mut(master));
+        }
+    }
+    for (before, after) in [(old.notes_master.as_ref(), new.notes_master.as_mut()), (old.handout_master.as_ref(), new.handout_master.as_mut())] {
+        if let (Some(before), Some(after)) = (before, after)
+            && !std::sync::Arc::ptr_eq(before, after)
+        {
+            refit_master(before, std::sync::Arc::make_mut(after));
+        }
+    }
+}
+
+fn refit_master(old: &deckcraft_model::Master, new: &mut deckcraft_model::Master) {
+    refit_list(Some(&old.shapes), &mut new.shapes, 0);
+    for layout in new.layouts.iter_mut() {
+        refit_list(old.layouts.iter().find(|l| l.id == layout.id).map(|l| &l.shapes), &mut layout.shapes, 0);
+    }
+}
+
+fn refit_list(old: Option<&Vec<Shape>>, list: &mut [Shape], depth: usize) {
+    // Most edits touch a slide without groups: nothing to refit, and no per-shape lookup. Nesting
+    // is bounded like the model's other walks.
+    if depth > 64 || !list.iter().any(|sh| matches!(sh.kind, ShapeKind::Group { .. })) {
+        return;
+    }
+    let by_id: std::collections::HashMap<ShapeId, &Shape> = old.map(|o| o.iter().map(|x| (x.id, x)).collect()).unwrap_or_default();
+    for sh in list.iter_mut() {
+        let before = by_id.get(&sh.id).copied();
+        let old_children = before.and_then(|b| match &b.kind {
+            ShapeKind::Group { children, .. } => Some(children),
+            _ => None,
+        });
+        let own_before = before.map(|b| {
+            (
+                b.xfrm,
+                match &b.kind {
+                    ShapeKind::Group { child, .. } => Some(*child),
+                    _ => None,
+                },
+            )
+        });
+        let smart = sh.diagram.is_some();
+        let ShapeKind::Group { children, child } = &mut sh.kind else { continue };
+        refit_list(old_children, children, depth + 1);
+        if smart {
+            // A SmartArt graphic's box is its own; its shapes are regenerated inside it.
+            continue;
+        }
+        let (Some(old_children), Some((old_x, old_child))) = (old_children, own_before) else { continue };
+        if old_x != sh.xfrm || old_child != Some(*child) || children.is_empty() {
+            continue;
+        }
+        let same = old_children.len() == children.len() && old_children.iter().zip(children.iter()).all(|(a, b)| a.id == b.id && a.xfrm == b.xfrm);
+        if same {
+            continue;
+        }
+        let Some(group) = sh.xfrm else { continue };
+        let xs: Vec<Xfrm> = children.iter().filter_map(|c| c.xfrm).collect();
+        let Some(u) = union_bounds(&xs) else { continue };
+        if ![u.x0, u.y0, u.x1, u.y1].iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let union = Xfrm::new(u.x0, u.y0, u.width(), u.height());
+        let placed = child_to_parent(&group, child, &union);
+        sh.xfrm = Some(Xfrm { x: placed.x, y: placed.y, w: placed.w, h: placed.h, rot: group.rot, flip_h: group.flip_h, flip_v: group.flip_v });
+        *child = union;
+    }
 }
 
 /// A child's xfrm in slide space, given its group.
@@ -255,10 +349,12 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.ungroup", "no slide"))?;
         let mut out = Vec::with_capacity(list.len());
         let mut new_sel = vec![];
+        let mut gone = vec![];
         for sh in list.drain(..) {
             if ids.contains(&sh.id)
                 && let (ShapeKind::Group { children, child }, Some(gx)) = (&sh.kind, sh.xfrm)
             {
+                gone.push(sh.id);
                 for c in children {
                     let mut c = c.clone();
                     if let Some(cx) = c.xfrm {
@@ -273,6 +369,50 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
             out.push(sh);
         }
         *list = out;
+        // A group inside a group: its children take its place in the outer group, mapped into the
+        // outer group's child space, where the inner group's own box is.
+        for id in &ids {
+            let Some(siblings) = deckcraft_model::sibling_list_mut(list, *id) else { continue };
+            let Some(at) = siblings.iter().position(|x| x.id == *id) else { continue };
+            let freed: Vec<Shape> = match siblings.get(at) {
+                Some(Shape { kind: ShapeKind::Group { children, child }, xfrm: Some(gx), .. }) => children
+                    .iter()
+                    .map(|c| {
+                        let mut c = c.clone();
+                        if let Some(cx) = c.xfrm {
+                            c.xfrm = Some(child_to_parent(gx, child, &cx));
+                        }
+                        c
+                    })
+                    .collect(),
+                _ => continue,
+            };
+            let freed_ids: Vec<ShapeId> = freed.iter().map(|c| c.id).collect();
+            siblings.splice(at..=at, freed);
+            gone.push(*id);
+            // Ungrouped along with an outer group, it was listed among that group's children (once per expanded ancestor).
+            match new_sel.iter().position(|x| x == id) {
+                Some(i) => {
+                    new_sel.splice(i..=i, freed_ids);
+                    new_sel.retain(|x| x != id);
+                }
+                None => new_sel.extend(freed_ids),
+            }
+        }
+        // A shape freed from a named group and then from a named group around it is listed once.
+        let mut listed = std::collections::HashSet::new();
+        new_sel.retain(|x| listed.insert(*x));
+        // As on delete: an ungrouped group's animations go with it, and effects it triggered join
+        // the main sequence.
+        if sel.target == crate::Target::Slides
+            && let Some(sl) = doc.slides.get_mut(sel.slide)
+        {
+            let sl = std::sync::Arc::make_mut(sl);
+            sl.animations.retain(|a| !gone.contains(&a.shape));
+            for a in sl.animations.iter_mut().filter(|a| a.trigger.is_some_and(|t| gone.contains(&t))) {
+                a.trigger = None;
+            }
+        }
         sel.shapes = new_sel.clone();
         Ok(json!({"ids": new_sel}))
     })
@@ -293,17 +433,28 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
     }
 }
 
+/// `to` of arrange.align and arrange.distribute: `Some(true)` for the slide, `Some(false)` for the
+/// selection, `None` when it is left out. Any other value, a non-string included, is refused.
+fn align_to(cmd: &str, p: &Value) -> Result<Option<bool>> {
+    match p.get("to").map(Value::as_str) {
+        None => Ok(None),
+        Some(Some("slide")) => Ok(Some(true)),
+        Some(Some("selection")) => Ok(Some(false)),
+        Some(_) => Err(bad(cmd, "`to` must be slide or selection")),
+    }
+}
+
 fn align(s: &mut Session, p: &Value) -> Result<Value> {
-    let edge = str_param(p, "edge").unwrap_or("left").to_string();
+    let edge = match str_param(p, "edge") {
+        Some(e @ ("left" | "center" | "right" | "top" | "middle" | "bottom")) => e.to_string(),
+        _ => return Err(bad("arrange.align", "`edge` must be left, center, right, top, middle or bottom")),
+    };
+    let to = align_to("arrange.align", p)?;
     let ids = targets(s, p)?;
     let st = s.doc()?;
     let size = st.doc.slide_size;
     let boxes: Vec<(ShapeId, Xfrm)> = ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x)))).collect();
-    let to_slide = match str_param(p, "to") {
-        Some("slide") => true,
-        Some(_) => false,
-        None => boxes.len() < 2,
-    };
+    let to_slide = to.unwrap_or(boxes.len() < 2);
     let reference = if to_slide {
         Rect::new(0.0, 0.0, size.width, size.height)
     } else {
@@ -329,13 +480,18 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
-    let horiz = !str_param(p, "dir").unwrap_or("horizontal").starts_with('v');
+    let horiz = match p.get("dir").map(Value::as_str) {
+        None | Some(Some("horizontal")) => true,
+        Some(Some("vertical")) => false,
+        Some(_) => return Err(bad("arrange.distribute", "`dir` must be horizontal or vertical")),
+    };
+    let to = align_to("arrange.distribute", p)?;
     let ids = targets(s, p)?;
     let st = s.doc()?;
     let size = st.doc.slide_size;
     let mut boxes: Vec<(ShapeId, Rect)> =
         ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x).bounds()))).collect();
-    let to_slide = str_param(p, "to") == Some("slide") || boxes.len() < 3;
+    let to_slide = to == Some(true) || boxes.len() < 3;
     if boxes.is_empty() {
         return ok();
     }
@@ -434,6 +590,25 @@ fn guide_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if i < doc.guides.len() {
             doc.guides.remove(i);
         }
+        ok()
+    })
+}
+
+fn guide_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let items = p.get("guides").and_then(Value::as_array).ok_or_else(|| bad("guide.set", "`guides` must be an array"))?;
+    if items.len() > MAX_GUIDES {
+        return Err(bad("guide.set", "too many guides"));
+    }
+    let mut guides: Vec<deckcraft_model::DrawGuide> =
+        serde_json::from_value(Value::Array(items.clone())).map_err(|_| bad("guide.set", "each guide needs `vertical` and a finite `pos`"))?;
+    for guide in &mut guides {
+        if !guide.pos.is_finite() {
+            return Err(bad("guide.set", "`pos` must be finite"));
+        }
+        guide.pos = guide.pos.clamp(0.0, guide_limit(s, guide.vertical)?);
+    }
+    s.edit(|doc, _| {
+        doc.guides = guides;
         ok()
     })
 }

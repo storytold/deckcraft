@@ -87,7 +87,7 @@ pub fn render_transition(pres: &Presentation, index: usize, t: f64, opts: &Rende
                 .iter()
                 .map(|x| crate::PathMorph { id: x.id, from: x.from.clone(), from_box: x.from_box, to_box: x.to_box, t: m.mix })
                 .collect();
-            return render_blend(pres, from, index, m.mix, &m.shapes, &text, &paths, &o);
+            return render_blend(pres, (from, index), m.mix, &m.shapes, &text, &paths, &o);
         }
     }
     let new = render_slide(pres, index, opts);
@@ -103,6 +103,7 @@ fn copy_opts<'a>(o: &RenderOpts<'a>) -> RenderOpts<'a> {
         edit: o.edit,
         show_hidden: o.show_hidden,
         state: o.state,
+        prompt: o.prompt,
         skip: o.skip,
         skip_text: o.skip_text,
         editing_text: o.editing_text,

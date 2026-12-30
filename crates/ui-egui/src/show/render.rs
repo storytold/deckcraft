@@ -1,5 +1,4 @@
-use super::zoom::GRID_CAP;
-use super::*;
+use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
 
 pub(super) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
@@ -109,55 +108,79 @@ pub(super) fn render_overlay(
 /// playing `videos` (that video, everything below it and the other videos). Empty when nothing
 /// is above a video: the video frame is then painted last.
 pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[ShapeId]) -> Vec<ShapeId> {
-    let Some(slide) = doc.slides.get(idx) else { return vec![] };
-    let Some(first) = slide.shapes.iter().position(|s| videos.contains(&s.id)) else { return vec![] };
-    if slide.shapes.iter().skip(first + 1).all(|s| videos.contains(&s.id)) {
+    if videos.is_empty() {
         return vec![];
     }
-    slide.shapes.iter().enumerate().filter(|(i, s)| *i <= first || videos.contains(&s.id)).map(|(_, s)| s.id).collect()
-}
-
-/// Media on slide `idx` hidden until it plays, as it is when the slide is entered.
-fn hidden_on_entry(doc: &Presentation, idx: usize) -> Vec<ShapeId> {
-    crate::media::slide_media(doc, idx).into_iter().filter(|(_, _, clip)| clip.hide_while_not_playing).map(|m| m.0).collect()
-}
-
-/// Start rendering slide `next`'s first frame on another thread. `None` on the web (no threads).
-pub(super) fn start_prefetch(doc: &std::sync::Arc<Presentation>, next: usize, size: (u32, u32)) -> Option<Prefetch> {
-    if cfg!(target_arch = "wasm32") {
-        return None;
+    let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    fn walk(shapes: &[deckcraft_model::Shape], videos: &[ShapeId], depth: usize, seen: &mut bool, above: &mut bool, skip: &mut Vec<ShapeId>) {
+        if depth > 32 {
+            return;
+        }
+        for shape in shapes {
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
+                // Keep ancestors: skipping a group would also discard its children above the video,
+                // and rendering the children separately would lose their transforms and inherited style.
+                walk(children, videos, depth + 1, seen, above, skip);
+            } else if videos.contains(&shape.id) {
+                *seen = true;
+                skip.push(shape.id);
+            } else if !*seen {
+                skip.push(shape.id);
+            } else {
+                *above = true;
+            }
+        }
     }
-    let hidden = hidden_on_entry(doc, next);
-    let key = Key { slide: next, step: 0, size, doc: std::sync::Arc::as_ptr(doc) as usize, hidden: hidden.clone(), gif: 0, plays: vec![] };
-    let (tx, rx) = std::sync::mpsc::channel();
-    let doc = doc.clone();
-    // Leave a core for the UI thread.
-    let threads = render_threads().saturating_sub(1).max(1);
-    let spawned = std::thread::Builder::new().name("show-prefetch".into()).spawn(move || {
-        let tl = ShowState::timeline(&doc, next);
-        let _ = tx.send(render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None));
-    });
-    spawned.ok().map(|_| Prefetch { key, rx })
+    let (mut seen, mut above, mut skip) = (false, false, Vec::new());
+    walk(&slide.shapes, videos, 0, &mut seen, &mut above, &mut skip);
+    if above { skip } else { vec![] }
 }
 
-pub(super) fn fit(avail: Rect, doc: &Presentation) -> Rect {
-    // Loaded sizes are repaired, but a zero side here would make every rectangle NaN.
-    let side = |v: f64| if v.is_finite() { (v as f32).max(1.0) } else { 1.0 };
-    let (sw, sh) = (side(doc.slide_size.width), side(doc.slide_size.height));
-    let s = (avail.width() / sw).min(avail.height() / sh).max(0.0);
-    Rect::from_center_size(avail.center(), vec2(sw * s, sh * s))
+/// Media hidden on slide `idx` before playback starts.
+pub(super) fn hidden_on_entry(doc: &Presentation, idx: usize) -> Vec<ShapeId> {
+    crate::media::slide_media(doc, idx).into_iter().filter(|(_, _, clip)| clip.hidden_during_show(false)).map(|m| m.0).collect()
+}
+
+/// Makes the first-frame render job shared by navigation prefetch and presenter previews.
+pub(super) fn prefetch_job(
+    doc: std::sync::Arc<Presentation>,
+    next: usize,
+    size: (u32, u32),
+) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
+    move |_cancel| {
+        let hidden = hidden_on_entry(&doc, next);
+        // Leave a core for the UI thread; wasm's renderer must remain sequential.
+        let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
+        let tl = ShowState::timeline(&doc, next);
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None)
+    }
+}
+
+/// The Presenter View's picture of slide `next`: all animation builds shown, but media hidden
+/// on entry stays hidden, so the presenter sees the slide's contents without hidden audio icons.
+pub(super) fn preview_job(
+    doc: std::sync::Arc<Presentation>,
+    next: usize,
+    size: (u32, u32),
+) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
+    move |_cancel| {
+        // Leave a core for the UI thread; wasm's renderer must remain sequential.
+        let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
+        let hidden = hidden_on_entry(&doc, next);
+        let state = |id| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+        let opts = RenderOpts {
+            scale: f64::from(size.0) / doc.slide_size.width.max(1.0),
+            size: Some(size),
+            threads,
+            state: Some(&state),
+            ..Default::default()
+        };
+        crate::textures::to_color_image(&deckcraft_render::render_slide(&doc, next, &opts), false)
+    }
 }
 
 /// A transition layer as an egui mesh: [`deckcraft_anim::layer_mesh`]'s triangles (perspective
 /// cards subdivided so their pictures stay straight) with per-vertex opacity.
-/// Where presenter view's "Next" preview goes: the column's width below its label, kept inside
-/// the top 60% of the column. A portrait slide used to get the full width and a height many
-/// times the window (a white slab over the notes and past the window edge).
-pub(super) fn next_rect(right: Rect, doc: &Presentation) -> Rect {
-    let area = Rect::from_min_max(right.min + vec2(0.0, 22.0), pos2(right.max.x, right.min.y + 22.0 + (right.height() - 22.0).max(0.0) * 0.6));
-    Rect::from_min_size(area.min, fit(area, doc).size())
-}
-
 pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, color: Color32) -> Mesh {
     let mut m = match tex {
         Some(id) => Mesh::with_texture(id),
@@ -176,35 +199,22 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
     m
 }
 
-/// Render the backgrounds and contents of a transition's two slides into textures, once.
-pub(super) fn part_textures(ctx: &egui::Context, doc: &Presentation, from: Option<usize>, to: usize, size: (u32, u32)) -> [Option<TextureHandle>; 4] {
+/// Renders the backgrounds and contents of a transition's two slides once.
+pub(super) fn part_textures(doc: &Presentation, from: Option<usize>, to: usize, size: (u32, u32)) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
-    let threads = if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) };
-    let opts = RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ..Default::default() };
-    let tex = |i: usize, part: SlidePart, name: &str| {
+    let threads = render_threads();
+    let tex = |i: usize, part: SlidePart| {
+        let hidden = hidden_on_entry(doc, i);
+        let state = move |id: ShapeId| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+        let opts =
+            RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), state: Some(&state), threads, ..Default::default() };
         let img = deckcraft_render::render_slide_part(doc, i, part, &opts);
-        crate::textures::upload(ctx, name, crate::textures::to_color_image(&img, false))
+        crate::textures::to_color_image(&img, false)
     };
     [
-        from.map(|i| tex(i, SlidePart::Backdrop, "trans-old-back")),
-        from.map(|i| tex(i, SlidePart::Content, "trans-old-content")),
-        Some(tex(to, SlidePart::Backdrop, "trans-new-back")),
-        Some(tex(to, SlidePart::Content, "trans-new-content")),
+        from.map(|i| tex(i, SlidePart::Backdrop)),
+        from.map(|i| tex(i, SlidePart::Content)),
+        Some(tex(to, SlidePart::Backdrop)),
+        Some(tex(to, SlidePart::Content)),
     ]
-}
-
-pub(super) fn render_thumb(ctx: &egui::Context, show: &mut Show, doc: &Presentation, i: usize) -> Option<TextureHandle> {
-    if show.thumbs.len() >= GRID_CAP {
-        return None;
-    }
-    let w = 320.0_f64;
-    let h = (w * doc.slide_size.height / doc.slide_size.width.max(1.0)).round().max(1.0);
-    let img = deckcraft_render::render_slide(
-        doc,
-        i,
-        &RenderOpts { scale: w / doc.slide_size.width.max(1.0), size: Some((w as u32, h as u32)), ..Default::default() },
-    );
-    let tex = crate::textures::upload(ctx, format!("show-grid-{i}"), crate::textures::to_color_image(&img, false));
-    show.thumbs.push((i, tex.clone()));
-    Some(tex)
 }

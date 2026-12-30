@@ -1,56 +1,40 @@
-use super::*;
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::runtime::env::{LengthUnits, UnitKind, Word};
+use serde_json::{Value, json};
 
-/// The Columns dialog's changed fields as `format.columns` params: Number and Spacing (inches,
-/// sent in points). A field left as the dialog showed it is left out, so each selected text box
-/// keeps its own value; `None` when neither field changed.
-fn columns_value(d: &Dialog, shown_count: &str, shown_spacing: &str) -> Result<Option<Value>, String> {
-    let mut p = serde_json::Map::new();
-    let count = field_of(d, "count");
-    if count != shown_count {
-        let n = count.trim().parse::<u32>().ok().filter(|n| (1..=16).contains(n)).ok_or("Number must be a whole number from 1 to 16")?;
-        p.insert("count".into(), json!(n));
-    }
-    let spacing = field_of(d, "spacing");
-    if spacing != shown_spacing {
-        let inches = spacing
-            .trim()
-            .trim_end_matches("in")
-            .trim_end_matches('"')
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && (0.0..=22.0).contains(v))
-            .ok_or("Spacing must be from 0 to 22 inches")?;
-        p.insert("spacing".into(), json!(inches * 72.0));
-    }
-    Ok((!p.is_empty()).then_some(Value::Object(p)))
+// PLAN: assumed deckcraft_engine::cmd::format::{COLUMN_COUNT_RANGE, PARAGRAPH_PT_RANGE} re-exports (ribbon-w3)
+use deckcraft_engine::cmd::format::{COLUMN_COUNT_RANGE, PARAGRAPH_PT_RANGE};
+
+/// Opens Columns with hidden opening values so untouched fields preserve mixed selections.
+pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
+    let count = params.get("count").and_then(Value::as_i64).unwrap_or(1);
+    let spacing = params.get("spacing").and_then(Value::as_f64).unwrap_or(0.0);
+    let count_kind = ParamKind::int(Some(i64::from(*COLUMN_COUNT_RANGE.start())), Some(i64::from(*COLUMN_COUNT_RANGE.end())), count);
+    // The rows are built on each pass, so their translated labels follow a language switch.
+    HostedParamDialog::new(ctx, "columns", DialogFields::new(), move |fields| {
+        let rows = vec![
+            Param::new("count", Word::plain(tl!("Number:")), count_kind.clone()),
+            Param::number("spacing", Word::plain(tl!("Spacing (in):")), spacing, 0.01, 2)
+                .length(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
+                .bounds(Some(*PARAGRAPH_PT_RANGE.start()), Some(*PARAGRAPH_PT_RANGE.end())),
+            Param::new("shownCount", "", count_kind.clone()).shown(false),
+            Param::number("shownSpacing", "", spacing, 0.01, 2).shown(false),
+        ];
+        ParamDialog::new("columns", Word::plain(tl!("Columns")), rows).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
+    })
+    .held_ok()
 }
 
-/// Columns: the number of columns in the text box and the space between them. OK applies one
-/// `format.columns` call with the fields that changed, or none when neither did; Cancel leaves
-/// the text box as it was.
-pub(super) fn columns_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
-    let count = d.params.get("count").and_then(Value::as_u64).unwrap_or(1).to_string();
-    let spacing = num_text(d.params.get("spacing").and_then(Value::as_f64).unwrap_or(0.0) / 72.0);
-    field(ui, d, "Number:", "count", &count);
-    field(ui, d, "Spacing (in):", "spacing", &spacing);
-    if let Some(err) = d.fields.get("error").cloned().filter(|s| !s.is_empty()) {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(err).color(Color32::from_rgb(0xB0, 0x30, 0x30)));
+/// Applies only edited column properties in one command, leaving untouched boxes' values intact.
+pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    let fields = &result.fields;
+    let mut params = serde_json::Map::new();
+    if fields.int("count") != fields.int("shownCount") {
+        params.insert("count".into(), json!(fields.int("count")));
     }
-    let (ok, cancel) = buttons(ui, "OK");
-    if ok {
-        let applied = columns_value(d, &count, &spacing).and_then(|p| match p {
-            Some(p) => app.run("format.columns", p).map(|_| ()),
-            None => Ok(()),
-        });
-        match applied {
-            Ok(()) => return true,
-            Err(e) => {
-                d.fields.insert("error".into(), e);
-                return false;
-            }
-        }
+    if fields.number("spacing") != fields.number("shownSpacing") {
+        params.insert("spacing".into(), json!(fields.number("spacing")));
     }
-    cancel
+    if params.is_empty() { Ok(()) } else { app.run("format.columns", Value::Object(params)).map(|_| ()) }
 }
