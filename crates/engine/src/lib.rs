@@ -198,7 +198,6 @@ pub struct History {
     pub costs: std::collections::HashMap<usize, usize>,
     /// Undo steps evicted from the front of `undo` (or rebased by `history.squash`).
     pub(crate) dropped: u64,
-    next_mark: u64,
     marks: Vec<HistoryMark>,
 }
 
@@ -601,6 +600,7 @@ pub struct Session {
     /// Compositions the application settled itself (see [`Session::composition_settles`]).
     composition_settles: u64,
     active_generation: u64,
+    next_history_mark: u64,
     text_edit_session: Option<TextEditSession>,
 }
 
@@ -637,6 +637,7 @@ impl Session {
             next_loaded: 0,
             composition_settles: 0,
             active_generation: 0,
+            next_history_mark: 0,
             text_edit_session: None,
         }
     }
@@ -716,6 +717,7 @@ impl Session {
             for st in &mut self.docs {
                 st.notes_run = None;
                 st.notes_before = None;
+                st.history.marks.clear();
             }
         }
     }

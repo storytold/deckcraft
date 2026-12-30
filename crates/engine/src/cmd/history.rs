@@ -20,17 +20,14 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn mark(s: &mut Session, _p: &Value) -> Result<Value> {
     let vertex_kind = s.tool.vertex_kind.clone();
+    let next = s.next_history_mark.wrapping_add(1);
+    let id = if next == 0 { 1 } else { next };
     let st = s.doc_mut()?;
     let h = &mut st.history;
     if h.marks.len() >= MAX_HISTORY_MARKS {
         let drop = h.marks.iter().position(|m| m.stale).unwrap_or(0);
         h.marks.remove(drop);
     }
-    h.next_mark = h.next_mark.wrapping_add(1);
-    if h.next_mark == 0 {
-        h.next_mark = 1;
-    }
-    let id = h.next_mark;
     h.marks.push(HistoryMark {
         id,
         at: h.cursor(),
@@ -40,6 +37,7 @@ fn mark(s: &mut Session, _p: &Value) -> Result<Value> {
         first_label: None,
         stale: false,
     });
+    s.next_history_mark = id;
     Ok(json!({ "mark": id }))
 }
 
@@ -69,11 +67,13 @@ fn squash(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.marks.remove(pos);
     let cursor = h.cursor();
     if m.stale || cursor < m.at {
+        s.text_edit_session = None;
         return Err(bad("history.squash", format!("history mark `{id}` is stale")));
     }
     let steps = cursor - m.at;
     let min_u64 = u64::try_from(min).unwrap_or(u64::MAX);
     if steps == 0 || steps < min_u64 {
+        s.text_edit_session = None;
         return Ok(json!({ "squashed": false, "steps": steps }));
     }
     let first_kept_label =
@@ -99,6 +99,7 @@ fn squash(s: &mut Session, p: &Value) -> Result<Value> {
     }
     st.notes_run = None;
     st.notes_before = None;
+    s.text_edit_session = None;
     Ok(json!({ "squashed": true, "steps": steps }))
 }
 
@@ -266,20 +267,50 @@ mod tests {
     fn marks_belong_to_their_presentation_and_are_capped() {
         let mut s = Session::with_new();
         let first = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.set_active(0);
+        s.set_active(99);
+        assert_eq!(s.doc().unwrap().history.marks.len(), 1, "same-active and invalid switches preserve marks");
 
         s.execute("file.new", &json!({})).unwrap();
+        let second = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        assert_ne!(first, second, "mark ids must be unique across presentations");
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
         let err = s.execute("history.squash", &json!({"mark": first})).unwrap_err();
         assert!(err.to_string().contains("unknown"), "{err}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), 2, "foreign token must not affect active presentation");
 
         s.set_active(0);
-        let mut last = first;
+        let err = s.execute("history.squash", &json!({"mark": first})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "switching presentations releases marks: {err}");
+
+        let oldest = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        let mut last = oldest;
         for _ in 0..MAX_HISTORY_MARKS {
             last = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
         }
-        let err = s.execute("history.squash", &json!({"mark": first})).unwrap_err();
+        let err = s.execute("history.squash", &json!({"mark": oldest})).unwrap_err();
         assert!(err.to_string().contains("unknown"), "{err}");
         let res = s.execute("history.squash", &json!({"mark": last})).unwrap();
         assert_eq!(res, json!({"squashed": false, "steps": 0}));
+    }
+
+    #[test]
+    fn released_mark_stays_released_after_text_edit_cancel() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.begin_text_edit_session().unwrap();
+        s.execute("text.insert", &json!({"text": "hello "})).unwrap();
+        s.execute("text.insert", &json!({"text": "world"})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
+        s.finish_text_edit_session(true).unwrap();
+
+        let err = s.execute("history.squash", &json!({"mark": mark})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "text cancel must not revive released mark: {err}");
     }
 
     #[test]
