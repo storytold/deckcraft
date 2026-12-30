@@ -138,8 +138,10 @@ fn border_look(ctx: &Ctx, b: &TableBorder) -> (Rgba, f64) {
     }
 }
 
+/// The definition of a table's style: the file's, else PowerPoint's own when the file only names it.
 pub fn resolve_style<'a>(ctx: &'a Ctx, t: &Table) -> Option<&'a TableStyleDef> {
-    ctx.pres.table_styles.iter().find(|d| d.id.eq_ignore_ascii_case(&t.style))
+    let own = ctx.pres.table_styles.iter().find(|d| d.id.eq_ignore_ascii_case(&t.style));
+    own.or_else(|| deckcraft_model::table::builtin_style(&t.style))
 }
 
 #[allow(dead_code)]

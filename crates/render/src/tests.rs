@@ -1661,6 +1661,25 @@ fn a_file_defined_table_style_draws_its_parts() {
     assert!(left[2] > 200 && left[0] < 60, "{left:?}");
 }
 
+/// PowerPoint leaves its own styles out of the file: a table names one by its id alone.
+#[test]
+fn a_table_finds_a_built_in_style_the_file_does_not_define() {
+    let pixel = |style: &str| {
+        let mut t = Table::new(3, 2, 200.0, 50.0);
+        t.style = style.into();
+        let tbl = Shape { id: ShapeId(798), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
+        let p = deck_with(vec![tbl]);
+        let accent = |s| p.masters[0].theme.colors.get(s);
+        let (header, img) = (accent(deckcraft_color::SchemeSlot::Accent3), render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() }));
+        (img.pixel(150, 125), [header.r, header.g, header.b])
+    };
+    // Medium Style 1 - Accent 3: its header is the third accent.
+    let (got, accent) = pixel("{1FECB4D8-DB02-4DC6-A0A2-4F2EBAE1DC90}");
+    assert_eq!(got[..3], accent);
+    // One nobody knows is drawn as before.
+    assert_ne!(pixel("{ABCDEF01-2345-4678-9ABC-DEF012345678}").0[..3], accent);
+}
+
 #[test]
 fn a_table_fill_shows_behind_cells_without_their_own() {
     // `a:tblPr` solidFill (tdf#127237): cells with no fill show the table's blue.
