@@ -1466,10 +1466,7 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
                     // `<p:nvPr/>`: expand the self-close.
                     xml.replace_range(nv..open + 1, &format!("<p:nvPr>{vf}{ext_frag}</p:nvPr>"));
                 } else {
-                    xml.insert_str(open + 1, &vf);
-                    if let Some(close) = xml[open..].find("</p:nvPr>").map(|o| open + o) {
-                        xml.insert_str(close, &ext_frag);
-                    }
+                    insert_nv_pr_video(&mut xml, open + 1, &vf, &ext_frag);
                 }
             }
             write_cameo_video_node(&mut nodes, &mut next_id, cam.spid, cam.autoplay, cam.dur, cam.vol);
@@ -1519,6 +1516,44 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         }
     }
     xml.into_bytes()
+}
+
+/// Where `a:videoFile` goes inside a `p:nvPr` element's content. PresentationML orders the children
+/// `p:ph`, the media element, `p:custDataLst`, `p:extLst`: a placeholder Cameo (a picture with
+/// `Shape.ph` set, which the writer emits as `<p:ph …/>` inside `p:nvPr`) keeps `p:ph` first and
+/// the video link follows it; without `p:ph` it goes first.
+fn video_file_insert_offset(inner: &str) -> usize {
+    let mut pos = 0;
+    while let Some(off) = inner[pos..].find("<p:ph") {
+        let at = pos + off;
+        if !matches!(inner.as_bytes().get(at + 5).copied(), Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')) {
+            pos = at + 5;
+            continue;
+        }
+        let Some(gt) = inner[at..].find('>').map(|o| at + o) else { return 0 };
+        let after_open = gt + 1;
+        if inner.as_bytes().get(gt - 1) == Some(&b'/') {
+            return after_open;
+        }
+        return match inner[after_open..].find("</p:ph>") {
+            Some(close) => after_open + close + "</p:ph>".len(),
+            None => 0,
+        };
+    }
+    0
+}
+
+/// Insert the recorded Cameo's `a:videoFile` and its trailing `p:extLst` into the `p:nvPr` whose
+/// content starts at `open`: the video link after `p:ph` (before `p:custDataLst`), the `p:extLst`
+/// last, as PresentationML orders `CT_ApplicationNonVisualDrawingProps`.
+fn insert_nv_pr_video(xml: &mut String, open: usize, vf: &str, ext_frag: &str) {
+    let Some(close) = xml[open..].find("</p:nvPr>").map(|o| open + o) else {
+        xml.insert_str(open, vf);
+        return;
+    };
+    let at = open + video_file_insert_offset(&xml[open..close]);
+    xml.insert_str(close, ext_frag);
+    xml.insert_str(at, vf);
 }
 
 /// One `p:video` time node for a recorded Cameo. `entry` starts it with the slide (and adds the
@@ -1993,5 +2028,45 @@ mod cameo_feed_xml_tests {
         let xml = super::cameo_feed_xml(&props, &inner, &outer);
         assert!(xml.contains("xmlns:foo=\"urn:inner\""), "the inner binding must be serialized: {xml}");
         assert!(super::cameo::feed_ext(Some(&xml)).contains("foo:id=\"42\""), "an unrelated id stays: {xml}");
+    }
+}
+
+#[cfg(test)]
+mod nv_pr_video_tests {
+    fn patched(inner: &str) -> String {
+        let mut xml = format!("<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"Cameo\"/><p:nvPr>{inner}</p:nvPr></p:nvPicPr></p:pic>");
+        let open = xml.find("<p:nvPr>").map(|o| o + "<p:nvPr>".len()).expect("nvPr");
+        super::insert_nv_pr_video(&mut xml, open, r#"<a:videoFile r:link="rId7"/>"#, "<p:extLst/>");
+        xml
+    }
+
+    #[test]
+    fn a_placeholder_cameo_keeps_p_ph_first_in_its_nv_pr() {
+        let xml = patched("");
+        let vf = xml.find("<a:videoFile").expect("video file");
+        let ext = xml.find("<p:extLst").expect("ext");
+        assert!(
+            xml.find("<p:nvPr>").expect("open") < vf && vf < ext && ext < xml.find("</p:nvPr>").expect("close"),
+            "video link precedes the extension list: {xml}"
+        );
+
+        let ph = r#"<p:ph type="obj" idx="1"/>"#;
+        let xml = patched(ph);
+        let ph_end = xml.find(ph).expect("ph") + ph.len();
+        let vf = xml.find("<a:videoFile").expect("video file");
+        let ext = xml.find("<p:extLst").expect("ext");
+        let close = xml.find("</p:nvPr>").expect("close");
+        assert!(ph_end <= vf && vf < ext && ext < close, "video link follows p:ph: {xml}");
+        assert_eq!(xml.matches("<p:ph").count(), 1, "p:ph is not duplicated: {xml}");
+    }
+
+    #[test]
+    fn a_tagged_placeholder_takes_the_video_link_after_its_close_before_cust_data() {
+        let mut xml = String::from(r#"<p:nvPr><p:ph type="body"><a:extLst/></p:ph><p:custDataLst/></p:nvPr>"#);
+        super::insert_nv_pr_video(&mut xml, "<p:nvPr>".len(), "<a:videoFile/>", "<p:extLst/>");
+        assert_eq!(
+            xml,
+            r#"<p:nvPr><p:ph type="body"><a:extLst/></p:ph><a:videoFile/><p:custDataLst/><p:extLst/></p:nvPr>"#
+        );
     }
 }

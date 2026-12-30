@@ -344,6 +344,32 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
     (bytes > 0 && bytes <= MAX_FRAME_BYTES).then_some(pixels)
 }
 
+/// Whether a YUYV or NV12 sample carries every byte the `cameras` converters index (every row and
+/// both planes): those two converters slice and index their planes unchecked, so a short plane
+/// must be skipped before conversion. RGBA8, RGB8, BGRA8 and MJPEG convert with bounded reads.
+#[cfg(any(not(target_os = "linux"), test))]
+fn yuv_planes_complete(format: cameras::PixelFormat, width: u32, height: u32, stride: u32, primary_len: usize, secondary_len: usize) -> bool {
+    let (w, h, stride) = (width as usize, height as usize, stride as usize);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    match format {
+        cameras::PixelFormat::Yuyv => {
+            let row = w.saturating_mul(2);
+            let stride = if stride == 0 { row } else { stride };
+            (h - 1).checked_mul(stride).and_then(|start| start.checked_add(row)).is_some_and(|end| primary_len >= end)
+        }
+        cameras::PixelFormat::Nv12 => {
+            let y_stride = if stride == 0 { w } else { stride };
+            let uv_col = ((w - 1) / 2) * 2;
+            let y_end = (h - 1).checked_mul(y_stride).and_then(|start| start.checked_add(w));
+            let uv_end = ((h - 1) / 2).checked_mul(y_stride).and_then(|start| start.checked_add(uv_col)).and_then(|start| start.checked_add(2));
+            y_end.is_some_and(|end| primary_len >= end) && uv_end.is_some_and(|end| secondary_len >= end)
+        }
+        _ => true,
+    }
+}
+
 /// Convert and forward one frame. Returns false when the UI dropped the session.
 #[cfg(not(target_os = "linux"))]
 fn deliver(running: &mut Running, mut frame: PlatformFrame) -> bool {
@@ -372,6 +398,9 @@ fn deliver(running: &mut Running, mut frame: PlatformFrame) -> bool {
         }
     }
     if frame.pixel_format == cameras::PixelFormat::Mjpeg && jpeg_dimensions(&frame.plane_primary).is_none_or(|(w, h)| frame_pixels(w, h).is_none()) {
+        return true;
+    }
+    if !yuv_planes_complete(frame.pixel_format, width, height, frame.stride, frame.plane_primary.len(), frame.plane_secondary.len()) {
         return true;
     }
     // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
@@ -558,6 +587,21 @@ mod tests {
         let start = std::time::Instant::now();
         send_terminal(&tx, CameraEvent::Failed(CameraError::Lost));
         assert!(start.elapsed() < TERMINAL_WAIT, "gives up as soon as the receiver is gone");
+    }
+
+    #[test]
+    fn a_short_yuv_plane_is_skipped_before_conversion() {
+        use cameras::PixelFormat as F;
+        // 4×2 YUYV: two rows of 8 bytes.
+        assert!(yuv_planes_complete(F::Yuyv, 4, 2, 8, 16, 0));
+        assert!(yuv_planes_complete(F::Yuyv, 4, 2, 0, 16, 0), "packed stride 0 uses width*2");
+        assert!(!yuv_planes_complete(F::Yuyv, 4, 2, 8, 15, 0), "a truncated last row is refused");
+        assert!(!yuv_planes_complete(F::Yuyv, 4, 2, 8, 8, 0), "a missing second row is refused");
+        // 4×2 NV12: Y plane 8 bytes, one UV row of 4 bytes.
+        assert!(yuv_planes_complete(F::Nv12, 4, 2, 4, 8, 4));
+        assert!(!yuv_planes_complete(F::Nv12, 4, 2, 4, 7, 4), "short Y plane");
+        assert!(!yuv_planes_complete(F::Nv12, 4, 2, 4, 8, 3), "short UV plane");
+        assert!(yuv_planes_complete(F::Rgba8, 4, 2, 0, 1, 0), "other formats convert bounded");
     }
 
     #[test]
