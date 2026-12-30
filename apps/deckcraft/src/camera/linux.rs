@@ -50,7 +50,7 @@ pub fn to_rgba8(frame: &Frame) -> Result<Vec<u8>, Error> {
         PixelFormat::Rgba8 => {
             let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
             for row in rows(&frame.plane_primary, width * 4, height, frame.stride as usize) {
-                for px in row.chunks_exact(4) {
+                for px in row.as_chunks::<4>().0 {
                     out.extend_from_slice(px);
                 }
             }
@@ -59,7 +59,7 @@ pub fn to_rgba8(frame: &Frame) -> Result<Vec<u8>, Error> {
         PixelFormat::Rgb8 => {
             let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
             for row in rows(&frame.plane_primary, width * 3, height, frame.stride as usize) {
-                for px in row.chunks_exact(3) {
+                for px in row.as_chunks::<3>().0 {
                     out.extend_from_slice(&[px[0], px[1], px[2], 0xFF]);
                 }
             }
@@ -68,7 +68,7 @@ pub fn to_rgba8(frame: &Frame) -> Result<Vec<u8>, Error> {
         PixelFormat::Bgra8 => {
             let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
             for row in rows(&frame.plane_primary, width * 4, height, frame.stride as usize) {
-                for px in row.chunks_exact(4) {
+                for px in row.as_chunks::<4>().0 {
                     out.extend_from_slice(&[px[2], px[1], px[0], 0xFF]);
                 }
             }
@@ -77,7 +77,7 @@ pub fn to_rgba8(frame: &Frame) -> Result<Vec<u8>, Error> {
         PixelFormat::Yuyv => {
             let mut out = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
             for row in rows(&frame.plane_primary, width * 2, height, frame.stride as usize) {
-                for px in row.chunks_exact(4) {
+                for px in row.as_chunks::<4>().0 {
                     let (r0, g0, b0) = yuv_to_rgb(px[0] as i32, px[1] as i32 - 128, px[3] as i32 - 128);
                     out.extend_from_slice(&[r0, g0, b0, 0xFF]);
                     let (r1, g1, b1) = yuv_to_rgb(px[2] as i32, px[1] as i32 - 128, px[3] as i32 - 128);

@@ -125,7 +125,7 @@ fn stacked_content_above_a_live_cameo_is_not_composited_in_the_base() {
     let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.0, &[], room);
     show.frames.run_inline(16);
     let base = show.frames.current_source(ctx).expect("the base frame");
-    let (w, _h) = base.image.size;
+    let w = base.image.size[0];
     // The red rect covered the whole slide above the cameo, but must not be in the base texture;
     // the corner is outside the cameo, so only the slide background should be there.
     let p = base.image.pixels[2 * w + 2];
