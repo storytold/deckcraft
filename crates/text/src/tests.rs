@@ -2,8 +2,8 @@ use super::symbol::symbol_fallback_char;
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
     MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
-    caps_char, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve, shaping_features,
-    symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
+    can_carry_face, caps_char, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve,
+    shaping_features, symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
 };
 use deckcraft_model::Fill;
 use deckcraft_model::defaults;
@@ -2233,4 +2233,109 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     let face = FontDb::global().face(&family, "Regular");
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
+}
+
+#[test]
+fn can_carry_face_rejects_neutral_fallbacks_and_mismatched_scripts() {
+    let db = FontDb::global();
+    let regular = db.face("Inter", "Regular");
+    let bold = db.face("Inter", "Bold");
+    assert!(can_carry_face(&bold, std::slice::from_ref(&bold), true));
+    assert!(can_carry_face(&regular, std::slice::from_ref(&regular), true));
+    if bold.weight >= 550.0 && regular.weight < 550.0 {
+        assert!(!can_carry_face(&regular, std::slice::from_ref(&bold), true));
+        assert!(!can_carry_face(&regular, std::slice::from_ref(&bold), false));
+        assert!(!can_carry_face(&bold, std::slice::from_ref(&regular), true));
+        assert!(!can_carry_face(&bold, std::slice::from_ref(&regular), false));
+    }
+    if let Some(arabic) = arabic_face()
+        && !Arc::ptr_eq(&arabic, &regular)
+        && (arabic.weight >= 550.0) == (regular.weight >= 550.0)
+        && arabic.italic == regular.italic
+    {
+        assert!(!can_carry_face(&arabic, std::slice::from_ref(&regular), true));
+        assert!(can_carry_face(&arabic, std::slice::from_ref(&regular), false));
+    }
+    if db.has_family("Inter") {
+        let italic = db.face("Inter", "Italic");
+        if italic.italic && !regular.italic && (italic.weight >= 550.0) == (regular.weight >= 550.0) {
+            assert!(!can_carry_face(&italic, std::slice::from_ref(&regular), false));
+        }
+    }
+}
+
+/// #2794: when a bold run contains a neutral symbol such as "≈" missing from the run's font, the
+/// fallback face drawn for that symbol must not carry onto spaces, digits or punctuation after it.
+#[test]
+fn neutral_text_after_fallback_symbol_keeps_bold_face() {
+    let db = FontDb::global();
+    let families = [
+        "Space Grotesk",
+        "Gill Sans",
+        "Al Bayan",
+        "Al Nile",
+        "Beirut",
+        "Carlito",
+        "Calibri",
+        "Inter",
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Noto Sans",
+        "Arial",
+        "Helvetica",
+        "Roboto",
+        "Source Sans 3",
+    ];
+    let symbols = ['≈', '≠', '≤', '≥', '∀', '∈', '∛', '∑', '∏'];
+    let neutral_chars = [' ', '1', '0', '%'];
+    let found = families.into_iter().filter(|f| db.has_family(f)).find_map(|fam| {
+        let bold = db.document_face(fam, "Bold");
+        if bold.weight < 550.0 || bold.is_color() || is_symbol_font(&bold.family) || !neutral_chars.into_iter().all(|c| bold.covers(c)) {
+            return None;
+        }
+        symbols.into_iter().find_map(|sym| {
+            if bold.covers(sym) {
+                return None;
+            }
+            let fb = db.cascade(&[sym], std::slice::from_ref(&bold), "Bold");
+            (!Arc::ptr_eq(&fb, &bold)
+                && !fb.is_color()
+                && !is_symbol_font(&fb.family)
+                && fb.covers(sym)
+                && neutral_chars.into_iter().all(|c| fb.covers(c)))
+            .then_some((fam, bold.clone(), sym))
+        })
+    });
+    let Some((family, bold, sym)) = found else {
+        eprintln!("skipped: no installed bold font triggers non-symbol fallback for a tested math symbol");
+        return;
+    };
+    let text = format!("{sym} 100%");
+    let (p, mut sh) = setup(&text, 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    para.runs[0].props.font = Some(family.into());
+    para.runs[0].props.bold = Some(true);
+    let l = lay(&p, &sh, 900.0, 300.0);
+    let mut seen = [false; 6];
+    for r in &l.runs {
+        for &(ci, ch) in &r.cells {
+            if let Some(slot) = seen.get_mut(ci) {
+                *slot = true;
+            }
+            if ci == 0 {
+                assert!(!Arc::ptr_eq(&r.face, &bold), "{sym:?} should use fallback face, got {}", r.face.family);
+            } else {
+                assert!(
+                    Arc::ptr_eq(&r.face, &bold),
+                    "{ch:?} (index {ci}) after {sym:?} in {family} Bold used {} {} instead of {} {}",
+                    r.face.family,
+                    r.face.style,
+                    bold.family,
+                    bold.style
+                );
+            }
+        }
+    }
+    assert!(seen[0] && seen[2] && seen[3] && seen[4] && seen[5], "missing cells in layout: {seen:?}");
 }
