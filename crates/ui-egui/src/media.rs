@@ -708,12 +708,16 @@ mod tests {
         let mut host = MediaHost::new(None);
         let none = HashSet::new();
         assert_eq!(host.gifs(1, &doc, 0, 0.0, &none).len(), 1);
-        Arc::make_mut(&mut doc.slides[0]).shapes[0].hidden = true;
+        let set_hidden = |doc: &mut Presentation, hidden: bool| {
+            let shape = Arc::make_mut(&mut doc.slides[0]).shapes.iter_mut().find(|sh| sh.id == id).expect("the GIF shape");
+            shape.hidden = hidden;
+        };
+        set_hidden(&mut doc, true);
         let mut paused = HashSet::new();
         paused.insert(id);
         assert!(host.gifs(1, &doc, 0, 0.05, &paused).is_empty(), "a hidden GIF is not drawn");
         assert_eq!(host.gifs.get(&id).map(|c| c.1), Some(Some(0.05)), "its pause is recorded while hidden");
-        Arc::make_mut(&mut doc.slides[0]).shapes[0].hidden = false;
+        set_hidden(&mut doc, false);
         let shown = host.gifs(1, &doc, 0, 0.15, &paused);
         assert_eq!(shown.len(), 1);
         assert!((shown[0].t - 0.05).abs() < 1e-9, "the paused position is preserved: {}", shown[0].t);

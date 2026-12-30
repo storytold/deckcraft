@@ -397,7 +397,7 @@ mod tests {
     use deckcraft_model::style::{Effects, Fill};
     use serde_json::json;
 
-    use crate::Session;
+    use crate::{Session, Target};
 
     fn cameo_shapes(s: &Session) -> Vec<deckcraft_model::Shape> {
         s.doc()
@@ -551,7 +551,7 @@ mod tests {
         s.execute("view.slideMaster", &json!({"layout": 0})).expect("layout view");
         assert_ne!(s.doc().unwrap().selection.target, Target::Slides, "the layout is the paste target");
         let err = s.execute("edit.paste", &json!({})).expect_err("pasting a Cameo onto a layout is refused");
-        assert!(err.contains("Cameo"), "{err}");
+        assert!(err.to_string().contains("Cameo"), "{err}");
     }
 
     #[test]
