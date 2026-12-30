@@ -2440,7 +2440,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows",
  "winit",
  "winresource",
  "winsafe",
