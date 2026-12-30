@@ -562,6 +562,7 @@ struct TextEditSession {
     before: Arc<DocState>,
     latest: Arc<Presentation>,
     journal_start: usize,
+    mark_start: u64,
 }
 
 pub struct Session {
@@ -1166,8 +1167,19 @@ impl Session {
             before.doc = composition.before;
             before.selection = composition.before_selection;
         }
-        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len() });
+        let mark_start = self.next_history_mark;
+        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len(), mark_start });
         Ok(())
+    }
+
+    /// Removes a released history mark from the active text-edit cancellation snapshot without
+    /// discarding the cancellation boundary itself.
+    pub(crate) fn release_mark_from_text_boundary(&mut self, id: u64) {
+        if self.text_boundary_matches()
+            && let Some(boundary) = self.text_edit_session.as_mut()
+        {
+            Arc::make_mut(&mut boundary.before).history.marks.retain(|m| m.id != id);
+        }
     }
 }
 
@@ -1189,9 +1201,20 @@ impl Session {
         }
         let st = self.doc_mut()?;
         if !Arc::ptr_eq(&st.doc, &boundary.before.doc) {
+            let current_marks = std::mem::take(&mut st.history.marks);
             st.doc = boundary.before.doc.clone();
             st.selection = boundary.before.selection.clone();
             st.history = boundary.before.history.clone();
+            for m in current_marks {
+                if m.id > boundary.mark_start {
+                    if st.history.marks.len() >= cmd::history::MAX_HISTORY_MARKS {
+                        let drop = st.history.marks.iter().position(|x| x.stale).unwrap_or(0);
+                        st.history.marks.remove(drop);
+                    }
+                    st.history.marks.push(m);
+                }
+            }
+            st.history.mark_stale_after_undo();
             st.composition = boundary.before.composition.clone();
             st.auto_list = boundary.before.auto_list.clone();
             st.notes_run = None;

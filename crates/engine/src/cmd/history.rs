@@ -67,13 +67,13 @@ fn squash(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.marks.remove(pos);
     let cursor = h.cursor();
     if m.stale || cursor < m.at {
-        s.text_edit_session = None;
+        s.release_mark_from_text_boundary(id);
         return Err(bad("history.squash", format!("history mark `{id}` is stale")));
     }
     let steps = cursor - m.at;
     let min_u64 = u64::try_from(min).unwrap_or(u64::MAX);
     if steps == 0 || steps < min_u64 {
-        s.text_edit_session = None;
+        s.release_mark_from_text_boundary(id);
         return Ok(json!({ "squashed": false, "steps": steps }));
     }
     let first_kept_label =
@@ -413,5 +413,40 @@ mod tests {
         assert_eq!(res, json!({"squashed": true, "steps": 2}));
         assert_eq!(s.doc().unwrap().history.undo.len(), 1);
         assert_eq!(s.doc().unwrap().history.undo[0].label, "Batch");
+    }
+
+    #[test]
+    fn skipped_squash_keeps_text_cancel_and_releases_mark() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.begin_text_edit_session().unwrap();
+        let before_doc = s.doc().unwrap().doc.clone();
+        s.execute("text.insert", &json!({"text": "hello"})).unwrap();
+
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": false, "steps": 1}));
+
+        s.finish_text_edit_session(true).unwrap();
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before_doc), "text cancel must still undo edits after skipped squash");
+        let err = s.execute("history.squash", &json!({"mark": mark})).unwrap_err();
+        assert!(err.to_string().contains("unknown"), "released mark must stay released after cancel: {err}");
+    }
+
+    #[test]
+    fn mark_created_during_text_edit_survives_cancel() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.begin_text_edit_session().unwrap();
+        let mark = s.execute("history.mark", &json!({})).unwrap()["mark"].as_u64().unwrap();
+        s.execute("text.insert", &json!({"text": "hello"})).unwrap();
+
+        s.finish_text_edit_session(true).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        let res = s.execute("history.squash", &json!({"mark": mark})).unwrap();
+        assert_eq!(res, json!({"squashed": true, "steps": 2}));
     }
 }
