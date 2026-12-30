@@ -1002,6 +1002,8 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         let col = if area_kind { series_fill(rctx, c, si, Some(s)) } else { series_line(rctx, c, si, s) };
         let series_stats = s.error_bars.as_ref().map(|_| deckcraft_model::chart::SeriesStats::of(&s.values));
         let mut pts = vec![];
+        // The top of the stack so far, which a stacked area lies on.
+        let mut floor = vec![];
         // Each point's own value (not the stacked total), for its data label.
         let mut values = vec![];
         // Whether the series has any x value, found once rather than per point.
@@ -1014,6 +1016,7 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
                 if let Some(a) = acc.get_mut(i) {
                     *a += v;
                 }
+                floor.push(base_v);
                 base_v + v
             } else {
                 v
@@ -1042,7 +1045,12 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         ctx.set_transform(m);
         if area_kind {
             let mut a = p.clone();
-            if let (Some(l), Some(f)) = (pts.last(), pts.first()) {
+            if stacked {
+                for (top, base_v) in pts.iter().zip(&floor).rev() {
+                    a.line_to((top.x, to_axis(sec, *base_v)));
+                }
+                a.close_path();
+            } else if let (Some(l), Some(f)) = (pts.last(), pts.first()) {
                 a.line_to((l.x, zero));
                 a.line_to((f.x, zero));
                 a.close_path();
