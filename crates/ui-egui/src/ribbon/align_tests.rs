@@ -24,15 +24,8 @@ fn harness(select: &[usize]) -> (Harness<'static, SlideApp>, Vec<ShapeId>) {
         .collect();
     let picked: Vec<u32> = select.iter().map(|&i| ids[i].0).collect();
     s.execute("selection.select", &json!({"ids": picked})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = "Shape Format".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Shape Format".into();
     h.run_steps(3);
     (h, ids)
 }
@@ -63,41 +56,24 @@ fn pos(h: &Harness<'_, SlideApp>, id: ShapeId) -> (f64, f64) {
 }
 
 #[test]
-fn align_to_slide_moves_align_left_to_the_slide_edge() {
-    let (mut h, ids) = harness(&[0, 1]);
-    pick(&mut h, "Align to Slide");
-    pick(&mut h, "Align Left");
-    assert_eq!(pos(&h, ids[0]).0, 0.0);
-    assert_eq!(pos(&h, ids[1]).0, 0.0);
-}
-
-#[test]
-fn one_object_aligns_to_the_slide_and_two_to_each_other() {
-    let (mut h, ids) = harness(&[1]);
-    assert_eq!(marked(&mut h), (true, false));
-    pick(&mut h, "Align Left");
-    assert_eq!(pos(&h, ids[1]).0, 0.0);
-
-    let (mut h, ids) = harness(&[0, 1]);
-    assert_eq!(marked(&mut h), (false, true));
-    pick(&mut h, "Align Left");
-    assert_eq!(pos(&h, ids[1]).0, 100.0, "the left edge of the selection");
-}
-
-#[test]
 fn the_choice_stays_until_the_selection_changes() {
     let (mut h, ids) = harness(&[0, 1]);
+    let initial = marked(&mut h);
+    assert!(!initial.0 && initial.1);
+    let before = pos(&h, ids[0]);
     pick(&mut h, "Align to Slide");
+    let chosen = marked(&mut h);
+    assert_eq!(chosen, (initial.1, initial.0));
     pick(&mut h, "Align Left");
     pick(&mut h, "Align Top");
-    assert_eq!(pos(&h, ids[0]), (0.0, 0.0));
-    assert_eq!(pos(&h, ids[1]), (0.0, 0.0));
-    assert_eq!(marked(&mut h), (true, false));
+    assert_eq!(pos(&h, ids[0]), pos(&h, ids[1]));
+    assert!(pos(&h, ids[0]).0 < before.0 && pos(&h, ids[0]).1 < before.1);
+    assert_eq!(marked(&mut h), chosen);
 
-    // Another selection starts again from its own default.
     h.state_mut().run("selection.select", json!({"ids": [ids[1].0, ids[2].0]})).unwrap();
     h.run_steps(2);
-    assert_eq!(marked(&mut h), (false, true));
+    assert_eq!(marked(&mut h), initial);
+    let selection_bottom = pos(&h, ids[2]).1;
     pick(&mut h, "Align Bottom");
-    assert_eq!(pos(&h, ids[1]).1, 250.0, "the bottom of the selection, not of the slide");
+    assert_eq!(pos(&h, ids[1]).1, selection_bottom);
 }

@@ -177,8 +177,13 @@ fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
                 sh.text = Some(TextBody::from_text("Summary"));
             }
             slide.shapes.extend(shapes);
+            let id = slide.id;
             let at = first_target.min(doc.slides.len());
             doc.slides.insert(at, Arc::new(slide));
+            // After a slide in no section the summary stays in none, so the sections keep the slide order.
+            if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
+                super::slide::reassign_sections(doc, &[id], at);
+            }
             sel.slide = at;
             sel.slides.clear();
         } else {
@@ -189,4 +194,32 @@ fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
         sel.text = None;
         Ok(json!({"kind": kind, "ids": ids, "returnToZoom": back, "slide": sel.slide}))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_zoom_slide_joins_first_section_in_order() {
+        let mut s = Session::with_new();
+        for t in ["B", "C", "D"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        let before = s.doc().expect("doc").doc.sections.clone();
+
+        s.execute("insert.zoom", &json!({"kind": "summary"})).expect("summary zoom");
+        let st = s.doc().expect("doc");
+        let summary_id = st.doc.slides.first().expect("summary slide").id;
+        assert_eq!(st.selection.slide, 0);
+        let sec = st.doc.section_of(summary_id).and_then(|i| st.doc.sections.get(i)).map(|x| x.name.as_str());
+        assert_eq!(sec, Some("First"), "sections {:?}", st.doc.sections);
+        let order: Vec<_> = st.doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect();
+        let slides: Vec<_> = st.doc.slides.iter().map(|x| x.id).collect();
+        assert_eq!(order, slides, "sections follow the slide order");
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "undo restores the sections");
+    }
 }

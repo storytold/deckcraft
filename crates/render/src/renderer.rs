@@ -5,7 +5,9 @@ use super::opts::{RenderOpts, ShapeState, SlideFields};
 use super::raster::Image;
 use super::slide::{SlidePart, needs_filters, output_size};
 use super::stroke::{arrowheads, head_trims, stroke, trim_ends};
-use super::text_draw::{draw_layout_with, draw_text, line_bounds, preview_empty_bullets, prompt_body, text_transform, text_warp};
+use super::text_draw::{
+    desaturate_layout, draw_animated_layout, draw_text, line_bounds, preview_empty_bullets, prompt_body, text_transform, text_warp,
+};
 use super::*;
 
 pub struct Renderer {
@@ -557,7 +559,10 @@ impl Renderer {
             }
             ShapeKind::Table(t) => {
                 // Rows grow with their text: what the cells cover, borders included.
-                let cells = table::draw(ctx, f.pres, rctx, t, m, x.w, x.h, &f.fields, f.opts.edit && f.opts.editing_text == Some(s.id));
+                let editing = f.opts.edit && f.opts.editing_text == Some(s.id);
+                let cells = table::draw(ctx, rctx, t, m, &f.fields, editing, |transform, bounds| {
+                    self.track(transform, bounds);
+                });
                 self.track(m, cells.unwrap_or(Rect::new(0.0, 0.0, x.w, x.h)).inflate(2.0, 2.0));
             }
             ShapeKind::Chart(c) => {
@@ -890,16 +895,21 @@ impl Renderer {
             ShapeKind::Media(mc) => {
                 ctx.set_transform(m);
                 let bounds = Rect::new(0.0, 0.0, w, h);
-                if let Some(p) = mc.poster {
+                // A clip's own picture (a video's poster frame, an audio clip's icon) is all that
+                // shows; the built-in speaker or film glyph stands in when there is none. An audio
+                // clip whose picture can't be drawn keeps its speaker, so it can still be found.
+                let drawn = mc.poster.is_some_and(|p| {
                     let pf = deckcraft_model::style::PictureFill { media: p, crop: mc.crop, ..Default::default() };
                     ctx.push_clip_layer(outline);
-                    paint::picture(ctx, f.pres, &pf, bounds, m, None);
+                    let drawn = paint::picture(ctx, f.pres, &pf, bounds, m, None);
                     ctx.pop_layer();
-                } else if mc.video {
+                    drawn
+                });
+                if mc.poster.is_none() && mc.video {
                     ctx.set_paint(peniko::Color::from_rgba8(20, 20, 24, 255));
                     ctx.fill_rect(&bounds);
                 }
-                if !mc.video || mc.poster.is_none() {
+                if mc.poster.is_none() || (!mc.video && !drawn) {
                     paint::media_glyph(ctx, mc.video, bounds);
                 }
             }
@@ -1170,19 +1180,21 @@ impl Renderer {
                 if editing {
                     preview_empty_bullets(&mut l);
                 }
+                desaturate_layout(&mut l, st, rctx);
                 let tm = text_transform(m, tr, l.rotation);
                 for b in l.lines.iter().filter_map(line_bounds) {
                     // Glyphs reach a little past their carets and line box (italics, swashes).
                     let pad = b.height() * 0.3;
                     self.track(tm, b.inflate(pad, pad));
                 }
+                let track_marker = |transform, bounds| self.track(transform, bounds);
                 match text_warp(rctx, s, tr).filter(|_| l.rotation == 0.0) {
-                    Some(w) => warp::draw(ctx, &l, tr, m, &st.paras, &w),
-                    None => draw_layout_with(ctx, &l, tr, m, &st.paras),
+                    Some(w) => warp::draw(ctx, &l, tr, m, st, &w, track_marker),
+                    None => draw_animated_layout(ctx, &l, tr, m, &st.paras, st.text_desaturation, track_marker),
                 }
             } else if f.opts.edit && s.ph.is_some() {
                 let kind = s.ph_type().unwrap_or(PhType::Body);
-                let prompt_body = prompt_body(rctx, s, kind);
+                let prompt_body = prompt_body(rctx, s, kind, f.opts.prompt);
                 if !prompt_body.is_empty() {
                     let grey = Rgba::rgb(0x59, 0x59, 0x59);
                     draw_text(ctx, rctx, s, &prompt_body, m, &Opts { rect: tr, fields: &f.fields, prompt_color: Some(grey), no_shrink: false });

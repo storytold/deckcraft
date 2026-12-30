@@ -119,6 +119,13 @@ pub fn near_path(path: &BezPath, p: Point, tol: f64) -> bool {
     hit
 }
 
+/// Distance from `p` to `path`, measured on its exact segments (curves included) rather than on
+/// a flattening: a flattened chord can lie inside a shallow curve.
+pub fn dist_to_path(path: &BezPath, p: Point) -> f64 {
+    use kurbo::ParamCurveNearest;
+    path.segments().map(|seg| seg.nearest(p, 1e-6).distance_sq.sqrt()).fold(f64::MAX, f64::min)
+}
+
 /// Snap `v` to the nearest multiple of `step` (step <= 0 returns `v`).
 pub fn snap(v: f64, step: f64) -> f64 {
     if step > 0.0 && step.is_finite() { (v / step).round() * step } else { v }
