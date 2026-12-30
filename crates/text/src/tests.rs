@@ -1,4 +1,4 @@
-use super::symbol::symbol_fallback_char;
+use super::symbol::{symbol_code, symbol_fallback_char};
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
     MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
@@ -2264,9 +2264,36 @@ fn text_in_a_missing_symbol_font_draws_its_symbols() {
 }
 
 #[test]
+fn symbols_are_no_small_capitals() {
+    let (p, mut sh) = setup("m\u{F06D}", 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    let props = &mut para.runs[0].props;
+    (props.font, props.caps) = (Some("Symbol".into()), Some(Caps::Small));
+    let l = lay(&p, &sh, 900.0, 300.0);
+    assert_eq!(l.runs.iter().map(|r| r.glyphs.len()).sum::<usize>(), 2);
+    assert!(l.runs.iter().all(|r| r.size == l.runs[0].size), "one size for the same symbol");
+}
+
+/// An `a:sym` font of any name is the one its private-use characters are drawn in, when it has them.
+#[test]
+fn a_symbol_font_of_another_name_draws_its_own_characters() {
+    let db = FontDb::global();
+    let own = |f: &str| ('\u{F021}'..='\u{F0FF}').find(|c| db.face(f, "Regular").covers(*c));
+    let Some((family, ch)) = db.families().iter().filter(|f| !is_symbol_font(f)).find_map(|f| Some((f.to_string(), own(f)?))) else {
+        eprintln!("skipped: no font with private-use characters");
+        return;
+    };
+    assert_eq!(symbol_code(ch, "Wingdings", Some(&family)), Some((ch, family.as_str())));
+    assert_eq!(symbol_code(ch, "Wingdings", Some("No Such Font")), Some((ch, "Wingdings")));
+}
+
+#[test]
 fn symbol_codes_have_their_own_look_alikes() {
     let face = FontDb::global().face("Inter", "Regular");
-    for (font, code, c) in [("Symbol", '\u{B6}', '∂'), ("Symbol", 'D', 'Δ'), ("Symbol", '-', '−'), ("Symbol", '\u{A7}', '♣'), ("Wingdings", '\u{A8}', '□')] {
+    for (font, code, c) in
+        [("Symbol", '\u{B6}', '∂'), ("Symbol", 'D', 'Δ'), ("Symbol", '-', '−'), ("Symbol", '\u{A7}', '♣'), ("Wingdings", '\u{A8}', '□')]
+    {
         assert_eq!(symbol_char(&face, font, code), Some(c), "{font} {code:?}");
         assert_eq!(map_symbol_bullet(&code.to_string(), Some(font)), c.to_string(), "{font} {code:?}");
     }

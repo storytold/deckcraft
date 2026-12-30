@@ -1,4 +1,4 @@
-use super::{FontFace, UnicodeSegmentation};
+use super::{FontDb, FontFace, UnicodeSegmentation};
 
 /// Is `family` a symbol font (characters at U+F000 + code)?
 pub(crate) fn is_symbol_font(family: &str) -> bool {
@@ -8,17 +8,23 @@ pub(crate) fn is_symbol_font(family: &str) -> bool {
 
 /// The symbol-font code of `ch` (as U+F000 + code) and the symbol font it belongs to, in text whose
 /// Latin font is `latin` and whose `a:sym` font is `sym`. A private-use character is a code of the
-/// `a:sym` font, or of the Latin font when that is a symbol font. A plain character up to U+00FF is
+/// `a:sym` font, or of the Latin font when that is a symbol font; an `a:sym` font of another name counts
+/// when it is there and has the character. A plain character up to U+00FF is
 /// a code only in a symbol font of its own: "m" in Symbol is μ. `None` for any other character.
 pub(crate) fn symbol_code<'a>(ch: char, latin: &'a str, sym: Option<&'a str>) -> Option<(char, &'a str)> {
     let latin = Some(latin).filter(|f| is_symbol_font(f));
     match ch as u32 {
-        0xF000..=0xF0FF => sym.filter(|f| is_symbol_font(f)).or(latin).map(|f| (ch, f)),
+        0xF000..=0xF0FF => sym.filter(|f| is_symbol_font(f) || draws(f, ch)).or(latin).map(|f| (ch, f)),
         // Not the no-break space and the soft hyphen.
         0xA0 | 0xAD => None,
         c @ (0x21..=0x7E | 0x80..=0xFF) => Some((char::from_u32(0xF000 | c)?, latin?)),
         _ => None,
     }
+}
+
+fn draws(family: &str, ch: char) -> bool {
+    let db = FontDb::global();
+    db.has_family(family) && db.face(family, "Regular").covers(ch)
 }
 
 /// Does `face` draw the symbol-font character `c` (a U+F0xx private-use code)? Either directly at
@@ -39,7 +45,7 @@ pub(crate) fn symbol_map_char(face: &FontFace, ch: char, sym: Option<&str>) -> O
         return None;
     }
     let sym = sym?;
-    if !is_symbol_font(sym) || !face.family.eq_ignore_ascii_case(sym) {
+    if !face.family.eq_ignore_ascii_case(sym) {
         return None;
     }
     symbol_font_draw(face, code)

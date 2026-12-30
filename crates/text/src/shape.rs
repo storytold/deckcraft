@@ -411,7 +411,7 @@ fn shape_item(
     let scale_of = |cell: &Cell| {
         let st = styles.get(cell.style);
         let size = st.map(|s| s.size).unwrap_or(18.0);
-        let small = st.is_some_and(|s| s.caps == Caps::Small) && cell.ch.is_lowercase();
+        let small = st.is_some_and(|s| s.small_capital(cell.ch));
         let size = if small { size * 0.8 } else { size };
         // Superscript and subscript glyphs are drawn at two thirds of the size, so they advance by
         // two thirds too.

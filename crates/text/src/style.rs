@@ -1,6 +1,6 @@
 use super::run::{RunEffects, Underline};
 use super::shape::run_effects;
-use super::symbol::is_symbol_font;
+use super::symbol::{is_symbol_font, symbol_code};
 use super::{Arc, Caps, Ctx, Fill, FontDb, FontFace, FontSlot, ParaProps, Rect, Rgba, RunProps, ScriptTag, Spacing, Strike, resolve};
 
 /// Values for fields (`slidenum`, `datetime…`, `footer`). `None` keeps the field's saved text.
@@ -65,6 +65,13 @@ pub(crate) struct Style {
     major: bool,
     /// Pair kerning on: `a:rPr/@kern` is set and the size reaches it.
     pub(crate) kern: bool,
+}
+
+impl Style {
+    /// Is `ch` drawn as a small capital? Not the code of a symbol, which has no capital.
+    pub(crate) fn small_capital(&self, ch: char) -> bool {
+        self.caps == Caps::Small && ch.is_lowercase() && symbol_code(ch, &self.own_symbols, self.sym.as_deref()).is_none()
+    }
 }
 
 /// One character of a paragraph after shaping.
