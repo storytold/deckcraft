@@ -372,6 +372,9 @@ pub struct Chart {
     pub y2_major: Option<f64>,
     pub y2_format: Option<String>,
     pub y2_hidden: bool,
+    /// The secondary value axis' title (`c:valAx[c:axPos/@val="r"]/c:title`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y2_title: Option<String>,
     /// The chart's language (`c:lang`, e.g. `ru-RU`): digit grouping and decimal mark.
     pub lang: Option<String>,
     /// A waterfall's total points (`cx:subtotals`): bars that stand on the axis and restart
@@ -504,6 +507,7 @@ impl Default for Chart {
             y2_major: None,
             y2_format: None,
             y2_hidden: false,
+            y2_title: None,
             lang: None,
             subtotals: vec![],
             category_levels: vec![],

@@ -1388,6 +1388,14 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
+fn read_y2_axis_title(raw: &str) -> Option<String> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let pa = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")])?;
+    let val_ax =
+        pa.children(craft_xml::Local("valAx")).find(|ax| ax.child(craft_xml::Local("axPos")).and_then(|p| p.attr_local("val")) == Some("r"))?;
+    val_ax.child(craft_xml::Local("title")).map(|t| craft_drawingml::chart::read::rich_text(t).unwrap_or_else(|| "Axis Title".into()))
+}
+
 fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
     let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
     let ln = root.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
@@ -1435,6 +1443,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         y2_major: c.y2_major,
         y2_format: c.y2_format,
         y2_hidden: c.y2_hidden,
+        y2_title: None,
         lang: c.lang,
         subtotals: c.subtotals,
         category_levels: c.category_levels,
@@ -1448,6 +1457,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     };
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
+        out.y2_title = read_y2_axis_title(raw);
         out.chart_line = read_chart_line(raw);
     }
     out
