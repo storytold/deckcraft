@@ -78,7 +78,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(pick) = take_color_answer(app, "ribbon.shapeFormat.shapeFill") {
         apply_fill(app, pick);
     }
-    apply_line_answer(app, "ribbon.shapeFormat.shapeOutline");
+    apply_line_answer(app, "ribbon.shapeFormat.shapeOutline", &[]);
     for (key, command) in [("ribbon.shapeFormat.textFill", "format.color"), ("ribbon.shapeFormat.textOutline", "format.textOutline")] {
         if let Some(pick) = take_color_answer(app, key) {
             apply_text_color(app, command, pick);

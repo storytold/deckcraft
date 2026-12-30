@@ -177,13 +177,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
-        painter.text(
-            egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0),
-            egui::Align2::LEFT_BOTTOM,
-            crate::i18n::fmt(tl!("Microphone: {error}"), &[("error", e.as_str())]),
-            theme::font(10.0),
-            RED,
-        );
+        let text = crate::i18n::fmt(tl!("Microphone: {error}"), &[("error", e.as_str())]);
+        let rect = painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, text.clone(), theme::font(10.0), RED);
+        // Screen readers must be able to read why narration stopped, not only see it painted; a
+        // new failure is announced once as it appears.
+        let resp = ui.interact(rect, ui.scope_id().with("record_mic_error"), egui::Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text.as_str()));
+        if rec.announced_mic_error.as_deref() != Some(e.as_str()) {
+            rec.announced_mic_error = Some(e.clone());
+            craft::ui::contract::announce(ui.ctx(), text, craft::ui::contract::Politeness::Assertive);
+        }
+    } else {
+        rec.announced_mic_error = None;
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)

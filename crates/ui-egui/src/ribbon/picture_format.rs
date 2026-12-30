@@ -180,7 +180,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     let border_key = "ribbon.pictureFormat.pictureBorder";
     // Answers outlive the menu body. Taking them outside group measurement consumes each once across repeated passes.
-    apply_line_answer(app, border_key);
+    apply_line_answer(app, border_key, &[]);
     row.group(RibbonGroup::new("picture.border", tl!("Picture Border"), Icon::QuickStyles.id().into()), |ui| {
         SplitButton::<()>::command(
             CommandRef::with_params("shape.line", json!({"color": "#000000", "width": 1.0})),

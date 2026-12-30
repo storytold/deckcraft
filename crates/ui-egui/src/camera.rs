@@ -990,11 +990,57 @@ fn push_inner_shadow(
             .all(|&p| inner_shadow_coverage(fills, p, shadow.delta, shadow.sigma) >= 0.999)
     };
     if interior_full || max_edge <= shadow.sigma.max(4.0) || depth >= 6 {
+        let s = cov.map(|c| (shadow.color_alpha * c).clamp(0.0, 1.0));
+        push_compensated(frame, s, 0, shadow, out, frame_out);
+        return;
+    }
+    let mid = |a: egui::epaint::Vertex, b: egui::epaint::Vertex| egui::epaint::Vertex {
+        pos: Pos2::new((a.pos.x + b.pos.x) / 2.0, (a.pos.y + b.pos.y) / 2.0),
+        uv: Pos2::new((a.uv.x + b.uv.x) / 2.0, (a.uv.y + b.uv.y) / 2.0),
+        color: Color32::from_white_alpha(((u16::from(a.color.a()) + u16::from(b.color.a())) / 2) as u8),
+    };
+    let (ab, bc, ca) = (mid(frame[0], frame[1]), mid(frame[1], frame[2]), mid(frame[2], frame[0]));
+    for sub in [[frame[0], ab, ca], [ab, frame[1], bc], [ca, bc, frame[2]], [ab, bc, ca]] {
+        push_inner_shadow(sub, depth + 1, fills, shadow, out, frame_out);
+    }
+}
+
+/// Emit one shadow triangle and its companion frame triangle. The shadow mesh interpolates its
+/// vertex alphas linearly across the triangle, and `frame_alpha_over_shadow` is nonlinear in that
+/// coverage, so sampling the frame's compensation only at the corners leaves the composite off
+/// `opacity` between them: a midpoint on the ramp can drop from 0.50 to 0.44. Subdivide both
+/// triangles by midpoints — the shadow's linear alpha field is unchanged — until the frame's
+/// affine alpha matches the exact compensation of the interpolated coverage within rounding.
+/// `s` is the shadow's coverage at the corners (`color_alpha * coverage`, clamped).
+fn push_compensated(frame: [egui::epaint::Vertex; 3], s: [f32; 3], depth: u8, shadow: &InnerShadow, out: &mut Mesh, frame_out: &mut Mesh) {
+    /// Largest composite-alpha error a triangle may carry between its samples.
+    const TOLERANCE: f32 = 1.0 / 255.0;
+    /// Deepest refinement of one triangle; the rest of the error stays under a pixel.
+    const MAX_DEPTH: u8 = 7;
+
+    let cur = frame.map(|v| f32::from(v.color.a()) / 255.0);
+    let a = std::array::from_fn::<u8, 3, _>(|i| frame_alpha_over_shadow(frame[i].color.a(), s[i], shadow.opacity));
+    // The composite alpha at a sample, against one layer at `opacity`: the shadow paints at
+    // `opacity * s` and the frame's affine alpha is what the rasteriser blends there.
+    let error = |w: [f32; 3]| {
+        let s_m = (w[0] * s[0] + w[1] * s[1] + w[2] * s[2]).clamp(0.0, 1.0);
+        let cur_m = w[0] * cur[0] + w[1] * cur[1] + w[2] * cur[2];
+        let exact = if s_m >= 1.0 { 0.0 } else { cur_m * (1.0 - s_m) / (1.0 - shadow.opacity * s_m).max(1e-6) };
+        let blended = w[0] * f32::from(a[0]) / 255.0 + w[1] * f32::from(a[1]) / 255.0 + w[2] * f32::from(a[2]) / 255.0;
+        let b = (shadow.opacity * s_m).clamp(0.0, 1.0);
+        (1.0 - b) * (blended - exact).abs()
+    };
+    let worst = if shadow.compose_frame {
+        [[0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5], [1.0 / 3.0; 3]].into_iter().map(error).fold(0.0_f32, f32::max)
+    } else {
+        0.0
+    };
+    if worst <= TOLERANCE || depth >= MAX_DEPTH {
         let base = out.vertices.len() as u32;
-        for (p, c) in tri.iter().zip(cov) {
-            let alpha = (shadow.opacity * shadow.color_alpha * c * 255.0).round().clamp(0.0, 255.0) as u8;
+        for (v, s) in frame.iter().zip(s) {
+            let alpha = (shadow.opacity * s * 255.0).round().clamp(0.0, 255.0) as u8;
             out.vertices.push(egui::epaint::Vertex {
-                pos: *p,
+                pos: v.pos,
                 uv: Pos2::ZERO,
                 color: Color32::from_rgba_unmultiplied(shadow.r, shadow.g, shadow.b, alpha),
             });
@@ -1002,10 +1048,8 @@ fn push_inner_shadow(
         out.indices.extend_from_slice(&[base, base + 1, base + 2]);
         if shadow.compose_frame {
             let base = frame_out.vertices.len() as u32;
-            for (v, c) in frame.iter().zip(cov) {
-                let s = (shadow.color_alpha * c).clamp(0.0, 1.0);
-                let alpha = frame_alpha_over_shadow(v.color.a(), s, shadow.opacity);
-                frame_out.vertices.push(egui::epaint::Vertex { pos: v.pos, uv: v.uv, color: Color32::from_white_alpha(alpha) });
+            for (i, v) in frame.iter().enumerate() {
+                frame_out.vertices.push(egui::epaint::Vertex { pos: v.pos, uv: v.uv, color: Color32::from_white_alpha(a[i]) });
             }
             frame_out.indices.extend_from_slice(&[base, base + 1, base + 2]);
         }
@@ -1017,8 +1061,14 @@ fn push_inner_shadow(
         color: Color32::from_white_alpha(((u16::from(a.color.a()) + u16::from(b.color.a())) / 2) as u8),
     };
     let (ab, bc, ca) = (mid(frame[0], frame[1]), mid(frame[1], frame[2]), mid(frame[2], frame[0]));
-    for sub in [[frame[0], ab, ca], [ab, frame[1], bc], [ca, bc, frame[2]], [ab, bc, ca]] {
-        push_inner_shadow(sub, depth + 1, fills, shadow, out, frame_out);
+    let (sab, sbc, sca) = ((s[0] + s[1]) / 2.0, (s[1] + s[2]) / 2.0, (s[2] + s[0]) / 2.0);
+    for (tri, ss) in [
+        ([frame[0], ab, ca], [s[0], sab, sca]),
+        ([ab, frame[1], bc], [sab, s[1], sbc]),
+        ([ca, bc, frame[2]], [sca, sbc, s[2]]),
+        ([ab, bc, ca], [sab, sbc, sca]),
+    ] {
+        push_compensated(tri, ss, depth + 1, shadow, out, frame_out);
     }
 }
 
@@ -2771,5 +2821,38 @@ mod tests {
                 .any(|v| (f64::from(v.pos.x) - x.x) < 10.0 && (f32::from(v.color.a()) / 255.0 - opacity as f32).abs() <= 1.0 / 255.0),
             "the unshadowed frame still paints at half opacity"
         );
+        // Vertices alone are not enough: between the corners of a triangle the rasteriser blends
+        // both alphas linearly, and the compensation is nonlinear in the shadow's coverage.
+        for tri in shadow.indices.as_chunks::<3>().0 {
+            let v = [tri[0], tri[1], tri[2]].map(|i| shadow.vertices[i as usize]);
+            let b = v.map(|v| f32::from(v.color.a()) / 255.0);
+            for w in [[0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5], [1.0 / 3.0; 3]] {
+                let p = pos2(w[0] * v[0].pos.x + w[1] * v[1].pos.x + w[2] * v[2].pos.x, w[0] * v[0].pos.y + w[1] * v[1].pos.y + w[2] * v[2].pos.y);
+                let shadow_alpha = w[0] * b[0] + w[1] * b[1] + w[2] * b[2];
+                let combined = shadow_alpha + (1.0 - shadow_alpha) * painted_alpha(frame, p);
+                assert!((combined - opacity as f32).abs() <= 1.5 / 255.0, "interior sample {p:?}: combined coverage {combined} != {opacity}");
+            }
+        }
+    }
+
+    /// The alpha `mesh` paints at `p`: the barycentric blend over the triangle of `mesh` that
+    /// holds it, which is what the rasteriser blends there.
+    fn painted_alpha(mesh: &Mesh, p: Pos2) -> f32 {
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let v = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize]);
+            let (a, b, c) = (v[0].pos, v[1].pos, v[2].pos);
+            let den = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+            if den.abs() < 1e-6 {
+                continue;
+            }
+            let w1 = ((p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)) / den;
+            let w2 = ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) / den;
+            let w0 = 1.0 - w1 - w2;
+            if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                let alphas = v.map(|v| f32::from(v.color.a()) / 255.0);
+                return w0 * alphas[0] + w1 * alphas[1] + w2 * alphas[2];
+            }
+        }
+        panic!("no triangle of the mesh holds {p:?}");
     }
 }

@@ -549,10 +549,11 @@ pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
 }
 
 /// Applies a delayed outline colour answer using the opener key and shared line-pick path.
-pub(crate) fn apply_line_answer(app: &mut SlideApp, key: &str) {
+/// `ids` names the shapes the opener acts on; an empty slice keeps the engine's selection.
+pub(crate) fn apply_line_answer(app: &mut SlideApp, key: &str, ids: &[u32]) {
     // Taking the keyed answer consumes it, so a repeated pass without another answer applies nothing.
     if let Some(pick) = crate::panels::color_row::take_color_answer(app, key) {
-        apply_line_pick(app, pick, &[]);
+        apply_line_pick(app, pick, ids);
     }
 }
 

@@ -394,3 +394,77 @@ fn an_ink_content_part_still_uses_its_fallback_picture() {
     let ShapeKind::Picture { fill } = &s.kind else { panic!("{:?}", s.kind) };
     assert_eq!(p.media(fill.media).expect("poster").data.as_ref(), poster.as_slice());
 }
+
+/// An exported deck whose `ppt/media/model.glb` entry is stored uncompressed with one payload
+/// byte flipped: the archive still indexes the part, but its checksum no longer matches, so the
+/// eager package the shared reader opens leaves the entry out.
+fn with_corrupt_glb(parts: &[(&str, Vec<u8>)], edit: impl Fn(&str, String) -> String) -> Vec<u8> {
+    let base = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("export");
+    let mut z = zip::ZipArchive::new(Cursor::new(base)).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("entry");
+        let name = f.name().to_string();
+        if parts.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let mut d = vec![];
+        f.read_to_end(&mut d).expect("read");
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            d = edit(&name, String::from_utf8(d).expect("utf8")).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("start");
+        out.write_all(&d).expect("write");
+    }
+    for (name, data) in parts {
+        let opt = if name.ends_with(".glb") { stored } else { zip::write::SimpleFileOptions::default() };
+        out.start_file(*name, opt).expect("start");
+        out.write_all(data).expect("write");
+    }
+    let mut bytes = out.finish().expect("finish").into_inner();
+    let payload = &parts.iter().find(|(n, _)| n.ends_with(".glb")).expect("model part").1;
+    let at = bytes.windows(payload.len()).position(|w| w == payload.as_slice()).expect("the stored model payload is in the archive");
+    bytes[at + payload.len() - 1] ^= 0xFF;
+    bytes
+}
+
+/// A `.glb` entry that fails its checksum is indexed but unreadable: the shared reader leaves its
+/// content part out, so the SVG-blip walk must not advance past the model it did not import, or
+/// the SVG-only picture's fill lands on the raster picture after it.
+#[test]
+fn a_broken_model_media_keeps_the_svg_blip_on_its_own_picture() {
+    let model = glb(9);
+    let poster = png([20, 40, 200]);
+    let vector = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#0a0"/></svg>"##.to_vec();
+    let shapes = r#"<p:contentPart r:id="rIdModel"><p:nvContentPartPr><p:cNvPr id="60" name="Broken model"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1524000" cy="1143000"/></p:xfrm></p:contentPart><p:pic><p:nvPicPr><p:cNvPr id="61" name="Vector"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdVector"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="1000000" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic><p:pic><p:nvPicPr><p:cNvPr id="62" name="Raster"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="2000000" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#;
+    let bytes = with_corrupt_glb(
+        &[("ppt/media/model.glb", model.clone()), ("ppt/media/vector.svg", vector.clone()), ("ppt/media/poster.png", poster.clone())],
+        |name, s| {
+            if name == "ppt/slides/slide1.xml" {
+                s.replacen("</p:spTree>", &format!("{shapes}</p:spTree>"), 1)
+            } else if name == "ppt/slides/_rels/slide1.xml.rels" {
+                s.replacen(
+                    "</Relationships>",
+                    r#"<Relationship Id="rIdModel" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="../media/model.glb"/><Relationship Id="rIdVector" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/vector.svg"/><Relationship Id="rIdPoster" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/poster.png"/></Relationships>"#,
+                    1,
+                )
+            } else if name == "[Content_Types].xml" {
+                let defaults = r#"<Default Extension="glb" ContentType="model/gltf-binary"/><Default Extension="svg" ContentType="image/svg+xml"/><Default Extension="png" ContentType="image/png"/>"#;
+                s.replacen("</Types>", &format!("{defaults}</Types>"), 1)
+            } else {
+                s
+            }
+        },
+    );
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    assert!(q.slides[0].shapes.iter().all(|s| s.name != "Broken model"), "the reader skips the unreadable model");
+    let ShapeKind::Picture { fill } = &by_name(&q, "Vector").kind else { panic!("vector picture") };
+    assert_eq!(
+        q.media(fill.media).map(|m| m.content_type.as_str()),
+        Some("image/svg+xml"),
+        "the SVG fill stays on the vector picture, not the raster picture after it"
+    );
+    let ShapeKind::Picture { fill } = &by_name(&q, "Raster").kind else { panic!("raster picture") };
+    assert_eq!(q.media(fill.media).expect("raster").data.as_ref(), poster.as_slice(), "the raster picture keeps its own image");
+}

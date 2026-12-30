@@ -107,6 +107,8 @@ pub(crate) struct RecordView {
     /// The clock value replaced by the last Reset, so Undo can put it back.
     /// The elapsed value a Reset replaced, and when it was taken: Undo adds the time since.
     undo_elapsed: Option<(f64, f64)>,
+    /// The microphone error last announced to screen readers, so one failure is announced once.
+    pub(super) announced_mic_error: Option<String>,
 }
 
 impl Default for RecordView {
@@ -132,6 +134,7 @@ impl Default for RecordView {
             captured: false,
             close_confirm: false,
             undo_elapsed: None,
+            announced_mic_error: None,
         }
     }
 }
@@ -481,6 +484,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         app.stop_mic();
         show.mic_ok = false;
+        // The control went Off here, as on an explicit Off: a later retry pads the outage.
+        show.mic_off_at.get_or_insert(now);
         show.record_view.devices.mic.failed = true;
         show.record_view.devices.mic.status = devices::DeviceStatus::Off;
         rec.devices.mic = show.record_view.devices.mic.clone();

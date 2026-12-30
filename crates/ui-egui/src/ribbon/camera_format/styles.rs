@@ -4,7 +4,7 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{effects_menu, outline_menu, shapes_gallery_presets};
+use super::super::galleries::{apply_line_answer, effects_menu, outline_menu, shapes_gallery_presets};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -18,14 +18,20 @@ use deckcraft_engine::cmd::camera::{STYLES, style_of};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use serde_json::json;
 
+/// The colour-answer key the Camera Border menu arms its eyedropper with.
+const BORDER_KEY: &str = "ribbon.cameraFormat.cameraBorder";
+
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
     // A mixed selection may put an ordinary picture first; the gallery reflects the Cameo.
     let current: Option<String> =
         app.session.active().and_then(|d| d.selected_shapes().into_iter().find(|sh| sh.is_cameo()).and_then(style_of)).map(str::to_owned);
+    let ids = super::cameo_ids(app);
+    // Answers outlive the menu body: taking the Camera Border's eyedropper answer outside the
+    // group measurement applies it once per pass, to the selected Cameos the menu acts on.
+    apply_line_answer(app, BORDER_KEY, &ids);
     row.group(RibbonGroup::new("camera.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| {
-        let ids = super::cameo_ids(app);
         let paints: Vec<_> = (0..STYLES.len()).map(|i| move |cx: &ContentPainterCx<'_>, r: Rect| paint_style(cx, r, i)).collect();
         let items: Vec<_> = STYLES
             .iter()
@@ -51,7 +57,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let border_ids = ids.clone();
         SplitButton::<()>::command(
             CommandRef::with_params("shape.line", super::with_cameo_ids(json!({"color": "#ffffff", "width": 2.0}), &ids)),
-            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder", &border_ids))),
+            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, BORDER_KEY, &border_ids))),
         )
         .label("Camera Border")
         .arrangement(Arrangement::Stacked)

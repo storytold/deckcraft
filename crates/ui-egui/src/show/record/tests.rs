@@ -545,6 +545,17 @@ fn a_microphone_failure_during_the_take_is_reported_while_recording() {
     assert!(!show.mic_ok, "no further samples are expected from the failed device");
     let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 0).expect("samples before the failure are kept");
     assert_eq!(samples.len(), 16);
+    // The failure is exposed in the accessibility tree, not only painted.
+    let label = h.get_by_role_and_label(egui::accesskit::Role::Label, "Microphone: the device was unplugged");
+    assert!(label.rect().width() > 0.0, "the error label occupies the painted text");
+    // The device is back: a retry restarts capture, and the outage is padded into the narration.
+    failed.store(false, Ordering::Relaxed);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Microphone").click();
+    h.run_steps(3);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.mic_ok, "the retried device captures again");
+    let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 0).expect("the narration is kept");
+    assert!(samples.len() > 16, "the outage is padded into the narration: {} samples", samples.len());
 }
 
 #[test]

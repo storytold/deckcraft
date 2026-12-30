@@ -141,3 +141,25 @@ fn apply_to_all_slides_styles_every_cameo() {
         assert!(sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some());
     }
 }
+
+/// The Camera Border colour menu arms its eyedropper with the menu's answer key; a sampled colour
+/// must reach the selected Cameos, not sit unconsumed in the host answers.
+#[test]
+fn the_camera_border_eyedropper_answer_reaches_the_selected_cameos() {
+    use craft::ui::runtime::requests::HostAnswer;
+    use deckcraft_model::style::Fill;
+    use deckcraft_model::{ColorBase, ColorRef};
+    let (mut h, id) = cameo_app(1920.0);
+    h.state_mut()
+        .host_answers
+        .push(HostAnswer::Eyedropper { key: "ribbon.cameraFormat.cameraBorder".into(), color: craft::theme::Srgba::rgb(1.0, 0.0, 0.0) });
+    h.run_steps(2);
+    assert!(h.state().host_answers.is_empty(), "the Camera Border consumes its eyedropper answer");
+    let st = h.state().session.active().unwrap();
+    let sh = st.doc.slides[0].shape(id).expect("cameo");
+    let hex = match sh.line.as_ref().and_then(|l| l.fill.as_ref()) {
+        Some(Fill::Solid { color: ColorRef { base: ColorBase::Rgb { rgb }, .. } }) => Some(rgb.hex()),
+        _ => None,
+    };
+    assert_eq!(hex.as_deref(), Some("FF0000"), "the sampled colour is the Cameo's border");
+}

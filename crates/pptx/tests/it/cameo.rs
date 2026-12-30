@@ -563,3 +563,29 @@ fn an_alternate_content_svg_choice_keeps_the_fallback_raster_fill() {
         "the fallback raster fill is kept, not the inactive SVG choice"
     );
 }
+
+/// The saved media names can form a chain (`image1.svg` → `image2.svg`, `image2.svg` → `other.svg`):
+/// restoring must resolve every pair against the imported names before renaming any, or the first
+/// rename captures the second pair's item.
+#[test]
+fn restoring_saved_media_names_does_not_chain_into_another_part() {
+    let first = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#111"/></svg>"##.to_vec();
+    let second = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#222"/></svg>"##.to_vec();
+    let mut p = defaults::new_presentation(None);
+    let a = p.add_media("image2.svg", "image/svg+xml", first.clone()).expect("media");
+    let b = p.add_media("other.svg", "image/svg+xml", second.clone()).expect("media");
+    let (id_a, id_b) = (ShapeId(p.alloc_id().expect("id")), ShapeId(p.alloc_id().expect("id")));
+    if let Some(s) = p.slides.first_mut() {
+        let shapes = &mut std::sync::Arc::make_mut(s).shapes;
+        shapes.push(picture(a, id_a, false));
+        shapes.push(picture(b, id_b, false));
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let pres = part(&bytes, "ppt/presentation.xml");
+    assert!(pres.contains("p=\"image1.svg\" n=\"image2.svg\""), "the first rename is saved: {pres}");
+    assert!(pres.contains("p=\"image2.svg\" n=\"other.svg\""), "the second rename is saved: {pres}");
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let name_of = |data: &[u8]| q.media.iter().find(|m| m.data.as_slice() == data).map(|m| m.name.clone());
+    assert_eq!(name_of(&first).as_deref(), Some("image2.svg"), "the renamed item keeps its saved name");
+    assert_eq!(name_of(&second).as_deref(), Some("other.svg"), "the item that name landed on is not captured");
+}

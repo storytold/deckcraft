@@ -782,14 +782,17 @@ fn walk_svg_pics(
                 next += 1;
             }
             "contentPart" => {
-                if content_part_is_model3d(e, src) {
+                // The reader imports a model only when its media part was retained; an entry
+                // whose checksum failed is left out, so `next` must not advance for it.
+                if imported_model3d(shapes, next) {
                     next += 1;
                 }
             }
             "AlternateContent" => {
-                if let Some(content) = e.children(craft_xml::Local("Choice")).find_map(find_content_part)
-                    && content_part_is_model3d(content, src)
-                {
+                // A kept 3-D-model alternate reads as the model's shape when its media was
+                // retained, and otherwise as the fallback picture: the shape at this slot says
+                // which one the reader produced.
+                if imported_model3d(shapes, next) {
                     next += 1;
                 } else if let Some(p) = fallback_pic(e)
                     && let Some(shape) = shapes.get(next)
@@ -808,20 +811,6 @@ fn walk_svg_pics(
 /// The `p:pic` a kept 3-D-model alternate falls back to, as the shared reader reads it.
 fn fallback_pic(ac: &craft_xml::El) -> Option<&craft_xml::El> {
     ac.child(craft_xml::Local("Fallback")).and_then(|fb| fb.elements().find(|c| c.is(craft_xml::Local("pic"))))
-}
-
-/// The first `p:contentPart` under `el`, bounded as the shared reader bounds it.
-fn find_content_part(el: &craft_xml::El) -> Option<&craft_xml::El> {
-    fn rec(el: &craft_xml::El, depth: usize) -> Option<&craft_xml::El> {
-        if depth > 16 {
-            return None;
-        }
-        if el.is(craft_xml::Local("contentPart")) {
-            return Some(el);
-        }
-        el.elements().find_map(|c| rec(c, depth + 1))
-    }
-    rec(el, 0)
 }
 
 /// A relationship to an embedded 3-D model (`.glb`), as the shared reader recognizes one.
@@ -846,11 +835,12 @@ fn has_model3d(el: &craft_xml::El, rels: &craft_opc::Rels) -> bool {
     rec(el, rels, 0)
 }
 
-/// Did the shared reader import `el` as a 3-D model shape?
-fn content_part_is_model3d(el: &craft_xml::El, src: &SvgBlipSrc<'_, '_>) -> bool {
-    let Some(id) = el.attr_local("r:id").filter(|s| !s.is_empty()) else { return false };
-    let Some(rel) = src.rels.by_id(id) else { return false };
-    is_model3d_rel(rel) && src.pkg.has(&rel.target)
+/// Did the shared reader import a 3-D model shape at `next`? A `.glb` ZIP entry with a failed
+/// checksum is indexed but unreadable: the reader's package leaves it out, so it imports no shape
+/// for the content part. The imported shapes are what the reader retained, while
+/// `LazyPackage::has` would only report the archive index.
+fn imported_model3d(shapes: &[Shape], next: usize) -> bool {
+    matches!(shapes.get(next).map(|s| &s.kind), Some(ShapeKind::Model3d { .. }))
 }
 
 /// A picture's fill read from its `asvg:svgBlip` extension, when its blip names no image itself.
@@ -1294,6 +1284,9 @@ fn apply_show_ext(pres_el: &craft_xml::El, pres: &mut Presentation) {
 /// match a renamed item against another part's generated name.
 fn restore_media_names(pres_el: &craft_xml::El, pres: &mut Presentation) {
     let Some(ext) = pres_el.child(craft_xml::Local("extLst")) else { return };
+    // Resolve every saved pair against the imported names before renaming anything: a rename
+    // that lands on another part's imported name must not capture the next pair's item.
+    let mut renames: Vec<(usize, String)> = Vec::new();
     for node in ext.children(craft_xml::Local("ext")) {
         if node.attr_local("uri") != Some(SHOW_EXT_URI) {
             continue;
@@ -1301,11 +1294,14 @@ fn restore_media_names(pres_el: &craft_xml::El, pres: &mut Presentation) {
         for child in node.descendants() {
             if child.local() == "media"
                 && let (Some(part), Some(name)) = (child.attr_local("p"), child.attr_local("n"))
-                && let Some(item) = pres.media.iter_mut().find(|m| m.name == part)
+                && let Some(i) = pres.media.iter().position(|m| m.name == part)
             {
-                item.name = name.to_string();
+                renames.push((i, name.to_string()));
             }
         }
+    }
+    for (i, name) in renames {
+        pres.media[i].name = name;
     }
 }
 

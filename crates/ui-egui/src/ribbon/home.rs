@@ -461,7 +461,7 @@ pub(crate) fn home(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(pick) = take_color_answer(app, SHAPE_FILL_KEY) {
         apply_fill(app, pick);
     }
-    galleries::apply_line_answer(app, SHAPE_OUTLINE_KEY);
+    galleries::apply_line_answer(app, SHAPE_OUTLINE_KEY, &[]);
     row.group(RibbonGroup::new("home.drawing", Word::plain(tl!("Drawing")), Icon::Shapes.id().into()), |ui| drawing(app, ui));
     row.group(RibbonGroup::new("home.editing", Word::plain(tl!("Editing")), Icon::Search.id().into()), |ui| {
         Stack::new().gap(Gap::None).show(ui, |ui, _| {
