@@ -7,7 +7,7 @@ use deckcraft_model::Shape;
 use deckcraft_model::chart::{Chart, ChartType, TrendlineType, axis_scale};
 use deckcraft_model::resolve::Ctx;
 use deckcraft_model::style::{ColorRef, Fill};
-use deckcraft_model::text::{Align, Anchor, Bullet, TextBody};
+use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, TextBody};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::RenderContext;
 
@@ -202,6 +202,89 @@ pub(crate) struct LabelStyle {
     pub(crate) anchor: Anchor,
     pub(crate) col: Rgba,
     pub(crate) bold: bool,
+}
+
+fn measure_label_width(rctx: &Ctx, text: &str, size: f64) -> f64 {
+    let mut body = TextBody::from_text(text);
+    body.body.inset_l = Some(0.0);
+    body.body.inset_r = Some(0.0);
+    body.body.inset_t = Some(0.0);
+    body.body.inset_b = Some(0.0);
+    body.body.wrap = Some(false);
+    for p in &mut body.paragraphs {
+        p.props.bullet = Some(Bullet::None);
+        p.props.margin_left = Some(0.0);
+        p.props.indent = Some(0.0);
+        for run in &mut p.runs {
+            run.props.size = Some(size);
+            run.props.bold = Some(false);
+        }
+    }
+    let shape = Shape { text: Some(body.clone()), ..Default::default() };
+    let opts = deckcraft_text::Opts {
+        rect: Rect::new(0.0, 0.0, 10_000.0, size * 2.0),
+        fields: &deckcraft_text::NoFields,
+        prompt_color: None,
+        no_shrink: true,
+    };
+    deckcraft_text::layout(rctx, &shape, &body, &opts).content_width
+}
+
+fn clipped_wrapped_label_layout_inner(rctx: &Ctx, text: &str, r: Rect, style: &LabelStyle, shrink: bool) -> deckcraft_text::TextLayout {
+    let LabelStyle { size, align, anchor, col, bold } = *style;
+    let mut body = TextBody::from_text(text);
+    body.body.inset_l = Some(0.0);
+    body.body.inset_r = Some(0.0);
+    body.body.inset_t = Some(0.0);
+    body.body.inset_b = Some(0.0);
+    body.body.anchor = Some(anchor);
+    body.body.wrap = Some(true);
+    if shrink {
+        body.body.autofit = Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+    }
+    for p in &mut body.paragraphs {
+        p.props.align = Some(align);
+        p.props.bullet = Some(Bullet::None);
+        p.props.margin_left = Some(0.0);
+        p.props.indent = Some(0.0);
+        for run in &mut p.runs {
+            run.props.size = Some(size);
+            run.props.bold = Some(bold);
+            run.props.fill = Some(Fill::solid(ColorRef::rgb(col)));
+        }
+    }
+    let tmp = Shape { text: Some(body.clone()), ..Default::default() };
+    deckcraft_text::layout(
+        rctx,
+        &tmp,
+        &body,
+        &deckcraft_text::Opts { rect: r, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: !shrink },
+    )
+}
+
+#[cfg(test)]
+fn clipped_wrapped_label_layout(rctx: &Ctx, text: &str, r: Rect, style: LabelStyle) -> deckcraft_text::TextLayout {
+    clipped_wrapped_label_layout_inner(rctx, text, r, &style, true)
+}
+
+/// Lay out a horizontal bar chart category label: keep single-line labels at full `size` inside
+/// `single_rect` (at least `2 * base` tall), and shrink-fit wrapped or multiline labels inside
+/// `band_rect` so they stay within their own band.
+fn category_label_layout(rctx: &Ctx, text: &str, band_rect: Rect, single_rect: Rect, style: &LabelStyle) -> (deckcraft_text::TextLayout, Rect) {
+    let unshrunk = clipped_wrapped_label_layout_inner(rctx, text, band_rect, style, false);
+    if unshrunk.lines.len() <= 1 {
+        (clipped_wrapped_label_layout_inner(rctx, text, single_rect, style, false), single_rect)
+    } else {
+        (clipped_wrapped_label_layout_inner(rctx, text, band_rect, style, true), band_rect)
+    }
+}
+
+fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, rects: (Rect, Rect), style: LabelStyle) {
+    let (layout, clip_rect) = category_label_layout(rctx, text, rects.0, rects.1, &style);
+    ctx.set_transform(m);
+    ctx.push_clip_layer(&clip_rect.to_path(0.1));
+    crate::draw_layout(ctx, &layout, clip_rect, m);
+    ctx.pop_layer();
 }
 
 pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
@@ -425,8 +508,16 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let bar_kind = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
     let horiz = if combo { bar_kind.is_some_and(ChartType::horizontal) } else { c.kind.horizontal() };
     area = draw_axis_titles(ctx, rctx, &AxisTitleDrawing { chart: c, transform: m, base, text_color: text_col, horiz }, area);
+    // For horizontal bar charts, size the left gutter from the measured category labels first so
+    // the value-axis tick count and plot area reflect the real remaining width.
+    let horiz_gutter = if horiz {
+        let max_w = c.categories.iter().map(|n| measure_label_width(rctx, n, base)).fold(0.0_f64, f64::max);
+        clamp_soft(max_w + base * 0.8, base * 4.5, area.width() * 0.5)
+    } else {
+        0.0
+    };
     // As many major units as the value axis has room for labels (PowerPoint's automatic unit).
-    let axis_len = if horiz { area.width() - base * 4.5 } else { area.height() - base * 1.8 };
+    let axis_len = if horiz { (area.width() - horiz_gutter).max(1.0) } else { area.height() - base * 1.8 };
     let max_intervals = (axis_len / if horiz { base * 6.0 } else { base * 1.9 }).floor().clamp(2.0, 12.0) as usize;
     // A logarithmic axis is scaled in exponents of its base.
     let log = c.log_axis_scale(max_intervals).map(|sc| (c.y_log_base.unwrap_or(10.0), sc));
@@ -448,7 +539,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         vals.iter().map(|v| c.axis_label(sec, *v).chars().count()).max().unwrap_or(1) as f64 * base * 0.55 + base * 0.6
     };
     let gutter = if horiz {
-        base * 4.5
+        horiz_gutter
     } else if c.y_hidden {
         base * 0.5
     } else {
@@ -881,12 +972,18 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
     for (i, name) in c.categories.iter().enumerate().filter(|_| xscale.is_none()) {
         let mid = if horiz { plot.y0 + band * (slot(i) + 0.5) } else { plot.x0 + band * (slot(i) + 0.5) };
         if horiz {
-            label(
+            let x0 = area.x0;
+            let x1 = (plot.x0 - base * 0.4).max(area.x0 + 1.0);
+            let half_h = band * 0.48;
+            let band_rect = Rect::new(x0, (mid - half_h).max(plot.y0), x1, (mid + half_h).min(plot.y1));
+            let single_half_h = half_h.max(base);
+            let single_rect = Rect::new(x0, (mid - single_half_h).max(area.y0), x1, (mid + single_half_h).min(area.y1));
+            draw_clipped_wrapped_label(
                 ctx,
                 rctx,
                 m,
                 name,
-                Rect::new(area.x0, mid - base, plot.x0 - base * 0.4, mid + base),
+                (band_rect, single_rect),
                 LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
             );
         } else {
@@ -1672,6 +1769,55 @@ mod tests {
         let pts = [Point::new(20.0, 80.0), Point::new(180.0, 15.0)];
         let (x, y) = caption_at(plot, 60.0, 20.0, &pts, 0);
         assert!(x > 100.0 && y > 40.0, "label on the line at {x} {y}");
+    }
+
+    #[test]
+    fn clipped_wrapped_label_shrinks_multiline_text_to_fit_band() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        // Same band height as a 12-category 500x400 bar chart: plot.y = 76..415.2, half_h = band * 0.48.
+        let band = (415.2 - 76.0) / 12.0;
+        let rect = Rect::new(20.0, 0.0, 93.8, band * 0.96);
+        let layout = clipped_wrapped_label_layout(
+            &rctx,
+            "North\nAmerica\nSales",
+            rect,
+            LabelStyle { size: 18.0, align: Align::Right, anchor: Anchor::Middle, col: Rgba::BLACK, bold: false },
+        );
+        assert_eq!(layout.lines.len(), 3, "expected all three lines to remain separate: {}", layout.lines.len());
+        assert!(!layout.overflow, "expected shrink autofit to fit all three lines inside {rect:?}");
+        assert!(layout.font_scale < 1.0, "expected shrink autofit to scale font down, got {}", layout.font_scale);
+        assert!(
+            layout.content_height <= rect.height() + 0.5,
+            "expected content_height {} to fit inside band height {}",
+            layout.content_height,
+            rect.height()
+        );
+    }
+
+    #[test]
+    fn single_line_category_label_keeps_full_font_size_on_dense_bar_chart() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        // Same band height as a 20-category 500x400 bar chart: plot.y = 76..415.2, base = 18.0.
+        let base = 18.0;
+        let band = (415.2 - 76.0) / 20.0;
+        let mid = 76.0 + band * 10.5;
+        let band_rect = Rect::new(20.0, mid - band * 0.48, 93.8, mid + band * 0.48);
+        let single_rect = Rect::new(20.0, (mid - base).max(60.0), 93.8, (mid + base).min(460.0));
+        let style = LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: Rgba::BLACK, bold: false };
+
+        let (layout, used_rect) = category_label_layout(&rctx, "Cat 1", band_rect, single_rect, &style);
+        assert_eq!(layout.lines.len(), 1);
+        assert!((layout.font_scale - 1.0).abs() < 1e-6, "short single-line label must not shrink, got {}", layout.font_scale);
+        assert!(!layout.overflow, "single-line label should fit its expanded box {used_rect:?}");
+        assert_eq!(used_rect, single_rect);
+
+        // Wrapped/multiline labels on the same chart still shrink inside the band rect.
+        let (multi, multi_rect) = category_label_layout(&rctx, "North\nAmerica\nSales", band_rect, single_rect, &style);
+        assert_eq!(multi.lines.len(), 3);
+        assert!(multi.font_scale < 1.0, "multiline label must shrink inside band rect");
+        assert_eq!(multi_rect, band_rect);
     }
 
     #[test]
