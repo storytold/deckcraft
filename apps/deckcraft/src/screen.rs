@@ -609,7 +609,17 @@ mod tests {
         assert_eq!(first, vec![0, 1]);
         assert_eq!(swapped, vec![1, 0], "each display keeps the id it was listed with");
         assert_eq!(pick_image(&[b.clone(), a.clone()], &chosen), Ok(0));
-        let gone = pick_image(std::slice::from_ref(&a), &chosen).expect_err("the chosen display is gone");
+        // The layout guard runs before any key match: a changed capture set refuses the take
+        // even when the chosen display's own identity is unchanged.
+        let changed = pick_image(std::slice::from_ref(&a), &chosen).expect_err("the layout changed");
+        assert!(changed.to_string().contains("no longer on the same display layout"), "{changed}");
+        // A key that is gone from a matching layout still reports the missing display.
+        let absent = Chosen::Display {
+            id: 9,
+            key: DisplayKey::of(&display("DP-3", [0, 0], [1280, 720])),
+            layout: vec![DisplayKey::of(&a), DisplayKey::of(&b)],
+        };
+        let gone = pick_image(&[a.clone(), b.clone()], &absent).expect_err("the chosen display is gone");
         assert!(gone.to_string().contains("is gone"), "{gone}");
         assert_eq!(pick_image(std::slice::from_ref(&a), &Chosen::First), Ok(0), "a host that picks its own source records the first");
         assert!(pick_image(&[], &Chosen::First).is_err(), "no display at all");
@@ -623,7 +633,10 @@ mod tests {
         assert_eq!(ids, vec![0, 1], "duplicate names get distinct ids");
         let chosen_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right), layout: vec![DisplayKey::of(&left), DisplayKey::of(&right)] };
         assert_eq!(pick_image(&[left.clone(), right.clone()], &chosen_right), Ok(1));
-        let ambiguous = pick_image(&[right.clone(), right.clone()], &chosen_right).expect_err("two identical entries are ambiguous");
+        // A matching layout with two identical entries reaches the ambiguity check.
+        let ambiguous_layout =
+            Chosen::Display { id: ids[1], key: DisplayKey::of(&right), layout: vec![DisplayKey::of(&right), DisplayKey::of(&right)] };
+        let ambiguous = pick_image(&[right.clone(), right.clone()], &ambiguous_layout).expect_err("two identical entries are ambiguous");
         assert!(ambiguous.to_string().contains("more than one display"), "{ambiguous}");
         let only_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right), layout: vec![DisplayKey::of(&right)] };
         assert_eq!(pick_image(std::slice::from_ref(&right), &only_right), Ok(0));

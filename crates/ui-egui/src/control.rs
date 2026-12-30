@@ -317,8 +317,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
                 return err("not every presentation could be saved");
             }
-            // An empty Quit guard records automation's decision to discard without a prompt.
+            // An empty Quit guard records automation's decision to discard without a prompt;
+            // the current document states are approved for that discard so the guard finishes
+            // while a later edit still needs its own answer.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
+            app.approve_quit_discard();
             if !app.quit_allowed() {
                 return err("the closing guard has not finished");
             }
@@ -1191,6 +1194,28 @@ mod tests {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(reply.to_string().contains("audio recording"), "{reply}");
         assert!(harness.state().audio_recording(), "the control quit did not drop the take");
+        Ok(())
+    }
+
+    /// `app.quit {}` is an explicit discard: a dirty presentation closes without a prompt, and
+    /// the approval covers only the document states it was given for.
+    #[test]
+    fn a_control_quit_explicitly_discards_a_dirty_presentation() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        assert!(harness.state().session.active().unwrap().is_dirty(), "the new presentation is dirty");
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(crate::dialogs::top_dialog(&harness.ctx).is_none(), "no prompt was opened for the explicit discard");
+        assert!(harness.state().quit_allowed(), "the discard approval lets the window close");
         Ok(())
     }
 

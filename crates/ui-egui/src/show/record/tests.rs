@@ -697,6 +697,63 @@ fn non_window_toolbar_input_cannot_control_a_users_take() {
     assert_eq!(rec.status, RecordStatus::Recording);
 }
 
+/// Synthetic input cannot end a user-owned take through the Record view's ‹ Edit ▸ End
+/// recording confirmation: the verdict is refused and the confirmation and the take stay,
+/// while the window's own click ends the take.
+#[test]
+fn synthetic_edit_confirm_cannot_end_a_users_take() -> Result<(), Box<dyn std::error::Error>> {
+    use craft::automation::control::{ControlChannel, ControlRequest};
+    use std::sync::mpsc;
+    let session = deckcraft_engine::Session::with_new();
+    let (sender, receiver) = mpsc::channel();
+    let channel = ControlChannel::new(receiver);
+    let mut h = crate::test_harness::harness_with(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05),
+        |platform| platform.control = Some(channel),
+    );
+    h.run_steps(3);
+    {
+        let app = h.state_mut();
+        app.session.set_ui_caller(true);
+        app.run("record.start", json!({})).expect("the window starts its take");
+        let show = app.show.as_mut().expect("the Record view is open");
+        show.mic_ok = true;
+        show.mic_tried = true;
+        show.record_view.mic_authorized = true;
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
+    let click = |h: &mut Harness<'static, SlideApp>, label: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let (request, reply) = ControlRequest::new("ui.click", json!({"label": label}));
+        sender.send(request).map_err(|_| "control channel closed")?;
+        for _ in 0..30 {
+            h.run_steps(1);
+            if let Ok(answer) = reply.try_recv() {
+                return Ok(answer);
+            }
+        }
+        Err(format!("the click on `{label}` was not answered").into())
+    };
+    let reply = click(&mut h, "‹ Edit")?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().is_some_and(|s| s.record_view.close_confirm), "the running take asks before leaving");
+    let reply = click(&mut h, "End recording")?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("the refused End keeps the Record view open");
+    assert_eq!(show.record_view.status, RecordStatus::Recording, "the user's take keeps recording");
+    assert!(show.record_view.close_confirm, "the confirmation stays open for the window");
+    assert!(show.timings.is_empty(), "the refused End did not finalize the take");
+    // The window's own confirmation ends the take and closes the view.
+    h.get_by_label("End recording").click();
+    h.run_steps(4);
+    assert!(h.state().show.is_none(), "the window ends its take and closes the Record view");
+    Ok(())
+}
+
 /// Generic control dispatch (`engine.execute` → `app.run("show.end")`) must apply the same
 /// automation refusal as the dedicated show.end method, while the window can still finalize.
 #[test]

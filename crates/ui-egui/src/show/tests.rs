@@ -2176,7 +2176,8 @@ fn save_take_preserves_another_documents_text_edit_session() {
     let mut app = crate::test_harness::test_app(session, Services::default());
     app.session.set_ui_caller(true);
     assert_eq!(app.session.active().unwrap().uid, doc_b, "the user is editing document B");
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
+    super::ui::finish(&mut app, show, 2.0, false);
+    assert!(app.show.is_none(), "the show closed");
     assert_eq!(app.session.active().unwrap().uid, doc_b, "the user stays in their document");
     assert_eq!(text(&app.session), "changed", "the typed text stays until Cancel Text");
     app.session.finish_text_edit_session(true).unwrap();
@@ -3127,6 +3128,18 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
     let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
     assert!(saved, "captured ink is saved when the take stops from Paused");
+}
+
+/// A show opened from a deck starts its ink from the deck's pen colour; the Record toolbar can
+/// then change it per stroke without recolouring earlier strokes.
+#[test]
+fn a_show_starts_its_ink_from_the_decks_pen_colour() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let blue = deckcraft_color::Rgba::rgb(0, 0, 255);
+    doc.show.pen_color = blue;
+    let show = Show::new(&doc, 0, false, false);
+    assert_eq!(show.ink_color(), blue, "the deck's pen colour seeds live ink");
 }
 
 /// Each live ink stroke keeps the tool, colour and width selected when it began: changing the

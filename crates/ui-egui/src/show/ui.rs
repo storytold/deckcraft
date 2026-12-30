@@ -570,7 +570,7 @@ fn cue_elapsed(show: &Show, now: f64) -> f64 {
     show.playback_time(now) - show.step_start
 }
 
-fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
+pub(super) fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
         return;
@@ -587,17 +587,15 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     }
     app.media.stop_owned(crate::media::Owner::Show);
     let last = show.state.slide;
+    let params = json!({"index": last});
     if let Some(idx) = show.doc_uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) {
-        let previous = app.session.active_index();
-        if previous != Some(idx) {
-            app.session.set_active(idx);
-        }
-        let _ = app.run("slide.go", json!({"index": last}));
-        if let Some(prev) = previous.filter(|p| *p != idx && *p < app.session.documents().len()) {
-            app.session.set_active(prev);
+        // `with_active` keeps the user's active document and its open text-edit session (the
+        // Cancel baseline) intact while the owner document selects the slide the show ended on.
+        if let Err(error) = app.session.with_active(idx, |session| session.execute("slide.go", &params)) {
+            app.set_status(error.to_string());
         }
     } else {
-        let _ = app.run("slide.go", json!({"index": last}));
+        let _ = app.run("slide.go", params);
     }
 }
 

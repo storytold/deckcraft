@@ -199,6 +199,23 @@ impl SlideApp {
         });
     }
 
+    /// Automation's explicit discard decision: records the current dirty document states as
+    /// answered (Don't Save) so the Quit guard completes without a prompt, while a document
+    /// changed after this approval still needs its own answer.
+    pub(crate) fn approve_quit_discard(&mut self) {
+        let dirty: Vec<(u64, Arc<Presentation>)> =
+            self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| (doc.uid, Arc::clone(&doc.doc))).collect();
+        let Some(closing) = self.dialogs.closing.as_mut() else { return };
+        if closing.scope != CloseScope::Quit || !closing.guard.is_finished() {
+            return;
+        }
+        for (uid, doc) in dirty {
+            if !closing.answered.iter().any(|a| a.uid == uid) {
+                closing.answered.push(Answered { uid, doc, discard: true });
+            }
+        }
+    }
+
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     /// The approval covers the document states it was given for: a document changed since its
     /// answer (a recording inserted after a Stop held the close) needs its own question.

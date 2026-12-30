@@ -193,6 +193,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
 
     if let Some(verdict) = edit::confirm(ui, rec, now)
         && verdict == edit::Verdict::End
+        && (ui_caller || !super::protected_take(show, rec, super::RecordControl::Stop))
     {
         end_and_close(show, rec, now);
         out.close = true;
