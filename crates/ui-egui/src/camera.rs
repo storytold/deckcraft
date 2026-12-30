@@ -926,7 +926,7 @@ fn inner_shadow_coverage(fills: &[(Vec<Vec<Pos2>>, bool)], p: Pos2, delta: Pos2,
     } else {
         -nearest
     };
-    if sigma <= 1e-3 { if inside { 0.0 } else { 1.0 } } else { 1.0 - (0.5 + signed / (2.0 * sigma)).clamp(0.0, 1.0) }
+    if sigma <= 1e-3 { if signed >= 0.0 { 0.0 } else { 1.0 } } else { 1.0 - (0.5 + signed / (2.0 * sigma)).clamp(0.0, 1.0) }
 }
 
 /// The inner-shadow style resolved to screen space: the shifted outline's offset, its soft
