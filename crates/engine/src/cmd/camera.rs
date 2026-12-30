@@ -601,7 +601,7 @@ mod tests {
         s.execute("camera.style", &json!({"ids": [second], "style": "centerShadowHexagon"})).expect("style locked");
         let locked = cameo_shapes(&s).into_iter().find(|sh| sh.id.0 == second).expect("second cameo");
         assert_eq!(locked.geom.preset_name(), Some("diamond"), "a locked Cameo is not reshaped");
-        assert_eq!(locked.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some(), true, "formatting still applies");
+        assert!(locked.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some(), "formatting still applies");
         // Apply to All also preserves a locked destination's geometry.
         s.execute("selection.select", &json!({"ids": [first]})).expect("select source");
         s.execute("camera.applyToAll", &json!({})).expect("apply");
