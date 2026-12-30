@@ -308,6 +308,10 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if let Err(problem) = app.refuse_open_take() {
                 return err(problem);
             }
+            // Standalone Record Audio lives outside the documents: automation may not drop it.
+            if app.audio_recording() {
+                return err("stop or cancel the audio recording from the window before quitting");
+            }
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
             if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
@@ -1152,6 +1156,77 @@ mod tests {
         assert!(
             app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
             "the automation quit did not commit the take"
+        );
+        Ok(())
+    }
+
+    /// Automation Quit must refuse while a standalone Record Audio take exists: it lives outside
+    /// the documents, so only the window can stop or discard it.
+    #[test]
+    fn a_control_quit_refuses_a_standalone_audio_recording() -> Result<(), Box<dyn Error>> {
+        struct CalmMic;
+        impl deckcraft_media::MicIn for CalmMic {
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn take(&mut self) -> (u32, Vec<f32>) {
+                (8_000, Vec::new())
+            }
+            fn stop(&mut self) {}
+        }
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services { mic: Some(Box::new(CalmMic)), ..Default::default() },
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        harness.state_mut().session.set_ui_caller(true);
+        harness.state_mut().start_audio_recording()?;
+        assert!(harness.state().audio_recording(), "the take is running");
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("audio recording"), "{reply}");
+        assert!(harness.state().audio_recording(), "the control quit did not drop the take");
+        Ok(())
+    }
+
+    /// A queued `app.dialog {"id":"quit"}` from automation must not gain window authority in the
+    /// idle pass that drains it and finalize the user's open take.
+    #[test]
+    fn a_control_dialog_quit_cannot_finalize_a_users_take() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        {
+            let app = harness.state_mut();
+            app.start_show(0, false);
+            let uid = app.session.active().unwrap().uid;
+            let show = app.show.as_mut().unwrap();
+            show.begin_recording(0.0);
+            show.doc_uid = Some(uid);
+            show.record = true;
+            show.record_view.captured = true;
+        }
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "app.dialog", "params": {"id": "quit"}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(crate::dialogs::top_dialog(&harness.ctx).is_none(), "automation did not open the quit prompt");
+        assert!(app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the take stays with the window");
+        assert!(
+            app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+            "the queued dialog did not commit the take"
         );
         Ok(())
     }

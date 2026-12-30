@@ -267,6 +267,12 @@ impl SlideApp {
             }
             self.close_take_refused = false;
         }
+        // Standalone Record Audio keeps live samples and a retryable WAV outside the document's
+        // dirty state: hold the close until the user chooses Stop or Cancel in the window.
+        if self.audio_recording() {
+            self.set_status("Stop or cancel the audio recording before closing the window".to_string());
+            return embed::CloseDecision::Hold;
+        }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {

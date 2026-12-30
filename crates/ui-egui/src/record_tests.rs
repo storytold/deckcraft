@@ -123,10 +123,12 @@ fn a_device_or_permission_error_leaves_the_recorder_idle() {
 #[test]
 fn start_needs_a_presentation_and_a_microphone() {
     let mut app = crate::test_harness::test_app(Session::new(), Services::default());
+    app.session.set_ui_caller(true);
     assert!(app.start_audio_recording().is_err(), "no presentation");
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
     let mut app = crate::test_harness::test_app(s, Services::default());
+    app.session.set_ui_caller(true);
     let e = app.start_audio_recording().expect_err("no microphone");
     assert!(e.contains("isn't available"), "{e}");
     assert!(!app.audio_recording());
@@ -140,6 +142,7 @@ fn recording_inserts_one_undoable_audio_shape() {
     // Silence: a valid take, and it must not be mistaken for "no device".
     let mic = FakeMic::ok(8_000, vec![0.0; (8_000.0 * 0.5) as usize]);
     let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.session.set_ui_caller(true);
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.stop_audio_recording().expect("stop");
@@ -185,6 +188,7 @@ fn a_microphone_lost_mid_take_keeps_the_buffered_speech_for_the_user() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
     let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
+    app.session.set_ui_caller(true);
     app.start_audio_recording().expect("start");
     assert!(app.record.is_recording(), "the take runs");
     app.tick_audio_recording();
@@ -210,6 +214,7 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
     let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
+    app.session.set_ui_caller(true);
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     let before = app.toast.as_ref().map(|t| t.text.clone()).expect("the failure notice");
@@ -231,6 +236,7 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
     s.execute("file.new", &json!({})).expect("a second presentation");
     let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
     let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.session.set_ui_caller(true);
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.session.execute("file.close", &json!({})).expect("close the presentation the take was made for");
@@ -246,4 +252,32 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
         d.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_))),
         "the audio lands on the slide the user chose for the retry"
     );
+}
+
+/// Standalone Record Audio is window-only: automation cannot start, stop or discard the take,
+/// and a window close holds until the user chooses Stop or Cancel in the window.
+#[test]
+fn standalone_audio_is_window_only_for_start_stop_cancel_and_close() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.session.set_ui_caller(false);
+    let e = app.start_audio_recording().expect_err("automation cannot open the microphone");
+    assert!(e.contains("DeckCraft window"), "{e}");
+    assert!(!app.audio_recording(), "no take started");
+    app.session.set_ui_caller(true);
+    app.start_audio_recording().expect("the window starts its take");
+    app.tick_audio_recording();
+    app.session.set_ui_caller(false);
+    let e = app.stop_audio_recording().expect_err("automation cannot stop the take");
+    assert!(e.contains("DeckCraft window"), "{e}");
+    app.cancel_audio_recording();
+    assert!(app.audio_recording(), "automation cannot discard the take");
+    app.session.set_ui_caller(true);
+    assert_eq!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold, "a window close holds for the take");
+    assert!(app.audio_recording(), "the held close keeps the take");
+    app.cancel_audio_recording();
+    assert!(!app.audio_recording(), "the window cancels its take");
+    assert_eq!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Close);
 }

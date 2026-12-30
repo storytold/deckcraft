@@ -240,8 +240,21 @@ impl SlideApp {
         self.record.is_recording()
     }
 
+    /// A standalone audio take can only be started, stopped or cancelled by the window: the
+    /// control channel's synthetic clicks are automation and have no authority over the user's
+    /// microphone or retained recording.
+    fn require_window_audio_authority(&mut self) -> Result<(), String> {
+        if !self.session.ui_caller() {
+            let message = "The DeckCraft window must start, stop or cancel its own audio recording".to_string();
+            self.set_status(message.clone());
+            return Err(message);
+        }
+        Ok(())
+    }
+
     /// Record ▸ Audio: open the microphone and show the record bar.
     pub(crate) fn start_audio_recording(&mut self) -> Result<(), String> {
+        self.require_window_audio_authority()?;
         if self.session.active().is_none() {
             self.set_status("Open a presentation first");
             return Err("Open a presentation first".into());
@@ -280,6 +293,7 @@ impl SlideApp {
 
     /// Stop the take, validate it and insert it as audio on the current slide (one undo step).
     pub(crate) fn stop_audio_recording(&mut self) -> Result<(), String> {
+        self.require_window_audio_authority()?;
         let (wav, target) = match self.record.finish(self.services.mic.as_deref_mut()) {
             Ok(done) => done,
             Err(e) => {
@@ -324,6 +338,9 @@ impl SlideApp {
 
     /// Cancel the take: stop the microphone and insert nothing.
     pub(crate) fn cancel_audio_recording(&mut self) {
+        if self.require_window_audio_authority().is_err() {
+            return;
+        }
         self.record.cancel(self.services.mic.as_deref_mut());
         self.clear_microphone_notice();
         self.set_status("Recording cancelled");
