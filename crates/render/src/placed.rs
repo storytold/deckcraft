@@ -151,7 +151,7 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
                 let Some(cell) = t.cell(r, c).filter(|cell| !cell.text.is_empty()) else { continue };
                 let body = table::cell_body_with_def(rctx, def, t, r, c, cell);
                 let tmp = Shape::table_cell(body.clone());
-                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m);
+                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m, cell.horz_overflow == Some(TextOverflow::Clip));
             }
         }
         ShapeKind::Chart(_) | ShapeKind::Ink { .. } => {}
@@ -160,14 +160,14 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
             // Placed space is slide points, so `m` is also the shape's transform relative to them.
             let (tw, th, tm) = text_space(m, m, depth, x.w, x.h);
             let tr = shape_geometry(s, tw, th).text_rect;
-            place_text(out, rctx, fields, s.id, s, body, tr, tm);
+            place_text(out, rctx, fields, s.id, s, body, tr, tm, false);
         }
     }
 }
 
 /// Lay out `body` in text rect `tr` of shape `s` (text-local → slide `m`) and record it and its hyperlinks.
 #[allow(clippy::too_many_arguments)]
-fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId, s: &Shape, body: &TextBody, tr: Rect, m: Affine) {
+fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId, s: &Shape, body: &TextBody, tr: Rect, m: Affine, cell_clip: bool) {
     let layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: tr, fields, prompt_color: None, no_shrink: false });
     let m = crate::text_transform(m, tr, layout.rotation);
     // Field runs carry their saved text (`‹#›`); the layout drew their values, so the body that
@@ -196,7 +196,7 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
     }
     let bp = resolve::body(rctx, s);
-    let clip_requested = bp.vert_overflow == Some(TextOverflow::Clip) || bp.horz_overflow == Some(TextOverflow::Clip);
+    let clip_requested = cell_clip || bp.vert_overflow == Some(TextOverflow::Clip) || bp.horz_overflow == Some(TextOverflow::Clip);
     out.texts.push(PlacedText { shape: owner, layout, transform: m, body: placed, autofit: bp.autofit, clip_requested });
 }
 

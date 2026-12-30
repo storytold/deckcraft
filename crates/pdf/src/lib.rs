@@ -165,6 +165,7 @@ fn text_overflow_entry(slide: usize, pt: &PlacedText) -> Option<TextOverflowRepo
     }
     let inner = pt.layout.inner;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (mut tb_min_x, mut tb_min_y, mut tb_max_x, mut tb_max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut lines = Vec::with_capacity(pt.layout.lines.len());
     for line in &pt.layout.lines {
         let lr = Rect::new(line.extent.0.min(line.extent.1), line.top, line.extent.0.max(line.extent.1), line.bottom);
@@ -172,10 +173,18 @@ fn text_overflow_entry(slide: usize, pt: &PlacedText) -> Option<TextOverflowRepo
         min_y = min_y.min(lr.y0);
         max_x = max_x.max(lr.x1);
         max_y = max_y.max(lr.y1);
-        lines.push(rect_xywh(pt.transform.transform_rect_bbox(lr)));
+        let tr = pt.transform.transform_rect_bbox(lr);
+        tb_min_x = tb_min_x.min(tr.x0);
+        tb_min_y = tb_min_y.min(tr.y0);
+        tb_max_x = tb_max_x.max(tr.x1);
+        tb_max_y = tb_max_y.max(tr.y1);
+        lines.push(rect_xywh(tr));
     }
-    let union_local = Rect::new(min_x, min_y, max_x, max_y);
-    let overflow = pt.layout.overflow || min_x < inner.x0 - 0.5 || min_y < inner.y0 - 0.5 || max_x > inner.x1 + 0.5 || max_y > inner.y1 + 0.5;
+    let coeffs = pt.transform.as_coeffs();
+    let (sx, sy) = (coeffs[0].hypot(coeffs[1]), coeffs[2].hypot(coeffs[3]));
+    let tol = |scale: f64| if scale.is_finite() && scale > 1e-9 { 0.5 / scale } else { 0.5 };
+    let (tol_x, tol_y) = (tol(sx), tol(sy));
+    let overflow = min_x < inner.x0 - tol_x || min_y < inner.y0 - tol_y || max_x > inner.x1 + tol_x || max_y > inner.y1 + tol_y;
     let autofit = match pt.autofit {
         Some(deckcraft_model::text::AutoFit::None) => "none",
         Some(deckcraft_model::text::AutoFit::Shrink { .. }) => "shrink",
@@ -188,7 +197,7 @@ fn text_overflow_entry(slide: usize, pt: &PlacedText) -> Option<TextOverflowRepo
         shape_id: pt.shape.0,
         autofit,
         text_rect: rect_xywh(pt.transform.transform_rect_bbox(inner)),
-        line_bounds: rect_xywh(pt.transform.transform_rect_bbox(union_local)),
+        line_bounds: rect_xywh(Rect::new(tb_min_x, tb_min_y, tb_max_x, tb_max_y)),
         lines,
         overflow,
         clipped: false,

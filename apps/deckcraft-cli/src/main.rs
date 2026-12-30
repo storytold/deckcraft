@@ -594,6 +594,9 @@ fn run(args: &[String]) -> Result<(), String> {
     for p in save.iter().chain(&export) {
         output_format(p)?;
     }
+    if report_overflow && export.as_deref().is_none_or(|p| output_format(p).ok() != Some("pdf")) {
+        return Err("--report-overflow needs --export OUT.pdf".into());
+    }
     if let Some(path) = save.as_deref() {
         deckcraft_engine::cmd::file::validate_presentation_save(Some(path), None).map_err(|e| e.to_string())?;
     }
@@ -607,9 +610,6 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if let Some(p) = save {
         s.execute("file.saveAs", &json!({"path": p})).map_err(|e| e.to_string())?;
-    }
-    if report_overflow && export.as_deref().is_none_or(|p| output_format(p).ok() != Some("pdf")) {
-        return Err("--report-overflow needs --export OUT.pdf".into());
     }
     if let Some(p) = export {
         export_params["path"] = json!(p);

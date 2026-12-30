@@ -865,3 +865,84 @@ fn overflow_report_respects_slide_selection_and_hidden_flag() {
     assert!(!only_second.is_empty());
     assert!(only_second.iter().all(|r| r.slide == 1));
 }
+
+#[test]
+fn overflow_report_line_bounds_union_transformed_lines() {
+    use deckcraft_model::ShapeId;
+    use deckcraft_render::PlacedText;
+    use deckcraft_text::{LineInfo, TextLayout};
+    use kurbo::{Affine, Rect};
+
+    let layout = TextLayout {
+        inner: Rect::new(0.0, 0.0, 100.0, 20.0),
+        lines: vec![
+            LineInfo { extent: (0.0, 100.0), top: 0.0, bottom: 10.0, ..Default::default() },
+            LineInfo { extent: (0.0, 10.0), top: 10.0, bottom: 20.0, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let pt = PlacedText {
+        shape: ShapeId(7),
+        layout,
+        transform: Affine::rotate(std::f64::consts::FRAC_PI_4),
+        body: TextBody::default(),
+        autofit: None,
+        clip_requested: false,
+    };
+    let r = super::text_overflow_entry(0, &pt).expect("entry");
+    let max_line_y = r.lines.iter().map(|l| l[1] + l[3]).fold(f64::NEG_INFINITY, f64::max);
+    let reported_max_y = r.line_bounds[1] + r.line_bounds[3];
+    assert!((reported_max_y - max_line_y).abs() < 1e-9, "line_bounds must match union of transformed lines: {r:?}");
+    assert!(reported_max_y < 80.0, "must not include empty rotated corner from local union: {reported_max_y}");
+}
+
+#[test]
+fn overflow_report_applies_tolerance_in_slide_points() {
+    use deckcraft_model::ShapeId;
+    use deckcraft_render::PlacedText;
+    use deckcraft_text::{LineInfo, TextLayout};
+    use kurbo::{Affine, Rect};
+
+    let make = |extent_x: f64, bottom: f64, scale: f64| {
+        let pt = PlacedText {
+            shape: ShapeId(9),
+            layout: TextLayout {
+                inner: Rect::new(0.0, 0.0, 100.0, 20.0),
+                lines: vec![LineInfo { extent: (0.0, extent_x), top: 0.0, bottom, ..Default::default() }],
+                overflow: false,
+                ..Default::default()
+            },
+            transform: Affine::scale(scale),
+            body: TextBody::default(),
+            autofit: None,
+            clip_requested: false,
+        };
+        super::text_overflow_entry(0, &pt).expect("entry").overflow
+    };
+    // Inside a 2× group, 0.4 local pt is 0.8 slide pt (> 0.5 pt tolerance), and 0.2 local pt is 0.4 slide pt.
+    assert!(make(100.4, 20.0, 2.0));
+    assert!(make(100.0, 20.4, 2.0));
+    assert!(!make(100.2, 20.2, 2.0));
+    // Inside a 0.5× group, 0.6 local pt is only 0.3 slide pt (within 0.5 pt tolerance).
+    assert!(!make(100.6, 20.6, 0.5));
+}
+
+#[test]
+fn overflow_report_carries_table_cell_clip_request() {
+    use deckcraft_model::table::{Cell, Row, Table};
+    use deckcraft_model::text::TextOverflow;
+    use deckcraft_model::{Shape, ShapeId, ShapeKind, Xfrm};
+
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    let mut cell = Cell::new("Clipped cell");
+    cell.horz_overflow = Some(TextOverflow::Clip);
+    let table = Table { cols: vec![120.0], rows: vec![Row { height: 40.0, cells: vec![cell] }], ..Default::default() };
+    slide.shapes.push(Shape { id: ShapeId(55), xfrm: Some(Xfrm::new(40.0, 40.0, 120.0, 40.0)), kind: ShapeKind::Table(table), ..Default::default() });
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    let entry = report.iter().find(|r| r.shape_id == 55).expect("table cell entry");
+    assert!(entry.clip_requested, "cell.horz_overflow = Clip must set clipRequested: {entry:?}");
+    assert!(!entry.clipped, "renderer does not clip table cells yet");
+}
