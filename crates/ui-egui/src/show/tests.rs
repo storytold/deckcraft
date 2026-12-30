@@ -1185,9 +1185,18 @@ fn show_keys_move_the_show_state_in_order() {
         for (name, before, command, after, keep) in &rows {
             let mut show = Show::new(&doc, before.slide, false, true);
             show.view = view;
+            let mut mic: super::MicSlot = None;
             for digit in before.typed.chars() {
                 let command = digits[digit.to_digit(10).unwrap() as usize];
-                assert!(run_command(&mut show, &doc, 0.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
+                assert!(run_command(
+                    &mut show,
+                    &doc,
+                    0.0,
+                    command,
+                    if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
+                    &zoom,
+                    &mut mic
+                ));
             }
             if before.zoomed {
                 show.zoom_at(view.center, &zoom);
@@ -1210,14 +1219,16 @@ fn show_keys_move_the_show_state_in_order() {
             assert_eq!(read(&show), *before, "{name}, presenter={presenter}: premise");
             let mut out = Out { keep: true, actions: vec![] };
             let mut cx = ToolContext::new(view.rect, None);
-            let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out };
-            for key in [ToolKey::Submit, ToolKey::Cancel, ToolKey::delete(false)] {
-                assert!(!tool.key(&key, &mut cx), "the show scope owns {key:?}");
+            {
+                let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out, mic: &mut mic };
+                for key in [ToolKey::Submit, ToolKey::Cancel, ToolKey::delete(false)] {
+                    assert!(!tool.key(&key, &mut cx), "the show scope owns {key:?}");
+                }
             }
             assert!(out.keep && out.actions.is_empty(), "tool keys cannot enqueue navigation beside the scope's command");
             assert_eq!(read(&show), *before, "tool keys leave command state alone");
             assert_eq!(
-                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom),
+                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom, &mut mic),
                 *keep,
                 "{name}, presenter={presenter}"
             );
@@ -1225,7 +1236,16 @@ fn show_keys_move_the_show_state_in_order() {
         }
         for (number, command) in digits.into_iter().enumerate() {
             let mut show = Show::new(&doc, 0, false, true);
-            assert!(run_command(&mut show, &doc, 1.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
+            let mut mic: super::MicSlot = None;
+            assert!(run_command(
+                &mut show,
+                &doc,
+                1.0,
+                command,
+                if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
+                &zoom,
+                &mut mic
+            ));
             assert_eq!(show.goto.parse::<usize>().unwrap(), number, "digit command in either window");
         }
         typed_digits_go_to_a_slide(presenter);
@@ -1961,7 +1981,7 @@ fn a_slide_move_remaps_captured_take_content_by_identity() {
     show.media_clock = Some((0, 1.5));
     show.timings.push((0, 2.0));
     show.narration.push((0, 48_000, vec![0.1]));
-    show.remap_slide_order(&[a, b], &[b, a]);
+    show.remap_slide_order(&[a, b], &[b, a], 0.0);
     assert_eq!(show.timings[0].0, 1, "timing follows the moved slide");
     assert_eq!(show.narration[0].0, 1, "narration follows the moved slide");
     assert_eq!(show.take_slide_ids, vec![b, a], "snapshot tracks the new order");
@@ -1996,7 +2016,7 @@ fn deleting_the_captured_slide_keeps_pending_content_unresolved() {
     // The pending capture is finalized before the ownership moves.
     let mut mic: super::MicSlot = None;
     show.finalize_deleted_capture(&ids, &[b], &mut mic, 3.0);
-    show.remap_slide_order(&ids, &[b]);
+    show.remap_slide_order(&ids, &[b], 3.0);
     assert_eq!(show.take_slide_ids, vec![b, a], "the deleted slide keeps its take identity in the unresolved slot");
     assert_eq!(show.state.slide, 0, "the display moves to the surviving slide");
     assert_eq!(show.narration_slide, 0, "the narration owner follows the slide on screen");
@@ -2052,7 +2072,7 @@ fn a_deleted_slide_keeps_its_audio_and_the_survivor_gets_the_rest() {
     let mut slot: super::MicSlot = Some(Box::new(mic));
     // The captured slide is deleted while the take runs.
     show.finalize_deleted_capture(&[a, b], &[b], &mut slot, 6.0);
-    show.remap_slide_order(&[a, b], &[b]);
+    show.remap_slide_order(&[a, b], &[b], 6.0);
     let deleted = show.narration.iter().find(|(i, _, _)| *i == 1).expect("the deleted slide's narration");
     assert_eq!(deleted.2.len(), 6 * 48_000, "the deleted slide keeps its speech and the silence before it");
     assert!(deleted.2[..5 * 48_000].iter().all(|v| *v == 0.0), "the startup silence comes first");
@@ -2131,4 +2151,152 @@ fn startup_silence_is_padded_under_the_narration_owner() {
     assert_eq!(samples.len(), 6 * 48_000, "the 5 s startup silence is prepended to the 1 s of captured speech");
     assert!(samples[..5 * 48_000].iter().all(|v| *v == 0.0), "the startup silence comes before the speech");
     assert!(samples[5 * 48_000..].iter().all(|v| (*v - 0.25).abs() < 1e-6), "the captured speech follows the silence");
+}
+
+/// A stopped take leaves its stored timing untouched when a slide is deleted: the deleted slide's
+/// inspection time must not become an unresolved captured reference that refuses the whole take.
+#[test]
+fn a_stopped_take_does_not_collect_deleted_slide_timing() {
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.capturing = false;
+    show.take_slide_ids = vec![a, b];
+    show.timing_slide = 1;
+    show.narration_slide = 1;
+    show.slide_start = 1.0;
+    let mut mic: super::MicSlot = None;
+    show.finalize_deleted_capture(&[a, b], &[a], &mut mic, 6.0);
+    show.remap_slide_order(&[a, b], &[a], 6.0);
+    assert!(show.timings.is_empty(), "a stopped take records no timing for the deleted slide");
+}
+
+/// A reorder keeps the timed slide's visit: the paused prefix and the resumed time stay disjoint
+/// because the visit is matched by slide identity, not by its index.
+#[test]
+fn reordering_the_timed_slide_preserves_its_paused_visit() {
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.take_slide_ids = vec![a, b];
+    show.state.slide = 0;
+    show.narration_slide = 0;
+    show.timing_slide = 0;
+    show.slide_start = 0.0;
+    show.timing_base = 0.0;
+    show.begin_recording(0.0);
+    show.pause_recording(2.0);
+    show.end_take_timing(2.0);
+    show.remap_slide_order(&[a, b], &[b, a], 10.0);
+    assert_eq!(show.timing_slide, 1, "the moved slide still owns the timing");
+    assert!((show.timing_base - 2.0).abs() < 1e-9, "a reorder preserves the stored visit prefix");
+    show.resume_recording(12.0);
+    show.end_take_timing(13.0);
+    let total: f64 = show.timings.iter().map(|(_, s)| *s).sum();
+    assert!((total - 3.0).abs() < 1e-9, "2 s before the pause and 1 s after the move, got {total}");
+    assert!(show.timings.iter().all(|(i, _)| *i == 1), "every segment follows the moved slide's identity");
+}
+
+/// Deleting the timed slide starts the survivor's visit at the deletion moment: its clock does not
+/// inherit the deleted slide's elapsed time.
+#[test]
+fn deleting_the_timed_slide_starts_the_survivors_visit_at_zero() {
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.take_slide_ids = vec![a, b];
+    show.state.slide = 1;
+    show.narration_slide = 1;
+    show.timing_slide = 1;
+    show.slide_start = 0.0;
+    show.timing_base = 0.0;
+    let mut mic: super::MicSlot = None;
+    show.finalize_deleted_capture(&[a, b], &[a], &mut mic, 6.0);
+    show.remap_slide_order(&[a, b], &[a], 6.0);
+    show.end_take_timing(7.0);
+    assert_eq!(show.timings, vec![(1, 6.0), (0, 1.0)], "the deleted slide keeps its 6 s and the survivor gets only the 1 s after it");
+}
+
+/// A take narrates the slide on screen: starting a take resets the owner even when a direct command
+/// moved the display without a visible advance pass.
+#[test]
+fn a_take_started_after_direct_navigation_narrates_the_displayed_slide() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.state.slide = 1;
+    show.narration_slide = 0;
+    show.begin_recording(0.0);
+    assert_eq!(show.narration_slide, 1, "a take narrates the slide on screen");
+    assert_eq!(show.timing_slide, 1, "timing starts on the same slide");
+}
+
+/// A direct key/command navigation during a take drains the microphone to the departing slide and
+/// moves the narration owner to the landing slide, like the page's advance pass.
+#[test]
+fn direct_navigation_drains_narration_to_the_departing_slide() {
+    use deckcraft_media::MicIn;
+    struct TestMic;
+    impl MicIn for TestMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&mut self) {}
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (48_000, vec![0.25; 48_000])
+        }
+        fn captured(&self) -> usize {
+            48_000
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+    }
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    show.mic_ok = true;
+    show.mic_tried = true;
+    // The presenter types "2" and Enter without any frame draining the microphone first.
+    show.push_slide_number('2', 1.9);
+    let scheme = craft::behavior::ZoomScheme::PHOTOSHOP.with_hundred(1.0);
+    let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point: 1.0, scheme: &scheme };
+    let mut mic: super::MicSlot = Some(Box::new(TestMic));
+    assert!(super::commands::run_command(&mut show, &doc, 2.0, ShowCommands::GoToTyped, ShowWindow::Audience, &zoom, &mut mic));
+    assert_eq!(show.state.slide, 1, "Enter goes to slide 2");
+    assert_eq!(show.narration_slide, 1, "the narration owner is the displayed slide");
+    let departing = show.narration.iter().find(|(i, _, _)| *i == 0).expect("the departing slide's narration");
+    assert!(departing.2.len() >= 48_000, "the buffered speech stays with the slide it was spoken on");
+    assert!(show.narration.iter().all(|(i, _, _)| *i != 1), "no narration is filed on the landing slide");
+    assert_eq!(show.timings, vec![(0, 2.0)], "the departing slide's visit is stored before the move");
+    assert_eq!(show.timing_slide, 1, "the visit moves to the landing slide");
+}
+
+/// The generic `show.end` command completes a take the way Escape does: it saves the captured
+/// timing into the deck and closes the show instead of dropping the take with Show.
+#[test]
+fn the_show_end_command_saves_the_take_before_closing() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.slide_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    harness.state_mut().run("show.end", json!({})).unwrap();
+    assert!(harness.state().show.is_none(), "the show ended");
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the 2.5 s visit was saved into the deck");
 }

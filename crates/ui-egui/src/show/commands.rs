@@ -1,6 +1,7 @@
 use super::presenter::NOTES_STEP;
 use super::zoom::toggle_blank;
-use super::{Blank, Show, ShowZoomInputs};
+use super::{Blank, MicSlot, Show, ShowZoomInputs};
+use deckcraft_anim::ShowAction;
 use deckcraft_model::Presentation;
 use std::sync::Arc;
 
@@ -121,6 +122,7 @@ pub(crate) fn run_command(
     command: ShowCommands,
     window: ShowWindow,
     zoom: &ShowZoomInputs<'_>,
+    mic: &mut MicSlot,
 ) -> bool {
     use ShowCommands::*;
     let presenter = window == ShowWindow::Presenter;
@@ -162,7 +164,7 @@ pub(crate) fn run_command(
             if !show.goto.is_empty() {
                 show.take_goto().filter(|i| *i < doc.slides.len()).map(|i| show.state.goto(doc, i))
             } else {
-                return run_command(show, doc, now, Next, window, zoom);
+                return run_command(show, doc, now, Next, window, zoom, mic);
             }
         }
         EraseTyped if !show.goto.is_empty() => {
@@ -240,7 +242,22 @@ pub(crate) fn run_command(
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
     };
     if let Some(action) = action {
-        keep &= show.apply(action, doc, now);
+        keep &= apply_action(show, doc, now, action, mic);
+    }
+    keep
+}
+
+/// Apply one command-produced show action. Direct navigation drains narration to the departing
+/// slide and moves the owner to the landing slide, as the visible page's advance pass does.
+pub(crate) fn apply_action(show: &mut Show, doc: &Presentation, now: f64, action: ShowAction, mic: &mut MicSlot) -> bool {
+    let navigates = matches!(action, ShowAction::Slide(_));
+    if navigates {
+        crate::show::observe_mic_start(show, mic.as_deref(), now);
+        crate::show::before_slide_change_with(mic, show, &action);
+    }
+    let keep = show.apply(action, doc, now);
+    if navigates {
+        show.narration_slide = show.state.slide;
     }
     keep
 }

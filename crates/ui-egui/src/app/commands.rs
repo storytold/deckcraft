@@ -2,7 +2,7 @@ use super::catalog::{START_SCREEN, edit_command_of, is_ui_command};
 use super::files::SaveOutcome;
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
-use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
+use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, qat};
 use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
@@ -78,7 +78,7 @@ impl SlideApp {
             let new_ids: Vec<_> = self.session.active().map(|d| d.doc.slides.iter().map(|s| s.id).collect()).unwrap_or_default();
             let now = show.last_now;
             show.finalize_deleted_capture(&old_ids, &new_ids, &mut self.services.mic, now);
-            show.remap_slide_order(&old_ids, &new_ids);
+            show.remap_slide_order(&old_ids, &new_ids, now);
         }
         if show.is_some() {
             self.show = show;
@@ -280,8 +280,16 @@ impl SlideApp {
                 }
             }
             "show.end" => {
-                self.show = None;
-                self.media.stop_owned(media::Owner::Show);
+                // End through the same completion path the dedicated control route reaches by
+                // injecting Escape: save the take (or stage its recovery), close the presenter
+                // view and stop show-owned media. A show whose recovery cannot be stored stays
+                // open instead of dropping the take.
+                if let Some(mut show) = self.show.take() {
+                    let slide = show.state.slide;
+                    crate::show::flush_record_notes(self, &mut show, slide);
+                    let now = show.close_time();
+                    crate::show::complete_show(self, show, now);
+                }
             }
             "animation.preview" => {
                 if p.get("on").and_then(Value::as_bool) == Some(false) {

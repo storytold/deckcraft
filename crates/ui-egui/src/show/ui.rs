@@ -3,7 +3,7 @@ use super::frames::{self, ShowFrameOptions};
 use super::media::{cancel_pending_media, media_bar_height, media_bar_target, shapes_under_pointer, show_media};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
-use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
+use super::{Blank, MicSlot, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
@@ -94,12 +94,12 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     let record_owns_escape = show.record && !show.recording_preview && !show.grid && !show.zoomed && !show.zoom_arm && show.goto.is_empty();
     let nested_escape_owner = !record_owns_escape;
     if out.keep && nested_escape_owner && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
         // The routed Cancel consumed the nested show state; consume the raw Escape too so the
         // Record shortcut loop cannot reopen the close confirmation in the same pass.
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -146,7 +146,7 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
     let room = bars::slide_room(p.room, show.reading);
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
@@ -205,13 +205,13 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
                     pass.space = Some(space);
                     pass.view = Some(show.view);
-                    run_tool(ui, show, p, out, &pass);
+                    run_tool(ui, show, p, out, &pass, &mut app.services.mic);
                     advance(app, show, p.doc_uid, p.doc, p.now, out);
                     if !show.zoomed {
                         show.view.rect = pass.rect;
@@ -385,7 +385,7 @@ fn end_notice(ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass) {
+fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass, mic: &mut MicSlot) {
     let at = pointer::frame(ui.ctx()).pos.filter(|at| pass.rect.contains(*at)).map(|at| show.view.to_doc(at));
     let under = if !show.grid
         && !show.pen
@@ -403,7 +403,7 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out, mic })
     });
     if let Some(view) = reply.view {
         show.view = view;
@@ -428,10 +428,10 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out, mic: &mut MicSlot) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
-        out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
+        out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom, mic);
     }
 }
 
@@ -557,62 +557,10 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
     crate::show::media::run_ordered_media(app, show, doc_uid, doc, now);
 }
 
-fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
+fn finish(app: &mut SlideApp, show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
     } else {
-        // Closing the Record view (Edit, Escape) saves the captured take before the Show drops,
-        // but only into the deck the show started in: a control-channel `file.new` can make a
-        // different deck active without ending the show.
-        let same_doc = app.session.active().is_some_and(|d| d.uid == show.doc_uid);
-        let mut recorded = same_doc;
-        if same_doc {
-            if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                recorded = crate::show::save_take(app, &mut show, &doc, now);
-                if !recorded && show.save_memory_only {
-                    // Memory-only recovery: keep the paused Show alive so storage can be retried
-                    // instead of dropping the take with the view. Durable recovery files still
-                    // allow close even when the command batch was refused.
-                    show.take_saved = false;
-                    show.capturing = false;
-                    app.stop_mic();
-                    show.hold_after_failed_close(now);
-                    let msg = "Could not save the take to disk; close is held until recovery storage is available.";
-                    show.set_record_notice(msg);
-                    app.show = Some(show);
-                    app.set_status(msg);
-                    return;
-                }
-                if show.rehearse && recorded {
-                    app.set_status("Slide timings recorded.");
-                }
-            }
-        } else {
-            // Keep the take recoverable even though its deck is no longer active; never leave the
-            // app-owned microphone capturing after the show closes.
-            let kept = crate::show::stage_detached_take(app, &mut show, now);
-            if kept.contains("no recovery file was written") {
-                show.take_saved = false;
-                show.capturing = false;
-                app.stop_mic();
-                show.hold_after_failed_close(now);
-                let msg = "Could not save the take to disk; close is held until recovery storage is available.";
-                show.set_record_notice(msg);
-                app.show = Some(show);
-                app.set_status(msg);
-                return;
-            }
-            app.stop_mic();
-            app.set_status(format!("The recording was not saved into the active deck: its presentation is no longer active{kept}"));
-        }
-        if let Some(host) = app.services.presenter.as_mut() {
-            host.close();
-        }
-        app.media.stop_owned(crate::media::Owner::Show);
-
-        if same_doc && recorded {
-            let last = show.state.slide;
-            let _ = app.run("slide.go", json!({"index": last}));
-        }
+        crate::show::complete_show(app, show, now);
     }
 }

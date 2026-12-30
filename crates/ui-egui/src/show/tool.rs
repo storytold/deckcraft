@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, InkMode, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, InkMode, LinkJump, MicSlot, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -36,6 +36,8 @@ pub(crate) struct ShowTool<'a> {
     pub under: Option<Under>,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
+    /// Microphone buffer a direct navigation drains into the departing slide.
+    pub mic: &'a mut MicSlot,
 }
 
 /// Whether a stroke passes within `radius` slide points of `at`.
@@ -378,7 +380,7 @@ impl CanvasTool for ShowTool<'_> {
             scheme: &scheme,
         };
         let now = self.time(cx);
-        self.out.keep &= run_command(self.show, self.doc, now, command, ShowWindow::Audience, &zoom);
+        self.out.keep &= run_command(self.show, self.doc, now, command, ShowWindow::Audience, &zoom, self.mic);
         cx.request_repaint();
         true
     }

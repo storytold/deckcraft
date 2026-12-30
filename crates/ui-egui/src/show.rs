@@ -791,6 +791,9 @@ impl Show {
         self.mic_silence_done = false;
         self.narration_muted = None;
         self.capturing = true;
+        // A take narrates the slide on screen, even when a command moved the show without a
+        // visible pass updating the owner.
+        self.narration_slide = self.state.slide;
         self.timings.clear();
         self.timing_slide = self.state.slide;
         self.timing_base = 0.0;
@@ -874,11 +877,16 @@ impl Show {
     /// is still owed — and the slide's elapsed time is stored. The capture that follows the
     /// deletion belongs to the slide on screen.
     pub(crate) fn finalize_deleted_capture(&mut self, old_ids: &[SlideId], new_ids: &[SlideId], mic: &mut MicSlot, now: f64) {
+        // A stopped or paused take has nothing live to finalize: deleting a slide must leave its
+        // stored take content unchanged instead of recording inspection time against it.
+        if !self.keeps_recording() {
+            return;
+        }
         let deleted = |i: usize| old_ids.get(i).is_some_and(|id| !new_ids.contains(id));
         if deleted(self.narration_slide) {
             let slide = self.narration_slide;
             // What the microphone holds now was captured for the deleted slide: drain it there.
-            if self.record && self.capturing && self.mic_ok {
+            if self.record && self.mic_ok {
                 take_narration(mic.as_deref_mut(), self, slide);
             }
             // Silence that arrived before the first samples is the deleted slide's padding.
@@ -896,7 +904,7 @@ impl Show {
 
     /// Remap captured take content and live show indices after slide mutations, keying captured
     /// entries by their identity snapshot and live indices by the displayed deck order.
-    pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId]) {
+    pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId], now: f64) {
         if old_ids == new_ids {
             return;
         }
@@ -942,11 +950,15 @@ impl Show {
         // slide on screen. The pending buffers themselves stay in the take's identity space, so
         // a deleted slide's silence is never handed to the survivor.
         self.narration_slide = dm(self.narration_slide);
-        let timing_owner = self.timing_slide;
-        self.timing_slide = dm(self.timing_slide);
-        if self.timing_slide != timing_owner {
-            // Another slide owns the timing now: its visit starts a fresh segment.
+        // Visit timing is keyed by slide identity, not index: a reordered slide keeps its visit
+        // clock and its stored prefix, while a deletion that moves the visit to another slide
+        // starts the survivor's visit (and its leading-silence clock) at the deletion moment.
+        let old_timing = old_ids.get(self.timing_slide).copied();
+        let timing_slide = dm(self.timing_slide);
+        self.timing_slide = timing_slide;
+        if old_timing != new_ids.get(timing_slide).copied() {
             self.timing_base = 0.0;
+            self.slide_start = self.record_paused_at.unwrap_or(now);
         }
         if let Some((slide, _)) = &mut self.narration_muted {
             *slide = cm(*slide);
@@ -1822,6 +1834,66 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
     let pending_rate = pending.sample_rate().max(1);
     let pending_secs = pending.captured() as f64 / f64::from(pending_rate);
     show.mic_first_samples = Some((slide, (elapsed - retained_secs - pending_secs).max(0.0)));
+}
+
+/// Complete an open show through the normal close path: save its captured take into its deck (or
+/// stage it as a recovery file), close the presenter view and stop show-owned media. Returns
+/// `false` and puts the show back on the app when recovery storage is unavailable, so the take is
+/// not lost.
+pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> bool {
+    // Closing the Record view (Edit, Escape) saves the captured take before the Show drops,
+    // but only into the deck the show started in: a control-channel `file.new` can make a
+    // different deck active without ending the show.
+    let same_doc = app.session.active().is_some_and(|d| d.uid == show.doc_uid);
+    let mut recorded = same_doc;
+    if same_doc {
+        if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
+            recorded = save_take(app, &mut show, &doc, now);
+            if !recorded && show.save_memory_only {
+                // Memory-only recovery: keep the paused Show alive so storage can be retried
+                // instead of dropping the take with the view. Durable recovery files still
+                // allow close even when the command batch was refused.
+                show.take_saved = false;
+                show.capturing = false;
+                app.stop_mic();
+                show.hold_after_failed_close(now);
+                let msg = "Could not save the take to disk; close is held until recovery storage is available.";
+                show.set_record_notice(msg);
+                app.show = Some(show);
+                app.set_status(msg);
+                return false;
+            }
+            if show.rehearse && recorded {
+                app.set_status("Slide timings recorded.");
+            }
+        }
+    } else {
+        // Keep the take recoverable even though its deck is no longer active; never leave the
+        // app-owned microphone capturing after the show closes.
+        let kept = stage_detached_take(app, &mut show, now);
+        if kept.contains("no recovery file was written") {
+            show.take_saved = false;
+            show.capturing = false;
+            app.stop_mic();
+            show.hold_after_failed_close(now);
+            let msg = "Could not save the take to disk; close is held until recovery storage is available.";
+            show.set_record_notice(msg);
+            app.show = Some(show);
+            app.set_status(msg);
+            return false;
+        }
+        app.stop_mic();
+        app.set_status(format!("The recording was not saved into the active deck: its presentation is no longer active{kept}"));
+    }
+    if let Some(host) = app.services.presenter.as_mut() {
+        host.close();
+    }
+    app.media.stop_owned(crate::media::Owner::Show);
+    if same_doc && recorded {
+        let last = show.state.slide;
+        let _ = app.run("slide.go", json!({"index": last}));
+    }
+    true
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.

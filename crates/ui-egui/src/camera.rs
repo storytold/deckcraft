@@ -2041,6 +2041,33 @@ mod tests {
         assert!(cameo_boxes(std::slice::from_ref(&group)).is_empty(), "a Cameo in a hidden group paints no frame");
     }
 
+    /// A Cameo the animation preview has not revealed yet paints no live frame: the canvas keeps
+    /// no camera layer where the preview hides the Cameo, matching `live_cameo_ids`.
+    #[test]
+    fn a_hidden_animation_state_paints_no_live_cameo_frame() {
+        let mut session = deckcraft_engine::Session::with_new();
+        let cameo = session.execute("insert.cameo", &serde_json::json!({})).expect("cameo")["id"].as_u64().expect("id");
+        session
+            .execute(
+                "animation.add",
+                &serde_json::json!({"effect": "fade", "class": "entrance", "ids": [cameo], "start": "onClick", "delay": 1000, "duration": 500}),
+            )
+            .expect("entrance fade");
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.run_steps(2);
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
+        h.state_mut().run("animation.preview", json!({})).expect("preview");
+        h.state_mut().hold_anim_preview(Some(0.0)).expect("hold");
+        h.run_steps(2);
+        assert_eq!(h.state().anim_preview_report().map(|(_, at, _)| at), Some(0.0), "the preview is held before the entrance");
+        let view = craft::behavior::CanvasView::new(h.ctx.content_rect(), Point::ZERO, 1.0);
+        assert!(live_cameo_ids(h.state_mut()).is_empty(), "the unrevealed Cameo is not a live layer");
+        assert!(preview_layers(h.state_mut(), &view).is_empty(), "the unrevealed Cameo paints no live frame");
+    }
+
     /// A shape stacked above a Cameo stays visible while the editor preview is on: the canvas
     /// repaints everything above the live frame into the camera overlay (`over`). With nothing
     /// above the Cameo no overlay is needed.
