@@ -130,8 +130,10 @@ fn a_translucent_group_is_not_split_around_its_live_child() {
     let translucent = |shape: &deckcraft_model::Shape| shape.id != group_id;
     assert_eq!(base_skip(&doc, 0, &live, &translucent), vec![ShapeId(701)]);
     let band = band_skip(&doc, 0, &live, 0, &translucent).expect("the outer shape above the group still forms a band");
-    assert!(!band.contains(&ids[2]), "the group's later child stays in the base: {band:?}");
-    assert!(!band.contains(&group_id), "the group is not re-rendered in the band: {band:?}");
+    // `band` is the band's skip list: shapes left out of the band texture.
+    assert!(band.contains(&ids[2]), "the group's later child stays in the base, not in the band: {band:?}");
+    assert!(band.contains(&group_id), "the group is not re-rendered in the band: {band:?}");
+    assert!(!band.contains(&ShapeId(701)), "the outer shape above the group is in the band: {band:?}");
 }
 
 /// A stacked shape above a live Cameo is not in the base frame texture, so a translucent frame
