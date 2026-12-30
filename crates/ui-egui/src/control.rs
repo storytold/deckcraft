@@ -1211,7 +1211,8 @@ mod tests {
             |platform| platform.control = Some(channel),
         );
         harness.run_steps(2);
-        assert!(harness.state().session.active().unwrap().is_dirty(), "the new presentation is dirty");
+        harness.state_mut().session.execute("file.properties", &json!({"title": "Draft"}))?;
+        assert!(harness.state().session.active().unwrap().is_dirty(), "the edited presentation is dirty");
         let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(crate::dialogs::top_dialog(&harness.ctx).is_none(), "no prompt was opened for the explicit discard");
