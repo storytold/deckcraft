@@ -1078,11 +1078,16 @@ impl SlideApp {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
                     if records && let Some(snapshot) = transfer.source.document_snapshot() {
-                        mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
-                            .map_err(|e| e.to_string())?;
-                        let path = path.to_string_lossy().to_string();
-                        self.ui.recent.retain(|p| p != &path);
-                        self.ui.recent.insert(0, path);
+                        let file = path.to_string_lossy().to_string();
+                        if self.host.files().saves_to_page() && presentation_save_format(&file) == Some("deckcraft") {
+                            // The page hosting the app took the bytes: this is the file from now on, but the
+                            // presentation counts as saved only once the page confirms it stored them.
+                            self.session.set_saved_path(uid, file.clone());
+                        } else {
+                            mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(file.clone())).map_err(|e| e.to_string())?;
+                        }
+                        self.ui.recent.retain(|p| p != &file);
+                        self.ui.recent.insert(0, file);
                         self.ui.recent.truncate(RECENT_MAX);
                     }
                     Ok(())

@@ -75,7 +75,7 @@ fn host_saves_go_back_to_the_opened_file() {
     assert!(!app.session.active().unwrap().is_dirty());
     edit(app);
     app.save_as_dialog("deckcraft");
-    assert!(!app.session.active().unwrap().is_dirty());
+    assert!(app.session.active().unwrap().is_dirty(), "a .deckcraft is saved only once the page confirms it");
     edit(app);
     app.save();
     let names = [("Lecture 3.pptx", false), ("Lecture 3.deckcraft", true), ("Lecture 3.deckcraft", false)];
@@ -85,6 +85,27 @@ fn host_saves_go_back_to_the_opened_file() {
     assert!(first.windows(20).any(|w| w == b"ppt/presentation.xml"), "Save writes PowerPoint, not .deckcraft");
     let reopened = deckcraft_engine::cmd::file::loaded_file("Lecture 3.pptx", &first).unwrap();
     assert_eq!(reopened.doc.slides.len(), 3);
+}
+
+/// The host bridge marks a `.deckcraft` saved when the page confirms it stored the posted bytes
+/// (here applied as the bridge applies it). Until then the presentation is unsaved, and an edit
+/// made after the save stays unsaved once it is confirmed.
+#[test]
+fn a_deckcraft_save_waits_for_the_page_to_confirm_it() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    edit(app);
+    let uid = app.session.active().unwrap().uid;
+    let posted = app.session.active().unwrap().doc.clone();
+    app.save_as_dialog("deckcraft");
+    let sent = calls(&got);
+    let [(name, true)] = sent.as_slice() else { panic!("one Save As to the page: {sent:?}") };
+    assert_eq!(path(app).as_deref(), Some(name.as_str()), "the file is the page's from the moment it takes the bytes");
+    assert!(app.session.active().unwrap().is_dirty(), "unconfirmed: still unsaved");
+    assert!(app.session.confirm_saved(uid, posted, 1));
+    assert!(!app.session.active().unwrap().is_dirty(), "confirmed: saved");
+    edit(app);
+    assert!(app.session.active().unwrap().is_dirty(), "an edit after the confirmed save is unsaved");
 }
 
 /// A presentation the page never sent is a new file, as Save As: the page must not overwrite a
