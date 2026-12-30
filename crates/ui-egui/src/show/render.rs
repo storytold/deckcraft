@@ -136,6 +136,11 @@ pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[Shap
 /// Skip list for an intermediate overlay: content at/below `lower` and at/above `upper` is
 /// excluded, leaving only the band between consecutive live layers.
 pub(crate) fn between_live(doc: &Presentation, idx: usize, lower: &[ShapeId], upper: &[ShapeId]) -> Vec<ShapeId> {
+    // Before the first live frame nothing has been painted yet: the base slide texture already
+    // holds every shape below it, so there is no band to overlay.
+    if lower.is_empty() {
+        return vec![];
+    }
     if upper.is_empty() {
         return below_live(doc, idx, lower);
     }

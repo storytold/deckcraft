@@ -107,18 +107,19 @@ fn view_kind_resizes_the_notes_and_reserves_the_next_strip() {
     assert!(presenter.next.unwrap().max.y <= presenter.notes.max.y);
 }
 
-fn app_with(slides: usize) -> SlideApp {
+fn app_with(slides: usize) -> (egui::Context, SlideApp) {
     let mut session = deckcraft_engine::Session::with_new();
     for _ in 1..slides {
         session.execute("slide.new", &json!({})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let ctx = egui::Context::default();
+    let mut app = crate::test_harness::test_app_on(&ctx, session, crate::Services::default());
     app.ui.presenter_view = false;
-    app
+    (ctx, app)
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
+fn harness((ctx, app): (egui::Context, SlideApp)) -> Harness<'static, SlideApp> {
+    Harness::builder().with_context(ctx).with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -180,9 +181,10 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
     session.execute("slide.notes", &json!({"index": 0, "text": "Open with the market chart"})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.notes", &json!({"index": 1, "text": "Then the roadmap"})).unwrap();
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let ctx = egui::Context::default();
+    let mut app = crate::test_harness::test_app_on(&ctx, session, crate::Services::default());
     app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness((ctx, app));
     open_record(&mut h, 0);
     // The script is the editor's value; its accessible label is only the empty-state hint.
     let script = |h: &Harness<'static, SlideApp>| h.get_by_role(egui::accesskit::Role::MultilineTextInput).value().unwrap_or_default();
@@ -206,7 +208,7 @@ fn the_ink_bar_selects_tools_and_colours() {
     let show = h.state().show.as_ref().unwrap();
     assert_eq!(show.record_view.ink.tool, InkTool::Highlighter);
     assert!(show.pen, "the shell turns the show's pen on for an ink tool");
-    h.get_by_label("Ink colour 4").click();
+    h.get_by_label("Ink colour 4 Red").click();
     h.run_steps(2);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.ink.color, 3);
     h.get_by_label("Pen").click();

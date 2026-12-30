@@ -11,7 +11,7 @@ use super::super::RecordStatus;
 use super::super::views;
 use super::*;
 
-fn app_with(notes: &[&str]) -> SlideApp {
+fn app_with(notes: &[&str]) -> (egui::Context, SlideApp) {
     let mut session = deckcraft_engine::Session::with_new();
     for (i, text) in notes.iter().enumerate() {
         if i > 0 {
@@ -19,13 +19,14 @@ fn app_with(notes: &[&str]) -> SlideApp {
         }
         session.execute("slide.notes", &json!({"index": i, "text": text})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let ctx = egui::Context::default();
+    let mut app = crate::test_harness::test_app_on(&ctx, session, crate::Services::default());
     app.ui.presenter_view = false;
-    app
+    (ctx, app)
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
+fn harness((ctx, app): (egui::Context, SlideApp)) -> Harness<'static, SlideApp> {
+    Harness::builder().with_context(ctx).with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
         |ui, app: &mut SlideApp| {
             app.logic(ui.ctx());
             app.ui(ui);

@@ -81,7 +81,9 @@ impl Default for CameraHost {
             over: vec![],
             over_master: None,
             attempted: None,
-            demand: None,
+            // The unset demand key is a real value, distinct from the initial `attempted: None`,
+            // so the first explicit preview toggle always reaches the backend.
+            demand: Some((0, 0, 0)),
             notice: None,
         }
     }
@@ -224,8 +226,6 @@ impl CameraHost {
             }),
             _ => 0,
         };
-        // Keep the unset preview-only demand distinct from the initial `attempted: None` so the
-        // first explicit preview toggle reaches the backend.
         self.demand = Some(match instance {
             Some((uid, slide)) => (uid, slide, content),
             None => (0, 0, 0),

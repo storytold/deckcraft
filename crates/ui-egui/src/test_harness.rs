@@ -9,7 +9,13 @@ pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Har
 
 /// A bare window for unit tests that only touch app state, with no eframe frame to render.
 pub(crate) fn test_app(session: Session, services: Services) -> SlideApp {
-    let ctx = egui::Context::default();
+    test_app_on(&egui::Context::default(), session, services)
+}
+
+/// A bare window installed on `ctx`, for a harness whose passes must run on the same context:
+/// the command registry, fonts and host services live on the context `SlideApp::new` installed
+/// them into.
+pub(crate) fn test_app_on(ctx: &egui::Context, session: Session, services: Services) -> SlideApp {
     let host =
         craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: crate::flavor::app_name(), version: crate::flavor::version() })
             .files(Arc::new(craft::host::ScriptedFiles::new()))
@@ -28,7 +34,7 @@ pub(crate) fn test_app(session: Session, services: Services) -> SlideApp {
         frame: craft::window::policy::Frame::Native,
         at_exit: None,
     };
-    let mut app = SlideApp::new(&ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
+    let mut app = SlideApp::new(ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
     app.session = session;
     let generation = app.catalog.generation().wrapping_add(1);
     app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));

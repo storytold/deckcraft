@@ -657,7 +657,7 @@ fn feed_binding(feed: &str, target: usize, prefix: &str) -> Option<String> {
 /// namespace. The element's own declarations win over its ancestors; the conventional `alf`
 /// prefix without a declaration is accepted, as it is on import.
 fn element_prefix_is_livefeed(feed: &str, start: usize, prefix: &str) -> bool {
-    let own = feed[start..].strip_prefix('<').and_then(|tag| tag.split_once('>').map(|(t, _)| t)).map(|tag| tag_ns_decls(tag)).unwrap_or_default();
+    let own = feed[start..].strip_prefix('<').and_then(|tag| tag.split_once('>').map(|(t, _)| t)).map(tag_ns_decls).unwrap_or_default();
     let bound = own.into_iter().rev().find(|(p, _)| p == prefix).map(|(_, uri)| uri).or_else(|| feed_binding(feed, start, prefix));
     match bound {
         Some(uri) => uri.eq_ignore_ascii_case(NS_ALF),
@@ -911,7 +911,7 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         // descendants or attributes may use, nearest declaration first, onto liveFeedProps.
         let mut extra = String::new();
         let mut overflow = false;
-        'ancestors: for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(&pic), Some(&el)].into_iter().flatten() {
+        'ancestors: for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(pic), Some(&el)].into_iter().flatten() {
             for (p, u) in ancestor.ns_decls() {
                 if p == "xml" {
                     continue;
@@ -959,7 +959,7 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         let mut inherited: Vec<&craft_xml::El> = Vec::new();
         inherited.extend(c_nv_pic_pr.as_ref());
         inherited.extend(nv_pic_pr.as_ref());
-        inherited.push(&pic);
+        inherited.push(pic);
         inherited.push(&el);
         let chain_for = |nearest: &[_]| {
             let mut chain: Vec<&craft_xml::El> = nearest.to_vec();
@@ -1190,7 +1190,7 @@ fn split_qname(qname: &str) -> (&str, &str) {
 /// Find the first start tag whose local name is `local` and whose in-scope prefix resolves to
 /// `ns`. Declarations are tracked per element, so a later sibling rebinding a prefix cannot change
 /// an earlier element's namespace.
-fn find_ns_tag<'a>(xml: &str, base: &[(String, String)], local: &str, ns: &str) -> Option<(usize, usize, String, Vec<(String, String)>)> {
+fn find_ns_tag(xml: &str, base: &[(String, String)], local: &str, ns: &str) -> Option<(usize, usize, String, Vec<(String, String)>)> {
     let mut scopes: Vec<(String, String)> = base.to_vec();
     let mut frames: Vec<usize> = Vec::new();
     let mut from = 0;

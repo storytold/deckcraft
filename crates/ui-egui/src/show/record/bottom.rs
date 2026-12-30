@@ -195,7 +195,7 @@ pub(super) fn ui(
             let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
             let selected = rec.ink.color == i;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
-            let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
+            let _ = resp.clone().on_hover_text(name);
             swatches.push((i, resp));
         }
     }
