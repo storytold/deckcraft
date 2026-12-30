@@ -302,7 +302,14 @@ pub(super) fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::Color
     let _ = app.run("shape.fill", params);
 }
 
-fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
+fn with_line_ids(mut params: serde_json::Value, ids: &[u32]) -> serde_json::Value {
+    if !ids.is_empty() {
+        params["ids"] = json!(ids);
+    }
+    params
+}
+
+fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>, ids: &[u32]) {
     let params = match pick {
         Some(color) => {
             let color = cref_param(&color);
@@ -311,19 +318,19 @@ fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) 
         }
         None => json!({"none": true}),
     };
-    let _ = app.run("shape.line", params);
+    let _ = app.run("shape.line", with_line_ids(params, ids));
 }
 
 /// Shows outline colours, weights and dashes for the opener's colour-answer key.
-pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str) {
+pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str, ids: &[u32]) {
     if let Some(pick) = crate::panels::color_row::color_menu(app, ui, cx, key, Some(tl!("No Outline"))) {
-        apply_line_pick(app, pick);
+        apply_line_pick(app, pick, ids);
         cx.request_close();
     }
     Menu::submenu_row(ui, tl!("Weight"), |ui, cx| {
         for w in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
             if MenuItem::new(format!("{w} pt")).show(ui).ran {
-                let _ = app.run("shape.line", json!({"width": w}));
+                let _ = app.run("shape.line", with_line_ids(json!({"width": w}), ids));
                 cx.request_close();
             }
         }
@@ -339,7 +346,7 @@ pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, ke
             ("Long Dash Dot", "lgDashDot"),
         ] {
             if MenuItem::new(tl!(l)).show(ui).ran {
-                let _ = app.run("shape.line", json!({"dash": d}));
+                let _ = app.run("shape.line", with_line_ids(json!({"dash": d}), ids));
                 cx.request_close();
             }
         }
@@ -347,8 +354,8 @@ pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, ke
 }
 
 /// Shows the shape outline menu, including endpoint arrow styles.
-pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str) {
-    line_menu(app, ui, cx, key);
+pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str, ids: &[u32]) {
+    line_menu(app, ui, cx, key, ids);
     Menu::submenu_row(ui, tl!("Arrows"), |ui, cx| {
         for (l, h, tl) in [
             ("None", "none", "none"),
@@ -359,7 +366,7 @@ pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &
             ("Oval ends", "oval", "oval"),
         ] {
             if MenuItem::new(tl!(l)).show(ui).ran {
-                let _ = app.run("shape.line", json!({"head": h, "tail": tl}));
+                let _ = app.run("shape.line", with_line_ids(json!({"head": h, "tail": tl}), ids));
                 cx.request_close();
             }
         }
@@ -545,7 +552,7 @@ pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
 pub(crate) fn apply_line_answer(app: &mut SlideApp, key: &str) {
     // Taking the keyed answer consumes it, so a repeated pass without another answer applies nothing.
     if let Some(pick) = crate::panels::color_row::take_color_answer(app, key) {
-        apply_line_pick(app, pick);
+        apply_line_pick(app, pick, &[]);
     }
 }
 

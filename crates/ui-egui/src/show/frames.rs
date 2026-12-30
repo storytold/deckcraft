@@ -520,9 +520,11 @@ pub(crate) fn prepare(
     )> = if full_screen || camera_texture.is_none() {
         vec![]
     } else {
-        crate::camera::cameo_placements(&doc.slides[slide].shapes)
-            .into_iter()
-            .filter_map(|placement| {
+        deckcraft_model::resolve::Ctx::for_slide(doc, &doc.slides[slide])
+            .map(|slide_ctx| {
+                crate::camera::cameo_placements(&slide_ctx, &doc.slides[slide].shapes)
+                    .into_iter()
+                    .filter_map(|placement| {
                 let shape = placement.shape;
                 let (x, parent, affine) = (placement.x, placement.parent, placement.affine);
                 let turn = shape.effects.as_ref().and_then(|e| e.raw3d.as_deref()).and_then(|raw| deckcraft_render::camera_rotation(raw, x.w, x.h));
@@ -543,10 +545,12 @@ pub(crate) fn prepare(
                 if let Some(p) = picture {
                     state.opacity *= p.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
                 }
-                let shape_texture = camera.cameo_texture(shape, ctx).or_else(|| camera_texture.clone())?;
+                let shape_texture = camera.cameo_texture(shape, false, ctx).or_else(|| camera_texture.clone())?;
                 crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, parent, affine, state, turn, shape_texture))
+                    })
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
     };
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, ..)| *id)).collect();
     let top_order = |id: ShapeId| {
@@ -761,7 +765,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         .collect();
     layers.sort();
     let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
-    let scheme = doc.masters.first().map(|m| m.scheme()).unwrap_or_else(|| deckcraft_model::Theme::default().colors);
+    let scheme = doc
+        .slides
+        .get(frame.key.slide)
+        .and_then(|s| deckcraft_model::resolve::Ctx::for_slide(doc, s))
+        .map_or_else(|| doc.masters.first().map(|m| m.scheme()).unwrap_or_else(|| deckcraft_model::Theme::default().colors), |c| c.scheme);
     // The overlay for each live layer is masked to that layer only: outside the live frames the
     // base slide already draws the same shapes, and a later frame covers earlier ones before its
     // own overlay paints once over its region.

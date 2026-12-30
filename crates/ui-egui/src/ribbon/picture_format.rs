@@ -184,7 +184,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("picture.border", tl!("Picture Border"), Icon::QuickStyles.id().into()), |ui| {
         SplitButton::<()>::command(
             CommandRef::with_params("shape.line", json!({"color": "#000000", "width": 1.0})),
-            SplitMenu::Body(Box::new(|ui, cx| line_menu(app, ui, cx, border_key))),
+            SplitMenu::Body(Box::new(|ui, cx| line_menu(app, ui, cx, border_key, &[]))),
         )
         .label(tl!("Picture Border"))
         .arrangement(Arrangement::Stacked)

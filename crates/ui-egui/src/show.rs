@@ -104,8 +104,9 @@ pub struct Show {
     pause_clock: Option<f64>,
     /// The slide clock when paused, so navigation that returns to the same slide is detected.
     pause_slide_start: Option<f64>,
-    /// The slide a command-driven navigation left, for the narration drain that follows it.
-    narration_source: Option<usize>,
+    /// The slide a command-driven navigation left and its visit's entry clock, for the
+    /// narration drain that follows it.
+    narration_source: Option<(usize, f64)>,
     /// The logical slide the view is on; unlike `frames.shown_slide`, hidden passes advance it.
     logical_slide: usize,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
@@ -699,7 +700,7 @@ impl Show {
             return;
         };
         let room = narration_room(*rate, samples.len());
-        let n = ((*rate as f64 * secs) as usize).min(room);
+        let n = ((*rate as f64 * secs).round() as usize).min(room);
         samples.extend(std::iter::repeat_n(0.0, n));
     }
 
@@ -745,10 +746,14 @@ impl Show {
         self.start_mic(mic, enabled, now);
     }
 
-    /// Move recorded ink and laser to the slide they were drawn on before navigation replaces
-    /// the logical index.
     /// Take the slide index recorded by the last navigation action, for a caller that owns the mic.
     pub(crate) fn take_narration_source(&mut self) -> Option<usize> {
+        self.narration_source.take().map(|(index, _)| index)
+    }
+
+    /// Take the outgoing slide of the last navigation action together with the entry clock of
+    /// that visit, so the drain after `apply` still aligns its startup delay to the source.
+    pub(crate) fn take_narration_drain(&mut self) -> Option<(usize, f64)> {
         self.narration_source.take()
     }
 
@@ -803,6 +808,9 @@ impl Show {
             self.narration.retain(|(index, _, _)| *index != slide);
             self.recorded.retain(|(index, ..)| *index != slide);
             self.laser_saved.retain(|(index, _)| *index != slide);
+            if self.narration_lead_in.is_some_and(|(index, _)| index == slide) {
+                self.narration_lead_in = None;
+            }
             self.step_start = now;
             self.slide_start = now;
             for (_, due) in &mut self.pending_media {
@@ -1035,6 +1043,9 @@ impl Show {
                 // A continuous take records the outing slide's duration too, not only the last
                 // slide's; `save_take` adds the final one. Rehearsal timings keep one entry.
                 let source = self.logical_slide;
+                // Every slide change, queued or command-driven, stores the outgoing slide's
+                // ink and laser under its own index before the destination replaces it.
+                self.stash_annotations(doc, now);
                 if self.rehearse || (self.record && self.capturing) {
                     self.timings.push((source, now - self.slide_start));
                 }
@@ -1045,13 +1056,17 @@ impl Show {
                     self.narration.retain(|(index, _, _)| *index != i);
                     self.recorded.retain(|(index, ..)| *index != i);
                     self.laser_saved.retain(|(index, _)| *index != i);
+                    // A pending lead-in from the earlier visit belongs to that visit.
+                    if self.narration_lead_in.is_some_and(|(index, _)| index == i) {
+                        self.narration_lead_in = None;
+                    }
                     // A mute opened on the outgoing slide belongs to that visit; the destination
                     // starts its own interval at entry.
                     if self.mic_off_at.is_some() {
                         self.mic_off_at = Some(now);
                     }
                 }
-                self.narration_source = Some(source);
+                self.narration_source = Some((source, self.slide_start));
                 self.logical_slide = i;
                 if from != Some(i) {
                     self.last_viewed = from;
@@ -1442,6 +1457,13 @@ pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, action: &
 
 /// Hand the microphone's buffer to the show's current slide.
 pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut Show, slide: usize) {
+    let entry = show.slide_start;
+    take_narration_from(mic, show, slide, entry);
+}
+
+/// Hand the microphone's buffer to `slide`, whose visit started at `entry`: a drain that runs
+/// after a slide change still aligns its startup delay to the outgoing visit's clock.
+pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut Show, slide: usize, entry: f64) {
     if !show.mic_ok {
         return;
     }
@@ -1461,7 +1483,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
         .take()
         .and_then(|requested| {
             let delay = mic.startup_delay()?;
-            let entry = show.slide_start.max(requested);
+            let entry = entry.max(requested);
             Some((delay - (entry - requested).max(0.0)).max(0.0))
         })
         .unwrap_or(0.0);
@@ -1472,7 +1494,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
         None => {}
     }
     if lead_secs > 0.0 && lead_secs.is_finite() {
-        let requested = (rate as f64 * lead_secs) as usize;
+        let requested = (rate as f64 * lead_secs).round() as usize;
         let allowance = narration_room(rate, 0);
         let n = requested.min(allowance);
         if requested > allowance {

@@ -365,6 +365,97 @@ fn taking_a_show_starts_microphone_capture_or_stays_timing_only() {
 }
 
 #[test]
+fn a_show_take_owns_the_microphone_against_audio_recording() {
+    for status in [RecordStatus::Recording, RecordStatus::Paused] {
+        let mut app = app_with(1);
+        let doc = app.session.active().unwrap().doc.clone();
+        let mut show = Show::new(&doc, 0, false, false);
+        show.record = true;
+        show.record_view.status = status;
+        show.record_view.captured = true;
+        app.show = Some(show);
+        let err = app.start_audio_recording().expect_err("the show take owns the microphone");
+        assert!(err.contains("show recording"), "{status:?}: {err}");
+        assert!(!app.audio_recording());
+    }
+}
+
+#[test]
+fn a_replacement_visit_does_not_inherit_the_previous_lead_in() {
+    use crate::show::MicSlot;
+    use deckcraft_media::MicIn;
+
+    struct OneMic {
+        samples: Vec<f32>,
+    }
+    impl MicIn for OneMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, std::mem::take(&mut self.samples))
+        }
+        fn stop(&mut self) {}
+    }
+
+    let doc = doc_with(2);
+    let mut show = Show::new(&doc, 0, false, false);
+    let mut mic: MicSlot = Some(Box::new(OneMic { samples: vec![0.5; 16] }));
+    show.begin_recording_with_mic(&mut mic, true, 0.0);
+    // The microphone is unmuted at 2.0 while no samples have arrived yet.
+    show.pad_narration_gap(0, 2.0);
+    assert_eq!(show.narration_lead_in, Some((0, 2.0)));
+    // Leave slide 0 and return: the new visit replaces the earlier one, including its lead-in.
+    let leave = show.state.goto(&doc, 1);
+    show.apply(leave, &doc, 2.0);
+    let back = show.state.goto(&doc, 0);
+    show.apply(back, &doc, 3.0);
+    assert_eq!(show.narration_lead_in, None, "the earlier visit's lead-in does not carry over");
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 0).expect("slide 0 narration");
+    assert_eq!(samples.len(), 16, "the new visit starts with its own samples, without the earlier silence");
+    assert!(samples.iter().all(|s| *s == 0.5));
+}
+
+#[test]
+fn the_drain_after_a_slide_change_keeps_the_outgoing_visits_clock() {
+    use crate::show::MicSlot;
+    use deckcraft_media::MicIn;
+
+    struct DelayedMic {
+        delay: Option<f64>,
+        takes: std::collections::VecDeque<Vec<f32>>,
+    }
+    impl MicIn for DelayedMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, self.takes.pop_front().unwrap_or_default())
+        }
+        fn startup_delay(&self) -> Option<f64> {
+            self.delay
+        }
+        fn stop(&mut self) {}
+    }
+
+    let doc = doc_with(2);
+    let mut show = Show::new(&doc, 0, false, false);
+    let mut mic: MicSlot = Some(Box::new(DelayedMic { delay: Some(0.25), takes: std::collections::VecDeque::from([vec![0.5; 16]]) }));
+    show.begin_recording_with_mic(&mut mic, true, 2.0);
+    let action = show.state.goto(&doc, 1);
+    show.apply(action, &doc, 2.1);
+    assert_eq!(show.slide_start, 2.1, "the destination visit starts at the slide change");
+    let (source, entry) = show.take_narration_drain().expect("the slide action records its source");
+    assert_eq!(source, 0);
+    crate::show::take_narration_from(mic.as_deref_mut(), &mut show, source, entry);
+    let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 0).expect("slide 0 narration");
+    assert_eq!(samples.len(), 16 + 2_000, "the outgoing visit's device-open delay is still padded");
+    assert!(samples[..2_000].iter().all(|s| *s == 0.0));
+    assert!(samples[2_000..].iter().all(|s| *s == 0.5));
+}
+
+#[test]
 fn an_asynchronous_microphone_start_pads_narration_to_the_slide_clock() {
     use crate::show::MicSlot;
     use deckcraft_media::MicIn;
@@ -410,4 +501,47 @@ fn an_asynchronous_microphone_start_pads_narration_to_the_slide_clock() {
     assert_eq!(samples.len(), 16 + 1_200, "only the delay past the slide entry is padded");
     assert!(samples[..1_200].iter().all(|s| *s == 0.0));
     assert!(samples[1_200..].iter().all(|s| *s == 0.5));
+}
+
+#[test]
+fn a_microphone_failure_during_the_take_is_reported_while_recording() {
+    use deckcraft_media::MicIn;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailingMic {
+        samples: Vec<f32>,
+        failed: Arc<AtomicBool>,
+    }
+    impl MicIn for FailingMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, std::mem::take(&mut self.samples))
+        }
+        fn failure(&self) -> Option<String> {
+            self.failed.load(Ordering::Relaxed).then(|| "the device was unplugged".to_string())
+        }
+        fn stop(&mut self) {}
+    }
+
+    let failed = Arc::new(AtomicBool::new(false));
+    let mic = FailingMic { samples: vec![0.5; 16], failed: failed.clone() };
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.ui.presenter_view = false;
+    let mut h = harness(app);
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
+    failed.store(true, Ordering::Relaxed);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.mic_error.as_deref(), Some("the device was unplugged"));
+    assert!(show.record_view.devices.mic.failed, "the device control shows the failed state");
+    assert!(!show.mic_ok, "no further samples are expected from the failed device");
+    let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 0).expect("samples before the failure are kept");
+    assert_eq!(samples.len(), 16);
 }

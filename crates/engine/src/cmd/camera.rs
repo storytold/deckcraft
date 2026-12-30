@@ -114,7 +114,10 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         return true;
     }
     let Some(st) = look(id) else { return false };
-    sh.geom = Geom::preset(st.preset);
+    // A lock permits formatting but not reshaping; frame and effects still apply.
+    if !sh.locked {
+        sh.geom = Geom::preset(st.preset);
+    }
     sh.line = Some(match st.frame {
         Some(w) => Line::solid(ColorRef::rgb(Rgba::WHITE), w),
         None => Line::none(),
@@ -315,7 +318,9 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn copy_format(from: &Shape, to: &mut Shape) {
-    to.geom = from.geom.clone();
+    if !to.locked {
+        to.geom = from.geom.clone();
+    }
     to.line = from.line.clone();
     to.effects = from.effects.clone();
     // The frame/effects may be absent overrides supplied by this style reference; copy it so a
@@ -539,6 +544,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cameo_cannot_be_pasted_onto_a_layout() {
+        let mut s = Session::with_new();
+        s.execute("insert.cameo", &json!({})).expect("insert");
+        s.execute("edit.copy", &json!({})).expect("copy");
+        s.execute("view.slideMaster", &json!({"layout": 0})).expect("layout view");
+        assert_ne!(s.doc().unwrap().selection.target, Target::Slides, "the layout is the paste target");
+        let err = s.execute("edit.paste", &json!({})).expect_err("pasting a Cameo onto a layout is refused");
+        assert!(err.contains("Cameo"), "{err}");
+    }
+
+    #[test]
     fn style_rejects_an_unknown_name_and_a_non_cameo() {
         let mut s = Session::with_new();
         s.execute("insert.cameo", &json!({})).expect("insert");
@@ -571,6 +587,29 @@ mod tests {
         assert_eq!(after, before, "one undo restores the formatting of every cameo");
         s.execute("edit.redo", &json!({})).expect("redo");
         assert!(cameo_shapes(&s).iter().all(|sh| super::style_of(sh) == Some("centerShadowHexagon")));
+    }
+
+    #[test]
+    fn a_locked_cameo_keeps_its_geometry_when_styled_or_copied_to() {
+        let mut s = Session::with_new();
+        let first = s.execute("insert.cameo", &json!({})).expect("insert")["id"].as_u64().expect("id") as u32;
+        let second = s.execute("insert.cameo", &json!({})).expect("insert")["id"].as_u64().expect("id") as u32;
+        s.execute("camera.style", &json!({"ids": [first], "style": "centerShadowCircle"})).expect("style source");
+        s.execute("camera.style", &json!({"ids": [second], "style": "centerShadowDiamond"})).expect("style destination");
+        s.execute("shape.lock", &json!({"ids": [second], "locked": true})).expect("lock destination");
+        // Direct styling of a locked Cameo keeps its geometry but applies frame and effects.
+        s.execute("camera.style", &json!({"ids": [second], "style": "centerShadowHexagon"})).expect("style locked");
+        let locked = cameo_shapes(&s).into_iter().find(|sh| sh.id.0 == second).expect("second cameo");
+        assert_eq!(locked.geom.preset_name(), Some("diamond"), "a locked Cameo is not reshaped");
+        assert_eq!(locked.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some(), true, "formatting still applies");
+        // Apply to All also preserves a locked destination's geometry.
+        s.execute("selection.select", &json!({"ids": [first]})).expect("select source");
+        s.execute("camera.applyToAll", &json!({})).expect("apply");
+        let locked = cameo_shapes(&s).into_iter().find(|sh| sh.id.0 == second).expect("second cameo");
+        assert_eq!(locked.geom.preset_name(), Some("diamond"), "applyToAll does not reshape a locked Cameo");
+        assert!(locked.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some(), "formatting is copied to the locked Cameo");
+        let source = cameo_shapes(&s).into_iter().find(|sh| sh.id.0 == first).expect("first cameo");
+        assert_eq!(source.geom.preset_name(), Some("ellipse"));
     }
 
     #[test]

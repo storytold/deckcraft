@@ -240,6 +240,7 @@ fn leaving_record_keeps_a_foreign_notes_draft_open() {
     h.get_by_label("‹ Edit").click();
     h.run_steps(3);
     let show = h.state().show.as_ref().expect("the Record view stays open for the draft");
+    assert!(show.record, "the Record shell stays available to resolve the draft");
     assert!(show.record_view.has_pending_notes(), "the foreign draft is still pending");
     assert_eq!(show.record_view.notes_edit.draft.text, "Doc A script edit", "the edited text is kept");
 }

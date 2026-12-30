@@ -469,6 +469,20 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // gathered afterwards may join it. Resume starts a fresh microphone buffer. This runs
     // before bottom-strip navigation so a Pause and a slide click in the same pass record the
     // outgoing slide's time instead of a zero-length visit to the destination.
+    // A device that fails after `start()` returned reports only through `failure()`; poll it
+    // while the take runs so the error appears as soon as audio is lost, and keep whichever
+    // samples arrived before the failure.
+    if rec.status == RecordStatus::Recording && show.mic_tried && show.mic_ok {
+        if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
+            show.mic_error = Some(e);
+            take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+            app.stop_mic();
+            show.mic_ok = false;
+            show.record_view.devices.mic.failed = true;
+            show.record_view.devices.mic.status = devices::DeviceStatus::Off;
+            rec.devices.mic = show.record_view.devices.mic.clone();
+        }
+    }
     if was_recording && rec.status != RecordStatus::Recording {
         // A microphone this take never started cannot have failed for it.
         if show.mic_tried
@@ -490,7 +504,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         // A draft that belongs to another presentation is kept by `flush` without saving it;
         // closing the view would drop its only copy with the Show.
         if rec.has_pending_notes() {
+            // The Record shell stays available to resolve the draft even when the take was
+            // not captured; the guard above may have cleared `show.record` on the way out.
             keep = true;
+            show.record = true;
         }
     }
     if keep {

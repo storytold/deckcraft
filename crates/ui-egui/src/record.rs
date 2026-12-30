@@ -230,6 +230,11 @@ impl SlideApp {
             self.set_status("Open a presentation first");
             return Err("Open a presentation first".into());
         }
+        if self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+            let error = "Finish or cancel the show recording before starting an audio recording".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
         let now = monotonic_secs();
         // The take belongs to the slide it starts on, wherever the user browses meanwhile.
         let target = self.capture_file_target();

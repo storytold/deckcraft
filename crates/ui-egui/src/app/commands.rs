@@ -110,14 +110,6 @@ impl SlideApp {
             && self.show.as_ref().and_then(|show| show.take_owner_uid()).is_some_and(|owner| {
                 params.get("index").and_then(Value::as_u64).and_then(|i| self.session.documents().get(i as usize)).is_some_and(|doc| doc.uid == owner)
             });
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take())
-            && !returning_to_owner
-            && changes_slide_layout(id, &params, self.session.active())
-        {
-            let error = "finish or cancel the recorded take before changing slides".to_string();
-            self.set_status(error.clone());
-            return Err(error);
-        }
         if id == "file.close" && self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
             let error = "finish the notes edit before closing the presentation".to_string();
             self.set_status(error.clone());
@@ -134,6 +126,14 @@ impl SlideApp {
         if snapshot_save_command(id, &params, self.host.files().saves_to_page()) && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
             // Saving a document snapshot does not persist the staged Show take.
             let error = "finish the recorded take before saving the presentation".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take())
+            && !returning_to_owner
+            && changes_slide_layout(id, &params, self.session.active())
+        {
+            let error = "finish or cancel the recorded take before changing slides".to_string();
             self.set_status(error.clone());
             return Err(error);
         }

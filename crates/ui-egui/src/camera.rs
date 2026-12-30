@@ -53,8 +53,9 @@ pub struct CameraHost {
     /// grayscale, GIF frames, edited shape, texture, and whether the animation preview moved them.
     #[allow(clippy::type_complexity)]
     over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)>,
-    /// Per-Cameo corrected frames, keyed by shape and camera frame sequence.
-    adjusted: std::cell::RefCell<Vec<(ShapeId, u64, deckcraft_model::style::PictureAdjust, TextureHandle)>>,
+    /// Per-Cameo corrected frames, keyed by shape, camera frame sequence and the editor's
+    /// grayscale setting.
+    adjusted: std::cell::RefCell<Vec<(ShapeId, u64, deckcraft_model::style::PictureAdjust, bool, TextureHandle)>>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -120,27 +121,45 @@ impl CameraHost {
     }
 
     /// The frame texture for one Cameo, with its own picture corrections applied. Shared
-    /// frames reuse the uncorrected texture; corrected ones are cached per shape and frame.
-    pub(crate) fn cameo_texture(&self, shape: &deckcraft_model::Shape, ctx: &egui::Context) -> Option<TextureHandle> {
+    /// frames reuse the uncorrected texture; corrected ones and the editor's grayscale view are
+    /// cached per shape, frame and setting. The slideshow passes `grayscale = false`.
+    pub(crate) fn cameo_texture(&self, shape: &deckcraft_model::Shape, grayscale: bool, ctx: &egui::Context) -> Option<TextureHandle> {
         let base = self.texture()?.clone();
-        let Some(p) = Self::cameo_picture(shape) else { return Some(base) };
-        if p.adjust == deckcraft_model::style::PictureAdjust::default() {
+        let adjust = Self::cameo_picture(shape).map(|p| p.adjust.clone()).unwrap_or_default();
+        if adjust == deckcraft_model::style::PictureAdjust::default() && !grayscale {
             return Some(base);
         }
         let frame = self.frame.as_ref()?;
         let seq = frame.seq;
-        if let Some((_, _, _, tex)) = self.adjusted.borrow().iter().find(|(id, s, adjust, _)| *id == shape.id && *s == seq && *adjust == p.adjust) {
+        if let Some((_, _, _, _, tex)) =
+            self.adjusted.borrow().iter().find(|(id, s, a, gray, _)| *id == shape.id && *s == seq && *a == adjust && *gray == grayscale)
+        {
             return Some(tex.clone());
         }
-        let rgba = deckcraft_render::adjust_rgba(frame.width, frame.height, &frame.rgba, &p.adjust);
+        let rgba = if adjust == deckcraft_model::style::PictureAdjust::default() {
+            frame.rgba.to_vec()
+        } else {
+            deckcraft_render::adjust_rgba(frame.width, frame.height, &frame.rgba, &adjust)
+        };
+        // View → Grayscale is an editor-only view of the already corrected picture.
+        let rgba = if grayscale {
+            deckcraft_render::adjust_rgba(
+                frame.width,
+                frame.height,
+                &rgba,
+                &deckcraft_model::style::PictureAdjust { grayscale: true, ..Default::default() },
+            )
+        } else {
+            rgba
+        };
         let pixels = rgba.as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect();
         let image = ColorImage::new([frame.width as usize, frame.height as usize], pixels);
         let tex = crate::textures::upload_editor(ctx, "cameo-adjusted", image);
         let mut cache = self.adjusted.borrow_mut();
         // Textures from an older frame no longer serve any Cameo: evict them globally, while
         // keeping a Cameo rendered from the current frame reusable.
-        cache.retain(|(id, s, adjust, _)| *s == seq && (*id != shape.id || *adjust == p.adjust));
-        cache.push((shape.id, seq, p.adjust.clone(), tex.clone()));
+        cache.retain(|(id, s, a, gray, _)| *s == seq && (*id != shape.id || (*a == adjust && *gray == grayscale)));
+        cache.push((shape.id, seq, adjust, grayscale, tex.clone()));
         Some(tex)
     }
 
@@ -243,7 +262,10 @@ impl CameraHost {
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
         // preview request still reports it, so the toggle stays honest.
         let wants = match (instance, doc) {
-            (Some((_, slide)), Some(doc)) => doc.slides.get(slide).is_some_and(|s| !s.hidden && !cameo_boxes(&s.shapes).is_empty()),
+            (Some((_, slide)), Some(doc)) => doc.slides.get(slide).is_some_and(|s| {
+                !s.hidden
+                    && deckcraft_model::resolve::Ctx::for_slide(doc, s).is_some_and(|ctx| !cameo_boxes(&ctx, &s.shapes).is_empty())
+            }),
             _ => false,
         };
         self.show_wants = wants && self.source.is_some();
@@ -422,12 +444,13 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         return vec![];
     }
     let Some(texture) = app.camera.texture().cloned() else { return vec![] };
-    let scheme = app.color_scheme();
     let (doc, idx) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => (d.doc.clone(), d.selection.slide),
         _ => return vec![],
     };
     let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    let Some(resolve) = deckcraft_model::resolve::Ctx::for_slide(&doc, slide) else { return vec![] };
+    let scheme = resolve.scheme.clone();
     let view = *view;
     // An opaque camera frame needs no black backing: painting both would compose two
     // half-opacities when the Cameo fades, giving 0.75 coverage instead of 0.5.
@@ -436,7 +459,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
-    for placement in cameo_placements(&slide.shapes) {
+    for placement in cameo_placements(&resolve, &slide.shapes) {
         let shape = placement.shape;
         let x = placement.x;
         let parent = placement.parent;
@@ -487,7 +510,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if picture_alpha <= 0.0 {
             continue;
         }
-        let texture = app.camera.cameo_texture(shape, ctx).unwrap_or_else(|| texture.clone());
+        let texture = app.camera.cameo_texture(shape, app.ui.grayscale, ctx).unwrap_or_else(|| texture.clone());
         layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity * picture_alpha, opaque, clip, &to_screen, &scheme)));
     }
     layers
@@ -642,7 +665,13 @@ pub(crate) fn live_opacity(hidden: &[ShapeId], id: ShapeId, st: &ShapeState) -> 
 /// stacked above them go into the overlay that is drawn over their frames.
 #[cfg(test)]
 pub(crate) fn cameo_ids(doc: &Presentation, slide: usize) -> Vec<ShapeId> {
-    doc.slides.get(slide).map(|s| cameo_boxes(&s.shapes).into_iter().map(|(shape, _)| shape.id).collect()).unwrap_or_default()
+    doc.slides
+        .get(slide)
+        .and_then(|s| {
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, s)?;
+            Some(cameo_boxes(&ctx, &s.shapes).into_iter().map(|(shape, _)| shape.id).collect())
+        })
+        .unwrap_or_default()
 }
 
 /// `p` after an animation state in shape-local space: scaled and turned about `centre` (shape
@@ -660,8 +689,11 @@ pub(crate) fn animated(p: Point, centre: Point, st: &ShapeState) -> Point {
 /// Cameos on a slide with their slide-space boxes, including cameos inside groups. Hidden Cameos
 /// and Cameos inside a hidden group are skipped, matching the renderer: a hidden Cameo must not
 /// paint its live frame in the editor or the show (see `placed::place`).
-pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, deckcraft_geom::Xfrm)> {
-    cameo_placements(shapes).into_iter().map(|p| (p.shape, p.x)).collect()
+pub(crate) fn cameo_boxes<'a>(
+    ctx: &deckcraft_model::resolve::Ctx<'_>,
+    shapes: &'a [deckcraft_model::Shape],
+) -> Vec<(&'a deckcraft_model::Shape, deckcraft_geom::Xfrm)> {
+    cameo_placements(ctx, shapes).into_iter().map(|p| (p.shape, p.x)).collect()
 }
 
 /// An enclosing group of a Cameo: its animation state and the affine mapping the group's own
@@ -686,8 +718,12 @@ pub(crate) struct CameoPlacement<'a> {
     pub ancestors: Vec<CameoAncestor>,
 }
 
-pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPlacement<'_>> {
+pub(crate) fn cameo_placements<'a>(
+    ctx: &deckcraft_model::resolve::Ctx<'_>,
+    shapes: &'a [deckcraft_model::Shape],
+) -> Vec<CameoPlacement<'a>> {
     fn walk<'a>(
+        ctx: &deckcraft_model::resolve::Ctx<'_>,
         shapes: &'a [deckcraft_model::Shape],
         parent: deckcraft_geom::Affine,
         hidden: bool,
@@ -699,7 +735,10 @@ pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPl
             return;
         }
         for shape in shapes {
-            let Some(x) = shape.xfrm else { continue };
+            let x = deckcraft_model::resolve::xfrm(ctx, shape);
+            if !x.is_finite() {
+                continue;
+            }
             let hidden = hidden || shape.hidden;
             let place = parent * x.affine();
             match &shape.kind {
@@ -710,7 +749,7 @@ pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPl
                     ancestors.push(CameoAncestor { id: shape.id, xfrm: x, affine: parent * x.affine() });
                     let child_rect = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                     let child_place = parent * deckcraft_geom::group_child_affine(&x, child_rect);
-                    walk(children, child_place, hidden, depth + 1, ancestors, out);
+                    walk(ctx, children, child_place, hidden, depth + 1, ancestors, out);
                     ancestors.pop();
                 }
                 _ => {}
@@ -719,7 +758,7 @@ pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPl
     }
     let mut out = Vec::new();
     let mut ancestors = Vec::new();
-    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut ancestors, &mut out);
+    walk(ctx, shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut ancestors, &mut out);
     out
 }
 
@@ -912,7 +951,19 @@ fn push_inner_shadow(mesh: &mut Mesh, tri: [Pos2; 3], depth: u8, fills: &[(Vec<V
     }
     let max_edge = (tri[0] - tri[1]).length().max((tri[1] - tri[2]).length()).max((tri[2] - tri[0]).length());
     let uniform = cov.iter().all(|c| (c - cov[0]).abs() < 0.01);
-    if (uniform && cov[0] >= 0.999) || max_edge <= shadow.sigma.max(4.0) || depth >= 6 {
+    // Corners can all lie in the shaded band while the shifted outline crosses the middle of
+    // the triangle (a large rectangle with a sharp inner shadow). Sample the interior before
+    // accepting uniform full coverage; otherwise subdivide as any other crossing triangle.
+    let interior_full = uniform
+        && cov[0] >= 0.999
+        && {
+            let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            let centre = pos2((tri[0].x + tri[1].x + tri[2].x) / 3.0, (tri[0].y + tri[1].y + tri[2].y) / 3.0);
+            [centre, mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0])]
+                .iter()
+                .all(|&p| inner_shadow_coverage(fills, p, shadow.delta, shadow.sigma) >= 0.999)
+        };
+    if interior_full || max_edge <= shadow.sigma.max(4.0) || depth >= 6 {
         let base = mesh.vertices.len() as u32;
         for (p, c) in tri.iter().zip(cov) {
             let alpha = (shadow.a * c).round().clamp(0.0, 255.0) as u8;
@@ -1540,6 +1591,12 @@ mod tests {
         assert_eq!(soft_edge_factor(120.0, 100.0, 10.0), 0.0);
     }
 
+    fn placements_of(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPlacement<'_>> {
+        let pres = deckcraft_model::Presentation::default();
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&pres, &pres.slides[0]).expect("slide context");
+        cameo_placements(&ctx, shapes)
+    }
+
     #[test]
     fn a_grouped_cameo_keeps_the_composed_affine() {
         let child = deckcraft_model::Shape {
@@ -1559,8 +1616,32 @@ mod tests {
             ..Default::default()
         };
         let shapes = [group];
-        let placement = cameo_placements(&shapes).pop().expect("grouped cameo");
+        let placement = placements_of(&shapes).pop().expect("grouped cameo");
         assert_ne!(placement.affine, placement.x.affine(), "the group's non-uniform scale must survive");
+    }
+
+    #[test]
+    fn a_cameo_placeholder_inherits_its_layout_position() {
+        let pres = deckcraft_model::Presentation::default();
+        let slide = &pres.slides[0];
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&pres, slide).expect("slide context");
+        let layout_shape = slide
+            .shapes
+            .iter()
+            .find(|sh| sh.ph_type() == Some(deckcraft_model::PhType::SubTitle))
+            .expect("the title layout's subtitle placeholder");
+        let expected = deckcraft_model::resolve::xfrm(&ctx, layout_shape);
+        let cameo = deckcraft_model::Shape {
+            id: deckcraft_model::ShapeId(4242),
+            xfrm: None,
+            ph: Some(deckcraft_model::Placeholder { kind: deckcraft_model::PhType::SubTitle, idx: 0, ..Default::default() }),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            cameo: Some(deckcraft_model::Cameo::default()),
+            ..Default::default()
+        };
+        let placements = cameo_placements(&ctx, std::slice::from_ref(&cameo));
+        assert_eq!(placements.len(), 1, "a Cameo without its own xfrm still goes live");
+        assert_eq!(placements[0].x, expected, "it inherits the placeholder's position");
     }
 
     #[test]
@@ -1587,7 +1668,7 @@ mod tests {
             ..Default::default()
         };
         let shapes = [group];
-        let placements = cameo_placements(&shapes);
+        let placements = placements_of(&shapes);
         assert_eq!(placements.len(), 1);
         assert_eq!(placements[0].ancestors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ShapeId(1)]);
     }
@@ -1609,7 +1690,7 @@ mod tests {
         };
         // Group clip covers its left half [0,0,0.5,1]; a Cameo at x=75 is entirely outside it.
         let shapes = [group_with(cameo_at(75.0))];
-        let placement = cameo_placements(&shapes).pop().expect("grouped cameo");
+        let placement = placements_of(&shapes).pop().expect("grouped cameo");
         let (opacity, clip) = ancestor_state(&placement, |id| {
             assert_eq!(id, ShapeId(1));
             ShapeState { clip: Some([0.0, 0.0, 0.5, 1.0]), ..Default::default() }
@@ -1619,7 +1700,7 @@ mod tests {
         assert!(clip[2] <= 0.0, "the left-half group clip hides a Cameo at x=75: {clip:?}");
         // A Cameo straddling the clip edge keeps only its part inside the group clip.
         let shapes = [group_with(cameo_at(40.0))];
-        let placement = cameo_placements(&shapes).pop().expect("grouped cameo");
+        let placement = placements_of(&shapes).pop().expect("grouped cameo");
         let (_, clip) = ancestor_state(&placement, |_| ShapeState { clip: Some([0.0, 0.0, 0.5, 1.0]), ..Default::default() });
         let clip = clip.expect("the group clip is carried");
         assert!(clip[0] <= 0.0 && (clip[2] - 0.4).abs() < 1e-9, "group clip 0..50 maps to Cameo 40..65 as 0..0.4: {clip:?}");
@@ -1648,11 +1729,11 @@ mod tests {
             fill: Some(Fill::Picture(PictureFill { adjust: PictureAdjust { grayscale: true, ..Default::default() }, ..Default::default() })),
             ..Default::default()
         };
-        let _ = host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
-        let _ = host.cameo_texture(&shape(2), &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(1), false, &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(2), false, &ctx).expect("corrected texture");
         assert_eq!(host.adjusted.borrow().len(), 2);
         host.frame = Some(frame(2));
-        let _ = host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(1), false, &ctx).expect("corrected texture");
         let cache = host.adjusted.borrow();
         assert!(
             cache.iter().all(|(_, s, ..)| *s == 2),
@@ -2038,7 +2119,8 @@ mod tests {
         let id = doc.selected_shapes().first().map(|s| s.id).expect("a selected Cameo");
         session.execute("shape.visible", &serde_json::json!({"id": id.0, "visible": false})).expect("hide");
         let doc = session.active().expect("document").doc.clone();
-        assert!(cameo_boxes(&doc.slides[0].shapes).is_empty(), "a hidden Cameo paints no frame");
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, &doc.slides[0]).expect("slide context");
+        assert!(cameo_boxes(&ctx, &doc.slides[0].shapes).is_empty(), "a hidden Cameo paints no frame");
         assert!(cameo_ids(&doc, 0).is_empty());
         // A Cameo inside a hidden group stays hidden too: the renderer draws nothing below a
         // hidden shape, so the overlay must not paint a frame there either.
@@ -2053,7 +2135,7 @@ mod tests {
             hidden: true,
             ..Shape::default()
         };
-        assert!(cameo_boxes(std::slice::from_ref(&group)).is_empty(), "a Cameo in a hidden group paints no frame");
+        assert!(cameo_boxes(&ctx, std::slice::from_ref(&group)).is_empty(), "a Cameo in a hidden group paints no frame");
     }
 
     /// With animation preview off, a translated Cameo's editor preview layer is placed over its
@@ -2068,7 +2150,8 @@ mod tests {
         h.run_steps(5);
         assert!(h.state().anim_preview_draw().is_none(), "animation preview is off");
         let doc = h.state().session.active().unwrap().doc.clone();
-        let (_, x) = cameo_boxes(&doc.slides[0].shapes).first().copied().expect("the Cameo");
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, &doc.slides[0]).expect("slide context");
+        let (_, x) = cameo_boxes(&ctx, &doc.slides[0].shapes).first().copied().expect("the Cameo");
         let size = doc.slide_size;
         let view = craft::behavior::CanvasView::new(
             Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0)),
@@ -2321,10 +2404,15 @@ mod tests {
             |id, adjust| Shape { id: ShapeId(id), fill: Some(Fill::Picture(PictureFill { adjust, ..Default::default() })), ..Default::default() };
         let gray = shape(1, PictureAdjust { grayscale: true, ..Default::default() });
         let plain = shape(2, PictureAdjust::default());
-        let gray_tex = host.cameo_texture(&gray, &ctx).expect("corrected texture");
-        let plain_tex = host.cameo_texture(&plain, &ctx).expect("base texture");
+        let gray_tex = host.cameo_texture(&gray, false, &ctx).expect("corrected texture");
+        let plain_tex = host.cameo_texture(&plain, false, &ctx).expect("base texture");
         assert_ne!(gray_tex.id(), base.id(), "the corrected Cameo gets its own texture");
         assert_eq!(plain_tex.id(), base.id(), "uncorrected Cameo keeps the shared texture");
+        // The editor's View → Grayscale applies to the live frame without changing the shared one.
+        let editor_gray = host.cameo_texture(&plain, true, &ctx).expect("grayscale texture");
+        assert_ne!(editor_gray.id(), base.id(), "grayscale gets an editor-only texture");
+        assert_eq!(host.cameo_texture(&plain, true, &ctx).expect("cached grayscale").id(), editor_gray.id());
+        assert_eq!(host.cameo_texture(&plain, false, &ctx).expect("shared texture").id(), base.id());
     }
 
     #[test]
@@ -2517,5 +2605,54 @@ mod tests {
         assert!(shadow.vertices.iter().any(|v| v.color.a() > 0), "the shadow paints its band");
         assert!(shadow.vertices.iter().any(|v| v.color.a() == 0), "the shadow fades into the frame");
         assert!(shadow.vertices.iter().all(|v| v.pos.x >= x.x as f32 - 0.5 && v.pos.y >= x.y as f32 - 0.5), "the shadow stays inside the camera box");
+    }
+
+    #[test]
+    fn a_sharp_inner_shadow_does_not_cover_the_camera_centre() {
+        use deckcraft_model::style::{ColorRef, Effects, Shadow};
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("live", ColorImage::new([2, 2], vec![Color32::WHITE; 4]), TextureOptions::NEAREST);
+        let scheme = deckcraft_model::Theme::default().colors;
+        let (mut shape, mut x) = cameo("rect");
+        x.w = 120.0;
+        x.h = 120.0;
+        let effects = |dir: f64| Effects {
+            inner_shadow: Some(Shadow {
+                color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 0)),
+                blur: 0.0,
+                dist: 20.0,
+                dir,
+                inner: true,
+                sx: 1.0,
+                sy: 1.0,
+                kx: 0.0,
+                ky: 0.0,
+                align: String::new(),
+                rotate_with_shape: true,
+            }),
+            ..Effects::default()
+        };
+        for (dir, axis) in [(0.0, "right"), (90.0, "bottom")] {
+            shape.effects = Some(effects(dir));
+            let shapes = cameo_shapes(&texture, &shape, x, 1.0, true, None, &placed(x), &scheme);
+            let egui::Shape::Mesh(shadow) = &shapes[1] else { panic!("the shadow is a mesh") };
+            let painted: Vec<_> = shadow.vertices.iter().filter(|v| v.color.a() > 0).collect();
+            assert!(!painted.is_empty(), "{axis}: the edge band paints");
+            for v in &painted {
+                let (lx, ly) = (f64::from(v.pos.x) - x.x, f64::from(v.pos.y) - x.y);
+                if axis == "right" {
+                    assert!(lx >= x.w - 20.5, "right: painted vertex at local x={lx} covers the interior");
+                } else {
+                    assert!(ly >= x.h - 20.5, "bottom: painted vertex at local y={ly} covers the interior");
+                }
+            }
+            assert!(
+                painted.iter().any(|v| {
+                    let (lx, ly) = (f64::from(v.pos.x) - x.x, f64::from(v.pos.y) - x.y);
+                    if axis == "right" { lx >= x.w - 20.5 && (ly - 60.0).abs() < 40.0 } else { ly >= x.h - 20.5 && (lx - 60.0).abs() < 40.0 }
+                }),
+                "{axis}: the shadow actually reaches the edge"
+            );
+        }
     }
 }

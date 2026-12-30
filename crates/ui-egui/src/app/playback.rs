@@ -172,12 +172,15 @@ impl SlideApp {
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
         let keep = show.advance_hidden(&doc, show_time);
-        if let Some(source) = show.take_narration_source() {
-            crate::show::take_narration(self.services.mic.as_deref_mut(), &mut show, source);
+        if let Some((source, entry)) = show.take_narration_drain() {
+            crate::show::take_narration_from(self.services.mic.as_deref_mut(), &mut show, source, entry);
         }
         let effective = show.clock(show_time);
         show.last_now = effective;
         if !keep {
+            // A preview that finished while hidden may have started a delayed looping clip;
+            // stop the show-owned media before dropping the show, as visible completion does.
+            self.media.stop_owned(crate::media::Owner::Show);
             self.show = None;
             return;
         }

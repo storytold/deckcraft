@@ -422,7 +422,7 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
         let last = app.last_outline.clone();
         SplitButton::<()>::command(
             CommandRef::with_params("shape.line", json!({"color": last})),
-            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, SHAPE_OUTLINE_KEY))),
+            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, SHAPE_OUTLINE_KEY, &[]))),
         )
         .label(Word::plain(tl!("Shape Outline")))
         .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Shape Outline"))]))

@@ -158,7 +158,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             SplitButton::<String>::command(
                 command,
                 SplitMenu::Body(Box::new(|ui, cx| {
-                    outline_menu(app, ui, cx, "ribbon.shapeFormat.shapeOutline");
+                    outline_menu(app, ui, cx, "ribbon.shapeFormat.shapeOutline", &[]);
                 })),
             )
             .icon(Icon::ShapeOutline.id())

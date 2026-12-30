@@ -557,8 +557,8 @@ mod tests {
         assert!(planes_fit(cameras::PixelFormat::Nv12, 4, 4, 0, 16, 8), "minimum tight NV12 planes");
         assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 0, 15, 8), "truncated NV12 luma");
         assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 0, 16, 7), "missing NV12 chroma bytes");
-        assert!(planes_fit(cameras::PixelFormat::Nv12, 3, 3, 0, 9, 4), "odd dimensions read one chroma pair past the row");
-        assert!(!planes_fit(cameras::PixelFormat::Nv12, 3, 3, 0, 9, 3), "odd dimensions need the trailing pair");
+        assert!(planes_fit(cameras::PixelFormat::Nv12, 3, 3, 0, 9, 7), "odd dimensions read one chroma pair past the row");
+        assert!(!planes_fit(cameras::PixelFormat::Nv12, 3, 3, 0, 9, 6), "odd dimensions need the trailing pair");
         assert!(planes_fit(cameras::PixelFormat::Nv12, 4, 4, 6, 22, 10), "padded NV12 stride");
         assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 6, 21, 10));
         assert!(!planes_fit(cameras::PixelFormat::Nv12, 4, 4, 3, 22, 10), "NV12 stride narrower than a row");

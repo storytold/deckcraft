@@ -21,14 +21,15 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 }
 
 fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let ids = super::cameo_ids(app);
     MenuItem::heading("Crop to Shape").show(ui);
     if let Some(preset) = shapes_gallery_presets(ui, cx) {
-        let _ = app.run("shape.change", json!({"preset": preset}));
+        let _ = app.run("shape.change", super::with_cameo_ids(json!({"preset": preset}), &ids));
         cx.request_close();
     }
     for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-        if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v}))).label(label).show(ui).ran
-        {
+        let params = super::with_cameo_ids(json!({"left": v, "top": v, "right": v, "bottom": v}), &ids);
+        if MenuItem::command(CommandRef::with_params("picture.crop", params)).label(label).show(ui).ran {
             cx.request_close();
         }
     }

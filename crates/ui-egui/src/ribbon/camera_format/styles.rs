@@ -25,6 +25,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let current: Option<String> =
         app.session.active().and_then(|d| d.selected_shapes().into_iter().find(|sh| sh.is_cameo()).and_then(style_of)).map(str::to_owned);
     row.group(RibbonGroup::new("camera.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| {
+        let ids = super::cameo_ids(app);
         let paints: Vec<_> = (0..STYLES.len()).map(|i| move |cx: &ContentPainterCx<'_>, r: Rect| paint_style(cx, r, i)).collect();
         let items: Vec<_> = STYLES
             .iter()
@@ -43,13 +44,14 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let opener = Button::new("Camera\nShape").icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Camera Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             if let Some(preset) = shapes_gallery_presets(ui, cx) {
-                let _ = app.run("shape.change", json!({"preset": preset}));
+                let _ = app.run("shape.change", super::with_cameo_ids(json!({"preset": preset}), &ids));
                 cx.request_close();
             }
         });
+        let border_ids = ids.clone();
         SplitButton::<()>::command(
-            CommandRef::with_params("shape.line", json!({"color": "#ffffff", "width": 2.0})),
-            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder"))),
+            CommandRef::with_params("shape.line", super::with_cameo_ids(json!({"color": "#ffffff", "width": 2.0}), &ids)),
+            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder", &border_ids))),
         )
         .label("Camera Border")
         .arrangement(Arrangement::Stacked)
