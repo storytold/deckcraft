@@ -2337,6 +2337,47 @@ fn deleting_the_shown_slide_starts_the_survivors_entrance_at_the_deletion() {
     assert!(actions.is_empty(), "the entrance is not overdue at the replacement: {actions:?}");
 }
 
+/// Deleting the slide on screen while the end screen is up leaves the replacement inactive: its
+/// automatic entrance and Play media do not start behind the end screen.
+#[test]
+fn deleting_the_last_slide_on_the_end_screen_keeps_the_replacement_inactive() {
+    use deckcraft_model::anim::AnimStart;
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let mut doc = Presentation::clone(&s.active().unwrap().doc);
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let shape = slide.shapes[0].id;
+        slide.animations = vec![deckcraft_model::Animation {
+            shape,
+            class: deckcraft_model::AnimClass::Media,
+            effect: "play".into(),
+            start: AnimStart::AfterPrevious,
+            duration_ms: 1000,
+            ..Default::default()
+        }];
+    }
+    let (a, b) = (doc.slides[0].id, doc.slides[1].id);
+    let mut after = doc.clone();
+    after.slides.remove(1);
+    // Start on the final slide B, advance to the end screen, then delete B: A is the replacement.
+    let mut show = Show::new(&doc, 1, false, false);
+    let end = show.state.next(&doc);
+    assert_eq!(end, ShowAction::End);
+    assert!(show.apply(end, &doc, 2.0));
+    assert!(show.ended, "the end screen is up");
+    show.remap_slide_order(&[a, b], &[a], &after, 3.0);
+    assert_eq!(show.state.slide, 0, "the show points at the survivor");
+    assert!(show.ended, "the end screen remains active");
+    assert!(show.state.ended, "the replacement state stays ended");
+    assert!(!show.state.playing, "the survivor's automatic entrance does not play behind the end screen");
+    assert_eq!(show.media_clock, None, "no automatic media cues are armed behind the end screen");
+    assert!(show.media_cues.is_empty(), "no media cues are queued behind the end screen");
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&after, 3.0, &mut actions));
+    assert!(actions.is_empty(), "the replacement does not advance behind the end screen: {actions:?}");
+}
+
 /// A take narrates the slide on screen: starting a take resets the owner even when a direct command
 /// moved the display without a visible advance pass.
 #[test]

@@ -959,7 +959,13 @@ impl Show {
             self.media_clock = None;
             self.media_cues.clear();
             self.pending_media.clear();
-            self.after_enter(doc, now);
+            if self.ended {
+                // The end screen is still up: the survivor is the slide the show returns to on
+                // Back, but its automatic entrance and Play media must not start behind it.
+                self.state.end();
+            } else {
+                self.after_enter(doc, now);
+            }
         }
         self.media_slide = self.media_slide.and_then(|i| dmap.get(i).copied().flatten());
         self.last_viewed = self.last_viewed.and_then(|i| dmap.get(i).copied().flatten());
