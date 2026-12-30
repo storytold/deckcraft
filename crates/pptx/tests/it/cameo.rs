@@ -520,7 +520,7 @@ fn a_media_clip_keeps_its_clip_when_its_poster_is_svg_only() {
         std::sync::Arc::make_mut(s).shapes.push(shape);
     }
     let bytes = deckcraft_pptx::export(&p).expect("export");
-    let bytes = rewrite_part(&bytes, "ppt/slides/slide1.xml", |xml| blip_to_svg_extension(xml));
+    let bytes = rewrite_part(&bytes, "ppt/slides/slide1.xml", blip_to_svg_extension);
     let q = deckcraft_pptx::import(&bytes).expect("import");
     let sh = q.slides[0].shapes.iter().find(|s| s.name == "Film").expect("film");
     let ShapeKind::Media(kept) = &sh.kind else { panic!("the media clip is kept: {:?}", sh.kind) };
