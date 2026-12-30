@@ -860,6 +860,9 @@ fn recorded_clip_mesh(
     // then mapped back to shape-local space so the full placement affine and UVs stay unchanged.
     let (gw, gh, local) = effective_geometry(placement);
     let to_screen_geometry = |p: Point| to_screen(local * p);
+    // The soft edge radius is in the shape's own points, so it scales with the shape's placement,
+    // not with the effective size the outline was built at.
+    let unit = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
     let pad = crop.iter().any(|v| v.is_finite() && *v < 0.0);
     if pad {
         let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, w, h), crop);
@@ -878,7 +881,7 @@ fn recorded_clip_mesh(
             to_screen(Point::new(dest.x0, dest.y1)),
         ];
         let mesh = clip_mesh_to_quad(&mesh, quad);
-        let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry);
+        let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry, unit);
         return clip_reveal_mesh(mesh, w, h, reveal, &to_screen);
     }
     let crop = crop_uv(crop);
@@ -891,7 +894,7 @@ fn recorded_clip_mesh(
     };
     let uv_geometry = |p: Point| uv_at(local * p);
     let mesh = crate::camera::cameo_mesh_with(shape, gw, gh, tex, tint, &to_screen_geometry, &uv_geometry);
-    let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry);
+    let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry, unit);
     clip_reveal_mesh(mesh, w, h, reveal, &to_screen)
 }
 
