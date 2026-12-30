@@ -67,18 +67,17 @@ pub struct Gif {
     pub paused: bool,
 }
 
-/// Pictures in `shapes` and in their groups, each with its xfrm in slide space. `group` is the
-/// enclosing group's slide-space xfrm and child space; `group_hidden` is true when an enclosing
-/// group is hidden, so its members stay hidden like the renderer keeps them (`placed::place`
-/// returns nothing below a hidden shape). Hidden shapes themselves are skipped for the same
-/// reason: an editor Cameo tray or a show overlay built from this list must not show a frame
-/// the slide does not draw.
+/// Pictures in `shapes` and in their groups, each with its xfrm in slide space and whether it is
+/// hidden (its own `hidden` flag or an enclosing group's). `group` is the enclosing group's
+/// slide-space xfrm and child space; `group_hidden` is true when an enclosing group is hidden.
+/// Hidden pictures are kept so their GIF clocks can still track pause and resume; callers that
+/// draw them filter on the flag.
 pub(crate) fn collect_pictures<'a>(
     shapes: &'a [Shape],
     group: Option<(Xfrm, Xfrm)>,
     group_hidden: bool,
     depth: usize,
-    out: &mut Vec<(&'a Shape, Xfrm)>,
+    out: &mut Vec<(&'a Shape, Xfrm, bool)>,
 ) {
     if depth > 32 {
         return;
@@ -91,7 +90,9 @@ pub(crate) fn collect_pictures<'a>(
             None => x,
         };
         match &sh.kind {
-            ShapeKind::Picture { .. } if !hidden => out.push((sh, x)),
+            // Keep hidden pictures too: their animated GIF clocks must still track pause and
+            // resume while the shape is hidden; the caller suppresses their drawing entries.
+            ShapeKind::Picture { .. } => out.push((sh, x, hidden)),
             ShapeKind::Group { children, child } => collect_pictures(children, Some((x, *child)), hidden, depth + 1, out),
             _ => {}
         }
@@ -177,7 +178,7 @@ impl MediaHost {
         let mut pictures = vec![];
         collect_pictures(&slide.shapes, None, false, 0, &mut pictures);
         let mut out = vec![];
-        for (sh, rect) in pictures {
+        for (sh, rect, hidden) in pictures {
             let ShapeKind::Picture { fill } = &sh.kind else { continue };
             let Some(item) = doc.media(fill.media).filter(|m| m.data.starts_with(b"GIF8")) else { continue };
             let p = paused.contains(&sh.id);
@@ -188,6 +189,9 @@ impl MediaHost {
                 c.0 = now - held;
             }
             let t = c.1.unwrap_or(now - c.0);
+            if hidden {
+                continue;
+            }
             if let Some((frame, next)) = deckcraft_render::gif_frame(&item.data, &fill.adjust, t) {
                 out.push(Gif { id: sh.id, rect, t, frame, next, paused: p });
             }
@@ -688,6 +692,31 @@ mod tests {
         host.tick_clock(0.1, &mut s);
         host.sync_video_textures(&egui::Context::default());
         assert!(host.texture(id).is_none(), "no VP8 frame exists to show");
+    }
+
+    #[test]
+    fn a_hidden_gif_records_its_pause_and_resumes_from_it() {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("a.gif", "image/gif", two_frame_gif()).expect("media");
+        let id = ShapeId(7);
+        Arc::make_mut(&mut doc.slides[0]).shapes.push(Shape {
+            id,
+            xfrm: Some(Xfrm::new(0.0, 0.0, 10.0, 10.0)),
+            kind: ShapeKind::Picture { fill: PictureFill { media, ..Default::default() } },
+            ..Default::default()
+        });
+        let mut host = MediaHost::new(None);
+        let none = HashSet::new();
+        assert_eq!(host.gifs(1, &doc, 0, 0.0, &none).len(), 1);
+        Arc::make_mut(&mut doc.slides[0]).shapes[0].hidden = true;
+        let mut paused = HashSet::new();
+        paused.insert(id);
+        assert!(host.gifs(1, &doc, 0, 0.05, &paused).is_empty(), "a hidden GIF is not drawn");
+        assert_eq!(host.gifs.get(&id).map(|c| c.1), Some(Some(0.05)), "its pause is recorded while hidden");
+        Arc::make_mut(&mut doc.slides[0]).shapes[0].hidden = false;
+        let shown = host.gifs(1, &doc, 0, 0.15, &paused);
+        assert_eq!(shown.len(), 1);
+        assert!((shown[0].t - 0.05).abs() < 1e-9, "the paused position is preserved: {}", shown[0].t);
     }
 
     #[test]

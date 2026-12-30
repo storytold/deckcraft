@@ -137,7 +137,9 @@ impl CameraHost {
         let image = ColorImage::new([frame.width as usize, frame.height as usize], pixels);
         let tex = crate::textures::upload_editor(ctx, "cameo-adjusted", image);
         let mut cache = self.adjusted.borrow_mut();
-        cache.retain(|(id, s, adjust, _)| *id != shape.id || (*s == seq && *adjust == p.adjust));
+        // Textures from an older frame no longer serve any Cameo: evict them globally, while
+        // keeping a Cameo rendered from the current frame reusable.
+        cache.retain(|(id, s, adjust, _)| *s == seq && (*id != shape.id || *adjust == p.adjust));
         cache.push((shape.id, seq, p.adjust.clone(), tex.clone()));
         Some(tex)
     }
@@ -444,12 +446,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }
-        let (ancestor_opacity, ancestor_clip) = frame.as_ref().map_or((1.0, None), |(tl, t)| {
-            cameo_ancestors(&slide.shapes, shape.id).into_iter().fold((1.0, None), |(acc, clip), group| {
-                let state = crate::canvas::preview::shape_state_at(tl, group, *t);
-                (if state.visible { acc * state.opacity } else { 0.0 }, intersect_clip(clip, state.clip))
-            })
-        });
+        let (ancestor_opacity, ancestor_clip) =
+            frame.as_ref().map_or((1.0, None), |(tl, t)| ancestor_state(&placement, |id| crate::canvas::preview::shape_state_at(tl, id, *t)));
         if ancestor_opacity <= 0.0 {
             continue;
         }
@@ -665,6 +663,14 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     cameo_placements(shapes).into_iter().map(|p| (p.shape, p.x)).collect()
 }
 
+/// An enclosing group of a Cameo: its animation state and the affine mapping the group's own
+/// box (where its animation clip is measured) into slide space.
+pub(crate) struct CameoAncestor {
+    pub id: ShapeId,
+    pub xfrm: Xfrm,
+    pub affine: deckcraft_geom::Affine,
+}
+
 /// A Cameo's shape-local-to-slide mapping. `x` still carries its size/crop for the mask; `affine`
 /// keeps the complete group chain (rotation, skew and non-uniform scale), unlike the single
 /// composed `Xfrm`.
@@ -674,10 +680,19 @@ pub(crate) struct CameoPlacement<'a> {
     /// The enclosing group chain, without the Cameo's own transform.
     pub parent: deckcraft_geom::Affine,
     pub affine: deckcraft_geom::Affine,
+    /// Enclosing groups, outermost first.
+    pub ancestors: Vec<CameoAncestor>,
 }
 
 pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPlacement<'_>> {
-    fn walk<'a>(shapes: &'a [deckcraft_model::Shape], parent: deckcraft_geom::Affine, hidden: bool, depth: usize, out: &mut Vec<CameoPlacement<'a>>) {
+    fn walk<'a>(
+        shapes: &'a [deckcraft_model::Shape],
+        parent: deckcraft_geom::Affine,
+        hidden: bool,
+        depth: usize,
+        ancestors: &mut Vec<CameoAncestor>,
+        out: &mut Vec<CameoPlacement<'a>>,
+    ) {
         if depth > 32 {
             return;
         }
@@ -687,20 +702,76 @@ pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPl
             let place = parent * x.affine();
             match &shape.kind {
                 deckcraft_model::ShapeKind::Picture { .. } if !hidden && shape.is_cameo() => {
-                    out.push(CameoPlacement { shape, x, parent, affine: place });
+                    out.push(CameoPlacement { shape, x, parent, affine: place, ancestors: ancestors.clone() });
                 }
                 deckcraft_model::ShapeKind::Group { children, child } => {
+                    ancestors.push(CameoAncestor { id: shape.id, xfrm: x, affine: parent * x.affine() });
                     let child_rect = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                     let child_place = parent * deckcraft_geom::group_child_affine(&x, child_rect);
-                    walk(children, child_place, hidden, depth + 1, out);
+                    walk(children, child_place, hidden, depth + 1, ancestors, out);
+                    ancestors.pop();
                 }
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut out);
+    let mut ancestors = Vec::new();
+    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut ancestors, &mut out);
     out
+}
+
+/// Map an ancestor group's clip (fractions of the group's bounds) into fractions of the Cameo's
+/// own bounds, so it can intersect the Cameo's shape-local clip. `cameo_affine` maps the Cameo's
+/// local box into slide space and `ancestor.affine` maps the group's local box into slide space.
+/// When the group and Cameo are relatively rotated the mapped clip is the axis-aligned bounding
+/// box in Cameo space, which is the representation the mesh clipper accepts.
+pub(crate) fn ancestor_clip_in_cameo(
+    ancestor: &CameoAncestor,
+    cameo_affine: deckcraft_geom::Affine,
+    cameo_w: f64,
+    cameo_h: f64,
+    clip: [f64; 4],
+) -> Option<[f64; 4]> {
+    if !cameo_w.is_finite() || !cameo_h.is_finite() || cameo_w.abs() < 1e-12 || cameo_h.abs() < 1e-12 {
+        return None;
+    }
+    let to_cameo = cameo_affine.inverse() * ancestor.affine;
+    let x0 = clip[0] * ancestor.xfrm.w;
+    let y0 = clip[1] * ancestor.xfrm.h;
+    let x1 = clip[2] * ancestor.xfrm.w;
+    let y1 = clip[3] * ancestor.xfrm.h;
+    let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for corner in corners {
+        let q = to_cameo * corner;
+        if !q.x.is_finite() || !q.y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(q.x);
+        min_y = min_y.min(q.y);
+        max_x = max_x.max(q.x);
+        max_y = max_y.max(q.y);
+    }
+    Some([min_x / cameo_w, min_y / cameo_h, max_x / cameo_w, max_y / cameo_h])
+}
+
+/// The combined opacity factor and unit-space clip contributed by a Cameo's enclosing groups.
+pub(crate) fn ancestor_state(placement: &CameoPlacement<'_>, mut state: impl FnMut(ShapeId) -> ShapeState) -> (f64, Option<[f64; 4]>) {
+    let mut opacity = 1.0;
+    let mut clip = None;
+    for ancestor in &placement.ancestors {
+        let st = state(ancestor.id);
+        if !st.visible || st.opacity <= 0.0 {
+            return (0.0, None);
+        }
+        opacity *= st.opacity;
+        if let Some(c) = st.clip {
+            let mapped = ancestor_clip_in_cameo(ancestor, placement.affine, placement.x.w, placement.x.h, c);
+            clip = intersect_clip(clip, mapped);
+        }
+    }
+    (opacity, clip)
 }
 
 /// Intersect two unit-space reveal clips (`l, t, r, b`), if both are present.
@@ -714,28 +785,6 @@ pub(crate) fn intersect_clip(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> Option
         (Some(a), None) => Some(a),
         (None, b) => b,
     }
-}
-
-/// The enclosing group ids of `id`, outermost first, so a Cameo follows its group's animation.
-pub(crate) fn cameo_ancestors(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId) -> Vec<deckcraft_model::ShapeId> {
-    fn walk(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId, groups: &mut Vec<deckcraft_model::ShapeId>) -> bool {
-        for shape in shapes {
-            if shape.id == id {
-                return true;
-            }
-            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
-                groups.push(shape.id);
-                if walk(children, id, groups) {
-                    return true;
-                }
-                groups.pop();
-            }
-        }
-        false
-    }
-    let mut groups = Vec::new();
-    walk(shapes, id, &mut groups);
-    groups
 }
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
@@ -1407,16 +1456,91 @@ mod tests {
     fn a_cameo_follows_its_enclosing_group() {
         let child = deckcraft_model::Shape {
             id: ShapeId(2),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
             kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
             cameo: Some(deckcraft_model::Cameo::default()),
             ..Default::default()
         };
         let group = deckcraft_model::Shape {
             id: ShapeId(1),
-            kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::default() },
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
             ..Default::default()
         };
-        assert_eq!(cameo_ancestors(&[group], ShapeId(2)), vec![ShapeId(1)]);
+        let placements = cameo_placements(&[group]);
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].ancestors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ShapeId(1)]);
+    }
+
+    #[test]
+    fn ancestor_group_clip_maps_into_the_cameo_box() {
+        let cameo_at = |x: f64| deckcraft_model::Shape {
+            id: ShapeId(2),
+            xfrm: Some(Xfrm::new(x, 0.0, 25.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            cameo: Some(deckcraft_model::Cameo::default()),
+            ..Default::default()
+        };
+        let group_with = |cameo| deckcraft_model::Shape {
+            id: ShapeId(1),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![cameo], child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            ..Default::default()
+        };
+        // Group clip covers its left half [0,0,0.5,1]; a Cameo at x=75 is entirely outside it.
+        let shapes = [group_with(cameo_at(75.0))];
+        let placement = cameo_placements(&shapes).pop().expect("grouped cameo");
+        let (opacity, clip) = ancestor_state(&placement, |id| {
+            assert_eq!(id, ShapeId(1));
+            ShapeState { clip: Some([0.0, 0.0, 0.5, 1.0]), ..Default::default() }
+        });
+        assert_eq!(opacity, 1.0);
+        let clip = clip.expect("the group clip is carried");
+        assert!(clip[2] <= 0.0, "the left-half group clip hides a Cameo at x=75: {clip:?}");
+        // A Cameo straddling the clip edge keeps only its part inside the group clip.
+        let shapes = [group_with(cameo_at(40.0))];
+        let placement = cameo_placements(&shapes).pop().expect("grouped cameo");
+        let (_, clip) = ancestor_state(&placement, |_| ShapeState { clip: Some([0.0, 0.0, 0.5, 1.0]), ..Default::default() });
+        let clip = clip.expect("the group clip is carried");
+        assert!(clip[0] <= 0.0 && (clip[2] - 0.4).abs() < 1e-9, "group clip 0..50 maps to Cameo 40..65 as 0..0.4: {clip:?}");
+    }
+
+    #[test]
+    fn corrected_cameo_textures_from_an_old_frame_are_evicted() {
+        use deckcraft_model::style::{Fill, PictureAdjust, PictureFill};
+        let ctx = egui::Context::default();
+        let image = ColorImage::new([2, 1], vec![Color32::from_rgb(200, 30, 30); 2]);
+        let base = ctx.load_texture("live", image, TextureOptions::NEAREST);
+        let mut host = CameraHost::default();
+        host.texture = Some((1, base));
+        let frame = |seq| {
+            std::sync::Arc::new(CameraFrame {
+                seq,
+                at: web_time::Instant::now(),
+                source_t: None,
+                width: 2,
+                height: 1,
+                rgba: std::sync::Arc::from(vec![200u8, 30, 30, 255, 200, 30, 30, 255]),
+            })
+        };
+        host.frame = Some(frame(1));
+        let shape = |id| Shape {
+            id: ShapeId(id),
+            fill: Some(Fill::Picture(PictureFill { adjust: PictureAdjust { grayscale: true, ..Default::default() }, ..Default::default() })),
+            ..Default::default()
+        };
+        host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
+        host.cameo_texture(&shape(2), &ctx).expect("corrected texture");
+        assert_eq!(host.adjusted.borrow().len(), 2);
+        host.frame = Some(frame(2));
+        host.cameo_texture(&shape(1), &ctx).expect("corrected texture");
+        let cache = host.adjusted.borrow();
+        assert!(
+            cache.iter().all(|(_, s, ..)| *s == 2),
+            "old frame sequences are evicted: {:?}",
+            cache.iter().map(|(id, s, ..)| (id.0, *s)).collect::<Vec<_>>()
+        );
+        assert_eq!(cache.len(), 1, "only the Cameo drawn from the current frame is retained");
     }
 
     #[test]

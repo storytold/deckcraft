@@ -529,14 +529,12 @@ pub(crate) fn prepare(
                 let (x, parent, affine) = (placement.x, placement.parent, placement.affine);
                 let turn = shape.effects.as_ref().and_then(|e| e.raw3d.as_deref()).and_then(|raw| deckcraft_render::camera_rotation(raw, x.w, x.h));
                 let mut state = anim(shape.id);
-                for group in crate::camera::cameo_ancestors(&doc.slides[slide].shapes, shape.id) {
-                    let parent = anim(group);
-                    if !parent.visible {
-                        return None;
-                    }
-                    state.opacity *= parent.opacity;
-                    state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
+                let (ancestor_opacity, ancestor_clip) = crate::camera::ancestor_state(&placement, |id| anim(id));
+                if ancestor_opacity <= 0.0 {
+                    return None;
                 }
+                state.opacity *= ancestor_opacity;
+                state.clip = crate::camera::intersect_clip(state.clip, ancestor_clip);
                 let picture = match &shape.kind {
                     deckcraft_model::ShapeKind::Picture { fill } => Some(fill),
                     _ => match shape.fill.as_ref() {
