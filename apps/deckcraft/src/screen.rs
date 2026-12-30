@@ -611,7 +611,7 @@ mod tests {
         assert_eq!(pick_image(&[b.clone(), a.clone()], &chosen), Ok(0));
         let gone = pick_image(std::slice::from_ref(&a), &chosen).expect_err("the chosen display is gone");
         assert!(gone.to_string().contains("is gone"), "{gone}");
-        assert_eq!(pick_image(&[a.clone()], &Chosen::First), Ok(0), "a host that picks its own source records the first");
+        assert_eq!(pick_image(std::slice::from_ref(&a), &Chosen::First), Ok(0), "a host that picks its own source records the first");
         assert!(pick_image(&[], &Chosen::First).is_err(), "no display at all");
         // Two identical monitors report the same nonempty name and size; their position keeps
         // them apart and never lets the first match stand in for the other.

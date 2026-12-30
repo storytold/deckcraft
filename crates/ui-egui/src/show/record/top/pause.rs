@@ -26,7 +26,7 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, u
     match rec.status {
         RecordStatus::Recording => super::super::ui_control(show, rec, super::super::RecordControl::Pause, now, ui_caller),
         RecordStatus::Paused => super::super::ui_control(show, rec, super::super::RecordControl::Resume, now, ui_caller),
-        RecordStatus::Idle => return false,
+        RecordStatus::Idle => false,
     }
 }
 

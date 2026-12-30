@@ -601,7 +601,7 @@ mod tests {
         let (line, _) = resolve::line(&ctx, &sh);
         assert!(line.fill.as_ref().is_none_or(|f| matches!(f, Fill::None)), "No Style leaves no resolved frame: {line:?}");
         let (fx, _) = resolve::effects(&ctx, &sh);
-        assert!(fx.is_none_or(|e| e == Effects::default()), "No Style leaves no resolved effects: {fx:?}");
+        assert!(fx.as_ref().is_none_or(|e| *e == Effects::default()), "No Style leaves no resolved effects: {fx:?}");
         assert_eq!(super::style_of(&sh), Some("none"));
         assert_eq!(sh.geom.preset_name(), Some("diamond"));
     }

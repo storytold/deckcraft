@@ -65,6 +65,14 @@ pub(crate) struct LiveStroke {
     pub width: f64,
 }
 
+/// The ink tool, colour and width (in slide points) a stroke is rendered and saved with.
+#[derive(Clone, Copy, Debug)]
+struct InkStyle {
+    mode: InkMode,
+    color: Rgba,
+    width: f64,
+}
+
 /// A slide a take recorded into: its id and the in-memory instance that tells the slide it was
 /// drawn on from a replacement that later reuses the same id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1056,10 +1064,8 @@ impl Show {
     pub(crate) fn record_ink(&mut self, doc: &Presentation, points: &[Point], now: f64) {
         let in_take = self.captures_ink();
         let at_ms = self.ink_at_ms(now);
-        let mode = self.ink_mode;
-        let color = self.ink_color;
-        let width = self.ink_width * mode.width_scale();
-        self.push_ink_stroke(doc, points, in_take, at_ms, mode, color, width);
+        let style = InkStyle { mode: self.ink_mode, color: self.ink_color, width: self.ink_width * self.ink_mode.width_scale() };
+        self.push_ink_stroke(doc, points, in_take, at_ms, style);
     }
 
     /// Slide-relative milliseconds at `now` for a freshly collected ink point.
@@ -1067,9 +1073,9 @@ impl Show {
         (((self.clock(now) - self.slide_start).max(0.0)) * 1000.0) as u32
     }
 
-    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, at_ms: u32, mode: InkMode, color: Rgba, width: f64) {
+    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, at_ms: u32, style: InkStyle) {
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
-        if !mode.draws() || !(w > 0.0 && h > 0.0) || points.len() < 2 {
+        if !style.mode.draws() || !(w > 0.0 && h > 0.0) || points.len() < 2 {
             return;
         }
         let mut norm = Vec::with_capacity(points.len());
@@ -1082,7 +1088,7 @@ impl Show {
         if norm.len() < 2 {
             return;
         }
-        self.ink_strokes.push(InkStroke { points: norm, mode, color, width, at_ms: Some(at_ms), in_take });
+        self.ink_strokes.push(InkStroke { points: norm, mode: style.mode, color: style.color, width: style.width, at_ms: Some(at_ms), in_take });
     }
 
     /// Anchor the show's clocks and slide entry now, before capture starts without a rendered
@@ -1120,7 +1126,8 @@ impl Show {
                 (Some(at), false) => {
                     if i - at >= 2 {
                         let at_ms = stroke.at_ms.get(at).copied().unwrap_or_else(|| self.ink_at_ms(now));
-                        self.push_ink_stroke(doc, &stroke.points[at..i], true, at_ms, stroke.mode, stroke.color, stroke.width);
+                        let style = InkStyle { mode: stroke.mode, color: stroke.color, width: stroke.width };
+                        self.push_ink_stroke(doc, &stroke.points[at..i], true, at_ms, style);
                     }
                     start = None;
                 }
