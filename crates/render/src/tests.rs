@@ -3935,7 +3935,7 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
 
 #[test]
 fn chart_trendline_uses_line_style_and_respects_no_fill() {
-    use deckcraft_model::style::Line;
+    use deckcraft_model::style::{Line, PatternFill};
     let base_chart = |trend: Option<Trendline>| {
         let mut t = trend.unwrap_or_else(|| Trendline { kind: TrendlineType::Linear, ..Default::default() });
         t.disp_eq = false;
@@ -3975,6 +3975,46 @@ fn chart_trendline_uses_line_style_and_respects_no_fill() {
             assert_eq!(img_hidden.pixel(x, y), img_none.pixel(x, y), "noFill trendline must match no trendline at ({x}, {y})");
         }
     }
+
+    // Wide trendline strokes must clip to the plot area rather than spilling outside the chart.
+    let wide =
+        Trendline { kind: TrendlineType::Linear, line: Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)), 60.0)), ..Default::default() };
+    let img_wide = render(base_chart(Some(wide)), 924);
+    for y in 0..img_wide.height {
+        for x in 0..img_wide.width {
+            let outside_chart = !(40..340).contains(&x) || !(40..240).contains(&y);
+            if outside_chart {
+                let px = img_wide.pixel(x, y);
+                assert!(!(px[0] > 180 && px[1] < 100 && px[2] < 100), "wide trendline leaked outside chart at ({x}, {y}): {px:?}");
+            }
+        }
+    }
+
+    // Pattern-filled trendlines draw with their foreground colour rather than falling back to black.
+    let pattern = Trendline {
+        kind: TrendlineType::Linear,
+        line: Some(Line {
+            fill: Some(Fill::Pattern(PatternFill {
+                preset: "dkDnDiag".into(),
+                fg: ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)),
+                bg: ColorRef::rgb(Rgba::WHITE),
+            })),
+            width: Some(3.0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let img_pat = render(base_chart(Some(pattern)), 925);
+    let mut pat_red = 0usize;
+    for y in 0..img_pat.height {
+        for x in 0..img_pat.width {
+            let px = img_pat.pixel(x, y);
+            if px[0] > 180 && px[1] < 100 && px[2] < 100 {
+                pat_red += 1;
+            }
+        }
+    }
+    assert!(pat_red > 50, "pattern-filled trendline should draw foreground #DC4A3D pixels, found {pat_red}");
 }
 
 #[test]
