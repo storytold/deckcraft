@@ -4005,3 +4005,26 @@ fn category_labels_draw_in_the_category_axis_own_text() {
         assert_eq!(count(&big, &is_blue, false), 0, "{kind:?}: larger names stay inside the chart");
     }
 }
+
+/// Category names larger than the chart's text that wrap onto two lines stay clear of the legend
+/// under them (#2405).
+#[test]
+fn large_wrapped_category_labels_stay_above_the_legend() {
+    use deckcraft_model::chart::AxisText;
+    let mut c = Chart::sample(ChartType::Column);
+    c.title = None;
+    c.legend = Some("b".into());
+    c.categories = ["Region A", "Region B", "Region C", "Region D"].map(String::from).to_vec();
+    c.text_size = Some(12.0);
+    c.text_color = Some(ColorRef::rgb(Rgba::rgb(0, 160, 0)));
+    c.cat_axis_text = Some(AxisText { size: Some(24.0), bold: None, color: Some(ColorRef::rgb(Rgba::rgb(255, 0, 255))) });
+    let sh = Shape { id: ShapeId(2406), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    // Right of the value labels and below the plot, the chart's own colour is only in the legend.
+    let rows = |hit: &dyn Fn([u8; 4]) -> bool| -> Vec<u32> { (200..300).filter(|&y| (120..400).any(|x| hit(img.pixel(x, y)))).collect() };
+    let names = rows(&|p| p[0] > 200 && p[1] < 80 && p[2] > 200);
+    let legend = rows(&|p| p[1] > 110 && p[0] < 90 && p[2] < 90);
+    let (first, last) = (names.first().copied().expect("names"), names.last().copied().expect("names"));
+    assert!(last - first > 24, "the names take two lines ({first}..{last})");
+    assert!(legend.first().is_some_and(|&top| last < top), "names end at {last}, the legend starts at {:?}", legend.first());
+}

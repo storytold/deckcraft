@@ -477,10 +477,19 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         clamp_soft(label_w(false, (min, max, step)), base * 1.5, area.width() * 0.3)
     };
     let gutter_r = second.filter(|_| !c.y2_hidden).map(|sc| clamp_soft(label_w(true, sc), base * 1.5, area.width() * 0.3)).unwrap_or(0.0);
+    let ncat = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).max(1);
+    // Forecast reserves empty category slots so the line can run past the data. Charts with no
+    // forecast keep the old band.
+    let (back, fwd) = forecast_pad(c);
+    let nspan = ncat as f64 + back + fwd;
     let plot = if horiz {
         Rect::new(area.x0 + gutter, area.y0, area.x1, auto_plot_bottom(area, base, 1.6))
     } else {
-        Rect::new(area.x0 + gutter, area.y0, area.x1 - gutter_r, auto_plot_bottom(area, cat_text.size, 1.8))
+        let (x0, x1) = (area.x0 + gutter, area.x1 - gutter_r);
+        // Names larger than the chart's text get the room they need beyond its 1.8 lines, on both
+        // of their lines when they wrap, so they stay off the legend.
+        let lines = if category_names_wrap(c, cat_text.size, (x1 - x0) / nspan) { 2.4 } else { 1.8 };
+        Rect::new(x0, area.y0, x1, auto_plot_bottom(area, 1.0, base * 1.8 + (cat_text.size - base) * lines))
     };
     if let Some(f) = &c.plot_fill {
         crate::paint::fill_path(ctx, rctx, f, None, &plot.to_path(0.1), plot, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
@@ -519,11 +528,6 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
             to_axis: &to_axis,
         },
     );
-    let ncat = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).max(1);
-    // Forecast reserves empty category slots so the line can run past the data. Charts with no
-    // forecast keep the old band.
-    let (back, fwd) = forecast_pad(c);
-    let nspan = ncat as f64 + back + fwd;
     let band = if horiz { plot.height() / nspan } else { plot.width() / nspan };
     // Where category `i`'s band starts along its axis: left to right, or bottom to top on a
     // horizontal bar chart, unless the axis is reversed. The forecast's empty slots stay on
@@ -873,6 +877,11 @@ struct CategoryLabelDrawing<'a, 'ctx> {
     cat_text: CategoryText,
 }
 
+/// Whether a category name at `size` is wider than its `band`, by its character count.
+fn category_names_wrap(c: &Chart, size: f64, band: f64) -> bool {
+    c.categories.iter().any(|n| n.chars().count() as f64 * size * 0.5 > band)
+}
+
 fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_, '_>) {
     let rctx = draw.rctx;
     let c = draw.chart;
@@ -901,7 +910,7 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
     }
     let CategoryText { size, col, bold } = draw.cat_text;
     // Category labels: wrapped onto two lines when they don't fit their band (long date ranges).
-    let wraps = !horiz && c.categories.iter().any(|n| n.chars().count() as f64 * size * 0.5 > band);
+    let wraps = !horiz && category_names_wrap(c, size, band);
     for (i, name) in c.categories.iter().enumerate().filter(|_| xscale.is_none()) {
         let mid = if horiz { plot.y0 + band * (slot(i) + 0.5) } else { plot.x0 + band * (slot(i) + 0.5) };
         if horiz {

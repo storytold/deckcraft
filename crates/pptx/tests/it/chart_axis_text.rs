@@ -80,6 +80,13 @@ fn the_category_axis_keeps_its_own_text() {
     let deck = deckcraft_pptx::import(&chart_with(&tx_pr(&list, r#"<a:defRPr sz="2400"/>"#), &value)).expect("import");
     assert_eq!(chart_of(&deck).cat_axis_text.as_ref(), Some(&own));
 
+    // A size that is no size is left to the next place that gives one, then to the chart.
+    let bad = r#"<a:defRPr sz="0" b="1"/>"#;
+    let deck = deckcraft_pptx::import(&chart_with(&tx_pr(&list.replace("900", "2400"), bad), &value)).expect("import");
+    assert_eq!(chart_of(&deck).cat_axis_text.as_ref(), Some(&own));
+    let deck = deckcraft_pptx::import(&chart_with(&tx_pr("", bad), &value)).expect("import");
+    assert_eq!(chart_of(&deck).cat_axis_text, Some(AxisText { size: None, bold: Some(true), color: None }));
+
     let deck = deckcraft_pptx::import(&chart_with("", &value)).expect("import");
     assert_eq!(chart_of(&deck).cat_axis_text, None);
 }
