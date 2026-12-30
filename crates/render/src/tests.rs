@@ -1680,6 +1680,19 @@ fn a_table_finds_a_built_in_style_the_file_does_not_define() {
     assert_ne!(pixel("{ABCDEF01-2345-4678-9ABC-DEF012345678}").0[..3], accent);
 }
 
+/// Light Style 2 - Accent 6 has a double line over the total row: two lines with a gap between.
+#[test]
+fn a_built_in_style_draws_its_double_border() {
+    let mut t = Table::new(3, 1, 200.0, 50.0);
+    t.style = "{912C8C85-51F0-491E-9774-3900AFEF0FD7}".into();
+    t.last_row = true;
+    let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
+    let column: Vec<bool> = (770..830).map(|y| img.pixel(800, y)[..3].iter().any(|v| *v < 200)).collect();
+    let lines = column.windows(2).filter(|w| !w[0] && w[1]).count();
+    assert_eq!(lines, 2, "{column:?}");
+}
+
 #[test]
 fn a_table_fill_shows_behind_cells_without_their_own() {
     // `a:tblPr` solidFill (tdf#127237): cells with no fill show the table's blue.

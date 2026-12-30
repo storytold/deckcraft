@@ -3,7 +3,7 @@
 use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_model::Shape;
 use deckcraft_model::resolve::Ctx;
-use deckcraft_model::style::{ColorRef, Fill};
+use deckcraft_model::style::{ColorRef, Compound, Fill, Line};
 use deckcraft_model::table::{Cell, Table, TableBorder, TablePart, TablePartStyle, TableStyleDef};
 use deckcraft_model::text::{Anchor, TextBody, TextDir};
 use deckcraft_text::Fields;
@@ -20,7 +20,7 @@ pub struct CellLook {
     pub border: Option<(Rgba, f64)>,
     /// Left, right, top and bottom borders from a file-defined style (a fully transparent colour
     /// means no border); `None` falls back to `border`.
-    pub sides: [Option<(Rgba, f64)>; 4],
+    pub sides: [Option<(Rgba, f64, Compound)>; 4],
     /// A file-defined style's fill as a paint (gradients, see-through colours), with its
     /// placeholder colour; drawn instead of `fill`.
     pub paint: Option<(Fill, Option<Rgba>)>,
@@ -123,17 +123,22 @@ fn fill_color(ctx: &Ctx, f: &Fill, ph: Option<Rgba>) -> Option<Rgba> {
     }
 }
 
-/// A style border's colour and width (a transparent colour for no line).
-fn border_look(ctx: &Ctx, b: &TableBorder) -> (Rgba, f64) {
+/// A style border's colour, width and kind of line (a transparent colour for no line).
+fn border_look(ctx: &Ctx, b: &TableBorder) -> (Rgba, f64, Compound) {
+    const NONE: (Rgba, f64, Compound) = (Rgba::TRANSPARENT, 0.0, Compound::Single);
     match b {
         TableBorder::Line { line } => match &line.fill {
-            Some(Fill::Solid { color: c }) => (ctx.color(c, None), line.width.unwrap_or(0.75)),
-            Some(Fill::Gradient(g)) => (g.stops.first().map(|s| ctx.color(&s.color, None)).unwrap_or(Rgba::BLACK), line.width.unwrap_or(0.75)),
-            _ => (Rgba::TRANSPARENT, 0.0),
+            Some(Fill::Solid { color: c }) => (ctx.color(c, None), line.width.unwrap_or(0.75), line.compound.unwrap_or_default()),
+            Some(Fill::Gradient(g)) => {
+                let first = g.stops.first().map(|s| ctx.color(&s.color, None)).unwrap_or(Rgba::BLACK);
+                (first, line.width.unwrap_or(0.75), line.compound.unwrap_or_default())
+            }
+            _ => NONE,
         },
         TableBorder::Ref { idx, color } => {
-            let w = ctx.master.theme.format.lines.get((*idx as usize).saturating_sub(1)).and_then(|l| l.width).unwrap_or(0.75);
-            if *idx == 0 { (Rgba::TRANSPARENT, 0.0) } else { (ctx.color(color, None), w) }
+            let line = ctx.master.theme.format.lines.get((*idx as usize).saturating_sub(1));
+            let w = line.and_then(|l| l.width).unwrap_or(0.75);
+            if *idx == 0 { NONE } else { (ctx.color(color, None), w, line.and_then(|l| l.compound).unwrap_or_default()) }
         }
     }
 }
@@ -142,6 +147,11 @@ fn border_look(ctx: &Ctx, b: &TableBorder) -> (Rgba, f64) {
 pub fn resolve_style<'a>(ctx: &'a Ctx, t: &Table) -> Option<&'a TableStyleDef> {
     let own = ctx.pres.table_styles.iter().find(|d| d.id.eq_ignore_ascii_case(&t.style));
     own.or_else(|| deckcraft_model::table::builtin_style(&t.style))
+}
+
+/// Does the style draw a double or triple line over cell (`r`, `c`)?
+fn has_compound_top(ctx: &Ctx, def: Option<&TableStyleDef>, t: &Table, r: usize, c: usize) -> bool {
+    r < t.rows.len() && matches!(look_with_def(ctx, def, t, r, c).sides, [_, _, Some((_, w, compound)), _] if w > 0.0 && compound != Compound::Single)
 }
 
 #[allow(dead_code)]
@@ -440,7 +450,7 @@ pub fn draw(
         ];
         for (i, e) in edges.iter().enumerate() {
             let line = cell.borders.get(i).and_then(|b| b.as_ref());
-            let (col, wd) = match line {
+            let (col, wd, compound) = match line {
                 // An explicit border is drawn like any line: dashed, compound, gradient.
                 Some(l) => {
                     if l.fill.as_ref().is_some_and(|f| !f.is_none()) {
@@ -451,7 +461,10 @@ pub fn draw(
                     }
                     continue;
                 }
-                None => match lk.sides.get(i).copied().flatten().or(lk.border) {
+                // A double line over the cell below is seen through its gap: this cell's own line would
+                // fill it.
+                None if i == 3 && has_compound_top(rctx, style_def, t, *r + cell.row_span.max(1) as usize, *c) => continue,
+                None => match lk.sides.get(i).copied().flatten().or(lk.border.map(|(c, w)| (c, w, Compound::Single))) {
                     Some(b) if b.0.a > 0 && b.1 > 0.0 => b,
                     _ => continue,
                 },
@@ -459,6 +472,11 @@ pub fn draw(
             let mut p = BezPath::new();
             p.move_to((e.0, e.1));
             p.line_to((e.2, e.3));
+            if compound != Compound::Single {
+                let l = Line { compound: Some(compound), ..Line::solid(ColorRef::rgb(col), wd) };
+                crate::stroke(ctx, rctx, &l, None, &p, None, m, wd.max(0.25), 1.0);
+                continue;
+            }
             ctx.set_transform(m);
             ctx.set_paint(color(col, 1.0));
             ctx.set_stroke(kurbo::Stroke::new(wd.max(0.25)));
