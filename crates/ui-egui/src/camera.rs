@@ -422,6 +422,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         return vec![];
     }
     let Some(texture) = app.camera.texture().cloned() else { return vec![] };
+    let scheme = app.color_scheme();
     let (doc, idx) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => (d.doc.clone(), d.selection.slide),
         _ => return vec![],
@@ -487,7 +488,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
             continue;
         }
         let texture = app.camera.cameo_texture(shape, ctx).unwrap_or_else(|| texture.clone());
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity * picture_alpha, opaque, clip, &to_screen)));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity * picture_alpha, opaque, clip, &to_screen, &scheme)));
     }
     layers
 }
@@ -800,8 +801,9 @@ fn paint_cameo(
     opaque: bool,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
+    scheme: &deckcraft_color::ColorScheme,
 ) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, opaque, clip, to_screen));
+    painter.extend(cameo_shapes(texture, shape, x, opacity, opaque, clip, to_screen, scheme));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
@@ -860,6 +862,121 @@ fn soften_mesh(mesh: &Mesh, segments: &[(Pos2, Pos2)], soft: f32) -> Mesh {
     out
 }
 
+/// How much inner shadow covers `p`: the area inside the shape that the outline offset by
+/// `-delta` leaves out, softened over `sigma` pixels.
+fn inner_shadow_coverage(fills: &[(Vec<Vec<Pos2>>, bool)], p: Pos2, delta: Pos2, sigma: f32) -> f32 {
+    let q = pos2(p.x + delta.x, p.y + delta.y);
+    let inside = fills.iter().any(|(contours, even_odd)| fill_contains(contours, q, *even_odd));
+    let mut nearest = f32::INFINITY;
+    for (contours, _) in fills {
+        for contour in contours {
+            let n = contour.len();
+            if n < 2 {
+                continue;
+            }
+            for i in 0..n {
+                let (a, b) = (contour[i], contour[(i + 1) % n]);
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let l2 = dx * dx + dy * dy;
+                let t = if l2 > 0.0 { (((q.x - a.x) * dx + (q.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let d = ((q.x - (a.x + t * dx)).powi(2) + (q.y - (a.y + t * dy)).powi(2)).sqrt();
+                nearest = nearest.min(d);
+            }
+        }
+    }
+    let signed = if !nearest.is_finite() {
+        if inside { 1.0 } else { -1.0 }
+    } else if inside {
+        nearest
+    } else {
+        -nearest
+    };
+    if sigma <= 1e-3 {
+        if signed > 0.0 { 0.0 } else { 1.0 }
+    } else {
+        1.0 - (0.5 + signed / (2.0 * sigma)).clamp(0.0, 1.0)
+    }
+}
+
+/// The inner-shadow mesh: the cameo mesh's triangles subdivided where the shadow band crosses
+/// them, each vertex coloured by the shadow coverage at its screen position.
+struct InnerShadow {
+    delta: Pos2,
+    sigma: f32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: f32,
+}
+
+fn push_inner_shadow(mesh: &mut Mesh, tri: [Pos2; 3], depth: u8, fills: &[(Vec<Vec<Pos2>>, bool)], shadow: &InnerShadow) {
+    let cov = tri.map(|p| inner_shadow_coverage(fills, p, shadow.delta, shadow.sigma));
+    if cov.iter().all(|c| *c <= 0.004) {
+        return;
+    }
+    let max_edge = (tri[0] - tri[1]).length().max((tri[1] - tri[2]).length()).max((tri[2] - tri[0]).length());
+    let uniform = cov.iter().all(|c| (c - cov[0]).abs() < 0.01);
+    if (uniform && cov[0] >= 0.999) || max_edge <= shadow.sigma.max(4.0) || depth >= 6 {
+        let base = mesh.vertices.len() as u32;
+        for (p, c) in tri.iter().zip(cov) {
+            let alpha = (shadow.a * c).round().clamp(0.0, 255.0) as u8;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: *p,
+                uv: Pos2::ZERO,
+                color: Color32::from_rgba_unmultiplied(shadow.r, shadow.g, shadow.b, alpha),
+            });
+        }
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        return;
+    }
+    let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    let (ab, bc, ca) = (mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0]));
+    for sub in [[tri[0], ab, ca], [ab, tri[1], bc], [ca, bc, tri[2]], [ab, bc, ca]] {
+        push_inner_shadow(mesh, sub, depth + 1, fills, shadow);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inner_shadow_mesh(
+    mesh: &Mesh,
+    fills: &[CameoFill],
+    to_screen: &dyn Fn(Point) -> Pos2,
+    shadow: &deckcraft_model::style::Shadow,
+    scheme: &deckcraft_color::ColorScheme,
+    tint: Color32,
+) -> Option<Mesh> {
+    let resolved = shadow.color.resolve(scheme, None);
+    if resolved.a == 0 || tint.a() == 0 || !(shadow.dir.is_finite() && shadow.dist.is_finite() && shadow.blur.is_finite()) {
+        return None;
+    }
+    let origin = to_screen(Point::new(0.0, 0.0));
+    let angle = shadow.dir.to_radians();
+    let delta = to_screen(Point::new(angle.cos() * shadow.dist, angle.sin() * shadow.dist)) - origin;
+    let sigma = (to_screen(Point::new((shadow.blur / 3.0).max(0.0), 0.0)) - origin).length();
+    if !delta.x.is_finite() || !delta.y.is_finite() || !sigma.is_finite() {
+        return None;
+    }
+    let fills_screen: Vec<(Vec<Vec<Pos2>>, bool)> = fills
+        .iter()
+        .map(|fill| (fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect()).collect(), fill.even_odd))
+        .collect();
+    let style = InnerShadow {
+        delta,
+        sigma,
+        r: resolved.r,
+        g: resolved.g,
+        b: resolved.b,
+        a: f32::from(resolved.a) * f32::from(tint.a()) / 255.0,
+    };
+    let mut out = Mesh::default();
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize].pos);
+        push_inner_shadow(&mut out, [a, b, c], 0, &fills_screen, &style);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cameo_shapes(
     texture: &TextureHandle,
     shape: &Shape,
@@ -868,6 +985,7 @@ fn cameo_shapes(
     opaque: bool,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
+    scheme: &deckcraft_color::ColorScheme,
 ) -> Vec<egui::Shape> {
     let fills = cameo_fills(shape, x.w, x.h);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
@@ -901,17 +1019,29 @@ fn cameo_shapes(
         }
         None => mesh,
     };
-    if opaque {
-        return vec![egui::Shape::mesh(mesh)];
+    let shadow = shape
+        .effects
+        .as_ref()
+        .and_then(|e| e.inner_shadow.as_ref())
+        .and_then(|sh| inner_shadow_mesh(&mesh, &fills, to_screen, sh, scheme, tint));
+    let mut shapes = Vec::new();
+    if !opaque {
+        // A dark backing over the same triangles, so a frame that arrives with transparency or not at
+        // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`
+        // fill would only be correct for convex outlines, and Camera Shape offers concave presets.
+        let mut backing = Mesh::default();
+        backing.indices.clone_from(&mesh.indices);
+        backing.vertices =
+            mesh.vertices.iter().map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::from_black_alpha(tint.a()) }).collect();
+        shapes.push(egui::Shape::mesh(backing));
     }
-    // A dark backing over the same triangles, so a frame that arrives with transparency or not at
-    // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`
-    // fill would only be correct for convex outlines, and Camera Shape offers concave presets.
-    let mut backing = Mesh::default();
-    backing.indices.clone_from(&mesh.indices);
-    backing.vertices =
-        mesh.vertices.iter().map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::from_black_alpha(tint.a()) }).collect();
-    vec![egui::Shape::mesh(backing), egui::Shape::mesh(mesh)]
+    shapes.push(egui::Shape::mesh(mesh));
+    // The ordinary renderer draws an inner shadow after the fill; a live frame replaced that
+    // fill, so the shadow paints over it here.
+    if let Some(shadow) = shadow {
+        shapes.push(egui::Shape::mesh(shadow));
+    }
+    shapes
 }
 
 /// [`paint_cameo`], but the caller clips the painter: the caller owns clipping because a Cameo
@@ -926,8 +1056,9 @@ pub(crate) fn paint_cameo_clipped(
     opaque: bool,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
+    scheme: &deckcraft_color::ColorScheme,
 ) {
-    paint_cameo(painter, texture, shape, x, opacity, opaque, clip, to_screen);
+    paint_cameo(painter, texture, shape, x, opacity, opaque, clip, to_screen, scheme);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
@@ -2366,5 +2497,38 @@ mod tests {
         }
         let at_origin = mesh.vertices.iter().any(|v| v.pos.x < 1.0 && v.pos.y < 1.0);
         assert!(!at_origin, "no vertex leaks to the origin: the transform applied once");
+    }
+
+    #[test]
+    fn an_inner_shadow_paints_over_an_opaque_live_frame() {
+        use deckcraft_model::style::{ColorRef, Effects, Shadow};
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("live", ColorImage::new([2, 2], vec![Color32::WHITE; 4]), TextureOptions::NEAREST);
+        let scheme = deckcraft_model::Theme::default().colors;
+        let (mut shape, x) = cameo("rect");
+        let plain = cameo_shapes(&texture, &shape, x, 1.0, true, None, &placed(x), &scheme);
+        assert_eq!(plain.len(), 1, "no inner shadow keeps the single live mesh");
+        shape.effects = Some(Effects {
+            inner_shadow: Some(Shadow {
+                color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 0)),
+                blur: 0.0,
+                dist: 20.0,
+                dir: 45.0,
+                inner: true,
+                sx: 1.0,
+                sy: 1.0,
+                kx: 0.0,
+                ky: 0.0,
+                align: String::new(),
+                rotate_with_shape: true,
+            }),
+            ..Effects::default()
+        });
+        let shaded = cameo_shapes(&texture, &shape, x, 1.0, true, None, &placed(x), &scheme);
+        assert_eq!(shaded.len(), 2, "the inner shadow is a second mesh over the live frame");
+        let egui::Shape::Mesh(shadow) = &shaded[1] else { panic!("the shadow is a mesh") };
+        assert!(shadow.vertices.iter().any(|v| v.color.a() > 0), "the shadow paints its band");
+        assert!(shadow.vertices.iter().any(|v| v.color.a() == 0), "the shadow fades into the frame");
+        assert!(shadow.vertices.iter().all(|v| v.pos.x >= x.x as f32 - 0.5 && v.pos.y >= x.y as f32 - 0.5), "the shadow stays inside the camera box");
     }
 }

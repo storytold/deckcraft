@@ -88,7 +88,7 @@ pub(crate) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 
 /// Drop a clip's pending automatic start: the presenter took it over by hand, so the deadline
 /// must not fire the clip back up (or resume a manual pause) later.
-pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
+pub(crate) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
     show.pending_media.retain(|(pending, _)| *pending != id);
 }
 

@@ -216,6 +216,35 @@ fn a_foreign_draft_survives_rendering_another_document() {
 }
 
 #[test]
+fn leaving_record_keeps_a_foreign_notes_draft_open() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.notes", &json!({"index": 0, "text": "Doc A script"})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("window.next", &json!({"index": 0})).unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.ui.presenter_view = false;
+
+    let mut h = harness(app);
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    assert!(view(&h).has_pending_notes());
+    h.state_mut().run("window.next", json!({"index": 1})).unwrap();
+    h.state_mut().show.as_mut().unwrap().state.slide = 1;
+    h.run_steps(3);
+    // Edit would close the Record view, but the draft belongs to the other document; closing
+    // would drop its only copy with the Show.
+    h.get_by_label("‹ Edit").click();
+    h.run_steps(3);
+    let show = h.state().show.as_ref().expect("the Record view stays open for the draft");
+    assert!(show.record_view.has_pending_notes(), "the foreign draft is still pending");
+    assert_eq!(show.record_view.notes_edit.draft.text, "Doc A script edit", "the edited text is kept");
+}
+
+#[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(app_with(&["Keep this"]));
     open_record(&mut h, 0);

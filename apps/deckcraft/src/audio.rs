@@ -136,6 +136,10 @@ struct Capture {
 #[derive(Default)]
 pub struct CpalIn {
     buf: Arc<Mutex<Capture>>,
+    /// When the latest `start` was requested and when its worker actually began capturing;
+    /// the difference is the asynchronous device-open delay narration pads with.
+    requested: Arc<Mutex<Option<web_time::Instant>>>,
+    started: Arc<Mutex<Option<web_time::Instant>>>,
     error: ErrorSlot,
     /// The device went away while capturing: the take ends, unlike a single dropped buffer.
     dead: Arc<AtomicBool>,
@@ -299,6 +303,7 @@ impl CpalIn {
 /// touching anything shared.
 struct WorkerState {
     buf: Arc<Mutex<Capture>>,
+    started: Arc<Mutex<Option<web_time::Instant>>>,
     error: ErrorSlot,
     dead: Arc<AtomicBool>,
     dropped: Arc<AtomicBool>,
@@ -327,6 +332,8 @@ impl MicIn for CpalIn {
         self.errors.store(0, Ordering::Relaxed);
         // A previous failure has been reported; the new take starts clean.
         let _ = take_stream_error(&self.error);
+        *self.requested.lock().unwrap_or_else(PoisonError::into_inner) = Some(web_time::Instant::now());
+        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.live.store(generation, Ordering::Relaxed);
@@ -345,6 +352,7 @@ impl MicIn for CpalIn {
         // an older attempt may still be inside `open()`.
         let this = WorkerState {
             buf: self.buf.clone(),
+            started: self.started.clone(),
             error: self.error.clone(),
             dead: self.dead.clone(),
             dropped: self.dropped.clone(),
@@ -367,6 +375,9 @@ impl MicIn for CpalIn {
                             drop(stream);
                             return;
                         }
+                        // The stream is live: publish when capture actually began for this
+                        // attempt before the UI can drain its first samples.
+                        *this.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(web_time::Instant::now());
                         // Report success before waiting for Stop: `stop()` joins a worker that
                         // is past `open()`, and detaches only one still opening.
                         let _ = tx.send(Ok(()));
@@ -437,6 +448,12 @@ impl MicIn for CpalIn {
         Some(self.error.lock().ok().and_then(|kept| kept.clone()).unwrap_or_else(|| "the microphone is no longer available".to_string()))
     }
 
+    fn startup_delay(&self) -> Option<f64> {
+        let requested = { (*self.requested.lock().ok()?)? };
+        let started = { (*self.started.lock().ok()?)? };
+        Some(started.saturating_duration_since(requested).as_secs_f64())
+    }
+
     fn stop(&mut self) {
         if let Some(stop) = self.stop.take() {
             let (lock, cv) = &*stop;
@@ -459,6 +476,8 @@ impl MicIn for CpalIn {
             let _ = handle.join();
         }
         self.report();
+        *self.requested.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
         g.samples.clear();
         g.rate = 0;

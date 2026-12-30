@@ -114,6 +114,9 @@ pub struct Show {
     pub(crate) mic_error: Option<String>,
     /// When the presenter switched the microphone Off, so the next On can pad the narration gap.
     mic_off_at: Option<f64>,
+    /// Show-clock time the current microphone start was requested, until its first samples
+    /// arrive; an asynchronous device open then pads narration by the delay it took.
+    mic_startup_at: Option<f64>,
     /// Muted lead-in waiting for the slide's first narration samples.
     narration_lead_in: Option<(usize, f64)>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
@@ -245,6 +248,8 @@ pub(crate) struct BackKey {
 struct Transition {
     /// The slide left behind, whose shapes Morph matches.
     from: Option<usize>,
+    /// Recording-preview ink cutoff on the departed slide when this transition started.
+    from_ink: Option<u32>,
     /// The time of the key press. A hidden show, which draws nothing, expires the transition
     /// from it.
     start: f64,
@@ -341,6 +346,7 @@ impl Show {
             last_now: 0.0,
             mic_error: None,
             mic_off_at: None,
+            mic_startup_at: None,
             narration_lead_in: None,
             timeline: None,
             step_start: 0.0,
@@ -409,7 +415,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
+            Some(Transition { from, from_ink: None, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
         } else {
             None
         };
@@ -663,6 +669,7 @@ impl Show {
         self.mic_tried = false;
         self.mic_error = None;
         self.mic_off_at = None;
+        self.mic_startup_at = None;
         self.narration_lead_in = None;
         self.capturing = true;
         self.take_sealed = false;
@@ -699,7 +706,7 @@ impl Show {
     /// Open the microphone for the take when the host supplies one and the control is on.
     /// A failed start is kept for the status line; a missing or disabled device leaves a
     /// timing-only take, so no samples reach `take_narration` and none are reported as lost.
-    pub(crate) fn start_mic(&mut self, mic: &mut MicSlot, enabled: bool) {
+    pub(crate) fn start_mic(&mut self, mic: &mut MicSlot, enabled: bool, now: f64) {
         // A failed save keeps its take staged; do not reopen input for a resume that the retry
         // path cannot drain or stop.
         if self.take_save_failed {
@@ -707,6 +714,7 @@ impl Show {
         }
         self.mic_tried = false;
         self.mic_ok = false;
+        self.mic_startup_at = None;
         let Some(mic) = mic.as_deref_mut() else { return };
         if !enabled {
             return;
@@ -715,6 +723,9 @@ impl Show {
         match mic.start() {
             Ok(()) => {
                 self.mic_ok = true;
+                // The device may open asynchronously; its first samples are aligned when they
+                // arrive. Every restart (record, resume, unmute) starts a new segment here.
+                self.mic_startup_at = Some(now);
                 self.record_view.devices.mic.failed = false;
                 self.record_view.devices.mic.status = record::devices::DeviceStatus::On;
             }
@@ -731,7 +742,7 @@ impl Show {
     pub(crate) fn begin_recording_with_mic(&mut self, mic: &mut MicSlot, enabled: bool, now: f64) {
         self.begin_recording(now);
         self.record_view.mark_capturing(now);
-        self.start_mic(mic, enabled);
+        self.start_mic(mic, enabled, now);
     }
 
     /// Move recorded ink and laser to the slide they were drawn on before navigation replaces
@@ -977,6 +988,14 @@ impl Show {
         self.record_chrome() && self.record_view.chrome_contains(ctx.content_rect(), pos)
     }
 
+    /// The recording-preview ink cutoff for `slide` at `now`: the slide's elapsed visit time
+    /// when it carries timed ink; `None` for ordinary shows or slides without timed ink.
+    pub(crate) fn ink_until_ms(&self, doc: &Presentation, slide: usize, now: f64) -> Option<u32> {
+        ((self.preview_only || self.recording_preview)
+            && (self.recorded.iter().any(|(index, ..)| *index == slide) || frames::slide_has_timed_ink(doc, slide)))
+        .then_some(((now - self.slide_start).max(0.0) * 1000.0) as u32)
+    }
+
     fn timeline(&mut self, doc: &Presentation) -> &Timeline {
         let i = self.state.slide;
         if self.timeline.as_ref().is_none_or(|(k, _)| *k != i) {
@@ -1049,8 +1068,10 @@ impl Show {
                 // Morph needs no reversing: a Morph from the old slide to the new one is the
                 // reversed Morph.
                 let reverse = back && kind != "morph";
+                // The departed slide stays frozen at the ink it had shown up to now.
+                let from_ink = self.ink_until_ms(doc, source, now);
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
+                    Some(Transition { from, from_ink, start: now, clock: None, primed: false, kind, option, dur, reverse })
                 } else {
                     None
                 };
@@ -1432,10 +1453,26 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
-    if let Some((index, secs)) = show.narration_lead_in.take()
-        && index == slide
-    {
-        let requested = (rate as f64 * secs.max(0.0)) as usize;
+    // A device that opened asynchronously started delivering after the slide clock moved on:
+    // pad the silence before its first samples so speech lands at the slide time it was
+    // spoken. A slide change while it opened moves the segment origin to the new slide's entry.
+    let startup = show
+        .mic_startup_at
+        .take()
+        .and_then(|requested| {
+            let delay = mic.startup_delay()?;
+            let entry = show.slide_start.max(requested);
+            Some((delay - (entry - requested).max(0.0)).max(0.0))
+        })
+        .unwrap_or(0.0);
+    let mut lead_secs = startup;
+    match show.narration_lead_in.take() {
+        Some((index, secs)) if index == slide => lead_secs += secs.max(0.0),
+        Some(pending) => show.narration_lead_in = Some(pending),
+        None => {}
+    }
+    if lead_secs > 0.0 && lead_secs.is_finite() {
+        let requested = (rate as f64 * lead_secs) as usize;
         let allowance = narration_room(rate, 0);
         let n = requested.min(allowance);
         if requested > allowance {

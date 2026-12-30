@@ -583,6 +583,11 @@ impl SlideApp {
                 }
                 UiRequest::Media { action, shape, ms } => {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
+                    // The presenter took the clip over through the engine: a scheduled delayed
+                    // start must not fire its automatic play later, as the on-screen controls do.
+                    if let Some(show) = self.show.as_mut() {
+                        crate::show::media::cancel_pending_media(show, shape);
+                    }
                     // The command resolved `shape` on the editor's slide, also while a show runs.
                     if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
                         self.media.request(uid, &doc, slide, &action, (shape, ms), owner);

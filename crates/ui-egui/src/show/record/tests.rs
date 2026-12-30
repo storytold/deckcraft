@@ -184,6 +184,48 @@ fn pausing_and_navigating_in_one_pass_keeps_the_outgoing_slide_timing() {
 }
 
 #[test]
+fn record_and_pause_in_one_frame_after_an_idle_slide_edit_keeps_the_take() {
+    let mut h = harness(app_with(1));
+    open_record(&mut h, 0);
+    // The deck changes while the view is idle: the take must snapshot it when capture starts.
+    h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::R,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::P,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    });
+    h.step();
+    h.run_steps(2);
+    let ids: Vec<_> = h.state().session.active().unwrap().doc.slides.iter().map(|s| s.id).collect();
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.record_view.status, RecordStatus::Paused, "Record then Pause land in one frame");
+    assert!(show.record_view.captured);
+    assert_eq!(show.take_slides, ids, "the take snapshot followed the idle slide edit");
+    // Resume and stop normally, then leave: the take must save instead of being discarded.
+    h.get_by_label("Resume").click();
+    h.run_steps(3);
+    h.get_by_label("Stop").click();
+    h.run_steps(3);
+    h.get_by_label("‹ Edit").click();
+    h.run_steps(3);
+    assert!(h.state().show.is_none(), "leaving the Record view saved the take");
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_some(), "the take's timing reached the deck");
+    let status = h.state().status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(!status.contains("discarded"), "the take was not discarded: {status}");
+}
+
+#[test]
 fn the_bottom_chevrons_navigate_the_show() {
     let mut h = harness(app_with(3));
     open_record(&mut h, 0);
@@ -320,4 +362,55 @@ fn taking_a_show_starts_microphone_capture_or_stays_timing_only() {
     let mut mic: MicSlot = Some(Box::new(OneMic { started: false, samples: Vec::new(), fail: Some("denied".into()) }));
     show.begin_recording_with_mic(&mut mic, true, 4.0);
     assert!(!show.mic_ok && show.mic_error.as_deref() == Some("denied"), "a refused start is reported");
+}
+
+#[test]
+fn an_asynchronous_microphone_start_pads_narration_to_the_slide_clock() {
+    use crate::show::MicSlot;
+    use deckcraft_media::MicIn;
+
+    struct DelayedMic {
+        delay: Option<f64>,
+        takes: std::collections::VecDeque<Vec<f32>>,
+    }
+    impl MicIn for DelayedMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, self.takes.pop_front().unwrap_or_default())
+        }
+        fn startup_delay(&self) -> Option<f64> {
+            self.delay
+        }
+        fn stop(&mut self) {}
+    }
+
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    let mut mic: MicSlot = Some(Box::new(DelayedMic { delay: Some(0.25), takes: std::collections::VecDeque::from([vec![0.5; 16]]) }));
+    show.begin_recording_with_mic(&mut mic, true, 1.0);
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    let (_, rate, samples) = &show.narration[0];
+    assert_eq!(*rate, 8_000);
+    assert_eq!(samples.len(), 16 + 2_000, "the device-open delay is padded before the first samples");
+    assert!(samples[..2_000].iter().all(|s| *s == 0.0), "the lead-in is silence");
+    assert!(samples[2_000..].iter().all(|s| *s == 0.5), "the captured speech keeps its place");
+
+    // A slide change while the device is still opening moves the segment origin: only the part
+    // of the delay after the new slide's entry is padded.
+    let mut mic: MicSlot = Some(Box::new(DelayedMic {
+        delay: Some(0.25),
+        takes: std::collections::VecDeque::from([Vec::new(), vec![0.5; 16]]),
+    }));
+    show.begin_recording_with_mic(&mut mic, true, 2.0);
+    assert_eq!(show.mic_startup_at, Some(2.0));
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    assert_eq!(show.mic_startup_at, Some(2.0), "an empty take keeps the pending microphone start");
+    show.slide_start = 2.1;
+    take_narration(mic.as_deref_mut(), &mut show, 1);
+    let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 1).expect("slide 1 narration");
+    assert_eq!(samples.len(), 16 + 1_200, "only the delay past the slide entry is padded");
+    assert!(samples[..1_200].iter().all(|s| *s == 0.0));
+    assert!(samples[1_200..].iter().all(|s| *s == 0.5));
 }

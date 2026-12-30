@@ -104,7 +104,7 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui)
             .clicked()
         {
-            let _ = app.start_audio_recording();
+            let _ = app.run("record.audioStart", json!({}));
         }
     });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {

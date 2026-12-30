@@ -289,7 +289,11 @@ fn a_staged_take_blocks_every_show_start() {
     let mut harness =
         harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
     harness.state_mut().start_show(0, false);
-    harness.state_mut().show.as_mut().unwrap().record_view.captured = true;
+    {
+        let show = harness.state_mut().show.as_mut().unwrap();
+        show.record = true;
+        show.record_view.captured = true;
+    }
     let before = harness.state().show.as_ref().unwrap().instance;
     assert!(!harness.state_mut().start_show(0, false));
     assert_eq!(harness.state().show.as_ref().unwrap().instance, before, "the staged show survives");

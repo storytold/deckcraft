@@ -56,6 +56,11 @@ pub trait MicIn {
     fn failure(&self) -> Option<String> {
         None
     }
+    /// Seconds between `start()` returning and the device actually beginning to deliver samples,
+    /// when the backend opens the device asynchronously. `None` while capture has not started.
+    fn startup_delay(&self) -> Option<f64> {
+        None
+    }
     fn stop(&mut self);
 }
 

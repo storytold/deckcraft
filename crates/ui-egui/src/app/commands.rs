@@ -84,6 +84,13 @@ fn native_save_command(id: &str, params: &Value, saves_to_page: bool) -> bool {
     }
 }
 
+/// Whether the command writes the document snapshot without committing a staged Show take.
+/// Every save entry is included, even `file.save` on the web host, where the snapshot still
+/// omits the take.
+fn snapshot_save_command(id: &str, params: &Value, saves_to_page: bool) -> bool {
+    id == "file.save" || native_save_command(id, params, saves_to_page)
+}
+
 /// The engine routes Delete/Cut to the slide list when the request says `scope: slides`, or when
 /// the selection holds only slides; match that routing before the command reaches the engine.
 fn slides_scope(params: &Value, active: Option<&deckcraft_engine::DocState>) -> bool {
@@ -124,7 +131,9 @@ impl SlideApp {
             self.set_status(error.clone());
             return Err(error);
         }
-        if id == "file.save" && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+        if snapshot_save_command(id, &params, self.host.files().saves_to_page())
+            && self.show.as_ref().is_some_and(|show| show.has_unsaved_take())
+        {
             // Saving a document snapshot does not persist the staged Show take.
             let error = "finish the recorded take before saving the presentation".to_string();
             self.set_status(error.clone());
@@ -373,6 +382,22 @@ impl SlideApp {
                     s.keep_cursor = self.ui.show_keep_cursor;
                 }
             }
+            "record.audioStart" => {
+                self.start_audio_recording()?;
+                return Ok(json!({"recording": true}));
+            }
+            "record.audioStop" => {
+                self.stop_audio_recording()?;
+                return Ok(json!({"recording": false}));
+            }
+            "record.audioCancel" => {
+                if self.audio_recording() || self.record.has_pending() {
+                    self.cancel_audio_recording();
+                } else {
+                    return Err("no audio recording is in progress".into());
+                }
+                return Ok(json!({"recording": false}));
+            }
             "show.end" => {
                 if self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
                     return Err("finish the notes edit before ending the show".into());
@@ -606,6 +631,25 @@ mod slide_guard_tests {
         let err = app.run("show.start", json!({"custom": "missing"})).unwrap_err();
         assert!(err.contains("has no playable slides"), "{err}");
         assert!(!err.contains("staged recording"), "an absent custom show does not talk about a take: {err}");
+    }
+
+    #[test]
+    fn staged_take_refuses_every_snapshot_save() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc = app.session.active().unwrap().doc.clone();
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.record = true;
+        show.record_view.captured = true;
+        app.show = Some(show);
+        for (id, params) in [
+            ("file.save", json!({})),
+            ("file.saveAs", json!({"path": "/nonexistent-deckcraft-test/should-not-write.pptx"})),
+            ("file.saveTemplate", json!({"path": "/nonexistent-deckcraft-test/should-not-write.thmx"})),
+            ("edit.batch", json!({"commands": [{"id": "slide.new"}, {"id": "file.saveAs", "params": {"path": "/nonexistent-deckcraft-test/x.pptx"}}]})),
+        ] {
+            let err = app.run(id, params).unwrap_err();
+            assert!(err.contains("finish the recorded take before saving"), "{id}: {err}");
+        }
     }
 
     #[test]

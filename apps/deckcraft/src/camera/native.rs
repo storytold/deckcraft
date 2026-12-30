@@ -20,6 +20,9 @@ const FRAME_WAIT: Duration = Duration::from_millis(100);
 /// bounded number of times so the reason is not lost, without stalling shutdown for long.
 const TERMINAL_TRIES: usize = 20;
 const TERMINAL_WAIT: Duration = Duration::from_millis(50);
+/// How long a stream may deliver no frame before the worker ends it. `cameras` reports neither an
+/// unplugged device nor a closed stream as an error, so the preview would otherwise stay frozen.
+const FRAME_STALL: Duration = Duration::from_secs(5);
 
 /// Told to the worker thread. `Start` always replaces any running camera first.
 enum Command {
@@ -158,6 +161,8 @@ struct Running {
     device: CameraDesc,
     fps: f32,
     seq: u64,
+    /// When the last frame arrived (or the stream opened); a stalled stream ends the session.
+    last_frame: web_time::Instant,
     /// Whether `Opened` has been sent (it waits for the first frame, whose size is authoritative on
     /// macOS even when `Camera::config` echoes the request).
     opened: bool,
@@ -169,11 +174,20 @@ fn run(commands: Receiver<Command>) {
         if let Some(current) = running.as_mut() {
             match cameras::next_frame(&current.camera, FRAME_WAIT) {
                 Ok(frame) => {
+                    current.last_frame = web_time::Instant::now();
                     if !deliver(current, frame) {
                         running = None;
                     }
                 }
-                Err(cameras::Error::Timeout) => {}
+                Err(cameras::Error::Timeout) => {
+                    // A stream that opens but never delivers a frame (`Starting`), or stops
+                    // delivering after one (`Live`), gets a bounded lifetime and a terminal
+                    // reason the UI acts on.
+                    if current.last_frame.elapsed() >= FRAME_STALL {
+                        send_terminal(&current.events, CameraEvent::Failed(CameraError::Lost));
+                        running = None;
+                    }
+                }
                 Err(error) => {
                     send_terminal(&current.events, CameraEvent::Failed(map_error(error)));
                     running = None;
@@ -255,7 +269,7 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
     };
     // The backend can round the requested rate; report the configuration it actually applied.
     let fps = camera.config.framerate as f32;
-    Some(Running { camera, events, device: desc(device), fps, seq: 0, opened: false })
+    Some(Running { camera, events, device: desc(device), fps, seq: 0, last_frame: web_time::Instant::now(), opened: false })
 }
 
 /// The largest frame this preview accepts, in bytes (`4 * width * height`): a device report is not

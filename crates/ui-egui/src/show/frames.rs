@@ -453,9 +453,7 @@ pub(crate) fn prepare(
         size,
         doc: Arc::as_ptr(doc) as usize,
         master: master_ptr(doc, slide),
-        ink_until_ms: ((show.preview_only || show.recording_preview)
-            && (show.recorded.iter().any(|(index, ..)| *index == slide) || slide_has_timed_ink(doc, slide)))
-        .then_some(((now - show.slide_start).max(0.0) * 1000.0) as u32),
+        ink_until_ms: show.ink_until_ms(doc, slide, now),
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
@@ -695,9 +693,10 @@ fn prepare_transition(
             let mut key = entry_key(doc, from, size);
             key.step = step;
             key.hidden.clear();
+            key.ink_until_ms = tr.from_ink;
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.from_ink, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -708,7 +707,7 @@ fn prepare_transition(
 }
 
 /// Whether the slide carries recorded ink whose visible set changes with the playback cutoff.
-fn slide_has_timed_ink(doc: &Presentation, slide: usize) -> bool {
+pub(super) fn slide_has_timed_ink(doc: &Presentation, slide: usize) -> bool {
     let Some(slide) = doc.slides.get(slide) else { return false };
     let mut timed = false;
     deckcraft_model::walk(&slide.shapes, &mut |shape, _| {
@@ -762,6 +761,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         .collect();
     layers.sort();
     let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
+    let scheme = doc.masters.first().map(|m| m.scheme()).unwrap_or_else(|| deckcraft_model::Theme::default().colors);
     // The overlay for each live layer is masked to that layer only: outside the live frames the
     // base slide already draws the same shapes, and a later frame covers earlier ones before its
     // own overlay paints once over its region.
@@ -790,7 +790,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 meshes.push(mask);
             }
             let clipped = cx.painter.with_clip_rect(slide_rect);
-            crate::camera::paint_cameo_clipped(&clipped, texture, shape, *x, st.opacity, live.opaque, st.clip, &to_screen);
+            crate::camera::paint_cameo_clipped(&clipped, texture, shape, *x, st.opacity, live.opaque, st.clip, &to_screen, &scheme);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.

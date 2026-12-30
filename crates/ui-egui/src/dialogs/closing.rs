@@ -15,6 +15,22 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    // `start_closing` drops the Show by design: refuse before it when the Show still owns a
+    // staged take or a Record notes draft, so the prompt cannot discard either.
+    if let Some(show) = app.show.as_ref() {
+        let error = if show.has_unsaved_take() {
+            Some("finish or cancel the recorded take before closing")
+        } else if show.record_view.has_pending_notes() {
+            Some("finish the notes edit before closing")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            let error = error.to_string();
+            app.set_status(error.clone());
+            return Err(error);
+        }
+    }
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).into_iter().collect(),
         _ => app.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect(),

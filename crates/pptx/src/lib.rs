@@ -645,9 +645,11 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
 const LASER_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710001}";
 const INK_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710002}";
 const NARRATION_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710003}";
+const SHOW_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710004}";
 const NS_DC: &str = "https://deckcraft.app/ns/laser";
 const NS_DC_INK: &str = "https://deckcraft.app/ns/ink";
 const NS_DC_NARRATION: &str = "https://deckcraft.app/ns/narration";
+const NS_DC_SHOW: &str = "https://deckcraft.app/ns/show";
 
 /// Add one private extension to the slide's extension list. Both recording extensions may be
 /// present: the list is created once and every later extension is appended inside it.
@@ -675,6 +677,70 @@ fn insert_slide_ext(xml: &mut String, uri: &str, ext: &str) {
     if let Some(at) = xml.rfind("</p:cSld>") {
         xml.insert_str(at, &format!("<p:extLst>{ext}</p:extLst>"));
     }
+}
+
+fn xml_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Add or replace one DeckCraft extension on `ppt/presentation.xml`.
+fn insert_pres_ext(xml: &mut String, uri: &str, ext: &str) {
+    if let Some(at) = xml.find(&format!("uri=\"{uri}\""))
+        && let Some(start) = xml[..at].rfind("<p:ext")
+        && let Some(open_end) = xml[start..].find('>')
+    {
+        let open_end = start + open_end + 1;
+        let self_closing = xml[..open_end].ends_with("/>");
+        let end = if self_closing { open_end } else { xml[open_end..].find("</p:ext>").map_or(open_end, |close| open_end + close + "</p:ext>".len()) };
+        xml.replace_range(start..end, ext);
+        return;
+    }
+    if let Some(start) = xml.find("<p:extLst>")
+        && let Some(end) = xml[start..].find("</p:extLst>")
+    {
+        xml.insert_str(start + end, ext);
+        return;
+    }
+    if let Some(at) = xml.rfind("</p:presentation>") {
+        xml.insert_str(at, &format!("<p:extLst>{ext}</p:extLst>"));
+    }
+}
+
+/// The presentation-level DeckCraft extension: the show's laser colour and the original file
+/// name of each media part, which the shared writer names after its generated part.
+fn show_ext_xml(p: &Presentation, pkg: &craft_opc::Package) -> String {
+    let lc = p.show.laser_color;
+    let mut body = format!("<dc:laser r=\"{}\" g=\"{}\" b=\"{}\" a=\"{}\"/>", lc.r, lc.g, lc.b, lc.a);
+    let mut used = vec![false; p.media.len()];
+    for part in pkg.names().filter(|n| n.starts_with("ppt/media/")) {
+        let Some(bytes) = pkg.get(part) else { continue };
+        let file = part.rsplit('/').next().unwrap_or(part);
+        let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+        let same_ext = |name: &str| name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()) == ext;
+        let found = p
+            .media
+            .iter()
+            .enumerate()
+            .position(|(i, item)| !used[i] && item.data.as_slice() == bytes && same_ext(&item.name))
+            .or_else(|| p.media.iter().enumerate().position(|(i, item)| !used[i] && item.data.as_slice() == bytes));
+        let Some(i) = found else { continue };
+        used[i] = true;
+        if p.media[i].name != file {
+            body.push_str(&format!("<dc:media p=\"{}\" n=\"{}\"/>", xml_attr(file), xml_attr(&p.media[i].name)));
+        }
+    }
+    format!("<p:ext uri=\"{SHOW_EXT_URI}\"><dc:show xmlns:dc=\"{NS_DC_SHOW}\">{body}</dc:show></p:ext>")
 }
 
 fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
@@ -750,8 +816,11 @@ fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
             continue;
         }
         for child in node.descendants() {
+            // Bind the marker to the shape it names (`id`, the exported spid), not to its place
+            // among media clips: a missing narration media part leaves its shape in place, so
+            // ordinary audio after it keeps its own non-narration state.
             if child.local() == "n"
-                && let Some(id) = attr_local(&child.attrs, "o").and_then(|v| v.parse::<u32>().ok())
+                && let Some(id) = attr_local(&child.attrs, "id").and_then(|v| v.parse::<u32>().ok())
             {
                 ids.push(id);
             }
@@ -764,22 +833,21 @@ fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
 
 fn apply_narration(shapes: &mut [deckcraft_model::Shape], ids: &[u32]) {
     let ids: std::collections::HashSet<u32> = ids.iter().copied().collect();
-    fn walk(shapes: &mut [deckcraft_model::Shape], ids: &std::collections::HashSet<u32>, ordinal: &mut u32) {
+    fn walk(shapes: &mut [deckcraft_model::Shape], ids: &std::collections::HashSet<u32>) {
         for shape in shapes {
+            let spid = shape.id.0;
             match &mut shape.kind {
                 deckcraft_model::ShapeKind::Media(clip) => {
-                    if ids.contains(ordinal) {
+                    if ids.contains(&spid) {
                         clip.narration = true;
                     }
-                    *ordinal = ordinal.saturating_add(1);
                 }
-                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, ids, ordinal),
+                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, ids),
                 _ => {}
             }
         }
     }
-    let mut ordinal = 0;
-    walk(shapes, &ids, &mut ordinal);
+    walk(shapes, &ids);
 }
 
 fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {
@@ -938,6 +1006,35 @@ fn read_slide_laser_from<'a>(
     best.and_then(|i| scan.lasers[i].1.clone())
 }
 
+/// Read the presentation-level DeckCraft extension: the show's laser colour and the original
+/// media item names behind the generated part filenames.
+fn apply_show_ext(pres_el: &craft_xml::El, pres: &mut Presentation) {
+    let Some(ext) = pres_el.child(craft_xml::Local("extLst")) else { return };
+    for node in ext.children(craft_xml::Local("ext")) {
+        if node.attr_local("uri") != Some(SHOW_EXT_URI) {
+            continue;
+        }
+        for child in node.descendants() {
+            match child.local() {
+                "laser" => {
+                    let ch = |key: &str| child.attr_local(key).and_then(craft_xml::value::to_u32_lossy).map(|v| v.min(255) as u8);
+                    if let (Some(r), Some(g), Some(b)) = (ch("r"), ch("g"), ch("b")) {
+                        pres.show.laser_color = deckcraft_color::Rgba { r, g, b, a: ch("a").unwrap_or(255) };
+                    }
+                }
+                "media" => {
+                    if let (Some(part), Some(name)) = (child.attr_local("p"), child.attr_local("n"))
+                        && let Some(item) = pres.media.iter_mut().find(|m| m.name == part)
+                    {
+                        item.name = name.to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let need_builds = has_unfolded_paragraph_builds(pres);
     let need_media = pres.slides.iter().any(|s| has_media_shapes(&s.shapes));
@@ -960,6 +1057,7 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         return;
     };
     let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+    apply_show_ext(&pres_el, pres);
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
         return;
     };
@@ -1463,6 +1561,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             times
         })
         .collect();
+    let show_ext = p.show.laser_color != deckcraft_color::Rgba::rgb(255, 0, 0) || !p.media.is_empty();
     if slide_media.iter().all(Vec::is_empty)
         && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
         && slide_adjs.iter().all(Vec::is_empty)
@@ -1470,6 +1569,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         && slide_inks.iter().all(Vec::is_empty)
         && slide_narrations.iter().all(Vec::is_empty)
         && p.slides.iter().all(|s| s.laser.is_none())
+        && !show_ext
     {
         return Ok(bytes);
     }
@@ -1478,6 +1578,11 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let pres_rels = pkg.rels(&pres_path);
     let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    if let Some(pres_bytes) = pkg.get(&pres_path) {
+        let mut xml = String::from_utf8_lossy(pres_bytes).into_owned();
+        insert_pres_ext(&mut xml, SHOW_EXT_URI, &show_ext_xml(p, &pkg));
+        patches.insert(pres_path.clone(), xml.into_bytes());
+    }
     if let Some(pres_bytes) = pkg.get(&pres_path)
         && let Ok(pres_el) = craft_drawingml::xmlx::parse(pres_bytes)
         && let Some(list) = pres_el.child(craft_xml::Local("sldIdLst"))
@@ -1823,7 +1928,7 @@ mod ink_time_tests {
     #[test]
     fn a_narration_marker_survives_the_slide_extension() {
         let xml = patch_slide_narration(&slide_xml(), &[(7, 9, 0), (8, 11, 2)]);
-        assert_eq!(read_slide_narration(&xml), Some(vec![0, 2]));
+        assert_eq!(read_slide_narration(&xml), Some(vec![7, 8]));
         let text = String::from_utf8(xml).unwrap();
         assert_eq!(text.matches("<p:extLst>").count(), 1, "{text}");
         assert!(text.contains(NARRATION_EXT_URI), "{text}");

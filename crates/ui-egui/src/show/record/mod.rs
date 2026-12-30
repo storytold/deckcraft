@@ -402,9 +402,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     keep &= !top.close;
     // Record/Resume opens the shared microphone here, after the device toggle has been read.
     // Pause/Stop drain and stop it below; a missing or switched-off device stays timing-only.
-    if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
+    if was_status == RecordStatus::Idle && rec.status != RecordStatus::Idle {
+        // Capture started, or started and paused in the same frame: the take must snapshot the
+        // deck as it is now, not as it was when the view opened.
         show.refresh_take_slides(doc, app.session.active().map_or(0, |d| d.uid));
-        show.start_mic(&mut app.services.mic, rec.mic_enabled());
+    }
+    if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
+        show.start_mic(&mut app.services.mic, rec.mic_enabled(), now);
         if !rec.mic_enabled() || (show.mic_tried && !show.mic_ok) {
             show.mic_off_at.get_or_insert(now);
         }
@@ -423,7 +427,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             show.mic_off_at = Some(now);
         }
         // Resume reuses the take's identity snapshot: edits made while paused must not re-key it.
-        show.start_mic(&mut app.services.mic, rec.mic_enabled());
+        show.start_mic(&mut app.services.mic, rec.mic_enabled(), now);
         if show.mic_tried && !show.mic_ok {
             show.mic_off_at = Some(now);
         }
@@ -439,7 +443,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             {
                 show.pad_narration_gap(show.state.slide, now - at);
             }
-            show.start_mic(&mut app.services.mic, true);
+            show.start_mic(&mut app.services.mic, true, now);
             if show.mic_tried && !show.mic_ok {
                 show.mic_off_at = Some(now);
             }
@@ -483,6 +487,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     views::ui(ui, &mut rec, layout);
     if !keep {
         notes::flush(app, &mut rec, doc, show.state.slide);
+        // A draft that belongs to another presentation is kept by `flush` without saving it;
+        // closing the view would drop its only copy with the Show.
+        if rec.has_pending_notes() {
+            keep = true;
+        }
     }
     if keep {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));

@@ -213,6 +213,11 @@ impl CanvasTool for ShowTool<'_> {
         if pointer.button != PointerButton::Primary {
             return;
         }
+        // Selecting Eraser clears `show.pen`; the release that ends that press must not run
+        // the slide click either.
+        if !self.show.pen && self.show.ink_mode() == super::InkMode::Eraser {
+            return;
+        }
         let now = self.time(cx);
         if self.show.pen {
             // A press without movement leaves no ink geometry behind.
@@ -486,4 +491,37 @@ fn tenths(seconds: f64) -> String {
 fn seconds(seconds: f64) -> String {
     let whole = seconds.max(0.0).floor() as u64;
     format!("{:02}:{:02}", whole / 60, whole % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::show::InkMode;
+    use craft::behavior::CanvasView;
+    use serde_json::json;
+
+    #[test]
+    fn an_eraser_release_does_not_advance_the_slide() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({})).unwrap();
+        let doc: Arc<Presentation> = session.active().unwrap().doc.clone();
+        let mut show = Show::new(&doc, 0, false, false);
+        let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+        show.view = CanvasView::new(Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)), Point::new(w / 2.0, h / 2.0), 1.0);
+        show.set_ink_mode(InkMode::Eraser);
+        show.strokes.push(vec![Point::new(100.0, 100.0), Point::new(200.0, 100.0)]);
+        show.stroke_styles.push((InkMode::Pen, deckcraft_color::Rgba::rgb(0, 0, 0), 3.0));
+        let at = show.view.to_screen(Point::new(150.0, 100.0));
+        let pointer = ToolPointer::new(at, PointerButton::Primary, 1.0);
+        let rect = show.view.rect;
+        let mut cx = ToolContext::new(rect, None).pointer(Some(pointer)).time(1.0);
+        let mut out = Out { keep: true, actions: vec![] };
+        let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out };
+        assert!(matches!(tool.press(&pointer, &mut cx), ToolAction::Claimed));
+        tool.release(&pointer, &mut cx);
+        assert!(show.strokes.is_empty(), "the eraser removed the stroke");
+        assert_eq!(show.state.slide, 0, "an eraser release does not advance the slide");
+    }
 }

@@ -58,9 +58,12 @@ pub(crate) fn encode(rate: u32, samples: &[f32]) -> Result<Vec<u8>, String> {
 /// Minutes, seconds and tenths for the record bar and status messages.
 pub(crate) fn elapsed_text(seconds: f64) -> String {
     let t = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-    let minutes = (t / 60.0).floor() as u64;
-    let secs = t - minutes as f64 * 60.0;
-    format!("{minutes}:{secs:04.1}")
+    // Round to whole tenths before splitting, so 59.96 s carries into `1:00.0` rather than
+    // displaying `0:60.0`.
+    let tenths = (t * 10.0).round() as u64;
+    let minutes = tenths / 600;
+    let secs = tenths % 600;
+    format!("{minutes}:{:02}.{}", secs / 10, secs % 10)
 }
 
 /// The take in progress: its rate (set by the first captured buffer) and mono samples.
@@ -362,7 +365,7 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                         if pending && !recording {
                             ui.label("Recording not saved");
                             if ui.button("Retry save").clicked() {
-                                let _ = app.stop_audio_recording();
+                                let _ = app.run("record.audioStop", serde_json::json!({}));
                             }
                         } else {
                             let dot = egui::RichText::new("●").color(egui::Color32::from_rgb(0xE0, 0x3B, 0x3B));
@@ -374,11 +377,11 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                                 ui.label("maximum length reached");
                             }
                             if ui.button("Stop").clicked() {
-                                let _ = app.stop_audio_recording();
+                                let _ = app.run("record.audioStop", serde_json::json!({}));
                             }
                         }
                         if ui.button("Cancel").clicked() {
-                            app.cancel_audio_recording();
+                            let _ = app.run("record.audioCancel", serde_json::json!({}));
                         }
                     });
                 });

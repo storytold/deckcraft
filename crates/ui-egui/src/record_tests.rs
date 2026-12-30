@@ -102,6 +102,8 @@ fn a_take_is_capped_by_duration_and_size() {
     assert!(check(192_000, max_samples(192_000)).is_ok());
     assert_eq!(elapsed_text(0.0), "0:00.0");
     assert_eq!(elapsed_text(65.34), "1:05.3");
+    assert_eq!(elapsed_text(59.96), "1:00.0", "rounded seconds carry into the minutes field");
+    assert_eq!(elapsed_text(59.94), "0:59.9");
     assert_eq!(elapsed_text(f64::NAN), "0:00.0");
 }
 
