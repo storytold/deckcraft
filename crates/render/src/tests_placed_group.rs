@@ -60,3 +60,15 @@ fn text_in_a_scaled_group_is_placed_as_drawn() {
         }
     }
 }
+
+/// Drawing a slide, and finding where its text is, sets only so much of it. The slide keeps it all.
+#[test]
+fn a_slide_with_text_without_end_shows_some_of_it() {
+    use deckcraft_model::resolve::MAX_SHOWN;
+    let mut p = deck(None);
+    let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+    slide.shapes[0].text = Some(TextBody::from_text(&"a b ".repeat(MAX_SHOWN / 10)));
+    slide.shapes = vec![slide.shapes[0].clone(); 4];
+    let shown: usize = place_slide(&p, 0).texts.iter().filter_map(|t| t.layout.lines.last()).map(|l| l.end).sum();
+    assert!((MAX_SHOWN / 2..=MAX_SHOWN).contains(&shown), "{shown}");
+}

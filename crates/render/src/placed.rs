@@ -63,17 +63,17 @@ pub fn place_slide(pres: &Presentation, index: usize) -> Placed {
 pub fn place_slide_with(pres: &Presentation, index: usize, opts: &crate::RenderOpts) -> Placed {
     let mut out = Placed::default();
     let Some(slide) = pres.slides.get(index) else { return out };
-    let Some(rctx) = Ctx::for_slide(pres, slide) else { return out };
+    let Some(rctx) = Ctx::for_slide(pres, slide).map(Ctx::to_show) else { return out };
     let fields = SlideFields::new(pres.slide_number(index), pres.header_footer.footer_text.clone(), opts);
     let (show_layout, show_master) = resolve::show_master_shapes(slide, rctx.layout);
     if show_master {
-        let mctx = Ctx::for_master(pres, rctx.master);
+        let mctx = Ctx::for_master(pres, rctx.master).to_show();
         for s in rctx.master.shapes.iter().filter(|s| s.ph.is_none()) {
             place(&mut out, &mctx, &fields, s, Affine::IDENTITY, 0, None, false);
         }
     }
     if show_layout && let Some(l) = rctx.layout {
-        let lctx = Ctx::for_layout(pres, rctx.master, l);
+        let lctx = Ctx::for_layout(pres, rctx.master, l).to_show();
         for s in l.shapes.iter().filter(|s| s.ph.is_none()) {
             place(&mut out, &lctx, &fields, s, Affine::IDENTITY, 0, None, false);
         }
@@ -90,7 +90,7 @@ pub fn place_slide_with(pres: &Presentation, index: usize, opts: &crate::RenderO
 pub fn place_master_texts(pres: &Presentation, master: &deckcraft_model::Master, n: usize) -> Vec<PlacedText> {
     use deckcraft_model::PhType;
     let mut out = Placed::default();
-    let ctx = Ctx::for_master(pres, master);
+    let ctx = Ctx::for_master(pres, master).to_show();
     let fields = SlideFields::new(u32::try_from(n).unwrap_or(u32::MAX), pres.header_footer.footer_text.clone(), &crate::RenderOpts::default());
     for s in master.shapes.iter().filter(|s| matches!(s.ph_type(), Some(PhType::Header | PhType::Date | PhType::Footer | PhType::SlideNum))) {
         let mut s = s.clone();

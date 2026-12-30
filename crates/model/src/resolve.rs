@@ -1,6 +1,8 @@
 //! Inheritance: effective position, fill, line, body and text properties of a shape, following
 //! slide → layout placeholder → master placeholder → master text styles → theme.
 
+use std::cell::Cell;
+
 use deckcraft_color::{ColorScheme, Rgba, SchemeSlot};
 use deckcraft_geom::Xfrm;
 
@@ -24,20 +26,48 @@ pub struct Ctx<'a> {
     pub scheme: ColorScheme,
     /// The colour map in force: the slide's override, else its layout's, else the master's.
     pub color_map: Vec<(String, String)>,
+    /// How many more letters are set as text, see [`Ctx::to_show`].
+    pub text_room: Cell<usize>,
 }
 
+/// Most letters of text drawn on a slide, and on its layout and its master, each. Setting them takes
+/// hundreds of times their memory, and a small file can repeat a text without end.
+pub const MAX_SHOWN: usize = 500_000;
+
 impl<'a> Ctx<'a> {
+    /// The same, for drawing a slide or finding where things are on it: the text past [`MAX_SHOWN`]
+    /// letters is left out of what is seen, never out of the slide.
+    pub fn to_show(self) -> Ctx<'a> {
+        self.text_room.set(MAX_SHOWN);
+        self
+    }
     pub fn for_slide(pres: &'a Presentation, slide: &Slide) -> Option<Ctx<'a>> {
         let (master, layout) = pres.master_for(slide)?;
         let map = slide.color_map.as_ref().or(layout.and_then(|l| l.color_map.as_ref())).unwrap_or(&master.color_map).clone();
-        Some(Ctx { pres, master, layout, owner: Owner::Slide, scheme: master.scheme_with(&map), color_map: map })
+        Some(Ctx { pres, master, layout, owner: Owner::Slide, scheme: master.scheme_with(&map), color_map: map, text_room: Cell::new(usize::MAX) })
     }
     pub fn for_layout(pres: &'a Presentation, master: &'a Master, layout: &'a Layout) -> Ctx<'a> {
         let map = layout.color_map.as_ref().unwrap_or(&master.color_map).clone();
-        Ctx { pres, master, layout: Some(layout), owner: Owner::Layout, scheme: master.scheme_with(&map), color_map: map }
+        Ctx {
+            pres,
+            master,
+            layout: Some(layout),
+            owner: Owner::Layout,
+            scheme: master.scheme_with(&map),
+            color_map: map,
+            text_room: Cell::new(usize::MAX),
+        }
     }
     pub fn for_master(pres: &'a Presentation, master: &'a Master) -> Ctx<'a> {
-        Ctx { pres, master, layout: None, owner: Owner::Master, scheme: master.scheme(), color_map: master.color_map.clone() }
+        Ctx {
+            pres,
+            master,
+            layout: None,
+            owner: Owner::Master,
+            scheme: master.scheme(),
+            color_map: master.color_map.clone(),
+            text_room: Cell::new(usize::MAX),
+        }
     }
     pub fn color(&self, c: &ColorRef, ph: Option<Rgba>) -> Rgba {
         let c = match &c.base {

@@ -2234,3 +2234,22 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
 }
+
+/// Text to show has a limit for all the texts of the slide together, and text to edit has none.
+#[test]
+fn only_so_much_text_is_set_to_be_shown() {
+    use deckcraft_model::resolve::MAX_SHOWN;
+    let set = |l: &TextLayout| l.lines.last().map_or(0, |l| l.end);
+    let (p, sh) = setup(&"a b ".repeat(MAX_SHOWN / 16), 600.0, 300.0);
+    let body = sh.text.as_ref().unwrap();
+    let opts = Opts { rect: Rect::new(0.0, 0.0, 600.0, 300.0), fields: &NoFields, prompt_color: None, no_shrink: true };
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let whole = set(&layout(&ctx, &sh, body, &opts));
+    assert_eq!(whole, body.char_len());
+
+    let ctx = ctx.to_show();
+    let shown: Vec<usize> = (0..6).map(|_| set(&layout(&ctx, &sh, body, &opts))).collect();
+    assert_eq!(shown[..3], [whole; 3]);
+    assert!(shown[3] > whole / 2 && shown[3] < whole, "{shown:?}");
+    assert_eq!(shown[4..], [0; 2]);
+}

@@ -1,10 +1,12 @@
+use std::borrow::Cow;
+
 use super::breaking::{BreakParams, RawLine, Tab, break_lines, line_metrics, measure_str, tab_advance, tab_segment, tabs_of};
 use super::run::{Deco, DecoLine, GlyphRun};
 use super::shape::{SUB_SUPER, Upright, shape_para};
 use super::style::{Cell, Opts, ParaShaped, Style, spacing_pts};
 use super::{
-    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout, bidi,
-    joins_following, joins_preceding, resolve,
+    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Paragraph, Rect, Shape, Spacing, Strike, TextBody, TextDir,
+    TextLayout, bidi, joins_following, joins_preceding, resolve,
 };
 
 use super::PictureBullet;
@@ -15,8 +17,46 @@ thread_local! {
     pub(crate) static LAYOUT_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The part of `body` there is room to set in `ctx`, taking it from that room, and the letters in it.
+fn within<'b>(ctx: &Ctx, body: &'b TextBody) -> (Cow<'b, TextBody>, usize) {
+    let room = ctx.text_room.get();
+    if room == usize::MAX {
+        return (Cow::Borrowed(body), 0);
+    }
+    // An empty paragraph and a line break have a place too.
+    let cost = body.paragraphs.iter().map(|p| p.char_len() + 1 + p.runs.len()).sum::<usize>();
+    ctx.text_room.set(room.saturating_sub(cost));
+    if cost <= room {
+        return (Cow::Borrowed(body), cost);
+    }
+    let mut left = room;
+    let mut part = TextBody { paragraphs: vec![], body: body.body.clone(), list_style: body.list_style.clone() };
+    for p in &body.paragraphs {
+        let Some(rest) = left.checked_sub(1) else { break };
+        left = rest;
+        let mut some = Paragraph { runs: vec![], ..p.clone() };
+        for r in &p.runs {
+            let Some(rest) = left.checked_sub(1) else { break };
+            let n = r.char_len();
+            let mut r = r.clone();
+            if n > rest {
+                r.text = r.text.chars().take(rest).collect();
+            }
+            left = rest.saturating_sub(n);
+            some.runs.push(r);
+        }
+        part.paragraphs.push(some);
+    }
+    (Cow::Owned(part), room)
+}
+
+/// Times a text is set to find the size at which it fits.
+const FITTING: usize = 13;
+
 /// Lay out a shape's text body.
 pub fn layout(ctx: &Ctx, shape: &Shape, body: &TextBody, opts: &Opts) -> TextLayout {
+    let (body, cost) = within(ctx, body);
+    let body = body.as_ref();
     let bp = resolve::body(ctx, shape);
     let autofit = bp.autofit.unwrap_or(AutoFit::None);
     // Shrink on overflow starts from the scale the file was saved with (`fontScale`,
@@ -40,6 +80,10 @@ pub fn layout(ctx: &Ctx, shape: &Shape, body: &TextBody, opts: &Opts) -> TextLay
         && l.overflow
         && !saved
     {
+        // The next texts of the slide get what this leaves.
+        if cost > 0 {
+            ctx.text_room.set(ctx.text_room.get().saturating_sub(cost.saturating_mul(FITTING)));
+        }
         // Text that overflows even at the smallest scale gets that scale: every larger one
         // overflows too, so searching would only lay it out a dozen more times (seconds for a
         // body of tens of thousands of paragraphs, on every redraw of the slide).
