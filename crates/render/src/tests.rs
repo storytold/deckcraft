@@ -1661,6 +1661,28 @@ fn a_file_defined_table_style_draws_its_parts() {
     assert!(left[2] > 200 && left[0] < 60, "{left:?}");
 }
 
+/// The box that stands for a picture that can't be read is where the picture is, whatever was drawn
+/// before it.
+#[test]
+fn an_unreadable_picture_is_marked_in_its_own_place() {
+    use deckcraft_model::style::PictureFill;
+    let mut p = deck_with(vec![]);
+    let media = p.add_media("a.pict", "image/x-pict", vec![0; 600]).expect("media");
+    let picture = |x: f64, w: f64| Shape {
+        id: ShapeId(780),
+        xfrm: Some(Xfrm::new(x, 300.0, w, 60.0)),
+        geom: deckcraft_model::Geom::preset("rect"),
+        fill: Some(Fill::Picture(PictureFill { media, ..Default::default() })),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![picture(300.0, 100.0)];
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(350, 310)[..3], [230, 230, 230]);
+    for (x, y) in [(50, 30), (350, 280), (290, 330), (420, 330)] {
+        assert_eq!(img.pixel(x, y)[..3], [255, 255, 255], "{x} {y}");
+    }
+}
+
 #[test]
 fn a_table_fill_shows_behind_cells_without_their_own() {
     // `a:tblPr` solidFill (tdf#127237): cells with no fill show the table's blue.
