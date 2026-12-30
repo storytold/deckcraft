@@ -1215,7 +1215,7 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("show.narration", format!("no slide {index}")));
         };
         if !extras.is_empty() {
-            remove_shapes_and_animations(&mut Arc::make_mut(sl), &extras);
+            remove_shapes_and_animations(Arc::make_mut(sl), &extras);
         }
         if let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id) {
             if let ShapeKind::Media(old) = &sh.kind {
