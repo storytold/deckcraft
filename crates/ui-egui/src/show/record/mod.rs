@@ -486,8 +486,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // A take paused in the frame that started it never saw a Recording frame, and a stop from
     // Paused already recorded its visit at Pause; only an active visit or an Idle→Paused take
     // has a visit to close now.
-    let closes_visit = (was_recording && rec.status != RecordStatus::Recording)
-        || (was_status == RecordStatus::Idle && rec.status == RecordStatus::Paused);
+    let closes_visit =
+        (was_recording && rec.status != RecordStatus::Recording) || (was_status == RecordStatus::Idle && rec.status == RecordStatus::Paused);
     if closes_visit {
         // A microphone this take never started cannot have failed for it.
         if show.mic_tried

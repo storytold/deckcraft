@@ -507,13 +507,7 @@ fn a_media_clip_keeps_its_clip_when_its_poster_is_svg_only() {
     let video = p.add_media("clip.mp4", "video/mp4", b"not-really-a-video".to_vec()).expect("video");
     let poster = p.add_media("poster.svg", "image/svg+xml", svg()).expect("poster");
     let id = ShapeId(p.alloc_id().expect("id"));
-    let clip = deckcraft_model::MediaClip {
-        media: video,
-        video: true,
-        poster: Some(poster),
-        crop: [0.1, 0.2, 0.05, 0.15],
-        ..Default::default()
-    };
+    let clip = deckcraft_model::MediaClip { media: video, video: true, poster: Some(poster), crop: [0.1, 0.2, 0.05, 0.15], ..Default::default() };
     let shape = Shape {
         id,
         name: "Film".into(),
