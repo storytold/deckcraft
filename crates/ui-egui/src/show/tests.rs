@@ -210,11 +210,7 @@ fn a_hidden_recorded_cameo_leaves_the_foreground_in_the_base() {
             fill: Some(deckcraft_model::Fill::Solid { color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)) }),
             ..Default::default()
         });
-        slide.animations.push(deckcraft_model::Animation {
-            shape: cameo_id,
-            start: deckcraft_model::AnimStart::WithPrevious,
-            ..Default::default()
-        });
+        slide.animations.push(deckcraft_model::Animation { shape: cameo_id, start: deckcraft_model::AnimStart::WithPrevious, ..Default::default() });
     }
     let doc = std::sync::Arc::new(doc);
     let tl = ShowState::timeline(&doc, 0);

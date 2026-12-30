@@ -1713,10 +1713,7 @@ fn patch_show_laser_color(bytes: &[u8], color: deckcraft_model::Rgba) -> Vec<u8>
 fn read_show_laser_color(bytes: &[u8]) -> Option<deckcraft_model::Rgba> {
     let root = craft_drawingml::xmlx::parse(bytes).ok()?;
     let show = root.child(craft_xml::Local("showPr"))?;
-    let ext = show
-        .child(craft_xml::Local("extLst"))?
-        .children(craft_xml::Local("ext"))
-        .find(|e| e.attr_local("uri") == Some(LASER_CLR_URI))?;
+    let ext = show.child(craft_xml::Local("extLst"))?.children(craft_xml::Local("ext")).find(|e| e.attr_local("uri") == Some(LASER_CLR_URI))?;
     let clr = ext.child(craft_xml::Local("laserClr"))?;
     if let Some(v) = clr.child(craft_xml::Local("srgbClr")).and_then(|c| c.attr_local("val")) {
         return deckcraft_model::Rgba::from_hex(v);
@@ -2134,9 +2131,6 @@ mod nv_pr_video_tests {
     fn a_tagged_placeholder_takes_the_video_link_after_its_close_before_cust_data() {
         let mut xml = String::from(r#"<p:nvPr><p:ph type="body"><a:extLst/></p:ph><p:custDataLst/></p:nvPr>"#);
         super::insert_nv_pr_video(&mut xml, "<p:nvPr>".len(), "<a:videoFile/>", "<p:extLst/>");
-        assert_eq!(
-            xml,
-            r#"<p:nvPr><p:ph type="body"><a:extLst/></p:ph><a:videoFile/><p:custDataLst/><p:extLst/></p:nvPr>"#
-        );
+        assert_eq!(xml, r#"<p:nvPr><p:ph type="body"><a:extLst/></p:ph><a:videoFile/><p:custDataLst/><p:extLst/></p:nvPr>"#);
     }
 }

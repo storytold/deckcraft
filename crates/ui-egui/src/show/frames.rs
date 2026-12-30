@@ -992,7 +992,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
                 Source::Old => frame.old.as_ref(),
                 Source::New => frame.incoming.as_ref().or_else(|| frames.current.as_ref().map(|(key, _)| key)),
                 Source::OldBack => frame.parts[0].as_ref().or(frame.old.as_ref()),
-                Source::NewBack => frame.parts[2].as_ref().or_else(|| frame.incoming.as_ref()).or_else(|| frames.current.as_ref().map(|(key, _)| key)),
+                Source::NewBack => frame.parts[2].as_ref().or(frame.incoming.as_ref()).or_else(|| frames.current.as_ref().map(|(key, _)| key)),
                 Source::OldContent => frame.parts[1].as_ref(),
                 Source::NewContent => frame.parts[3].as_ref(),
                 Source::Black | Source::White => None,
