@@ -807,9 +807,10 @@ pub(crate) fn feather_cameo_mesh(mesh: &Mesh, shape: &Shape, w: f64, h: f64, to_
     feather_mesh(mesh, &contours, radius as f32 * scale)
 }
 
-/// Leaf triangles one feather may emit before subdivision stops. The falloff band is already
-/// sampled at half the radius, so this only caps an outline whose fan triangulation is so fine
-/// that the band would otherwise need more leaves than a paint can afford.
+/// Leaf triangles one feather may emit before subdivision stops subdividing past each source
+/// triangle's minimum depth. The falloff band is already sampled at half the radius, so this
+/// only caps an outline whose fan triangulation is so fine that the band would otherwise need
+/// more leaves than a paint can afford.
 const FEATHER_LEAF_BUDGET: usize = 49_152;
 /// Feathered meshes kept for the next paint, keyed by the screen-space inputs they were built from.
 const FEATHER_CACHE_LEN: usize = 4;
@@ -872,23 +873,7 @@ fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
     if let Some(feathered) = hit {
         return feathered;
     }
-    let distance = |p: Pos2| -> f32 {
-        let mut best = f32::INFINITY;
-        for contour in contours {
-            let n = contour.len();
-            if n < 2 {
-                continue;
-            }
-            for i in 0..n {
-                let (a, b) = (contour[i], contour[(i + 1) % n]);
-                let ab = b - a;
-                let len2 = ab.length_sq();
-                let t = if len2 > 1e-8 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
-                best = best.min((p - (a + ab * t)).length());
-            }
-        }
-        best
-    };
+    let distance = |p: Pos2| contour_distance(contours, p);
     let mut out = Mesh::with_texture(mesh.texture_id);
     let mut budget = FEATHER_LEAF_BUDGET;
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -909,7 +894,10 @@ fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
         let a = FeatherVertex { v: v0, dist: distance(v0.pos) };
         let b = FeatherVertex { v: v1, dist: distance(v1.pos) };
         let c = FeatherVertex { v: v2, dist: distance(v2.pos) };
-        feather_triangle(&mut out, [a, b, c], depth, radius, &distance, &mut budget);
+        // Past the budget, each source triangle still gets FEATHER_MIN_DEPTH levels of subdivision:
+        // emitting a fan wedge flat leaves its interior transparent, not just its falloff band.
+        let floor = depth.saturating_sub(FEATHER_MIN_DEPTH);
+        feather_triangle(&mut out, [a, b, c], depth, floor, radius, &distance, &mut budget);
     }
     FEATHER_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -925,14 +913,42 @@ fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
 const FEATHER_MIN_DEPTH: u8 = 3;
 const FEATHER_MAX_DEPTH: u8 = 6;
 
-fn feather_triangle(out: &mut Mesh, [a, b, c]: [FeatherVertex; 3], depth: u8, radius: f32, distance: &dyn Fn(Pos2) -> f32, budget: &mut usize) {
+/// The shortest distance from `p` to the outline. Distance is 1-Lipschitz, which the opaque test
+/// below relies on.
+fn contour_distance(contours: &[Vec<Pos2>], p: Pos2) -> f32 {
+    let mut best = f32::INFINITY;
+    for contour in contours {
+        let n = contour.len();
+        if n < 2 {
+            continue;
+        }
+        for i in 0..n {
+            let (a, b) = (contour[i], contour[(i + 1) % n]);
+            let ab = b - a;
+            let len2 = ab.length_sq();
+            let t = if len2 > 1e-8 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            best = best.min((p - (a + ab * t)).length());
+        }
+    }
+    best
+}
+
+fn feather_triangle(
+    out: &mut Mesh,
+    [a, b, c]: [FeatherVertex; 3],
+    depth: u8,
+    floor: u8,
+    radius: f32,
+    distance: &dyn Fn(Pos2) -> f32,
+    budget: &mut usize,
+) {
     let longest = (a.v.pos - b.v.pos).length().max((b.v.pos - c.v.pos).length()).max((c.v.pos - a.v.pos).length());
     // Distance to the outline is 1-Lipschitz, so a triangle whose nearest vertex is further than
     // its own longest edge past the radius is wholly opaque: no part of it reaches the falloff
     // band and it can be emitted flat. That keeps the subdivision on the band instead of the
     // interior.
     let opaque = a.dist.min(b.dist).min(c.dist) >= radius + longest;
-    if depth == 0 || opaque || *budget == 0 {
+    if depth == 0 || opaque || (*budget == 0 && depth <= floor) {
         *budget = budget.saturating_sub(1);
         let base = out.vertices.len() as u32;
         for fv in [a, b, c] {
@@ -955,10 +971,10 @@ fn feather_triangle(out: &mut Mesh, [a, b, c]: [FeatherVertex; 3], depth: u8, ra
     let bc = feather_mix(b, c, distance);
     let ca = feather_mix(c, a, distance);
     let next = depth - 1;
-    feather_triangle(out, [a, ab, ca], next, radius, distance, budget);
-    feather_triangle(out, [ab, b, bc], next, radius, distance, budget);
-    feather_triangle(out, [ca, bc, c], next, radius, distance, budget);
-    feather_triangle(out, [ab, bc, ca], next, radius, distance, budget);
+    feather_triangle(out, [a, ab, ca], next, floor, radius, distance, budget);
+    feather_triangle(out, [ab, b, bc], next, floor, radius, distance, budget);
+    feather_triangle(out, [ca, bc, c], next, floor, radius, distance, budget);
+    feather_triangle(out, [ab, bc, ca], next, floor, radius, distance, budget);
 }
 
 /// The midpoint feather vertex, with its own distance to the outline measured once for the three
@@ -1612,12 +1628,50 @@ mod tests {
             }
             fan.add_triangle(base, base + 1, base + 2);
         }
-        let feathered = feather_mesh(&fan, std::slice::from_ref(&contour), 12.0);
+        let radius = 12.0_f32;
+        let feathered = feather_mesh(&fan, std::slice::from_ref(&contour), radius);
         let leaves = feathered.indices.len() / 3;
         let uniform = (n - 2) * 4usize.pow(FEATHER_MAX_DEPTH as u32);
         assert!(leaves * 2 < uniform, "the opaque interior is not subdivided: {leaves} leaves vs {uniform} uniformly subdivided");
         assert!(feathered.vertices.iter().any(|v| v.color.a() == 255), "the interior is opaque");
         assert!(feathered.vertices.iter().any(|v| v.color.a() > 0 && v.color.a() < 255), "the falloff band is sampled");
+        // Every fan wedge keeps its interior opaque at least two radii inside the outline: once
+        // the leaf budget is spent, a wedge emitted unsplit used to come out transparent inside.
+        let samples = [(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0), (0.5, 0.25, 0.25), (0.25, 0.5, 0.25), (0.25, 0.25, 0.5)];
+        let mut checked = 0;
+        for &[ia, ib, ic] in fan.indices.as_chunks::<3>().0 {
+            let corners = [fan.vertices[ia as usize].pos, fan.vertices[ib as usize].pos, fan.vertices[ic as usize].pos];
+            for (u, v, w) in samples {
+                let p = pos2(u * corners[0].x + v * corners[1].x + w * corners[2].x, u * corners[0].y + v * corners[1].y + w * corners[2].y);
+                if contour_distance(std::slice::from_ref(&contour), p) < 2.0 * radius {
+                    continue;
+                }
+                checked += 1;
+                let alpha = mesh_alpha_at(&feathered, p).expect("the mesh covers its own wedge");
+                assert!((alpha - 255.0).abs() <= 0.5, "wedge {ia}..{ib}..{ic} is transparent two radii inside the outline: alpha {alpha} at {p:?}");
+            }
+        }
+        assert!(checked > 100, "the wedges were sampled inside the outline: {checked} points");
+    }
+
+    /// The alpha the mesh paints at `p`, interpolated across the leaf triangle that contains it.
+    fn mesh_alpha_at(mesh: &Mesh, p: Pos2) -> Option<f32> {
+        for &[ia, ib, ic] in mesh.indices.as_chunks::<3>().0 {
+            let a = mesh.vertices[ia as usize];
+            let b = mesh.vertices[ib as usize];
+            let c = mesh.vertices[ic as usize];
+            let den = (b.pos.y - c.pos.y) * (a.pos.x - c.pos.x) + (c.pos.x - b.pos.x) * (a.pos.y - c.pos.y);
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let wa = ((b.pos.y - c.pos.y) * (p.x - c.pos.x) + (c.pos.x - b.pos.x) * (p.y - c.pos.y)) / den;
+            let wb = ((c.pos.y - a.pos.y) * (p.x - c.pos.x) + (a.pos.x - c.pos.x) * (p.y - c.pos.y)) / den;
+            let wc = 1.0 - wa - wb;
+            if wa >= -1e-4 && wb >= -1e-4 && wc >= -1e-4 {
+                return Some(wa * a.color.a() as f32 + wb * b.color.a() as f32 + wc * c.color.a() as f32);
+            }
+        }
+        None
     }
 
     /// The feather cache key carries every input that changes the mesh: the outline and the screen
