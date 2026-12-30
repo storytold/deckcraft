@@ -16,7 +16,10 @@ pub(super) fn request(rec: &mut RecordView) -> bool {
 
 /// Draw the Export button. Returns true when it was clicked and the request was queued.
 pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView) -> bool {
-    let clicked = button(ui, "Export ›", true).on_hover_text("Export the finished recording (the export pipeline is not wired yet)").clicked();
+    let export = format!("{} ›", crate::i18n::t_flat("Export"));
+    let clicked = button(ui, &export, true)
+        .on_hover_text(crate::i18n::t_flat("Export the finished recording (the export pipeline is not wired yet)"))
+        .clicked();
     clicked && request(rec)
 }
 

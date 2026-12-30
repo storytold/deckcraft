@@ -73,6 +73,31 @@ mod tests {
     }
 
     #[test]
+    fn capture_start_time_is_published_with_the_first_samples_and_cleared_by_stop() {
+        let mut g = Capture::default();
+        let full = AtomicBool::new(false);
+        append_samples(&mut g, &[0.5, -0.5], 1, 100, &full);
+        let started = g.started.expect("the first samples publish the attempt's start time");
+        append_samples(&mut g, &[0.25], 1, 100, &full);
+        assert_eq!(g.started, Some(started), "later samples keep the first samples' time");
+        let _ = std::mem::take(&mut g.samples);
+        append_samples(&mut g, &[0.1], 1, 100, &full);
+        assert_eq!(g.started, Some(started), "a drain does not make the next samples republish it");
+
+        let mut mic = CpalIn::default();
+        *mic.requested.lock().unwrap() = Some(started);
+        mic.buf.lock().unwrap().started = Some(started);
+        assert_eq!(mic.startup_delay(), Some(0.0), "the delay reads the start time from Capture");
+        mic.buf.lock().unwrap().samples = vec![0.4];
+        mic.buf.lock().unwrap().rate = 48_000;
+        mic.stop();
+        let g = mic.buf.lock().unwrap();
+        assert!(g.samples.is_empty() && g.rate == 0 && g.started.is_none(), "stop clears the attempt's capture state");
+        drop(g);
+        assert_eq!(mic.startup_delay(), None);
+    }
+
+    #[test]
     fn dropping_an_active_microphone_stops_and_joins_its_worker() {
         let (tx, rx) = mpsc::sync_channel(1);
         tx.send(Ok(())).expect("startup already reported");
@@ -129,6 +154,22 @@ fn max_samples_for(rate: u32) -> usize {
 struct Capture {
     rate: u32,
     samples: Vec<f32>,
+    /// When the current attempt appended its first samples: published under the same lock as
+    /// the samples it describes, so a drain can never take samples without their start clock.
+    started: Option<web_time::Instant>,
+}
+
+/// Append one callback's interleaved samples to `g` and publish the attempt's capture start
+/// time with the first samples it appends. Callers hold the `buf` lock and have already checked
+/// the attempt generation under it.
+fn append_samples(g: &mut Capture, interleaved: &[f32], channels: usize, cap: usize, full: &AtomicBool) {
+    if g.samples.len() + interleaved.len() / channels.max(1) > cap {
+        full.store(true, Ordering::Relaxed);
+    }
+    push_mono(&mut g.samples, interleaved, channels, cap);
+    if g.started.is_none() && !g.samples.is_empty() {
+        g.started = Some(web_time::Instant::now());
+    }
 }
 
 /// The default input device. A worker thread owns the stream, so opening the device and the
@@ -136,10 +177,9 @@ struct Capture {
 #[derive(Default)]
 pub struct CpalIn {
     buf: Arc<Mutex<Capture>>,
-    /// When the latest `start` was requested and when its worker actually began capturing;
-    /// the difference is the asynchronous device-open delay narration pads with.
+    /// When the latest `start` was requested; [`Capture::started`] carries when capture began,
+    /// and the difference is the asynchronous device-open delay narration pads with.
     requested: Arc<Mutex<Option<web_time::Instant>>>,
-    started: Arc<Mutex<Option<web_time::Instant>>>,
     error: ErrorSlot,
     /// The device went away while capturing: the take ends, unlike a single dropped buffer.
     dead: Arc<AtomicBool>,
@@ -244,11 +284,13 @@ fn open_capture_into(
                     errors_cb.store(0, Ordering::Relaxed);
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
-                        if g.samples.len() + all.len() / channels.max(1) > cap {
-                            full.store(true, Ordering::Relaxed);
+                        // The unlocked check can race `stop`/`start`: only the check under the
+                        // buffer lock guarantees this attempt is still the one that owns it.
+                        if !current_attempt(&live_cb, generation) {
+                            return;
                         }
-                        push_mono(&mut g.samples, &all, channels, cap);
+                        let all = std::mem::take(&mut spill);
+                        append_samples(&mut g, &all, channels, cap, &full);
                     }
                 },
                 err,
@@ -268,11 +310,11 @@ fn open_capture_into(
                     errors_cb.store(0, Ordering::Relaxed);
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
-                        if g.samples.len() + all.len() / channels.max(1) > cap {
-                            full.store(true, Ordering::Relaxed);
+                        if !current_attempt(&live_cb, generation) {
+                            return;
                         }
-                        push_mono(&mut g.samples, &all, channels, cap);
+                        let all = std::mem::take(&mut spill);
+                        append_samples(&mut g, &all, channels, cap, &full);
                     }
                 },
                 err,
@@ -303,7 +345,6 @@ impl CpalIn {
 /// touching anything shared.
 struct WorkerState {
     buf: Arc<Mutex<Capture>>,
-    started: Arc<Mutex<Option<web_time::Instant>>>,
     error: ErrorSlot,
     dead: Arc<AtomicBool>,
     dropped: Arc<AtomicBool>,
@@ -333,7 +374,6 @@ impl MicIn for CpalIn {
         // A previous failure has been reported; the new take starts clean.
         let _ = take_stream_error(&self.error);
         *self.requested.lock().unwrap_or_else(PoisonError::into_inner) = Some(web_time::Instant::now());
-        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.live.store(generation, Ordering::Relaxed);
@@ -343,6 +383,7 @@ impl MicIn for CpalIn {
             let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
             g.rate = 0;
             g.samples.clear();
+            g.started = None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
@@ -352,7 +393,6 @@ impl MicIn for CpalIn {
         // an older attempt may still be inside `open()`.
         let this = WorkerState {
             buf: self.buf.clone(),
-            started: self.started.clone(),
             error: self.error.clone(),
             dead: self.dead.clone(),
             dropped: self.dropped.clone(),
@@ -375,9 +415,6 @@ impl MicIn for CpalIn {
                             drop(stream);
                             return;
                         }
-                        // The stream is live: publish when capture actually began for this
-                        // attempt before the UI can drain its first samples.
-                        *this.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(web_time::Instant::now());
                         // Report success before waiting for Stop: `stop()` joins a worker that
                         // is past `open()`, and detaches only one still opening.
                         let _ = tx.send(Ok(()));
@@ -450,7 +487,7 @@ impl MicIn for CpalIn {
 
     fn startup_delay(&self) -> Option<f64> {
         let requested = { (*self.requested.lock().ok()?)? };
-        let started = { (*self.started.lock().ok()?)? };
+        let started = { self.buf.lock().ok()?.started? };
         Some(started.saturating_duration_since(requested).as_secs_f64())
     }
 
@@ -477,10 +514,10 @@ impl MicIn for CpalIn {
         }
         self.report();
         *self.requested.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
         g.samples.clear();
         g.rate = 0;
+        g.started = None;
     }
 }
 

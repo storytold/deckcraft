@@ -137,7 +137,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
 
     // The clock sits in the middle of the bar, whatever the groups on either side.
-    timer::paint(&painter, rect, rec, now);
+    timer::paint(ui, rect, rec, now);
 
     // Right-hand group, laid out from the right edge inward.
     let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
@@ -177,7 +177,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
-        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
+        painter.text(
+            egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0),
+            egui::Align2::LEFT_BOTTOM,
+            crate::i18n::fmt(tl!("Microphone: {error}"), &[("error", e.as_str())]),
+            theme::font(10.0),
+            RED,
+        );
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)
@@ -214,9 +220,9 @@ fn end_and_close(show: &mut Show, rec: &mut RecordView, now: f64) {
 
 fn status_label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "Ready",
-        RecordStatus::Recording => "Recording",
-        RecordStatus::Paused => "Paused",
+        RecordStatus::Idle => tl!("Ready"),
+        RecordStatus::Recording => tl!("Recording"),
+        RecordStatus::Paused => tl!("Paused"),
     }
 }
 

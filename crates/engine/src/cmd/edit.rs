@@ -373,7 +373,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     if !clip.shapes.is_empty() {
         // A Cameo is a live slide object: pasting one onto a layout or master would save as an
         // ordinary picture, so refuse it before touching the document like `insert.cameo`.
-        if s.doc().is_some_and(|d| d.selection.target != crate::Target::Slides)
+        if s.doc().ok().is_some_and(|d| d.selection.target != crate::Target::Slides)
             && clip.shapes.iter().any(|sh| {
                 let mut cameo = false;
                 deckcraft_model::walk(std::slice::from_ref(sh), &mut |m, _| cameo |= m.is_cameo());

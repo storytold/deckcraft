@@ -263,8 +263,7 @@ impl CameraHost {
         // preview request still reports it, so the toggle stays honest.
         let wants = match (instance, doc) {
             (Some((_, slide)), Some(doc)) => doc.slides.get(slide).is_some_and(|s| {
-                !s.hidden
-                    && deckcraft_model::resolve::Ctx::for_slide(doc, s).is_some_and(|ctx| !cameo_boxes(&ctx, &s.shapes).is_empty())
+                !s.hidden && deckcraft_model::resolve::Ctx::for_slide(doc, s).is_some_and(|ctx| !cameo_boxes(&ctx, &s.shapes).is_empty())
             }),
             _ => false,
         };
@@ -718,10 +717,7 @@ pub(crate) struct CameoPlacement<'a> {
     pub ancestors: Vec<CameoAncestor>,
 }
 
-pub(crate) fn cameo_placements<'a>(
-    ctx: &deckcraft_model::resolve::Ctx<'_>,
-    shapes: &'a [deckcraft_model::Shape],
-) -> Vec<CameoPlacement<'a>> {
+pub(crate) fn cameo_placements<'a>(ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &'a [deckcraft_model::Shape]) -> Vec<CameoPlacement<'a>> {
     fn walk<'a>(
         ctx: &deckcraft_model::resolve::Ctx<'_>,
         shapes: &'a [deckcraft_model::Shape],
@@ -933,20 +929,52 @@ fn inner_shadow_coverage(fills: &[(Vec<Vec<Pos2>>, bool)], p: Pos2, delta: Pos2,
     if sigma <= 1e-3 { if signed > 0.0 { 0.0 } else { 1.0 } } else { 1.0 - (0.5 + signed / (2.0 * sigma)).clamp(0.0, 1.0) }
 }
 
-/// The inner-shadow mesh: the cameo mesh's triangles subdivided where the shadow band crosses
-/// them, each vertex coloured by the shadow coverage at its screen position.
+/// The inner-shadow style resolved to screen space: the shifted outline's offset, its soft
+/// sigma, the shadow colour, and the layer opacity applied once to the composed frame + shadow.
 struct InnerShadow {
     delta: Pos2,
     sigma: f32,
     r: u8,
     g: u8,
     b: u8,
-    a: f32,
+    /// The shadow colour's own opacity (0..1).
+    color_alpha: f32,
+    /// The frame/shadow layer opacity (0..1), applied once to the composition.
+    opacity: f32,
+    /// Emit the companion frame mesh with its alpha compensated for the shadow painted over it,
+    /// so the two separately blended meshes equal one layer at `opacity`.
+    compose_frame: bool,
 }
 
-fn push_inner_shadow(mesh: &mut Mesh, tri: [Pos2; 3], depth: u8, fills: &[(Vec<Vec<Pos2>>, bool)], shadow: &InnerShadow) {
+/// The frame's vertex alpha when the shadow at coverage `s` is painted over it and the whole
+/// composition carries `opacity`. Painting the frame at alpha `a` over the background and then
+/// the shadow at `b = opacity * s` yields `b*c + (1-b)*(a*f + (1-a)*bg)`; matching one layer
+/// `opacity * (s*c + (1-s)*f) + (1-opacity)*bg` solves to
+/// `a = opacity * (1-s) * feather / (1 - opacity*s) = current * (1-s) / (1 - opacity*s)`,
+/// where `current` is the frame's unshadowed vertex alpha (`opacity * feather`).
+fn frame_alpha_over_shadow(current: u8, s: f32, opacity: f32) -> u8 {
+    let cur = f32::from(current) / 255.0;
+    let a = if s >= 1.0 { 0.0 } else { cur * (1.0 - s) / (1.0 - opacity * s).max(1e-6) };
+    (a.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn push_inner_shadow(
+    frame: [egui::epaint::Vertex; 3],
+    depth: u8,
+    fills: &[(Vec<Vec<Pos2>>, bool)],
+    shadow: &InnerShadow,
+    out: &mut Mesh,
+    frame_out: &mut Mesh,
+) {
+    let tri = frame.map(|v| v.pos);
     let cov = tri.map(|p| inner_shadow_coverage(fills, p, shadow.delta, shadow.sigma));
     if cov.iter().all(|c| *c <= 0.004) {
+        // No shadow reaches this triangle: the frame still paints at its own opacity.
+        if shadow.compose_frame {
+            let base = frame_out.vertices.len() as u32;
+            frame_out.vertices.extend_from_slice(&frame);
+            frame_out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
         return;
     }
     let max_edge = (tri[0] - tri[1]).length().max((tri[1] - tri[2]).length()).max((tri[2] - tri[0]).length());
@@ -954,44 +982,63 @@ fn push_inner_shadow(mesh: &mut Mesh, tri: [Pos2; 3], depth: u8, fills: &[(Vec<V
     // Corners can all lie in the shaded band while the shifted outline crosses the middle of
     // the triangle (a large rectangle with a sharp inner shadow). Sample the interior before
     // accepting uniform full coverage; otherwise subdivide as any other crossing triangle.
-    let interior_full = uniform
-        && cov[0] >= 0.999
-        && {
-            let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-            let centre = pos2((tri[0].x + tri[1].x + tri[2].x) / 3.0, (tri[0].y + tri[1].y + tri[2].y) / 3.0);
-            [centre, mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0])]
-                .iter()
-                .all(|&p| inner_shadow_coverage(fills, p, shadow.delta, shadow.sigma) >= 0.999)
-        };
+    let interior_full = uniform && cov[0] >= 0.999 && {
+        let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+        let centre = pos2((tri[0].x + tri[1].x + tri[2].x) / 3.0, (tri[0].y + tri[1].y + tri[2].y) / 3.0);
+        [centre, mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0])]
+            .iter()
+            .all(|&p| inner_shadow_coverage(fills, p, shadow.delta, shadow.sigma) >= 0.999)
+    };
     if interior_full || max_edge <= shadow.sigma.max(4.0) || depth >= 6 {
-        let base = mesh.vertices.len() as u32;
+        let base = out.vertices.len() as u32;
         for (p, c) in tri.iter().zip(cov) {
-            let alpha = (shadow.a * c).round().clamp(0.0, 255.0) as u8;
-            mesh.vertices.push(egui::epaint::Vertex {
+            let alpha = (shadow.opacity * shadow.color_alpha * c * 255.0).round().clamp(0.0, 255.0) as u8;
+            out.vertices.push(egui::epaint::Vertex {
                 pos: *p,
                 uv: Pos2::ZERO,
                 color: Color32::from_rgba_unmultiplied(shadow.r, shadow.g, shadow.b, alpha),
             });
         }
-        mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        if shadow.compose_frame {
+            let base = frame_out.vertices.len() as u32;
+            for (v, c) in frame.iter().zip(cov) {
+                let s = (shadow.color_alpha * c).clamp(0.0, 1.0);
+                let alpha = frame_alpha_over_shadow(v.color.a(), s, shadow.opacity);
+                frame_out.vertices.push(egui::epaint::Vertex { pos: v.pos, uv: v.uv, color: Color32::from_white_alpha(alpha) });
+            }
+            frame_out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
         return;
     }
-    let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-    let (ab, bc, ca) = (mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0]));
-    for sub in [[tri[0], ab, ca], [ab, tri[1], bc], [ca, bc, tri[2]], [ab, bc, ca]] {
-        push_inner_shadow(mesh, sub, depth + 1, fills, shadow);
+    let mid = |a: egui::epaint::Vertex, b: egui::epaint::Vertex| egui::epaint::Vertex {
+        pos: Pos2::new((a.pos.x + b.pos.x) / 2.0, (a.pos.y + b.pos.y) / 2.0),
+        uv: Pos2::new((a.uv.x + b.uv.x) / 2.0, (a.uv.y + b.uv.y) / 2.0),
+        color: Color32::from_white_alpha(((u16::from(a.color.a()) + u16::from(b.color.a())) / 2) as u8),
+    };
+    let (ab, bc, ca) = (mid(frame[0], frame[1]), mid(frame[1], frame[2]), mid(frame[2], frame[0]));
+    for sub in [[frame[0], ab, ca], [ab, frame[1], bc], [ca, bc, frame[2]], [ab, bc, ca]] {
+        push_inner_shadow(sub, depth + 1, fills, shadow, out, frame_out);
     }
 }
 
+/// The refined inner shadow: the shadow mesh over the frame, and at a faded layer opacity the
+/// frame mesh with its vertex alphas compensated for the shadow painted over it.
+struct ShadedMesh {
+    /// The frame mesh to paint; `None` keeps the input mesh unchanged (full opacity).
+    frame: Option<Mesh>,
+    shadow: Mesh,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn inner_shadow_mesh(
+fn inner_shadow_meshes(
     mesh: &Mesh,
     fills: &[CameoFill],
     to_screen: &dyn Fn(Point) -> Pos2,
     shadow: &deckcraft_model::style::Shadow,
     scheme: &deckcraft_color::ColorScheme,
     tint: Color32,
-) -> Option<Mesh> {
+) -> Option<ShadedMesh> {
     let resolved = shadow.color.resolve(scheme, None);
     if resolved.a == 0 || tint.a() == 0 || !(shadow.dir.is_finite() && shadow.dist.is_finite() && shadow.blur.is_finite()) {
         return None;
@@ -1008,13 +1055,27 @@ fn inner_shadow_mesh(
         .iter()
         .map(|fill| (fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect()).collect(), fill.even_odd))
         .collect();
-    let style = InnerShadow { delta, sigma, r: resolved.r, g: resolved.g, b: resolved.b, a: f32::from(resolved.a) * f32::from(tint.a()) / 255.0 };
-    let mut out = Mesh::default();
+    let compose_frame = tint.a() < 255;
+    let style = InnerShadow {
+        delta,
+        sigma,
+        r: resolved.r,
+        g: resolved.g,
+        b: resolved.b,
+        color_alpha: f32::from(resolved.a) / 255.0,
+        opacity: f32::from(tint.a()) / 255.0,
+        compose_frame,
+    };
+    let mut shadow_out = Mesh::default();
+    let mut frame_out = Mesh::with_texture(mesh.texture_id);
     for tri in mesh.indices.as_chunks::<3>().0 {
-        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize].pos);
-        push_inner_shadow(&mut out, [a, b, c], 0, &fills_screen, &style);
+        let frame = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize]);
+        push_inner_shadow(frame, 0, &fills_screen, &style, &mut shadow_out, &mut frame_out);
     }
-    (!out.is_empty()).then_some(out)
+    if shadow_out.is_empty() {
+        return None;
+    }
+    Some(ShadedMesh { frame: compose_frame.then_some(frame_out), shadow: shadow_out })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1060,8 +1121,12 @@ fn cameo_shapes(
         }
         None => mesh,
     };
-    let shadow =
-        shape.effects.as_ref().and_then(|e| e.inner_shadow.as_ref()).and_then(|sh| inner_shadow_mesh(&mesh, &fills, to_screen, sh, scheme, tint));
+    let shaded =
+        shape.effects.as_ref().and_then(|e| e.inner_shadow.as_ref()).and_then(|sh| inner_shadow_meshes(&mesh, &fills, to_screen, sh, scheme, tint));
+    let (mesh, shadow) = match shaded {
+        Some(ShadedMesh { frame, shadow }) => (frame.unwrap_or(mesh), Some(shadow)),
+        None => (mesh, None),
+    };
     let mut shapes = Vec::new();
     if !opaque {
         // A dark backing over the same triangles, so a frame that arrives with transparency or not at
@@ -1625,11 +1690,8 @@ mod tests {
         let pres = deckcraft_model::Presentation::default();
         let slide = &pres.slides[0];
         let ctx = deckcraft_model::resolve::Ctx::for_slide(&pres, slide).expect("slide context");
-        let layout_shape = slide
-            .shapes
-            .iter()
-            .find(|sh| sh.ph_type() == Some(deckcraft_model::PhType::SubTitle))
-            .expect("the title layout's subtitle placeholder");
+        let layout_shape =
+            slide.shapes.iter().find(|sh| sh.ph_type() == Some(deckcraft_model::PhType::SubTitle)).expect("the title layout's subtitle placeholder");
         let expected = deckcraft_model::resolve::xfrm(&ctx, layout_shape);
         let cameo = deckcraft_model::Shape {
             id: deckcraft_model::ShapeId(4242),
@@ -2654,5 +2716,60 @@ mod tests {
                 "{axis}: the shadow actually reaches the edge"
             );
         }
+    }
+    /// The animation opacity fades the composed frame + inner shadow once: at 0.5 the frame and
+    /// the shadow over it together cover 0.5 of the background, not the 0.75 two independent
+    /// half-opaque draws give.
+    #[test]
+    fn a_faded_inner_shadow_applies_the_layer_opacity_once_to_the_frame_and_shadow() {
+        use deckcraft_model::style::{ColorRef, Effects, Shadow};
+        use std::collections::HashMap;
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("live", ColorImage::new([2, 2], vec![Color32::WHITE; 4]), TextureOptions::NEAREST);
+        let scheme = deckcraft_model::Theme::default().colors;
+        let (mut shape, mut x) = cameo("rect");
+        x.w = 120.0;
+        x.h = 120.0;
+        shape.effects = Some(Effects {
+            inner_shadow: Some(Shadow {
+                color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 0)),
+                blur: 0.0,
+                dist: 20.0,
+                dir: 0.0,
+                inner: true,
+                sx: 1.0,
+                sy: 1.0,
+                kx: 0.0,
+                ky: 0.0,
+                align: String::new(),
+                rotate_with_shape: true,
+            }),
+            ..Effects::default()
+        });
+        let opacity = 0.5;
+        let shapes = cameo_shapes(&texture, &shape, x, opacity, true, None, &placed(x), &scheme);
+        assert_eq!(shapes.len(), 2, "the shadow paints over the frame");
+        let (egui::Shape::Mesh(frame), egui::Shape::Mesh(shadow)) = (&shapes[0], &shapes[1]) else { panic!("two meshes") };
+        let frame_alpha: HashMap<(u32, u32), f32> =
+            frame.vertices.iter().map(|v| ((v.pos.x.to_bits(), v.pos.y.to_bits()), f32::from(v.color.a()) / 255.0)).collect();
+        let mut fully_shaded = 0;
+        for v in &shadow.vertices {
+            let b = f32::from(v.color.a()) / 255.0;
+            let a = frame_alpha.get(&(v.pos.x.to_bits(), v.pos.y.to_bits())).copied().expect("the frame shares the shadow's triangulation");
+            let combined = b + (1.0 - b) * a;
+            assert!((combined - opacity as f32).abs() <= 1.5 / 255.0, "combined coverage {combined} != {opacity}");
+            if (f64::from(v.pos.x) - x.x) >= x.w - 20.5 && (f64::from(v.pos.y) - x.y - 60.0).abs() < 40.0 && v.color.a() >= 127 {
+                fully_shaded += 1;
+                assert_eq!(a, 0.0, "an opaque shadow sample leaves no frame alpha under it");
+            }
+        }
+        assert!(fully_shaded > 0, "the shadow reaches the right edge at full coverage");
+        assert!(
+            frame
+                .vertices
+                .iter()
+                .any(|v| (f64::from(v.pos.x) - x.x) < 10.0 && (f32::from(v.color.a()) / 255.0 - opacity as f32).abs() <= 1.0 / 255.0),
+            "the unshadowed frame still paints at half opacity"
+        );
     }
 }

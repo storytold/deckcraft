@@ -400,6 +400,7 @@ fn a_replacement_visit_does_not_inherit_the_previous_lead_in() {
 
     let doc = doc_with(2);
     let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
     let mut mic: MicSlot = Some(Box::new(OneMic { samples: vec![0.5; 16] }));
     show.begin_recording_with_mic(&mut mic, true, 0.0);
     // The microphone is unmuted at 2.0 while no samples have arrived yet.
@@ -544,4 +545,42 @@ fn a_microphone_failure_during_the_take_is_reported_while_recording() {
     assert!(!show.mic_ok, "no further samples are expected from the failed device");
     let (_, _, samples) = show.narration.iter().find(|(index, _, _)| *index == 0).expect("samples before the failure are kept");
     assert_eq!(samples.len(), 16);
+}
+
+#[test]
+fn the_capture_clock_is_exposed_to_screen_readers() {
+    let mut h = harness(app_with(1));
+    open_record(&mut h, 0);
+    let clock = h.get_by_role_and_label(egui::accesskit::Role::Label, "00:00 / 00:00");
+    assert!(clock.rect().width() > 0.0, "the clock label occupies the painted text");
+}
+
+#[test]
+fn the_wheel_over_record_chrome_keeps_the_slide() {
+    let mut h = harness(app_with(3));
+    open_record(&mut h, 0);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 1000.0));
+    let layout = layout(full, &doc, &h.state().show.as_ref().unwrap().record_view);
+    let wheel = |h: &mut Harness<'static, SlideApp>, at: Pos2| {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(4);
+    };
+    let slide = |h: &Harness<'static, SlideApp>| h.state().show.as_ref().unwrap().state.slide;
+    wheel(&mut h, layout.notes.center());
+    assert_eq!(slide(&h), 0, "the wheel over the notes pane scrolls the notes, not the deck");
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    let overlay = h.state().show.as_ref().unwrap().record_view.overlay.expect("the teleprompter band is drawn while recording");
+    wheel(&mut h, overlay.center());
+    assert_eq!(slide(&h), 0, "the wheel over the teleprompter overlay stays on the slide");
+    wheel(&mut h, layout.slide.center());
+    assert_eq!(slide(&h), 1, "the wheel over the slide still turns the page");
 }

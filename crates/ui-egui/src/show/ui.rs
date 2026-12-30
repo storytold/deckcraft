@@ -245,6 +245,15 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
 /// direction drops the leftover. The line events are taken out of the frame so the canvas's own
 /// wheel navigation does not turn the page a second time.
 fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out) {
+    // Record chrome owns the wheel over it: a notch over long notes scrolls the notes, and one
+    // over the teleprompter band stays there. Only the slide canvas turns pages.
+    if show.record
+        && !show.recording_preview
+        && let Some(pos) = ctx.input(|i| i.pointer.hover_pos())
+        && show.record_view.chrome_contains(ctx.content_rect(), pos)
+    {
+        return;
+    }
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
     let act = !ctx.will_discard();
