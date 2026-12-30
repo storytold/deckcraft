@@ -191,7 +191,7 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
     }
 }
 
-fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
+pub(crate) fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
     dm_style::PictureFill {
         media: media_id_from(p.media),
         crop: p.crop,

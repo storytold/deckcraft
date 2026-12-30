@@ -394,3 +394,24 @@ fn a_repeated_slide_entry_does_not_shift_a_cameo_onto_the_next_slide() {
         assert_eq!(flags, vec![true, false], "the second slide's picture is not a Cameo");
     }
 }
+
+/// An SVG Cameo's blip names no image of its own; the extension's `r:embed` must still resolve to
+/// the SVG part through the slide's relationships, or PowerPoint cannot draw the placeholder.
+#[test]
+fn an_svg_cameo_blip_extension_points_at_its_image_part() {
+    let bytes = deckcraft_pptx::export(&deck("cameo-placeholder.svg", svg())).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(!xml.contains("<a:blip r:embed"), "the blip itself names no image: {xml}");
+    let ext = xml.find("<asvg:svgBlip").expect("an svgBlip extension");
+    let blip = &xml[ext..];
+    let at = blip.find("r:embed=\"").expect("the extension names a relationship") + "r:embed=\"".len();
+    let end = blip[at..].find('"').map(|o| at + o).expect("the attribute closes");
+    let rid = &blip[at..end];
+    let rels = part(&bytes, "ppt/slides/_rels/slide1.xml.rels");
+    let rel = rels.find(&format!("Id=\"{rid}\"")).expect("the extension's relationship exists");
+    let tail = &rels[rel..];
+    let ts = tail.find("Target=\"").expect("the relationship has a target") + "Target=\"".len();
+    let te = tail[ts..].find('"').map(|o| ts + o).expect("the target closes");
+    assert!(tail[ts..te].ends_with("image1.svg"), "the relationship names the SVG part: {}", &tail[ts..te]);
+    assert!(entries(&bytes).iter().any(|(name, _)| name == "ppt/media/image1.svg"), "the SVG part is in the package");
+}

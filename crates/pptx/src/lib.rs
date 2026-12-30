@@ -487,12 +487,31 @@ fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se
 /// here, keeping the feed's raw settings so PowerPoint's background survives a save.
 const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
 const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
+/// PowerPoint's `asvg:svgBlip` extension: a vector placeholder rides in the blip's extension
+/// list, with no `r:embed` on the blip itself.
+const SVG_BLIP_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 
-fn collect_cameos(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
+/// One Cameo the export must mark, keyed by the shape id the writer gave its picture.
+struct CameoOut {
+    spid: u32,
+    cameo: deckcraft_model::Cameo,
+    /// The fill is an embedded SVG placeholder: PowerPoint keeps it as `asvg:svgBlip`.
+    svg_fill: bool,
+}
+
+fn is_svg_item(m: &deckcraft_model::MediaItem) -> bool {
+    m.content_type == "image/svg+xml" || m.name.to_ascii_lowercase().ends_with(".svg")
+}
+
+fn collect_cameos(p: &Presentation, shapes: &[Shape], out: &mut Vec<CameoOut>) {
     assign_spids(shapes, |spid, s| {
-        if let Some(c) = s.cameo.clone() {
-            out.push((spid, c));
-        }
+        let Some(cameo) = s.cameo.clone() else { return };
+        let svg_fill = match &s.kind {
+            ShapeKind::Picture { fill } => p.media(fill.media).is_some_and(|m| is_svg_item(m) && !(m.data.is_empty() && m.link.is_some())),
+            _ => false,
+        };
+        out.push(CameoOut { spid, cameo, svg_fill });
     });
 }
 
@@ -511,43 +530,79 @@ fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcr
     false
 }
 
-/// Add the Cameo extension to the pictures that carry one, just inside `p:cNvPicPr`.
-fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> Vec<u8> {
+/// Add the Cameo extension to the pictures that carry one, just inside `p:cNvPicPr`, and write a
+/// vector placeholder's relationship into its blip's `asvg:svgBlip` extension.
+fn patch_slide_cameo(bytes: &[u8], cameos: &[CameoOut]) -> Vec<u8> {
     if cameos.is_empty() {
         return bytes.to_vec();
     }
     let mut xml = String::from_utf8_lossy(bytes).into_owned();
-    for (id, cameo) in cameos {
+    for cam in cameos {
+        let id = cam.spid;
         let marker = format!("<p:cNvPr id=\"{id}\"");
-        let Some(at) = xml.find(&marker) else { continue };
-        let Some(nv) = xml[at..].find("<p:cNvPicPr") else { continue };
-        let open = at + nv;
-        let Some(end) = xml[open..].find('>') else { continue };
-        let close = open + end + 1;
-        // Only this picture's non-visual properties matter: a marker written for an earlier
-        // Cameo on the same slide must not suppress later ones.
-        if xml[open..close].contains("liveFeedProps") {
-            continue;
+        if let Some(at) = xml.find(&marker)
+            && let Some(open) = xml[at..].find("<p:cNvPicPr").map(|o| at + o)
+            && let Some(end) = xml[open..].find('>')
+        {
+            let close = open + end + 1;
+            // Only this picture's non-visual properties matter: a marker written for an earlier
+            // Cameo on the same slide must not suppress later ones.
+            if !xml[open..close].contains("liveFeedProps") {
+                let feed = cam
+                    .cameo
+                    .raw
+                    .as_deref()
+                    .and_then(|raw| {
+                        let doc = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+                        if doc.local() != "liveFeedProps" {
+                            return None;
+                        }
+                        if feed_has_rel_refs(&doc) {
+                            return None;
+                        }
+                        Some(doc.to_xml())
+                    })
+                    .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
+                let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
+                let close_tag = xml[open..].find("</p:cNvPicPr>").map(|o| open + o).unwrap_or(close);
+                xml.insert_str(close_tag, &ext);
+            }
         }
-        let feed = cameo
-            .raw
-            .as_deref()
-            .and_then(|raw| {
-                let doc = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
-                if doc.local() != "liveFeedProps" {
-                    return None;
-                }
-                if feed_has_rel_refs(&doc) {
-                    return None;
-                }
-                Some(doc.to_xml())
-            })
-            .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
-        let ext = format!("<a:extLst><a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext></a:extLst>");
-        let close_tag = xml[open..].find("</p:cNvPicPr>").map(|o| open + o).unwrap_or(close);
-        xml.insert_str(close_tag, &ext);
+        if cam.svg_fill {
+            patch_svg_blip(&mut xml, id);
+        }
     }
     xml.into_bytes()
+}
+
+/// Rewrite the blip of picture `id` into the form PowerPoint writes for a vector placeholder: the
+/// blip itself names no image and the relationship rides in its `asvg:svgBlip` extension, after
+/// the adjustments the blip carries.
+fn patch_svg_blip(xml: &mut String, id: u32) {
+    let marker = format!("<p:cNvPr id=\"{id}\"");
+    let Some(at) = xml.find(&marker) else { return };
+    let after = at + marker.len();
+    let Some((ShapeOwner::Pic, pic_end)) = owning_shape_end(xml, at, after) else { return };
+    let Some(bl) = xml[after..pic_end].find("<a:blip").map(|o| after + o) else { return };
+    let Some(gt) = xml[bl..pic_end].find('>').map(|o| bl + o) else { return };
+    let Some(rid) = xml[bl..gt].find("r:embed=\"").and_then(|o| {
+        let start = bl + o + "r:embed=\"".len();
+        let len = xml[start..pic_end].find('"')?;
+        Some(xml[start..start + len].to_string())
+    }) else {
+        return;
+    };
+    let ext = format!("<a:extLst><a:ext uri=\"{SVG_BLIP_URI}\"><asvg:svgBlip xmlns:asvg=\"{NS_ASVG}\" r:embed=\"{rid}\"/></a:ext></a:extLst>");
+    if xml.as_bytes().get(gt - 1) == Some(&b'/') {
+        xml.replace_range(bl..gt + 1, &format!("<a:blip>{ext}</a:blip>"));
+        return;
+    }
+    // The blip keeps its adjustments; only its own relationship moves into the extension.
+    let tag = xml[bl..=gt].replace(&format!(" r:embed=\"{rid}\""), "");
+    xml.replace_range(bl..gt + 1, &tag);
+    if let Some(close) = xml[bl..].find("</a:blip>").map(|o| bl + o) {
+        xml.insert_str(close, &ext);
+    }
 }
 
 /// Does this feed (or anything under it) use a relationship id in the `r:` namespace?
@@ -639,6 +694,94 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
         set_cameo_by_id(shapes, id, cameo);
     }
+}
+
+/// What the shared blip reader needs while deckcraft reads a vector placeholder: the slide's
+/// relationships, and each image part registered on the presentation.
+struct SvgBlipSrc<'a, 'b> {
+    pkg: &'a mut craft_opc::LazyPackage<'b>,
+    rels: craft_opc::Rels,
+    pres: &'a mut Presentation,
+}
+
+impl craft_drawingml::part::Source for SvgBlipSrc<'_, '_> {
+    fn rel(&self, id: &str) -> Option<craft_drawingml::part::Rel> {
+        self.rels.by_id(id).map(|r| craft_drawingml::part::Rel { target: r.target.clone(), external: r.external })
+    }
+    fn media(&mut self, target: &str, external: bool) -> Option<craft_drawingml::MediaId> {
+        if external {
+            return None;
+        }
+        let bytes = self.pkg.read_limited(target, craft_pptx::MAX_PART).ok()??;
+        let name = craft_opc::file_of(target).to_string();
+        let id = self.pres.add_media(&name, media_content_type(target), bytes)?;
+        Some(craft_drawingml::MediaId(id.0))
+    }
+}
+
+/// The shared reader follows only the blip's own `r:embed`, so a vector placeholder — whose image
+/// lives in the blip's `asvg:svgBlip` extension and nowhere else — reads as a shape with no fill.
+/// Read those fills here from the extension, so the picture and its adjustments survive.
+fn svg_blip_fills(
+    pkg: &mut craft_opc::LazyPackage<'_>,
+    part: &str,
+    slide: &craft_xml::El,
+    pres: &mut Presentation,
+) -> Vec<(u32, deckcraft_model::style::PictureFill)> {
+    let Ok(rels) = pkg.rels(part) else { return Vec::new() };
+    let mut src = SvgBlipSrc { pkg, rels, pres };
+    let mut out = Vec::new();
+    for pic in slide.find_all(craft_xml::Local("pic")).take(10_000) {
+        let Some(id) = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id")) else {
+            continue;
+        };
+        let Some(fill) = pic.child(craft_xml::Local("blipFill")) else { continue };
+        let Some(blip) = fill.child(craft_xml::Local("blip")) else { continue };
+        // Only a blip that names no image of its own; one with an `r:embed` was already read.
+        if blip.attr_local("r:embed").is_some_and(|v| !v.is_empty()) || blip.attr_local("r:link").is_some_and(|v| !v.is_empty()) {
+            continue;
+        }
+        let Some(rid) = blip
+            .child(craft_xml::Local("extLst"))
+            .and_then(|exts| {
+                exts.elements()
+                    .filter(|e| e.is(craft_xml::Local("ext")) && e.attr_local("uri") == Some(SVG_BLIP_URI))
+                    .find_map(|e| e.child(craft_xml::Local("svgBlip")).and_then(|s| s.attr_local("r:embed")).filter(|v| !v.is_empty()))
+            })
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let mut el = fill.clone();
+        if let Some(b) = el.child_mut(craft_xml::Local("blip")) {
+            b.attrs.push(("r:embed".to_string(), rid));
+        }
+        if let Some(pf) = craft_drawingml::read::blip_fill(&mut src, &el) {
+            out.push((id, convert::picture_fill_from(pf)));
+        }
+    }
+    out
+}
+
+fn apply_picture_fills(shapes: &mut [deckcraft_model::Shape], fills: Vec<(u32, deckcraft_model::style::PictureFill)>) {
+    for (id, fill) in fills {
+        set_picture_fill_by_id(shapes, id, fill);
+    }
+}
+
+fn set_picture_fill_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, fill: deckcraft_model::style::PictureFill) -> bool {
+    for s in shapes.iter_mut() {
+        if s.id.0 == id {
+            s.kind = ShapeKind::Picture { fill };
+            return true;
+        }
+        if let ShapeKind::Group { children, .. } = &mut s.kind
+            && set_picture_fill_by_id(children, id, fill.clone())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Private recording extensions: PowerPoint ignores them, DeckCraft reads the take back.
@@ -1081,9 +1224,15 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
+        // A vector placeholder's blip names no image of its own (the shared reader drops its
+        // fill): read the fill from the `asvg:svgBlip` extension.
+        let fills = if sb.windows(7).any(|w| w == b"svgBlip") { svg_blip_fills(&mut pkg, &target, &se, pres) } else { Vec::new() };
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         if need_cameo {
             apply_cameo(&sb, &mut std::sync::Arc::make_mut(slide_arc).shapes);
+        }
+        if !fills.is_empty() {
+            apply_picture_fills(&mut std::sync::Arc::make_mut(slide_arc).shapes, fills);
         }
         if let Some(ids) = read_slide_narration(&sb) {
             apply_narration(&mut std::sync::Arc::make_mut(slide_arc).shapes, &ids);
@@ -1544,12 +1693,12 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         .collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    let slide_cameos: Vec<Vec<(u32, deckcraft_model::Cameo)>> = p
+    let slide_cameos: Vec<Vec<CameoOut>> = p
         .slides
         .iter()
         .map(|s| {
             let mut out = Vec::new();
-            collect_cameos(&s.shapes, &mut out);
+            collect_cameos(p, &s.shapes, &mut out);
             out
         })
         .collect();
