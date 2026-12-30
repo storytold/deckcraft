@@ -20,7 +20,7 @@ The summary between `<!-- SUMMARY -->
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
 | P1 | 65 | 45 | 16 | 4 | 82% |
-| P2 | 55 | 18 | 26 | 11 | 56% |
+| P2 | 55 | 18 | 27 | 10 | 57% |
 
 | Area | Parity |
 |---|---|
@@ -40,7 +40,7 @@ The summary between `<!-- SUMMARY -->
 | Media | 67% |
 | Transitions | 100% |
 | Animations | 85% |
-| Slide show | 68% |
+| Slide show | 70% |
 | Review | 70% |
 | Draw | 50% |
 | Undo & clipboard | 100% |
