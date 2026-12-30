@@ -3932,3 +3932,30 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn chart_outer_border_strokes_inside_frame_and_respects_no_fill() {
+    use deckcraft_model::style::Line;
+    let mut c = Chart::sample(ChartType::Column);
+    c.chart_fill = Some(Fill::solid(ColorRef::rgb(Rgba::WHITE)));
+    c.chart_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 4.0));
+    let sh = Shape { id: ShapeId(901), xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    for (x, y) in [(42, 140), (338, 140), (190, 42), (190, 238)] {
+        let px = img.pixel(x, y);
+        assert!(px[0] > 200 && px[1] < 50 && px[2] < 50, "expected red border at ({x}, {y}), got {px:?}");
+    }
+    assert_eq!(img.pixel(38, 140), [255, 255, 255, 255], "border must stay inset inside frame");
+
+    let mut no_border = Chart::sample(ChartType::Column);
+    no_border.chart_fill = Some(Fill::solid(ColorRef::rgb(Rgba::WHITE)));
+    no_border.chart_line = Some(Line::none());
+    let sh = Shape {
+        id: ShapeId(902),
+        xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)),
+        kind: ShapeKind::Chart(Box::new(no_border)),
+        ..Default::default()
+    };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(42, 140), [255, 255, 255, 255], "noFill border must not draw");
+}

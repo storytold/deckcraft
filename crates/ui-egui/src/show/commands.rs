@@ -116,6 +116,19 @@ pub(crate) enum ShowCommands {
     Digit9,
 }
 
+impl ShowCommands {
+    /// Whether the command still works in a window while its slide grid is open: the grid covers the slide, not the
+    /// timer, and a presenter's grid leaves the audience's screen in view.
+    pub(crate) fn works_over_grid(self, window: ShowWindow) -> bool {
+        use ShowCommands::*;
+        match self {
+            Grid | Cancel | Back | Help | Timer | TimerReset | End => true,
+            Black | White => window == ShowWindow::Presenter,
+            _ => false,
+        }
+    }
+}
+
 /// Run one command in its target window and apply its navigation action before returning.
 pub(crate) fn run_command(
     show: &mut Show,
@@ -128,7 +141,7 @@ pub(crate) fn run_command(
     use ShowCommands::*;
     let presenter = window == ShowWindow::Presenter;
     let grid = if presenter { show.presenter_grid } else { show.grid };
-    if help_blocks(show, command) || (grid && !matches!(command, Grid | Cancel | Back | Help)) {
+    if help_blocks(show, command) || (grid && !command.works_over_grid(window)) {
         return true;
     }
     let digit = match command {

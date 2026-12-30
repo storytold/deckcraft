@@ -245,6 +245,59 @@ fn presenter_all_slides_does_not_cover_the_audience_screen() {
     assert!(!harness.state().show.as_ref().unwrap().presenter_grid, "G again closes it");
 }
 
+/// #3360: with All slides open in the Presenter View, the buttons that don't need the slide still work, and the
+/// others are disabled instead of doing nothing.
+#[test]
+fn presenter_buttons_work_or_are_disabled_while_all_slides_is_open() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.first", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut h = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().show = Some(Show::new(&doc, 0, false, true));
+    h.run_steps(2);
+    // The audience's own bar has buttons of the same names.
+    fn button<'h>(h: &'h egui_kittest::Harness<'_, SlideApp>, label: &'h str) -> egui_kittest::Node<'h> {
+        let presenter = h.get_by(|node| node.role() == Role::Dialog && node.label().is_some_and(|l| l.contains("Presenter View")));
+        presenter.get_by_role_and_label(Role::Button, label)
+    }
+    let click = |h: &mut egui_kittest::Harness<'_, SlideApp>, label: &str| {
+        button(h, label).click();
+        h.run_steps(2);
+    };
+    let blocked =
+        |h: &egui_kittest::Harness<'_, SlideApp>| ["◀ Previous", "Next ▶", "Zoom"].map(|label| button(h, label).accesskit_node().is_disabled());
+    assert_eq!(blocked(&h), [false; 3], "every button works over the slide");
+    click(&mut h, "All slides");
+    assert_eq!(blocked(&h), [true; 3], "these need the slide");
+    click(&mut h, "Pause");
+    assert!(h.state().show.as_ref().unwrap().timer.paused(), "Pause");
+    click(&mut h, "Reset");
+    assert_eq!(h.state().show.as_ref().unwrap().timer.elapsed(h.ctx.input(|i| i.time)), 0.0, "Reset");
+    click(&mut h, "Resume");
+    assert!(!h.state().show.as_ref().unwrap().timer.paused(), "Resume");
+    for (label, blank) in [("Black", Blank::Black), ("White", Blank::White)] {
+        click(&mut h, label);
+        assert_eq!(h.state().show.as_ref().unwrap().blank, Some(blank), "{label}");
+    }
+    let page_down = |h: &mut egui_kittest::Harness<'_, SlideApp>| {
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(2);
+        h.state().session.active().unwrap().selection.slide
+    };
+    assert_eq!(page_down(&mut h), 0, "the editor behind the show takes no keys");
+    assert!(h.state().show.as_ref().unwrap().presenter_grid, "none of them closes the grid");
+    click(&mut h, "All slides");
+    assert_eq!(blocked(&h), [false; 3], "back with the slide");
+    click(&mut h, "All slides");
+    click(&mut h, "End Show");
+    assert!(h.state().show.is_none(), "End Show");
+    assert_eq!(page_down(&mut h), 1, "the editor takes the key without the show");
+}
+
 /// The All slides cells the control channel reports are the tiles the sheet draws, padding and heading included, so a
 /// driver's click on a reported cell lands on its slide.
 #[test]
