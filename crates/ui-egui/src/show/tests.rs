@@ -2042,6 +2042,7 @@ fn startup_silence_is_padded_under_the_narration_owner() {
         fn start(&mut self) -> Result<(), String> {
             Ok(())
         }
+        fn stop(&mut self) {}
         fn take(&mut self) -> (u32, Vec<f32>) {
             (48_000, vec![0.25; 48_000])
         }

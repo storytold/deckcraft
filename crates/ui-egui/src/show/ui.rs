@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{cancel_pending_media, media_bar_height, media_bar_target, run_media_cues, run_pending_media, shapes_under_pointer, show_media};
+use super::media::{cancel_pending_media, media_bar_height, media_bar_target, shapes_under_pointer, show_media};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};

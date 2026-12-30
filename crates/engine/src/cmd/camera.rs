@@ -640,42 +640,34 @@ mod tests {
     #[test]
     fn locked_cameos_keep_their_geometry_when_styled() {
         let mut s = Session::with_new();
-        s.execute("slide.new", &json!({})).expect("slide");
-        s.execute("insert.cameo", &json!({"all": true})).expect("cameo");
-        let ids: Vec<(usize, u32)> = s
-            .doc()
-            .expect("doc")
-            .doc
-            .slides
-            .iter()
-            .enumerate()
-            .map(|(i, sl)| (i, sl.shapes.iter().find(|sh| sh.is_cameo()).expect("cameo").id.0))
-            .collect();
+        s.execute("insert.cameo", &json!({})).expect("cameo A");
+        s.execute("insert.cameo", &json!({})).expect("cameo B");
+        let ids: Vec<u32> = cameo_shapes(&s).iter().map(|sh| sh.id.0).collect();
+        assert_eq!(ids.len(), 2, "both Cameos are on the current slide");
         // Give both Cameos a rectangular shape, lock the second, then ask for a circle.
-        s.execute("selection.select", &json!({"ids": [ids[0].1, ids[1].1]})).expect("select");
-        s.execute("camera.style", &json!({"style": "simpleFrameRectangle", "ids": [ids[0].1, ids[1].1]})).expect("rectangle");
-        s.execute("shape.lock", &json!({"id": ids[1].1, "locked": true})).expect("lock");
-        s.execute("selection.select", &json!({"ids": [ids[1].1]})).expect("select locked");
-        let r = s.execute("camera.style", &json!({"style": "simpleFrameCircle"})).expect("style locked");
-        assert_eq!(r["geometryRefused"], json!([ids[1].1]), "the locked geometry change is reported");
+        s.execute("selection.select", &json!({"ids": ids})).expect("select");
+        s.execute("camera.style", &json!({"style": "simpleFrameRectangle"})).expect("rectangle");
+        s.execute("shape.lock", &json!({"id": ids[1], "locked": true})).expect("lock");
+        s.execute("selection.select", &json!({"ids": [ids[1]]})).expect("select locked");
+        let r = s.execute("camera.style", &json!({"style": "centerShadowCircle"})).expect("style locked");
+        assert_eq!(r["geometryRefused"], json!([ids[1]]), "the locked geometry change is reported");
         let locked = &cameo_shapes(&s)[1];
         assert_eq!(locked.geom.preset_name(), Some("rect"), "the locked Cameo keeps its Camera Shape");
-        assert_eq!(locked.line.as_ref().and_then(|l| l.width), Some(6.0), "its permitted frame still changes");
-        assert!(locked.effects.is_some());
+        assert!(locked.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some(), "its permitted effect still applies");
         // Make the unlocked Cameo circular, then Apply to All copies its frame and effects from
         // that source but cannot reshape the locked target either.
-        s.execute("selection.select", &json!({"ids": [ids[0].1]})).expect("select source");
+        s.execute("selection.select", &json!({"ids": [ids[0]]})).expect("select source");
         s.execute("camera.style", &json!({"style": "simpleFrameCircle"})).expect("circle source");
         let r = s.execute("camera.applyToAll", &json!({})).expect("apply");
         assert_eq!(r["styled"], 2);
-        assert_eq!(r["geometryRefused"], json!([ids[1].1]), "the locked target's geometry change is reported");
+        assert_eq!(r["geometryRefused"], json!([ids[1]]), "the locked target's geometry change is reported");
         let shapes = cameo_shapes(&s);
         assert_eq!(shapes[0].geom.preset_name(), Some("ellipse"));
         assert_eq!(shapes[1].geom.preset_name(), Some("rect"), "the locked target keeps its geometry");
-        assert_eq!(super::style_of(&shapes[1]), Some("simpleFrameRectangle"), "the copied frame is still the rectangle style's");
+        assert_eq!(super::style_of(&shapes[1]), Some("simpleFrameRectangle"), "the copied frame is read against the geometry the lock kept");
         // A locked Cameo's `all` style call reports it too and leaves the unlocked one reshaped.
         let r = s.execute("camera.style", &json!({"style": "centerShadowCircle", "all": true})).expect("all");
-        assert_eq!(r["geometryRefused"], json!([ids[1].1]));
+        assert_eq!(r["geometryRefused"], json!([ids[1]]));
         let shapes = cameo_shapes(&s);
         assert_eq!(shapes[0].geom.preset_name(), Some("ellipse"));
         assert_eq!(shapes[1].geom.preset_name(), Some("rect"));
