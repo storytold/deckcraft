@@ -948,9 +948,18 @@ impl Show {
         self.state.remap_runs(&dmap);
         if old_slide != new_ids.get(slide).copied() {
             // The slide that was shown is gone: its animation state does not apply to the
-            // survivor, which is entered as a fresh slide.
+            // survivor, which is entered as a fresh slide. Its step clock and media cues start
+            // at the replacement boundary, not at the deleted slide's step clock, so an
+            // automatic entrance plays instead of being overdue at once.
             self.state.enter_replacement(doc, slide);
             self.timeline = None;
+            self.trans = None;
+            self.step_start = now;
+            self.step_end = now;
+            self.media_clock = None;
+            self.media_cues.clear();
+            self.pending_media.clear();
+            self.after_enter(doc, now);
         }
         self.media_slide = self.media_slide.and_then(|i| dmap.get(i).copied().flatten());
         self.last_viewed = self.last_viewed.and_then(|i| dmap.get(i).copied().flatten());
@@ -963,17 +972,22 @@ impl Show {
         // Visit timing is keyed by slide identity, not index: a reordered slide keeps its visit
         // clock and its stored prefix, while a deletion that moves the visit to another slide
         // starts the survivor's visit (and its leading-silence clock) at the deletion moment.
-        // A muted slide that is deleted hands its muted seconds to the survivor: the deleted
-        // slide's silence would never be heard, and the microphone is still off. The interval is
-        // rebound to the survivor at 0 s, so the time it stays muted there is padded when the
-        // microphone is opened again.
+        // A muted slide that is deleted keeps its muted seconds as silence in its own take
+        // content: the silence belongs to the slide that was on screen, stays with it if an undo
+        // restores it, and travels in the recovery payload if it does not. The microphone is
+        // still off on the survivor, whose interval reopens at 0 s on its own visit clock so its
+        // narration, timing, ink and laser keep one offset. A plain reorder keeps the current
+        // remap.
         if let Some((muted_slide, start)) = self.narration_muted
             && old_ids.get(muted_slide).is_some_and(|id| !new_ids.contains(id))
         {
-            let elapsed = (now - self.slide_start).max(0.0);
-            let survivor = dm(muted_slide);
-            self.pad_narration(survivor, (elapsed - start).max(0.0));
-            self.narration_muted = Some((survivor, 0.0));
+            if self.keeps_recording() {
+                let elapsed = (now - self.slide_start).max(0.0);
+                self.pad_narration(cm(muted_slide), (elapsed - start).max(0.0));
+                self.narration_muted = Some((dm(muted_slide), 0.0));
+            } else {
+                self.narration_muted = None;
+            }
         } else if let Some((slide, _)) = &mut self.narration_muted {
             *slide = cm(*slide);
         }
