@@ -395,8 +395,9 @@ mod tests {
         // A hostile tolerance falls back to the normal threshold rather than refusing to snap.
         assert!(straighten(&[(300.0, 500.0, 1.0), (340.0, 500.0, 1.0)], &r, f64::NAN).is_none(), "far from the ruler");
         assert!(straighten(&[(300.0, 231.0, 1.0), (340.0, 232.0, 1.0)], &r, f64::NAN).is_some());
-        // A degenerate stroke (both ends project to one spot) draws nothing.
-        let dot = [(300.0, 260.0, 1.0), (300.0, 261.0, 1.0)];
+        // A degenerate stroke on the edge (both ends project to one spot) draws nothing. The
+        // samples sit inside the snap tolerance, so only the minimum-extent check rejects it.
+        let dot = [(300.0, 227.0, 1.0), (300.0, 228.0, 1.0)];
         assert!(straighten(&dot, &r, SNAP).is_none());
     }
 

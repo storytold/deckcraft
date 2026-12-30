@@ -1285,6 +1285,47 @@ fn clicking_away_from_the_angle_field_commits_it() {
     assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the angle was committed: {:?}", h.state().session.view.ruler);
 }
 
+/// #1964: an accessibility activation of the dial opens the angle editor with no pointer input.
+#[test]
+fn an_accessibility_click_on_the_dial_opens_the_angle_editor() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Ruler angle").click_accesskit();
+    h.run_steps(2);
+    let editor = h.get_by_role_and_label(Role::TextInput, "Ruler angle");
+    assert!(editor.is_focused(), "the accessibility click opened the angle editor");
+}
+
+/// #1964: an angle editor hidden by an animation preview asks for the keyboard focus again when
+/// the overlay returns, so clicking away still commits and closes it.
+#[test]
+fn the_angle_editor_regains_focus_after_an_animation_preview() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [50.0, 50.0, 100.0, 50.0]})).unwrap();
+    h.state_mut().session.execute("animation.set", &json!({"effect": "fade", "duration": 4000})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    click(&mut h, dial);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Ruler angle").is_focused(), "the field takes the focus when it opens");
+    // The preview takes the overlay away, so egui drops the field's focus.
+    h.state_mut().run("animation.preview", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().anim_preview.is_some(), "the preview is running");
+    h.state_mut().run("animation.preview", json!({"on": false})).unwrap();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Ruler angle").is_focused(), "the returned field asked for focus again");
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    let away = screen(h.state(), 600.0, 500.0);
+    click(&mut h, away);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the click away committed the typed angle: {:?}", h.state().session.view.ruler);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ruler angle").is_none(), "the click away closed the field");
+}
+
 /// #1964: a freeform gesture stays pending between clicks, and the dial is hover-only while it
 /// is, so a click on the dial adds the next vertex instead of being withheld from the tool.
 #[test]

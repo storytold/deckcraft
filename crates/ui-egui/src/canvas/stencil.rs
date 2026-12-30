@@ -64,9 +64,17 @@ fn grab_id(ui: &Ui) -> egui::Id {
 }
 
 /// Drop a grab kept across a pass that does not show the overlay (an animation preview), so a
-/// release there cannot leave a stale grab for the next press.
+/// release there cannot leave a stale grab for the next press. The angle field disappears with
+/// the overlay too and egui drops its focus, so clear the flag that says it already asked for
+/// focus: it must ask again when the overlay returns, or clicking away cannot close it.
 pub(super) fn forget_grab(ui: &Ui) {
-    ui.data_mut(|d| d.remove_temp::<Option<Grab>>(grab_id(ui)));
+    ui.data_mut(|d| {
+        d.remove_temp::<Option<Grab>>(grab_id(ui));
+        if let Some(mut ed) = d.get_temp::<AngleEdit>(edit_id(ui)) {
+            ed.focused = false;
+            d.insert_temp(edit_id(ui), ed);
+        }
+    });
 }
 
 /// Wheel notches left over from the last frame: a trackpad sends a few points at a time, so the
@@ -296,6 +304,13 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
     }
     // The dial with the keyboard focus opens the angle editor, like a click on it does.
     if ui.memory(|m| m.has_focus(dial_id(ui))) && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
+        ui.data_mut(|d| d.insert_temp(edit_id(ui), AngleEdit::default()));
+        ui.ctx().request_repaint();
+        consumed = true;
+    }
+    // An accessibility activation is a click with no pointer press or release, and needs no
+    // pointer position. Pointer clicks are handled in the release block above.
+    if !pressed && !released && grab.is_none() && dial.clicked() {
         ui.data_mut(|d| d.insert_temp(edit_id(ui), AngleEdit::default()));
         ui.ctx().request_repaint();
         consumed = true;
