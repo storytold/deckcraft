@@ -392,6 +392,28 @@ fn stacked_areas_do_not_cover_those_under_them() {
     assert!(red > 5000 && blue > 5000, "{red} {blue}");
 }
 
+/// Areas on the secondary axis are a stack of their own, from that axis's zero.
+#[test]
+fn stacked_areas_on_two_axes_are_two_stacks() {
+    let mut c = Chart::sample(ChartType::Combo);
+    let series = |v: f64, rgb, secondary_axis| deckcraft_model::chart::Series {
+        values: vec![Some(v), Some(v)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        kind: Some(ChartType::StackedArea),
+        secondary_axis,
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into()];
+    c.series = vec![series(100.0, Rgba::rgb(255, 0, 0), false), series(10.0, Rgba::rgb(0, 0, 255), true)];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(782), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let blue =
+        (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| img.pixel(*x, *y)[2] > 200 && img.pixel(*x, *y)[0] < 80).count();
+    assert!(blue > 5000, "{blue}");
+}
+
 #[test]
 fn column_series_draw_their_pattern_fill_and_no_fill_with_their_outline() {
     // Three column series, as PowerPoint draws them: a red-on-yellow pattern, no fill with a blue

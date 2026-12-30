@@ -990,13 +990,16 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
     let zero = draw.zero;
     let base = draw.base;
     let err_marks = &mut draw.error_marks;
-    let mut acc = vec![0.0; ncat];
+    // The top of the stack at each category, on the main and the secondary value axis.
+    let mut tops = [vec![0.0; ncat], vec![0.0; ncat]];
     for (si, s) in c.series.iter().enumerate() {
         let kind = c.series_kind(s);
         if kind.is_bar_like() || kind == ChartType::Stock {
             continue;
         }
         let sec = c.on_secondary(s);
+        let [main, secondary] = &mut tops;
+        let acc = if sec { secondary } else { main };
         let stacked = kind.stacked();
         let area_kind = matches!(kind, ChartType::Area | ChartType::StackedArea | ChartType::FilledRadar);
         let col = if area_kind { series_fill(rctx, c, si, Some(s)) } else { series_line(rctx, c, si, s) };
