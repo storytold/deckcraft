@@ -347,8 +347,8 @@ fn required_planes(format: cameras::PixelFormat, width: usize, height: usize, st
             }
             let y = (height - 1).checked_mul(y_stride)?.checked_add(width)?;
             // The chroma plane holds `ceil(height/2)` rows of `ceil(width/2)` samples, two bytes each.
-            let uv_rows = (height + 1) / 2;
-            let uv_row_bytes = ((width + 1) / 2).checked_mul(2)?;
+            let uv_rows = height.div_ceil(2);
+            let uv_row_bytes = width.div_ceil(2).checked_mul(2)?;
             let uv = uv_rows.checked_sub(1)?.checked_mul(y_stride)?.checked_add(uv_row_bytes)?;
             Some(PlaneNeed::Raw { primary: y, secondary: uv })
         }
