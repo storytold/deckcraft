@@ -44,6 +44,9 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, now: f64) -> bool {
     });
 
     rec.more_open = shown.is_some();
+    // The popup is another layer: its rectangle is stored so the wheel over the menu is not
+    // the slide's (chrome_contains).
+    rec.more_rect = shown.as_ref().map(|shown| shown.response.rect);
     shown.map(|shown| shown.inner).unwrap_or(false)
 }
 

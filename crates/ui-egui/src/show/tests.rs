@@ -2586,3 +2586,78 @@ fn a_recording_preview_schedules_a_repaint_at_the_next_ink_stamp() {
     assert_eq!(show.next_wake(&doc, 9.0), Some(12.0), "and later strokes are scheduled in order");
     assert_eq!(show.next_wake(&doc, 12.5), Some(30.0), "with every stroke shown only the slide's after timing remains");
 }
+
+/// A slide deleted while it is on screen keeps its visit: after Undo restores the slide, ink
+/// drawn on a later visit is offset by the time it was on screen before the deletion.
+#[test]
+fn ink_on_a_slide_restored_by_undo_is_offset_by_the_deleted_visit() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let ids: Vec<deckcraft_model::SlideId> = before.slides.iter().map(|sl| sl.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    s.execute("slide.delete", &json!({"ids": [a]})).unwrap();
+    let after = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&before, 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.state.slide = 0;
+    show.timing_slide = 0;
+    show.narration_slide = 0;
+    show.slide_start = 0.0;
+    show.timing_base = 0.0;
+    // Record slide A for two seconds, then delete it.
+    let mut mic: super::MicSlot = None;
+    show.finalize_deleted_capture(&ids, &[b], &mut mic, 2.0);
+    show.remap_slide_order(&ids, &[b], &after, 2.0);
+    assert_eq!(show.ink_visits, vec![(1, 2.0)], "the deleted slide's visit follows its identity");
+    // Undo restores the slide.
+    s.execute("edit.undo", &json!({})).unwrap();
+    let restored = s.active().unwrap().doc.clone();
+    assert_eq!(restored.slides.iter().map(|sl| sl.id).collect::<Vec<_>>(), ids);
+    show.remap_slide_order(&[b], &ids, &restored, 2.5);
+    assert_eq!(show.ink_visits, vec![(0, 2.0)], "the restored slide carries its earlier visit");
+    // Return to A and draw 500 ms into the visit.
+    let back = show.state.goto(&restored, 0);
+    assert!(show.apply(back, &restored, 3.0));
+    show.ink_strokes.push(super::InkStroke {
+        slide: 0,
+        points: vec![pos2(0.1, 0.1), pos2(0.5, 0.5)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(255, 0, 0),
+        width: 2.25,
+        at_ms: Some(500),
+        in_take: true,
+    });
+    show.stash_ink(&restored, 0, true, 3.5);
+    let entry = show.recorded.last().expect("the stroke was saved");
+    assert_eq!(entry.0, 0, "the stroke belongs to the restored slide");
+    assert_eq!(entry.5, 2500, "offset by the earlier two-second visit");
+}
+
+/// A held show closes at the time its own clock reads: `show.end` must not add the wall time
+/// that passed while the hold was set.
+#[test]
+fn the_show_end_command_respects_the_show_hold() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.slide_start = 0.0;
+        show.show_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.0;
+        show.set_hold(Some(2.0));
+        show.observe_visible_frame(2.0, web_time::Instant::now() - std::time::Duration::from_secs(3));
+    }
+    harness.state_mut().run("show.end", json!({})).unwrap();
+    assert!(harness.state().show.is_none(), "the show ended");
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2000), "the held clock, not the wall time");
+}

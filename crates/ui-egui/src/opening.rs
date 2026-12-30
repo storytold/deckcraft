@@ -85,6 +85,7 @@ impl SlideApp {
         let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(|p| same_file_key(p) == wanted)) else {
             return false;
         };
+        self.flush_record_notes();
         self.session.set_active(i);
         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
         self.note_recent(path);
@@ -115,6 +116,7 @@ impl SlideApp {
                     if self.take_guard("opening a presentation").is_err() {
                         continue;
                     }
+                    self.flush_record_notes();
                     // Adoption belongs to the command path so it remains journaled and guarded.
                     let token = self.session.stage_loaded(f);
                     match self.session.execute("file.adopt", &serde_json::json!({"path": o.path, "token": token})) {

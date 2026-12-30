@@ -290,6 +290,27 @@ impl MediaHost {
         self.player.pause(key(id));
     }
 
+    /// Pause every Show-owned voice that is playing and report the ones it stopped, so a later
+    /// [`MediaHost::resume_voices`] restarts exactly those: a voice the presenter paused by hand
+    /// stays paused.
+    pub fn pause_show_playing(&mut self) -> Vec<ShapeId> {
+        let ids: Vec<ShapeId> = self.owners.iter().filter(|(id, o)| o.owner == Owner::Show && self.is_playing(**id)).map(|(id, _)| *id).collect();
+        for id in &ids {
+            self.pause(*id);
+        }
+        ids
+    }
+
+    /// Continue the voices `pause_show_playing` stopped, from the position each held.
+    pub fn resume_voices(&mut self, doc_uid: u64, doc: &Presentation, ids: &[ShapeId]) {
+        for id in ids {
+            let Some(clip) = self.owners.get(id).map(|o| o.clip.clone()) else { continue };
+            if self.status(*id).is_some_and(|s| s.state == PlayState::Paused) {
+                self.play(doc_uid, doc, *id, &clip, None, Owner::Show);
+            }
+        }
+    }
+
     fn same_source(&self, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
         doc.media(clip.media).is_some_and(|item| self.owners.get(&id).is_some_and(|o| o.source == Arc::as_ptr(&item.data) as usize))
     }

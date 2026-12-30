@@ -90,6 +90,10 @@ pub(crate) struct RecordView {
     /// Selected record view. Defined in [`views`] so the dropdown and the shell share it.
     pub(super) view: views::ViewKind,
     pub(super) more_open: bool,
+    /// The open More menu's rectangle last frame, so a wheel over it is not the slide's.
+    pub(super) more_rect: Option<Rect>,
+    /// Show-owned media voices Pause stopped, so Resume restarts exactly those.
+    pub(super) paused_media: Vec<deckcraft_model::ShapeId>,
     pub(super) ink: InkState,
     pub(in crate::show) devices: devices::Devices,
     /// The teleprompter overlay drawn last frame, so a click or wheel over it is not the slide's.
@@ -125,6 +129,8 @@ impl Default for RecordView {
             notes_open: true,
             view: views::ViewKind::default(),
             more_open: false,
+            more_rect: None,
+            paused_media: Vec::new(),
             ink: InkState::default(),
             devices: devices::Devices::default(),
             overlay: None,
@@ -282,6 +288,7 @@ impl RecordView {
             || notes_rect(full, top, self).contains(pos)
             || bottom_rect(full, top).contains(pos)
             || self.overlay.is_some_and(|r| r.contains(pos))
+            || self.more_rect.is_some_and(|r| r.contains(pos))
     }
 }
 
@@ -403,6 +410,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     }
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;
+    // Pausing the take holds the Show's own media with the clock: a clip must not run ahead of
+    // the held take. Resume restarts only the voices Pause stopped; a voice the presenter paused
+    // by hand stays paused.
+    if was_recording && rec.status == RecordStatus::Paused {
+        rec.paused_media = app.media.pause_show_playing();
+    } else if rec.status != RecordStatus::Paused && !rec.paused_media.is_empty() {
+        let ids = std::mem::take(&mut rec.paused_media);
+        let uid = app.session.active().map(|d| d.uid).unwrap_or(show.doc_uid);
+        app.media.resume_voices(uid, doc, &ids);
+    }
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);

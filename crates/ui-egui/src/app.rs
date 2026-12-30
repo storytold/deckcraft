@@ -236,11 +236,7 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
-        if let Some(mut show) = self.show.take() {
-            let slide = show.state.slide;
-            crate::show::flush_record_notes(self, &mut show, slide);
-            self.show = Some(show);
-        }
+        self.flush_record_notes();
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {

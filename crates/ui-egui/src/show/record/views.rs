@@ -2,7 +2,7 @@
 //! toggle. A section agent owns the menu's contents; the shell only calls it and reads
 //! [`ViewKind`] for the layout.
 
-use egui::{Color32, CornerRadius, Sense, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, Sense, Ui, pos2, vec2};
 
 use super::{Layout, RecordView};
 use crate::theme;
@@ -27,6 +27,37 @@ impl ViewKind {
             ViewKind::Slide => "Slide",
         }
     }
+}
+
+/// How far the label and the caret sit in from the control's edges.
+const VIEW_INSET: f32 = 10.0;
+/// Clear space kept between the label and the caret.
+const ARROW_GAP: f32 = 6.0;
+/// The caret painted at the right of the control.
+const ARROW: &str = "▾";
+
+/// The widest a view label may be: the control minus both insets and the caret.
+pub(super) fn label_max_width(r: Rect, arrow_width: f32) -> f32 {
+    (r.width() - 2.0 * VIEW_INSET - arrow_width - ARROW_GAP).max(0.0)
+}
+
+/// Cut `text` to `max_width`, measured by `measure`, ending with an ellipsis when it does not fit.
+pub(super) fn fit_label(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |len: usize| format!("{}…", chars[..len].iter().collect::<String>().trim_end());
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if measure(&cut(mid)) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    cut(lo)
 }
 
 /// Draw the Views dropdown in the bottom-right slot and the camera-preview icon beside it.
@@ -56,10 +87,16 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
     if resp.has_focus() {
         painter.rect_stroke(r, CornerRadius::same(5), egui::Stroke::new(1.5, Color32::from_rgb(120, 170, 255)), egui::StrokeKind::Inside);
     }
-    let label = format!("Views: {}", rec.view.label());
-    painter.text(pos2(r.min.x + 10.0, r.center().y), egui::Align2::LEFT_CENTER, &label, theme::font(12.0), Color32::from_gray(220));
-    painter.text(pos2(r.max.x - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, "▾", theme::font(12.0), Color32::from_gray(200));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+    let font = theme::font(12.0);
+    let label_color = Color32::from_gray(220);
+    let full = format!("Views: {}", rec.view.label());
+    let measure = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), label_color).size().x;
+    let arrow_w = measure(ARROW);
+    let label = fit_label(&full, label_max_width(r, arrow_w), measure);
+    painter.text(pos2(r.min.x + VIEW_INSET, r.center().y), egui::Align2::LEFT_CENTER, &label, font.clone(), label_color);
+    painter.text(pos2(r.max.x - VIEW_INSET, r.center().y), egui::Align2::RIGHT_CENTER, ARROW, font, Color32::from_gray(200));
+    // The accessible name keeps the whole label; only the painted text is cut to fit.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &full));
     let popup = egui::Popup::menu(&resp).width(190.0);
     popup.show(|ui| {
         for view in [ViewKind::Teleprompter, ViewKind::Presenter, ViewKind::Slide] {

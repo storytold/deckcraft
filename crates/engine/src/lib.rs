@@ -873,7 +873,14 @@ impl Session {
     /// failed outer command, and committing the resulting undo entry or journal record.
     fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
-        if self.depth == 0 {
+        // Only a valid batch may clear boundaries: a malformed batch is refused before it runs,
+        // so a live text-edit boundary must survive for cancellation to restore the text.
+        let batch_valid = id != "edit.batch"
+            || params
+                .get("commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.len() <= 10_000 && commands.iter().all(|c| c.get("id").and_then(Value::as_str).is_some()));
+        if self.depth == 0 && batch_valid {
             let text_input = matches!(
                 id,
                 "text.edit"
@@ -899,12 +906,6 @@ impl Session {
                 st.notes_before = None;
             }
         }
-        // Only settle a valid batch: malformed requests must not consume a live composition.
-        let batch_valid = id != "edit.batch"
-            || params
-                .get("commands")
-                .and_then(Value::as_array)
-                .is_some_and(|commands| commands.len() <= 10_000 && commands.iter().all(|c| c.get("id").and_then(Value::as_str).is_some()));
         // Any other edit (or a click, a key, undo) settles an input method's composition first.
         if batch_valid && self.depth == 0 && (spec.journal || spec.undoable) && !matches!(id, "text.compose" | "text.commit") {
             self.settle_composition();

@@ -177,6 +177,27 @@ mod tests {
         assert_eq!(notes_text(&app), "edited", "an unedited draft does not overwrite the notes");
     }
 
+    /// A direct presentation adoption flushes the notes draft into the presentation it was
+    /// written in: the host-file and background-open paths bypass the command switch's flush.
+    #[test]
+    fn a_direct_adoption_flushes_the_notes_draft() {
+        let (mut app, doc) = app_with("original");
+        let uid = app.session.active().unwrap().uid;
+        let id = doc.slides[0].id;
+        app.show = Some(crate::show::Show::new(&doc, 0, false, false));
+        if let Some(show) = app.show.as_mut() {
+            show.record = true;
+            show.record_view.notes_edit.reset_in(uid, Some(id));
+            show.record_view.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
+            show.record_view.notes_edit.draft.edited = true;
+        }
+        let other = deckcraft_engine::cmd::file::save_bytes(&doc, "pptx").unwrap();
+        app.open_from_host(Some("Lecture.pptx"), &other);
+        assert!(app.session.documents().len() > 1, "the host file is adopted");
+        let original = app.session.documents().iter().find(|d| d.uid == uid).expect("the original presentation");
+        assert_eq!(original.doc.slides[0].notes_text(), "edited", "the draft is saved in the presentation it was written in");
+    }
+
     #[test]
     fn an_unedited_draft_is_not_saved() {
         let (mut app, doc) = app_with("keep me");

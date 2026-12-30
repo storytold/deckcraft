@@ -23,6 +23,17 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 }
 
 impl SlideApp {
+    /// Save the Record view's notes draft into the presentation it was written in, before the
+    /// active document changes. The command path flushes on a document switch; a direct adoption
+    /// (a host file, a background open, a picker or drop answer) has to do the same.
+    pub(crate) fn flush_record_notes(&mut self) {
+        if let Some(mut show) = self.show.take() {
+            let slide = show.state.slide;
+            crate::show::flush_record_notes(self, &mut show, slide);
+            self.show = Some(show);
+        }
+    }
+
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -49,11 +60,7 @@ impl SlideApp {
         if document_switch && self.show.is_some() {
             // A document switch is about to change the active presentation: save any Record-view
             // notes draft into the presentation it was written in first.
-            if let Some(mut show) = self.show.take() {
-                let slide = show.state.slide;
-                crate::show::flush_record_notes(self, &mut show, slide);
-                self.show = Some(show);
-            }
+            self.flush_record_notes();
         }
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);

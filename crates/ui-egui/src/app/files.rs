@@ -428,6 +428,7 @@ impl SlideApp {
 
     pub fn open_path(&mut self, path: &str) -> Result<(), String> {
         self.take_guard("opening a presentation")?;
+        self.flush_record_notes();
         if self.show_if_open(path) {
             return Ok(());
         }
@@ -612,6 +613,7 @@ impl SlideApp {
         if self.take_guard("opening a presentation").is_err() {
             return;
         }
+        self.flush_record_notes();
         let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
@@ -788,8 +790,11 @@ impl SlideApp {
         if picture {
             params["picture"] = params["data"].clone();
         }
-        if cmd == "file.openBytes" && self.take_guard("opening a presentation").is_err() {
-            return;
+        if cmd == "file.openBytes" {
+            if self.take_guard("opening a presentation").is_err() {
+                return;
+            }
+            self.flush_record_notes();
         }
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd)) {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
@@ -808,6 +813,7 @@ impl SlideApp {
     /// if the user has since moved. A missing document or slide cancels the file.
     pub(crate) fn execute_on_target(&mut self, target: &FileTarget, name: &str, cmd: &str, params: &Value) -> Result<(), String> {
         let FileTarget::Document { doc, place } = target else {
+            self.flush_record_notes();
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
             return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
         };

@@ -53,6 +53,10 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         return;
     };
     let Some(mut show) = app.show.take() else { return };
+    // The show renders the active deck: a deck switch under an open show (for example a
+    // control-channel `file.new`) leaves the old deck's identity behind, so bind the show to
+    // the deck on screen before anything can capture from it.
+    show.bind_deck(doc_uid, &doc);
     let raw_now = frame::clock(&ctx);
     let now = show.clock(raw_now);
     show.observe_visible_frame(now, web_time::Instant::now());

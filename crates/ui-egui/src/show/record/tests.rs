@@ -260,6 +260,122 @@ fn a_shell_snapshot() {
     h.snapshot("record_window_shell");
 }
 
+/// A take started after a deck switch binds the show to the deck on screen, so the take's deck
+/// and slide identities name the content it captures.
+#[test]
+fn a_take_after_a_deck_switch_records_the_deck_on_screen() {
+    let mut h = harness(app_with(2));
+    open_record(&mut h, 0);
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.run_steps(3);
+    let (uid, ids) = {
+        let d = h.state().session.active().unwrap();
+        (d.uid, d.doc.slides.iter().map(|s| s.id).collect::<Vec<_>>())
+    };
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    let show = h.state().show.as_ref().expect("the record view is open");
+    assert_eq!(show.doc_uid, uid, "the take names the deck it records");
+    assert_eq!(show.take_slide_ids, ids, "slide identities follow the deck on screen");
+}
+
+/// A short mono PCM WAV for the media-voice test.
+fn tone_wav() -> Vec<u8> {
+    let rate = 8_000u32;
+    let data: Vec<u8> = (0..rate).flat_map(|_| 8_192i16.to_le_bytes()).collect();
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    b
+}
+
+/// Pause holds the Show's own media with the take clock; Resume restarts only the voices Pause
+/// stopped, and a voice the presenter paused by hand stays paused.
+#[test]
+fn pausing_the_take_holds_show_media_and_resume_restarts_only_it() {
+    use crate::media::Owner;
+    let mut h = harness(app_with(1));
+    open_record(&mut h, 0);
+    let (uid, doc, media) = {
+        let st = h.state_mut().session.active_mut().unwrap();
+        let media = Arc::make_mut(&mut st.doc).add_media("tone.wav", "audio/wav", tone_wav()).unwrap();
+        (st.uid, st.doc.clone(), media)
+    };
+    let clip = deckcraft_model::MediaClip { media, volume: 0.0, ..Default::default() };
+    let playing = deckcraft_model::ShapeId(1001);
+    let manual = deckcraft_model::ShapeId(1002);
+    h.state_mut().media.play(uid, &doc, playing, &clip, None, Owner::Show);
+    h.state_mut().media.play(uid, &doc, manual, &clip, None, Owner::Show);
+    h.state_mut().media.pause(manual);
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    h.get_by_label("Pause").click();
+    h.run_steps(3);
+    assert_eq!(h.state().media.status(playing).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "Pause stops the Show's playing clip");
+    assert_eq!(h.state().media.status(manual).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "a voice paused by hand stays paused");
+    h.get_by_label("Resume").click();
+    h.run_steps(3);
+    assert!(h.state().media.is_playing(playing), "Resume restarts the voice Pause stopped");
+    assert_eq!(h.state().media.status(manual).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "and leaves the manual pause alone");
+}
+
+/// A wheel notch over the open More menu is chrome, not the slide behind it.
+#[test]
+fn wheel_over_the_open_more_menu_does_not_change_slides() {
+    let mut h = harness(app_with(3));
+    open_record(&mut h, 0);
+    h.get_by_label("More").click();
+    h.run_steps(2);
+    let rect = h.state().show.as_ref().unwrap().record_view.more_rect.expect("the open menu's rectangle");
+    h.input_mut().events.push(egui::Event::PointerMoved(rect.center()));
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0, "the open menu owns the wheel");
+}
+
+/// Every view's label is cut to fit between the left inset and the caret, never over the arrow.
+#[test]
+fn every_view_label_fits_clear_of_the_views_arrow() {
+    let ctx = {
+        let mut h = harness(app_with(1));
+        open_record(&mut h, 0);
+        h.ctx.clone()
+    };
+    let doc = doc_with(1);
+    let rec = RecordView::default();
+    let full = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1600.0, 1000.0));
+    let r = layout(full, &doc, &rec).views;
+    let font = crate::theme::font(12.0);
+    let measure = |text: &str| ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x);
+    let max = views::label_max_width(r, measure("▾"));
+    let mut truncated = false;
+    for view in [views::ViewKind::Teleprompter, views::ViewKind::Presenter, views::ViewKind::Slide] {
+        let full = format!("Views: {}", view.label());
+        let fitted = views::fit_label(&full, max, measure);
+        assert!(measure(&fitted) <= max, "{view:?}: {fitted:?} runs into the arrow");
+        assert!(!fitted.is_empty(), "{view:?}: the label is not cut to nothing");
+        truncated |= fitted != full;
+    }
+    assert!(truncated, "the longest label is cut before the arrow");
+}
+
 /// The canvas is fitted to the Record shell's slide area, not the whole window: the shell then
 /// paints only chrome around it instead of cropping the slide.
 #[test]

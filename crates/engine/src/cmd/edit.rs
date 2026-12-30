@@ -974,6 +974,27 @@ mod batch_tests {
         assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "no slide was added");
     }
 
+    fn title_text(s: &Session) -> String {
+        let sh = &s.doc().unwrap().current_slide().unwrap().shapes[0];
+        sh.text.as_ref().map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+    }
+
+    /// A rejected batch must not consume the open text-edit boundary: cancellation still
+    /// restores the text from before the editing session.
+    #[test]
+    fn a_rejected_batch_keeps_the_text_edit_boundary() {
+        let mut s = Session::with_new();
+        let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+        s.execute("text.set", &json!({"id": title, "text": "abc"})).unwrap();
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.replace_text_range(3..3, "d", crate::TextReplaceKind::Typed).unwrap();
+        assert_eq!(title_text(&s), "abcd");
+        let err = s.execute("edit.batch", &json!({"commands": [{}]})).unwrap_err();
+        assert!(err.to_string().contains("each command needs an `id`"), "{err}");
+        s.finish_text_edit_session(true).unwrap();
+        assert_eq!(title_text(&s), "abc", "cancellation restores the text from before the editing session");
+    }
+
     /// A malformed batch is refused before the command settles an active text composition, so
     /// a rejected request does not commit it; a valid batch still settles it as usual.
     #[test]

@@ -772,6 +772,19 @@ impl Show {
         }
     }
 
+    /// Bind the show's take identity to the deck on screen: the deck a take records and the
+    /// slide snapshot its captured indices resolve through. A deck switch under an open show (a
+    /// control-channel `file.new`) leaves the previous deck's identity behind while the show
+    /// renders the active deck.
+    pub(crate) fn bind_deck(&mut self, doc_uid: u64, doc: &Presentation) {
+        if self.doc_uid == doc_uid {
+            return;
+        }
+        self.doc_uid = doc_uid;
+        self.take_slide_ids = doc.slides.iter().map(|s| s.id).collect();
+        self.document_size = (doc.slide_size.width, doc.slide_size.height);
+    }
+
     /// Shared recording-start transition for control-channel takes: initializes the Record view
     /// status/timer and capture state together.
     pub(crate) fn start_take(&mut self, now: f64) {
@@ -903,6 +916,21 @@ impl Show {
             }
         }
         if deleted(self.timing_slide) {
+            // The departing slide's ink belongs to it: stash it under its own identity before the
+            // visit closes, then add the visit to the offset later visits to the same slide use
+            // (an Undo restores the slide with its identity intact).
+            self.stash_ink_size(self.document_size, true, now);
+            let elapsed = match self.record_paused_at {
+                Some(paused_at) => (paused_at - self.slide_start).max(0.0),
+                None => (now - self.slide_start).max(0.0),
+            };
+            if elapsed > 0.0 {
+                if let Some((_, total)) = self.ink_visits.iter_mut().find(|(slide, _)| *slide == self.timing_slide) {
+                    *total += elapsed;
+                } else {
+                    self.ink_visits.push((self.timing_slide, elapsed));
+                }
+            }
             // The deleted slide's elapsed time is stored against it before the owner moves.
             self.record_timing_segment(now);
         }
@@ -1538,7 +1566,9 @@ impl Show {
     pub(crate) fn close_time_at(&self, instant: web_time::Instant) -> f64 {
         let hidden = self.hidden_anchor.map(|(base, at)| base + instant.saturating_duration_since(at).as_secs_f64());
         let now = hidden.map_or(self.last_now, |hidden| hidden.max(self.last_now));
-        if now > self.slide_start { now } else { self.slide_start }
+        let now = if now > self.slide_start { now } else { self.slide_start };
+        // A held show's clocks do not run: the take ends at the held time, not at wall time.
+        self.clock(now)
     }
 
     /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.
