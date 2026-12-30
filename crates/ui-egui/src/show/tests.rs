@@ -295,6 +295,54 @@ fn a_transition_incoming_image_keeps_the_band_above_a_live_cameo() {
     assert!(p.r() > 180 && p.g() < 80 && p.b() < 80, "the transition's incoming image keeps the foreground rect: {p:?}");
 }
 
+/// A slow first frame must not expire the transition's complete incoming image: the drawn
+/// transition primes its clock on the second rendered frame, so even after more than the
+/// transition's duration since the key press, the incoming layer keeps the complete slide until
+/// the drawn transition actually finishes (#1385).
+#[test]
+fn a_slow_first_transition_frame_keeps_the_complete_incoming_image() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.go", &json!({"index": 1})).unwrap();
+    session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    session.execute("insert.cameo", &json!({})).expect("cameo");
+    let rect = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 960.0, 540.0]})).expect("rect");
+    let rect_id = ShapeId(rect["id"].as_u64().expect("id") as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        slide.shape_mut(rect_id).expect("the rect").fill =
+            Some(deckcraft_model::Fill::Solid { color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)) });
+    }
+    let doc = std::sync::Arc::new(doc);
+    let fake = FakeCamera::default().sized(32, 32);
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(fake.clone())));
+    camera.set_preview(true);
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera provides a live frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(160.0, 90.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.0, &[], room);
+    let enter = show.state.goto(&doc, 1);
+    assert_eq!(enter, ShowAction::Slide(1));
+    assert!(show.apply(enter, &doc, 0.0));
+    assert!(show.trans.is_some(), "the fade plays");
+    // The fade's first frame primes it at 0.1; the next preparation happens two seconds later,
+    // longer than the 0.5 s fade, while the drawn transition's clock still reads zero.
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.1, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 2.0, &[], room);
+    show.frames.run_inline(16);
+    let incoming = show.frames.incoming_source(ctx).expect("the incoming slide image is kept until the drawn fade finishes");
+    let w = incoming.image.size[0];
+    let p = incoming.image.pixels[2 * w + 2];
+    assert!(p.r() > 180 && p.g() < 80 && p.b() < 80, "the incoming image keeps the complete slide: {p:?}");
+}
+
 /// A take is saved into the presentation it was recorded in, even when another deck is active
 /// when the show ends; the active view is restored afterwards.
 #[test]

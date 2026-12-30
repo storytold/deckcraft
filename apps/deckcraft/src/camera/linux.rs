@@ -232,11 +232,11 @@ fn pump(shutdown: &AtomicBool, sender: &SyncSender<Result<Frame, Error>>, mut ne
 /// First frame of a freshly opened stream, bounded by `POLL_TIMEOUT` so a stalled camera can still
 /// be dropped.
 ///
-/// `v4l::io::mmap::Stream::next` queues every buffer and starts streaming on its first call, so it
-/// is the only way to initialize the stream. When that first call times out, all buffers stay
-/// queued and another `next` would re-queue buffer 0 and fail: poll the handle interruptibly and
-/// dequeue the frame that arrives, which costs that one startup frame but leaves `next` a free
-/// buffer index to reuse for every later frame.
+/// [`start_buffers`] queues the granted buffers and starts streaming before the first `next`, so
+/// that call only queues buffer 0 and dequeues the frame that arrives. When it times out, every
+/// buffer stays queued and another `next` would re-queue buffer 0 and fail: poll the handle
+/// interruptibly and dequeue the frame that arrives, which costs that one startup frame but leaves
+/// `next` a free buffer index to reuse for every later frame.
 fn start_stream(
     stream: &mut MmapStream<'_>,
     handle: &Handle,
@@ -246,6 +246,7 @@ fn start_stream(
     height: u32,
     stride: u32,
 ) -> Result<Option<Frame>, Error> {
+    start_buffers(stream)?;
     stream.set_timeout(POLL_TIMEOUT);
     let first = match stream.next() {
         Ok((buffer, _meta)) => Some(frame(buffer, pixel_format, width, height, stride)),
@@ -266,6 +267,38 @@ fn start_stream(
             Err(error) => return Err(map_io(error)),
         }
     }
+}
+
+/// Queue the granted buffers and start streaming, rejecting a driver that granted fewer than two.
+///
+/// `MmapStream::with_buffers` requests `BUFFER_COUNT` buffers, but the kernel may grant fewer.
+/// `next_frame` waits for the device to be readable while the stream holds the previous frame, so
+/// at least one other buffer has to stay queued: with a single granted buffer nothing is queued
+/// during that wait and capture stalls after the first frame. The granted count is how many mapped
+/// buffers `queue` accepts before the kernel rejects an out-of-range index; probing from index 1
+/// rejects a one-buffer stream before streaming starts, and queueing the remaining indices leaves
+/// the first `next` (which queues index 0) with every buffer in the driver's queue.
+fn start_buffers(stream: &mut MmapStream<'_>) -> Result<(), Error> {
+    require_two_buffers(|index| CaptureStream::queue(stream, index))?;
+    v4l::io::traits::Stream::start(stream).map_err(map_io)
+}
+
+/// Probe the granted buffer count by queueing indices from 1 until the device rejects the
+/// out-of-range one, rejecting a driver that granted fewer than two buffers. Kept free of the
+/// device so a one-buffer driver can be simulated in tests.
+fn require_two_buffers(mut queue: impl FnMut(usize) -> io::Result<()>) -> Result<(), Error> {
+    let mut count = 1;
+    loop {
+        match queue(count) {
+            Ok(()) => count += 1,
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => break,
+            Err(error) => return Err(map_io(error)),
+        }
+    }
+    if count < 2 {
+        return Err(Error::Backend { platform: "linux", message: "the V4L2 device granted fewer than two capture buffers".into() });
+    }
+    Ok(())
 }
 
 /// One frame read after the device handle reports a filled buffer.
@@ -450,6 +483,29 @@ mod tests {
         )
         .expect("shutdown is not an error");
         assert!(!ready, "shutdown wins over the pending frame");
+    }
+
+    /// A driver that grants only one buffer cannot hold a frame and keep another queued, so
+    /// `next_frame` would wait on a stream with nothing queued and stall; such a stream is rejected
+    /// before capture starts, while a driver granting four buffers queues the rest and goes on.
+    #[test]
+    fn a_driver_granting_one_buffer_is_rejected_before_capture_starts() {
+        let rejected = require_two_buffers(|index| {
+            assert!(index >= 1, "index 0 stays for the first next, so probing starts at 1");
+            Err(io::Error::from_raw_os_error(libc::EINVAL))
+        });
+        assert!(matches!(rejected, Err(Error::Backend { platform: "linux", .. })), "one granted buffer is refused: {rejected:?}");
+        let mut queued = Vec::new();
+        let accepted = require_two_buffers(|index| {
+            if index < 4 {
+                queued.push(index);
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(libc::EINVAL))
+            }
+        });
+        assert!(accepted.is_ok(), "four granted buffers are enough: {accepted:?}");
+        assert_eq!(queued, vec![1, 2, 3], "indices 1..count are queued ahead of index 0");
     }
 
     #[test]

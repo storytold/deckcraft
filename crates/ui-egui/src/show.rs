@@ -288,6 +288,14 @@ impl Transition {
         let clock = *self.clock.get_or_insert(now);
         ((now - clock) / self.dur.max(0.01)).clamp(0.0, 1.0)
     }
+
+    /// Whether the drawn transition has reached its end at `now`: the same completion state as
+    /// [`Transition::progress`], without advancing its clock. Before the first frame is primed or
+    /// its clock starts, the transition has drawn nothing and is not finished, however long the
+    /// first frame took since `start`.
+    fn finished(&self, now: f64) -> bool {
+        self.primed && self.clock.is_some_and(|clock| now - clock >= self.dur.max(0.01))
+    }
 }
 
 /// A copy of the show's clock origins for regressions that must not depend on wall time.

@@ -132,7 +132,10 @@ fn has_shape(shapes: &[deckcraft_model::Shape], target: ShapeId) -> bool {
 /// A group `split` rejects (a translucent group, which the renderer draws as its own opacity
 /// layer) is not split at the live child: its children stay on one side of the live layer instead
 /// of being composited in two separate opacity layers, where overlapping siblings would show
-/// through each other.
+/// through each other. That puts a translucent group's children after the live child behind the
+/// live frame until the group turns opaque: compositing the live frame inside the group's opacity
+/// layer in the right order needs an offscreen layer the egui painter does not provide, while
+/// splitting the group would regress the double-opacity compositing the renderer avoids.
 fn collect_above(
     shapes: &[deckcraft_model::Shape],
     target: ShapeId,

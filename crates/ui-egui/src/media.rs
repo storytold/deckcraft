@@ -675,6 +675,10 @@ pub struct SlideMedia {
     pub affine: Affine,
     /// The shape's own local size in points, for its Camera Shape geometry and crop.
     pub local: (f64, f64),
+    /// Whether the shape sits inside a group. The poster renderer rebuilds a grouped shape's
+    /// geometry at its effective size (`Renderer::scaled_geometry`), but keeps a top-level shape's
+    /// local outline (`placed::text_space`'s `depth == 0` path), so playback has to know which.
+    pub grouped: bool,
     /// The clip this shape plays (the recorded take for a recorded Cameo).
     pub clip: MediaClip,
 }
@@ -722,7 +726,14 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, 
                 // A direct hidden media shape keeps its base behavior (it can still play its
                 // sound), while a media shape inside a hidden group is not collected.
                 if !group_hidden && let Some(x) = sh.xfrm {
-                    out.push(SlideMedia { id: sh.id, xfrm: map_xfrm(parent, x), affine: parent * x.affine(), local: (x.w, x.h), clip: m.clone() });
+                    out.push(SlideMedia {
+                        id: sh.id,
+                        xfrm: map_xfrm(parent, x),
+                        affine: parent * x.affine(),
+                        local: (x.w, x.h),
+                        grouped: group.is_some(),
+                        clip: m.clone(),
+                    });
                 }
             }
             ShapeKind::Picture { .. } if !hidden => {
@@ -733,7 +744,14 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, 
                         Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
                         None => x,
                     };
-                    out.push(SlideMedia { id: sh.id, xfrm: placed, affine: parent * x.affine(), local: (x.w, x.h), clip: c });
+                    out.push(SlideMedia {
+                        id: sh.id,
+                        xfrm: placed,
+                        affine: parent * x.affine(),
+                        local: (x.w, x.h),
+                        grouped: group.is_some(),
+                        clip: c,
+                    });
                 }
             }
             _ => {}
@@ -771,10 +789,17 @@ pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, doc_uid: u64
 /// the full group affine (including a nonuniform scale applied after a child's turn) is kept.
 #[derive(Clone, Copy, Debug)]
 pub struct CameoPlacement {
-    /// Shape-local points → screen points.
+    /// Shape-local points → screen points (the composed placement including the view transform
+    /// and the shape's animation).
     pub screen: Affine,
     /// The Camera Shape's own local size in points.
     pub size: (f64, f64),
+    /// The shape-local → slide-point affine through the group chain and animation when the shape
+    /// is inside a group (`None` for a top-level shape). The outline is rebuilt at its effective
+    /// size like the poster renderer's `Renderer::scaled_geometry` only for a grouped shape: the
+    /// screen transform also carries the view's zoom and the shape's animation, which the poster
+    /// renderer does not use to rebuild a top-level shape's local geometry.
+    pub slide: Option<Affine>,
 }
 
 impl CameoPlacement {
@@ -899,12 +924,16 @@ fn recorded_clip_mesh(
 }
 
 /// The size a recorded Cameo's outline is built at and the map back to shape-local space: the
-/// effective size on the slide when `placement` stretches the shape nonuniformly (the same
-/// normalization `Renderer::scaled_geometry` applies to grouped shapes), or the local size and
-/// identity otherwise.
+/// effective size on the slide when `placement` is grouped and its group space stretches the shape
+/// (the same normalization `Renderer::scaled_geometry` applies to grouped shapes), or the local
+/// size and identity for a top-level shape (whose local outline the poster renderer keeps, since
+/// `placed::text_space` normalizes only at `depth > 0`). The scale comes from the slide-space
+/// placement, not the screen transform, so the view's zoom and a top-level animation scaling never
+/// rebuild the outline the poster keeps at its local size.
 fn effective_geometry(placement: CameoPlacement) -> (f64, f64, Affine) {
     let (w, h) = (placement.size.0.max(1e-6), placement.size.1.max(1e-6));
-    let c = placement.screen.as_coeffs();
+    let Some(rel) = placement.slide else { return (w, h, Affine::IDENTITY) };
+    let c = rel.as_coeffs();
     let (sx, sy) = (c[0].hypot(c[1]), c[2].hypot(c[3]));
     let ok = |k: f64| k.is_finite() && k > 1e-9;
     let (gw, gh) = (w * sx, h * sy);
@@ -1121,7 +1150,7 @@ mod tests {
             ..Default::default()
         };
         Arc::make_mut(&mut doc.slides[0]).shapes.push(shape.clone());
-        let placement = CameoPlacement { screen: Xfrm::new(0.0, 0.0, 100.0, 100.0).affine(), size: (100.0, 100.0) };
+        let placement = CameoPlacement { screen: Xfrm::new(0.0, 0.0, 100.0, 100.0).affine(), size: (100.0, 100.0), slide: None };
         let crop = [-0.2, -0.1, -0.2, -0.1];
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let mesh = recorded_clip_mesh(&shape, placement, egui::TextureId::Managed(0), full, crop, None);
@@ -1161,6 +1190,7 @@ mod tests {
         let placement = CameoPlacement {
             screen: deckcraft_geom::Affine::translate(deckcraft_geom::Vec2::new(10.0, 20.0)) * Xfrm::new(0.0, 0.0, 100.0, 100.0).affine(),
             size: (100.0, 100.0),
+            slide: None,
         };
         let mask = cameo_clip_mask(&doc, 0, id, placement, [0.0; 4]).expect("a recorded Cameo has a mask");
         let centre = rect.center();
@@ -1442,7 +1472,7 @@ mod tests {
             "imported clip playback metadata is kept"
         );
         assert_eq!(find_clip(&doc, id, None).map(|c| c.media), Some(media), "a media cue finds it too");
-        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let placement = CameoPlacement { screen: m.affine, size: m.local, slide: m.grouped.then_some(m.affine) };
         let rect = placement.screen_rect();
         let mask = cameo_clip_mask(&doc, 0, id, placement, [0.0; 4]).expect("a round Camera Shape clips its playing frame");
         assert!(
@@ -1508,7 +1538,7 @@ mod tests {
     fn a_round_camera_shape_clips_the_playing_frame_and_a_rectangle_does_not() {
         let (round, id, _) = cameo_deck(true, true);
         let m = slide_media(&round, 0).into_iter().find(|m| m.id == id).expect("the Cameo is listed");
-        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let placement = CameoPlacement { screen: m.affine, size: m.local, slide: m.grouped.then_some(m.affine) };
         let rect = placement.screen_rect();
         let ellipse = cameo_clip_mask(&round, 0, id, placement, [0.0; 4]).expect("a round Cameo has a mask");
         assert!(ellipse.vertices.len() > 4, "the curve is flattened, not four corners");
@@ -1522,7 +1552,7 @@ mod tests {
 
         let (square, id, _) = cameo_deck(false, true);
         let m = slide_media(&square, 0).into_iter().find(|m| m.id == id).expect("the Cameo is listed");
-        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let placement = CameoPlacement { screen: m.affine, size: m.local, slide: m.grouped.then_some(m.affine) };
         let rect = placement.screen_rect();
         let box_mask = cameo_clip_mask(&square, 0, id, placement, [0.0; 4]).expect("a rectangle has a mask");
         assert!(box_mask.vertices.iter().any(|v| v.pos.distance(rect.center()) > 60.0), "the rectangular mask reaches the box corners");
@@ -1620,7 +1650,7 @@ mod tests {
                 "local {p:?} maps to {got:?}, expected {want:?} (the group scale applies after the child turn)"
             );
         }
-        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let placement = CameoPlacement { screen: m.affine, size: m.local, slide: m.grouped.then_some(m.affine) };
         let mask = cameo_clip_mask(&grouped, 0, id, placement, [0.0; 4]).expect("a recorded Cameo has a mask");
         let corner = m.affine * Point::new(0.0, 0.0);
         let corner = pos2(corner.x as f32, corner.y as f32);
@@ -1647,7 +1677,7 @@ mod tests {
             ..Default::default()
         }];
         let m = slide_media(&grouped, 0).into_iter().find(|m| m.id == id).expect("the nested Cameo is listed");
-        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let placement = CameoPlacement { screen: m.affine, size: m.local, slide: m.grouped.then_some(m.affine) };
         let mask = cameo_clip_mask(&grouped, 0, id, placement, [0.0; 4]).expect("a round Camera Shape clips its playing frame");
         let geo = deckcraft_render::shape_geometry(&inner, 400.0, 100.0);
         let mut outline = Vec::new();
@@ -1668,13 +1698,82 @@ mod tests {
         );
     }
 
+    /// A top-level recorded Cameo under a horizontal grow/shrink animation keeps the poster
+    /// renderer's local-size outline: `placed::text_space` rebuilds geometry only inside a group,
+    /// so the local roundRect's corner arc stretches with the shape instead of being rebuilt at
+    /// the animated size (which would keep the corners round).
+    #[test]
+    fn a_top_level_animated_recorded_cameo_keeps_its_local_outline() {
+        let (mut doc, id, _) = cameo_deck(false, true);
+        {
+            let shape = std::sync::Arc::make_mut(&mut doc.slides[0]).shape_mut(id).expect("cameo");
+            shape.xfrm = Some(Xfrm::new(0.0, 0.0, 100.0, 100.0));
+            shape.geom = deckcraft_model::Geom::Preset { name: "roundRect".into(), adj: vec![16667.0] };
+        }
+        let inner = doc.slides[0].shape(id).expect("cameo").clone();
+        let m = slide_media(&doc, 0).into_iter().find(|m| m.id == id).expect("the Cameo is listed");
+        assert!(!m.grouped, "a top-level Cameo is not grouped");
+        let state = deckcraft_render::ShapeState { scale: (2.0, 1.0), ..Default::default() };
+        let animated = animated_affine(m.affine, m.local, &state);
+        let placement = CameoPlacement { screen: animated, size: m.local, slide: m.grouped.then_some(animated) };
+        let mask = cameo_clip_mask(&doc, 0, id, placement, [0.0; 4]).expect("a round Camera Shape clips its playing frame");
+        let mut outline = Vec::new();
+        let geo = deckcraft_render::shape_geometry(&inner, 100.0, 100.0);
+        for path in geo.paths.iter().filter(|p| p.fill != deckcraft_geom::preset::FillMode::None) {
+            deckcraft_geom::preset_flatten(&path.path, &mut |el| match el {
+                deckcraft_geom::PathEl::MoveTo(p) | deckcraft_geom::PathEl::LineTo(p) => outline.push(p),
+                _ => {}
+            });
+        }
+        let corner = outline
+            .iter()
+            .copied()
+            .filter(|p| p.x > 80.0 && p.y > 1.0 && p.y < 8.0)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the local roundRect has a point on its top-right corner arc");
+        let want = animated * corner;
+        assert!(
+            mask.vertices.iter().any(|v| (v.pos.x as f64 - want.x).abs() < 1e-2 && (v.pos.y as f64 - want.y).abs() < 1e-2),
+            "the mask keeps the stretched local corner {want:?}, not a rebuilt animated-size outline"
+        );
+    }
+
+    /// A recorded Cameo's soft edge is measured in the shape's own points: at 2x zoom a 30-point
+    /// soft edge feathers 60 screen pixels, not the 30 a rebuilt geometry's normalized mapping
+    /// would give.
+    #[test]
+    fn a_zoomed_recorded_cameos_soft_edge_keeps_its_screen_scale() {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("cameo.mp4", "video/mp4", vec![0u8; 16]).expect("clip");
+        let id = ShapeId(78);
+        let shape = Shape {
+            id,
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: ShapeKind::Picture { fill: PictureFill::default() },
+            geom: deckcraft_model::Geom::preset("rect"),
+            cameo: Some(deckcraft_model::Cameo::recorded(media)),
+            effects: Some(deckcraft_model::Effects { soft_edge: Some(30.0), ..Default::default() }),
+            ..Default::default()
+        };
+        Arc::make_mut(&mut doc.slides[0]).shapes.push(shape.clone());
+        let placement = CameoPlacement { screen: deckcraft_geom::Affine::scale(2.0), size: (100.0, 100.0), slide: None };
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let mesh = recorded_clip_mesh(&shape, placement, egui::TextureId::Managed(0), full, [0.0; 4], None);
+        let inside = mesh
+            .vertices
+            .iter()
+            .find(|v| (v.pos.x - 50.0).abs() < 1e-3 && (v.pos.y - 50.0).abs() < 1e-3)
+            .expect("the feathered square has a vertex 50 px from both edges");
+        assert!(inside.color.a() > 150 && inside.color.a() < 240, "a 30-point soft edge at 2x fades 60 px: {inside:?}");
+    }
+
     #[test]
     fn a_concave_recorded_cameo_keeps_its_camera_shape() {
         let (mut doc, id, _) = cameo_deck(false, true);
         let shape = Arc::make_mut(&mut doc.slides[0]).shape_mut(id).expect("shape");
         shape.geom = deckcraft_model::Geom::preset("star5");
         let m = slide_media(&doc, 0).into_iter().find(|m| m.id == id).expect("the Cameo is listed");
-        let placement = CameoPlacement { screen: m.affine, size: m.local };
+        let placement = CameoPlacement { screen: m.affine, size: m.local, slide: m.grouped.then_some(m.affine) };
         let mask = cameo_clip_mask(&doc, 0, id, placement, [0.0; 4]).expect("a concave Cameo has a mask");
         assert!(mask.indices.len() > 6, "a star is tessellated beyond a rectangle's two triangles: {} indices", mask.indices.len());
     }

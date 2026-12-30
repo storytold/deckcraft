@@ -54,9 +54,11 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
                 }
                 let reveal = state.as_ref().and_then(|state| state.clip);
                 let default = deckcraft_render::ShapeState::default();
+                let animated = crate::media::animated_affine(m.affine, m.local, state.as_ref().unwrap_or(&default));
                 let cameo = recorded.then(|| crate::media::CameoPlacement {
-                    screen: space.view.affine() * crate::media::animated_affine(m.affine, m.local, state.as_ref().unwrap_or(&default)),
+                    screen: space.view.affine() * animated,
                     size: m.local,
+                    slide: m.grouped.then_some(animated),
                 });
                 let rect = if let Some(cameo) = &cameo { cameo.screen_rect() } else { screen_rect(space, &m.xfrm) };
                 videos.push((id, m.xfrm, m.clip, rect, reveal, opacity, cameo));

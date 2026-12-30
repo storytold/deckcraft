@@ -757,11 +757,16 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
 }
 
 /// Apply the shape's configured soft edge to a completed Cameo mesh.
-pub(crate) fn feather_cameo_mesh(mesh: &Mesh, shape: &Shape, w: f64, h: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Mesh {
+///
+/// `to_screen` maps the geometry the mesh was built from to screen points, so the feather's
+/// contours sit on the mesh; `scale` is screen pixels per shape point (the full placement scale,
+/// including zoom and group scaling), because the effect radius is in the shape's own points. A
+/// mesh rebuilt at its effective geometry size has a normalized `to_screen` whose unit length is
+/// no longer the shape's placement scale, so the caller passes that scale separately.
+pub(crate) fn feather_cameo_mesh(mesh: &Mesh, shape: &Shape, w: f64, h: f64, to_screen: &dyn Fn(Point) -> Pos2, scale: f32) -> Mesh {
     let Some(radius) = shape.effects.as_ref().and_then(|effects| effects.soft_edge).filter(|radius| *radius > 0.0) else {
         return mesh.clone();
     };
-    let scale = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
     if !scale.is_finite() || scale <= 0.0 {
         return mesh.clone();
     }

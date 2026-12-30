@@ -619,7 +619,11 @@ pub(crate) fn prepare(
     live_order.sort_by_key(|id| top_order(*id));
     // A group the animation makes translucent is drawn as its own opacity layer; splitting its
     // children around a live child would apply that opacity twice and let overlapping siblings
-    // show through each other, so its split stops at the group.
+    // show through each other, so its split stops at the group. Its children therefore stay in the
+    // base and the live frame paints over them while the group is translucent, so a sibling after
+    // the live child sits behind the live frame until the group becomes opaque again. The egui
+    // painter has no group opacity layer to composite the live frame inside; the alternative (a
+    // band at the group's opacity) is the visible double-fade this guard prevents.
     let split = |shape: &deckcraft_model::Shape| anim(shape.id).opacity >= 0.999;
     let frame_skip = if full_screen { vec![] } else { base_skip(doc, slide, &live_order, &split) };
     let key = Key {
@@ -637,7 +641,10 @@ pub(crate) fn prepare(
     // A transition's incoming layer is the complete slide: the split base leaves the bands above
     // the lowest live layer out, and those bands paint beneath the transition layers, so using it
     // would drop foreground text above a live Cameo until the transition ends.
-    let transiting = show.trans.as_ref().is_some_and(|tr| tr.kind != "morph" && now - tr.start < tr.dur.max(0.01));
+    // The transition is drawn while `Transition::progress` has not reached its end: its clock
+    // starts on the second rendered frame, so measuring from `tr.start` would expire the complete
+    // incoming frame after a slow first render even though the drawn transition is still at zero.
+    let transiting = show.trans.as_ref().is_some_and(|tr| tr.kind != "morph" && !tr.finished(now));
     let incoming = if transiting {
         let mut full = key.clone();
         full.skip = Vec::new();
@@ -913,10 +920,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
         let recorded = crate::media::is_recorded_cameo(doc, frame.key.slide, id);
         let cameo = recorded.then(|| {
             let default = ShapeState::default();
-            crate::media::CameoPlacement {
-                screen: view.affine() * crate::media::animated_affine(m.affine, m.local, state.as_ref().unwrap_or(&default)),
-                size: m.local,
-            }
+            let animated = crate::media::animated_affine(m.affine, m.local, state.as_ref().unwrap_or(&default));
+            crate::media::CameoPlacement { screen: view.affine() * animated, size: m.local, slide: m.grouped.then_some(animated) }
         });
         let rect = if m.clip.full_screen && media.is_playing_in(doc_uid, id) {
             view.rect
