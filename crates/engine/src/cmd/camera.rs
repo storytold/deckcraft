@@ -98,8 +98,10 @@ fn center_shadow() -> Shadow {
 }
 
 /// Apply camera style `id` to `sh`. `none` clears the frame and effects but keeps the shape (the
-/// user's Camera Shape choice), exactly as the gallery's first tile reads.
-pub fn apply(sh: &mut Shape, id: &str) -> bool {
+/// user's Camera Shape choice), exactly as the gallery's first tile reads. `geometry` false
+/// leaves a locked shape's Camera Shape alone while still applying the frame and effects;
+/// returns whether a requested geometry change was refused.
+pub fn apply(sh: &mut Shape, id: &str, geometry: bool) -> bool {
     // A quickStyle theme line would still supply width/dash over the camera frame; the camera
     // style controls the line explicitly, so detach that reference.
     if let Some(st) = sh.style.as_mut() {
@@ -110,10 +112,14 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         // back in, while an explicit no-line / empty-effects wins over the style reference.
         sh.line = Some(Line::none());
         sh.effects = Some(Effects::default());
-        return true;
+        return false;
     }
     let Some(st) = look(id) else { return false };
-    sh.geom = Geom::preset(st.preset);
+    let wanted = Geom::preset(st.preset);
+    let refused = !geometry && sh.geom != wanted;
+    if geometry {
+        sh.geom = wanted;
+    }
     sh.line = Some(match st.frame {
         Some(w) => Line::solid(ColorRef::rgb(Rgba::WHITE), w),
         None => Line::none(),
@@ -122,7 +128,7 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
     // Store an explicit effect list even when empty, or a `quickStyle` reference could put theme
     // effects back onto a simple-frame preset.
     sh.effects = Some(fx);
-    true
+    refused
 }
 
 /// The camera style `sh` currently matches, or `none` when it has no frame or effects. `None` when
@@ -180,17 +186,18 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("camera.style", format!("unknown style `{id}`; see camera.styles")));
     }
     if bool_or(p, "all", false) {
+        let mut refused = Vec::new();
         s.edit(|doc, _| {
             for slide in &mut doc.slides {
                 walk_mut(&mut Arc::make_mut(slide).shapes, &mut |sh| {
-                    if sh.is_cameo() {
-                        apply(sh, &id);
+                    if sh.is_cameo() && apply(sh, &id, !sh.locked) {
+                        refused.push(sh.id.0);
                     }
                 });
             }
             Ok(())
         })?;
-        return Ok(json!({"style": id, "all": true}));
+        return Ok(json!({"style": id, "all": true, "geometryRefused": refused}));
     }
     let mut ids = targets(s, p)?;
     if ids.is_empty() {
@@ -218,11 +225,14 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
     if params.get("ids").is_none() {
         params["ids"] = json!(ids.iter().map(|id| id.0).collect::<Vec<_>>());
     }
+    let mut refused = Vec::new();
     edit_shapes(s, &params, "camera.style", |sh| {
-        apply(sh, &id);
+        if apply(sh, &id, !sh.locked) {
+            refused.push(sh.id.0);
+        }
         Ok(())
     })?;
-    Ok(json!({"style": id}))
+    Ok(json!({"style": id, "geometryRefused": refused}))
 }
 
 /// Replace a style-matrix placeholder colour (`phClr`) with the colour its style reference
@@ -259,8 +269,14 @@ fn substitute_effects(effects: &mut Effects, ph: Option<Rgba>) {
     }
 }
 
-fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Shape) {
-    to.geom = from.geom.clone();
+/// Copy `from`'s frame and effects onto `to`; `geometry` false leaves a locked target's Camera
+/// Shape alone. Returns whether a geometry change was refused.
+fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Shape, geometry: bool) -> bool {
+    let wanted = from.geom.clone();
+    let refused = !geometry && to.geom != wanted;
+    if geometry {
+        to.geom = wanted;
+    }
     if let Some(st) = to.style.as_mut() {
         st.line_ref.0 = 0;
     }
@@ -270,6 +286,7 @@ fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Sh
     to.line = Some(if unframed { Line::none() } else { line.clone() });
     // An explicit empty effect list keeps the target's own style reference from adding a shadow.
     to.effects = Some(effects.cloned().unwrap_or_default());
+    refused
 }
 
 fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -303,6 +320,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (line, effects)
     };
+    let mut refused = Vec::new();
     let styled = s.edit(|doc, _| {
         let mut styled = 0usize;
         for slide in &mut doc.slides {
@@ -315,14 +333,16 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
             });
             for id in existing {
                 if let Some(sh) = slide.shape_mut(id) {
-                    copy_format(&source, &resolved.0, resolved.1.as_ref(), sh);
+                    if copy_format(&source, &resolved.0, resolved.1.as_ref(), sh, !sh.locked) {
+                        refused.push(id.0);
+                    }
                     styled += 1;
                 }
             }
         }
         Ok(styled)
     })?;
-    Ok(json!({"styled": styled}))
+    Ok(json!({"styled": styled, "geometryRefused": refused}))
 }
 
 /// Enabled state of the Camera Styles commands: a Cameo must be selected.
@@ -612,5 +632,54 @@ mod tests {
         let s = Session::with_new();
         assert_eq!(super::has_cameo(&s).unwrap_err(), NOTHING_SELECTED, "the shared exemption stays for the other commands");
         assert_eq!(super::has_cameo_or_preview(&s).unwrap_err(), "no Cameo selected", "the preview toggle stays disabled");
+    }
+
+    /// A locked Cameo keeps its Camera Shape when a style or Apply to All would reshape it, while
+    /// the frame and effects — formatting, which locks permit — still apply. The refused
+    /// geometry change is reported.
+    #[test]
+    fn locked_cameos_keep_their_geometry_when_styled() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).expect("slide");
+        s.execute("insert.cameo", &json!({"all": true})).expect("cameo");
+        let ids: Vec<(usize, u32)> = s
+            .doc()
+            .expect("doc")
+            .doc
+            .slides
+            .iter()
+            .enumerate()
+            .map(|(i, sl)| (i, sl.shapes.iter().find(|sh| sh.is_cameo()).expect("cameo").id.0))
+            .collect();
+        // Give both Cameos a rectangular shape, lock the second, then ask for a circle.
+        s.execute("selection.select", &json!({"ids": [ids[0].1, ids[1].1]})).expect("select");
+        s.execute("camera.style", &json!({"style": "simpleFrameRectangle", "ids": [ids[0].1, ids[1].1]})).expect("rectangle");
+        s.execute("shape.lock", &json!({"id": ids[1].1, "locked": true})).expect("lock");
+        s.execute("selection.select", &json!({"ids": [ids[1].1]})).expect("select locked");
+        let r = s.execute("camera.style", &json!({"style": "simpleFrameCircle"})).expect("style locked");
+        assert_eq!(r["geometryRefused"], json!([ids[1].1]), "the locked geometry change is reported");
+        let locked = &cameo_shapes(&s)[1];
+        assert_eq!(locked.geom.preset_name(), Some("rect"), "the locked Cameo keeps its Camera Shape");
+        assert_eq!(locked.line.as_ref().and_then(|l| l.width), Some(6.0), "its permitted frame still changes");
+        assert!(locked.effects.is_some());
+        // Make the unlocked Cameo circular, then Apply to All copies its frame and effects from
+        // that source but cannot reshape the locked target either.
+        s.execute("selection.select", &json!({"ids": [ids[0].1]})).expect("select source");
+        s.execute("camera.style", &json!({"style": "simpleFrameCircle"})).expect("circle source");
+        let r = s.execute("camera.applyToAll", &json!({})).expect("apply");
+        assert_eq!(r["styled"], 2);
+        assert_eq!(r["geometryRefused"], json!([ids[1].1]), "the locked target's geometry change is reported");
+        let shapes = cameo_shapes(&s);
+        assert_eq!(shapes[0].geom.preset_name(), Some("ellipse"));
+        assert_eq!(shapes[1].geom.preset_name(), Some("rect"), "the locked target keeps its geometry");
+        assert_eq!(super::style_of(&shapes[1]), Some("simpleFrameRectangle"), "the copied frame is still the rectangle style's");
+        // A locked Cameo's `all` style call reports it too and leaves the unlocked one reshaped.
+        let r = s.execute("camera.style", &json!({"style": "centerShadowCircle", "all": true})).expect("all");
+        assert_eq!(r["geometryRefused"], json!([ids[1].1]));
+        let shapes = cameo_shapes(&s);
+        assert_eq!(shapes[0].geom.preset_name(), Some("ellipse"));
+        assert_eq!(shapes[1].geom.preset_name(), Some("rect"));
+        assert!(shapes[0].effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some());
+        assert!(shapes[1].effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some(), "the locked Cameo still takes the effect");
     }
 }

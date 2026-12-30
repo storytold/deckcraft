@@ -421,6 +421,65 @@ pub(crate) fn capture_hides_live(app: &SlideApp) -> bool {
     app.control.as_ref().is_some_and(|c| c.captures.any_unissued() || c.captures.any_pending())
 }
 
+/// Whether a unit reveal rectangle leaves no area to paint.
+fn clip_is_empty(clip: [f64; 4]) -> bool {
+    !(clip[0] < clip[2] && clip[1] < clip[3])
+}
+
+/// One Cameo's animation state at time `t` on the play-everything clock, with its enclosing
+/// groups' opacity and reveal clips folded into the Cameo's own state (`None` when the Cameo or
+/// an ancestor is hidden or faded out). The clip is in the Cameo's local unit box, so an empty
+/// effective rectangle means the renderer paints no layer.
+fn cameo_state_at(cameo: &CameoBox<'_>, tl: &deckcraft_anim::Timeline, t: f64) -> Option<ShapeState> {
+    let x = cameo.xfrm;
+    let mut state = crate::canvas::preview::shape_state_at(tl, cameo.shape.id, t);
+    let c = Point::new(x.w / 2.0, x.h / 2.0);
+    let around = deckcraft_geom::Affine::translate(c.to_vec2())
+        * deckcraft_geom::Affine::rotate(state.rotate.to_radians())
+        * deckcraft_geom::Affine::scale_non_uniform(state.scale.0, state.scale.1)
+        * deckcraft_geom::Affine::translate(-c.to_vec2());
+    let inv_cameo = around.inverse() * x.affine().inverse() * deckcraft_geom::Affine::translate(-state.offset) * cameo.parent.inverse();
+    let mut prefix = deckcraft_geom::Affine::IDENTITY;
+    let mut inherited_clip: Option<[f64; 4]> = None;
+    for (ancestor, group_xfrm, child_map) in &cameo.groups {
+        let group = crate::canvas::preview::shape_state_at(tl, *ancestor, t);
+        if !group.visible || group.opacity <= 0.0 {
+            return None;
+        }
+        state.opacity *= group.opacity;
+        if let Some(c) = group.clip {
+            // Map the group's reveal rectangle from group-local box coordinates into the Cameo's
+            // local box and intersect; axis-aligned reveals stay exact, rotated reveals use the
+            // conservative local bounding box.
+            let (gw, gh) = (group_xfrm.w, group_xfrm.h);
+            let to_cameo = inv_cameo * prefix * group_xfrm.affine();
+            let mut lo = (f64::INFINITY, f64::INFINITY);
+            let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for (u, v) in [(c[0] * gw, c[1] * gh), (c[2] * gw, c[1] * gh), (c[2] * gw, c[3] * gh), (c[0] * gw, c[3] * gh)] {
+                let q = to_cameo * deckcraft_geom::Point::new(u, v);
+                lo.0 = lo.0.min(q.x);
+                lo.1 = lo.1.min(q.y);
+                hi.0 = hi.0.max(q.x);
+                hi.1 = hi.1.max(q.y);
+            }
+            let fx0 = (lo.0 / x.w).clamp(0.0, 1.0);
+            let fy0 = (lo.1 / x.h).clamp(0.0, 1.0);
+            let fx1 = (hi.0 / x.w).clamp(0.0, 1.0);
+            let fy1 = (hi.1 / x.h).clamp(0.0, 1.0);
+            let cur = inherited_clip.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            inherited_clip = Some([cur[0].max(fx0), cur[1].max(fy0), cur[2].min(fx1), cur[3].min(fy1)]);
+        }
+        prefix = prefix * *child_map;
+    }
+    if let Some(c) = inherited_clip {
+        state.clip = Some(match state.clip {
+            Some(own) => [own[0].max(c[0]), own[1].max(c[1]), own[2].min(c[2]), own[3].min(c[3])],
+            None => c,
+        });
+    }
+    (state.visible && state.opacity > 0.0).then_some(state)
+}
+
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
@@ -430,8 +489,8 @@ pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
     if capture_hides_live(app) || !app.camera.preview_on() || app.camera.texture().is_none() {
         return Vec::new();
     }
-    // Match preview_layers: Cameos hidden/faded by the animation preview are not painted, so the
-    // base render must keep their placeholders and upper content.
+    // Match preview_layers: Cameos hidden/faded, or clipped by an empty reveal, by the animation
+    // preview are not painted, so the base render must keep their placeholders and upper content.
     let frame = app.anim_preview_draw();
     let Some(d) = app.session.active() else { return Vec::new() };
     if d.selection.target != deckcraft_engine::Target::Slides {
@@ -445,15 +504,9 @@ pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
                 return false;
             }
             if let Some((tl, t)) = frame.as_ref() {
-                let st = crate::canvas::preview::shape_state_at(tl, b.shape.id, *t);
-                if !st.visible || st.opacity <= 0.0 {
+                let Some(st) = cameo_state_at(b, tl, *t) else { return false };
+                if st.clip.is_some_and(clip_is_empty) {
                     return false;
-                }
-                for ancestor in &b.ancestors {
-                    let g = crate::canvas::preview::shape_state_at(tl, *ancestor, *t);
-                    if !g.visible || g.opacity <= 0.0 {
-                        return false;
-                    }
                 }
             }
             true
@@ -492,62 +545,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     for cameo in cameo_boxes(&slide.shapes) {
         let shape = cameo.shape;
         let (x, parent) = (cameo.xfrm, cameo.parent);
-        let mut st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
-        let mut group_hidden = false;
-        let mut inherited_clip: Option<[f64; 4]> = None;
-        if let (Some(state), Some((tl, t))) = (st.as_mut(), frame.as_ref()) {
-            let mut prefix = deckcraft_geom::Affine::IDENTITY;
-            let c = Point::new(x.w / 2.0, x.h / 2.0);
-            let around = deckcraft_geom::Affine::translate(c.to_vec2())
-                * deckcraft_geom::Affine::rotate(state.rotate.to_radians())
-                * deckcraft_geom::Affine::scale_non_uniform(state.scale.0, state.scale.1)
-                * deckcraft_geom::Affine::translate(-c.to_vec2());
-            let inv_cameo = around.inverse() * x.affine().inverse() * deckcraft_geom::Affine::translate(-state.offset) * parent.inverse();
-            for (ancestor, group_xfrm, child_map) in &cameo.groups {
-                let group = crate::canvas::preview::shape_state_at(tl, *ancestor, *t);
-                if !group.visible || group.opacity <= 0.0 {
-                    group_hidden = true;
-                    break;
-                }
-                state.opacity *= group.opacity;
-                if let Some(c) = group.clip {
-                    // Map the group's reveal rectangle from group-local box coordinates into the
-                    // Cameo's local box and intersect; axis-aligned reveals stay exact, rotated
-                    // reveals use the conservative local bounding box.
-                    let (gw, gh) = (group_xfrm.w, group_xfrm.h);
-                    let to_cameo = inv_cameo * prefix * group_xfrm.affine();
-                    let mut lo = (f64::INFINITY, f64::INFINITY);
-                    let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-                    for (u, v) in [(c[0] * gw, c[1] * gh), (c[2] * gw, c[1] * gh), (c[2] * gw, c[3] * gh), (c[0] * gw, c[3] * gh)] {
-                        let q = to_cameo * deckcraft_geom::Point::new(u, v);
-                        lo.0 = lo.0.min(q.x);
-                        lo.1 = lo.1.min(q.y);
-                        hi.0 = hi.0.max(q.x);
-                        hi.1 = hi.1.max(q.y);
-                    }
-                    let fx0 = (lo.0 / x.w).clamp(0.0, 1.0);
-                    let fy0 = (lo.1 / x.h).clamp(0.0, 1.0);
-                    let fx1 = (hi.0 / x.w).clamp(0.0, 1.0);
-                    let fy1 = (hi.1 / x.h).clamp(0.0, 1.0);
-                    let cur = inherited_clip.unwrap_or([0.0, 0.0, 1.0, 1.0]);
-                    let next = [cur[0].max(fx0), cur[1].max(fy0), cur[2].min(fx1), cur[3].min(fy1)];
-                    inherited_clip = Some(next);
-                }
-                prefix = prefix * *child_map;
-            }
-        }
-        if let Some(c) = inherited_clip {
-            if let Some(state) = st.as_mut() {
-                state.clip = Some(match state.clip {
-                    Some(own) => [own[0].max(c[0]), own[1].max(c[1]), own[2].min(c[2]), own[3].min(c[3])],
-                    None => c,
-                });
-            }
-        }
-        if group_hidden {
-            continue;
-        }
-        if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
+        let st = frame.as_ref().and_then(|(tl, t)| cameo_state_at(&cameo, tl, *t));
+        if st.as_ref().is_some_and(|s| s.clip.is_some_and(clip_is_empty)) {
             continue;
         }
         let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
@@ -1906,6 +1905,35 @@ mod tests {
         for v in &clipped.vertices {
             assert!(v.pos.x >= rect.min.x - 0.01 && v.pos.x <= rect.max.x + 0.01, "{:?} outside {rect:?}", v.pos);
         }
+    }
+
+    /// A delayed wipe's empty reveal rectangle at progress zero is not a live layer, even when it
+    /// is inherited from an enclosing group: the base render keeps the upper shapes' overlay.
+    #[test]
+    fn an_empty_reveal_clip_is_not_painted_or_counted_live() {
+        assert!(clip_is_empty([0.0, 0.0, 0.0, 1.0]));
+        assert!(clip_is_empty([0.5, 0.0, 0.4, 1.0]));
+        assert!(clip_is_empty([0.0, f64::NAN, 1.0, 1.0]), "a malformed clip paints nothing");
+        assert!(!clip_is_empty([0.0, 0.0, 0.5, 1.0]));
+        let mut session = deckcraft_engine::Session::with_new();
+        let cameo = session.execute("insert.cameo", &serde_json::json!({})).expect("cameo")["id"].as_u64().expect("id");
+        let other = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [10.0, 10.0, 40.0, 40.0]})).expect("shape")["id"]
+            .as_u64()
+            .expect("id");
+        let group = session.execute("arrange.group", &serde_json::json!({"ids": [cameo, other]})).expect("group")["id"].as_u64().expect("group id");
+        session
+            .execute(
+                "animation.add",
+                &serde_json::json!({"effect": "wipe", "class": "entrance", "option": "l", "delay": 1000, "duration": 1000, "ids": [group]}),
+            )
+            .expect("wipe on the group");
+        let slide = session.active().expect("doc").doc.slides[0].clone();
+        let tl = deckcraft_anim::Timeline::new(&slide, 960.0, 540.0);
+        let boxes = cameo_boxes(&slide.shapes);
+        assert_eq!(boxes.len(), 1);
+        let st = cameo_state_at(&boxes[0], &tl, 1.0).expect("the group is still visible at the delay boundary");
+        assert!(st.visible && st.opacity > 0.0, "a delayed wipe starts visible");
+        assert!(st.clip.is_some_and(clip_is_empty), "its progress-zero reveal is empty: {:?}", st.clip);
     }
 
     /// Overlapping video rectangles mask the band once: the union is split into disjoint cells.

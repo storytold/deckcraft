@@ -393,12 +393,26 @@ impl SlideApp {
         }
     }
 
+    /// Refuse a presentation adoption while a recording take is still unsaved: the take's
+    /// captured content belongs to the deck it started in. Shows the refusal in the status bar
+    /// and as a notice, and returns its message.
+    pub(crate) fn take_guard(&mut self, action: &str) -> Result<(), String> {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            let msg = format!("End the recording take before {action}");
+            self.set_status(msg.clone());
+            self.notify(msg.clone());
+            return Err(msg);
+        }
+        Ok(())
+    }
+
     /// Pick a document or outline without borrowing a platform picker closure.
     pub(crate) fn pick_and_open(&mut self) {
         self.queue_file_pick("document", FileOperation::Apply(purpose_of("document")));
     }
 
     pub fn open_path(&mut self, path: &str) -> Result<(), String> {
+        self.take_guard("opening a presentation")?;
         if self.show_if_open(path) {
             return Ok(());
         }
@@ -421,10 +435,7 @@ impl SlideApp {
     /// PowerPoint does; anything else opens for editing, and File › Open opens a `.ppsx` for
     /// editing too. Each file that couldn't be opened posts its reason to the status line; they are returned with it.
     pub fn open_from_system(&mut self, paths: &[String]) -> Vec<(String, String)> {
-        if self.show.as_ref().is_some_and(|s| s.has_unsaved_take()) {
-            let msg = "End the recording take before opening a presentation".to_string();
-            self.set_status(msg.clone());
-            self.notify(msg.clone());
+        if let Err(msg) = self.take_guard("opening a presentation") {
             return paths.iter().map(|p| (p.clone(), msg.clone())).collect();
         }
         let mut failed = Vec::new();
@@ -583,6 +594,9 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
+        if self.take_guard("opening a presentation").is_err() {
+            return;
+        }
         let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
@@ -666,10 +680,7 @@ impl SlideApp {
 
     /// Apply a drop at the place captured by the pass that receives its bytes.
     pub(crate) fn open_or_insert_bytes(&mut self, name: &str, bytes: Vec<u8>) {
-        if is_presentation_name(&name.to_ascii_lowercase()) && self.show.as_ref().is_some_and(|s| s.has_unsaved_take()) {
-            let msg = "End the recording take before opening a presentation".to_string();
-            self.set_status(msg.clone());
-            self.notify(msg);
+        if is_presentation_name(&name.to_ascii_lowercase()) && self.take_guard("opening a presentation").is_err() {
             return;
         }
         let target = self.capture_file_target();
@@ -761,6 +772,9 @@ impl SlideApp {
         params["data"] = json!(deckcraft_engine::cmd::base64_encode(bytes));
         if picture {
             params["picture"] = params["data"].clone();
+        }
+        if cmd == "file.openBytes" && self.take_guard("opening a presentation").is_err() {
+            return;
         }
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd)) {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())

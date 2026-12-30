@@ -877,6 +877,42 @@ fn forced_name_cross_fades_changed_content() {
     assert!((f.opacity_of(f.shapes[1].0.id) - (1.0 - s)).abs() < 1e-9);
 }
 
+/// Identical timed ink on adjacent slides is filtered by each slide's recording clock: the
+/// outgoing contribution must stay so an outgoing cutoff can show a stroke the incoming hides.
+/// Untimed identical ink is always visible and collapses to one opaque shape.
+#[test]
+fn identical_timed_ink_keeps_both_slide_clock_contributions() {
+    use deckcraft_model::{InkStroke, ShapeKind};
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let ink = |id: u32, at_ms: Option<u32>| Shape {
+        kind: ShapeKind::Ink {
+            strokes: vec![InkStroke {
+                points: vec![(10.0, 10.0, 1.0), (90.0, 90.0, 1.0)],
+                color: Rgba::BLACK,
+                width: 4.0,
+                highlighter: false,
+                at_ms,
+            }],
+        },
+        ..shape(id, "Ink")
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![ink(1, Some(5000))];
+    b.shapes = vec![ink(2, Some(5000))];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    assert_eq!(f.shapes.len(), 2, "both slide clocks filter the identical timed stroke independently");
+    assert_eq!(f.shapes.iter().map(|(_, old)| *old).collect::<Vec<_>>(), [true, false]);
+    assert_eq!(f.opacity_of(f.shapes[0].0.id), 1.0);
+    assert_eq!(f.opacity_of(f.shapes[1].0.id), 1.0);
+    a.shapes = vec![ink(1, None)];
+    b.shapes = vec![ink(2, None)];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    assert_eq!(f.shapes.len(), 1, "untimed identical ink stays one opaque shape");
+    assert!(!f.shapes[0].1);
+    assert_eq!(f.opacity_of(f.shapes[0].0.id), 1.0);
+}
+
 #[test]
 fn morph_frame_lists_texts_for_words_and_characters() {
     let p = deckcraft_model::defaults::new_presentation(None);

@@ -1256,6 +1256,62 @@ fn find_ns_close(xml: &str, from: usize, base: &[(String, String)], local: &str,
     None
 }
 
+/// Every `pt` in `ns` inside the laser body `xml[..close]`, walking once with one namespace
+/// stack: a wrapper inside the laser element that declares the prefix once stays in scope for
+/// each of its points instead of being forgotten after the first match.
+fn read_laser_points(xml: &str, body_start: usize, close: usize, base: &[(String, String)]) -> Vec<deckcraft_model::LaserSample> {
+    let mut scopes: Vec<(String, String)> = base.to_vec();
+    let mut frames: Vec<usize> = Vec::new();
+    let mut points = Vec::new();
+    let mut from = body_start;
+    let body = &xml[..close.min(xml.len())];
+    while from < body.len() {
+        let Some(i) = body[from..].find('<') else { break };
+        let start = from + i;
+        let rest = &body[start + 1..];
+        if rest.starts_with("!--") {
+            from = body[start..].find("-->").map_or(body.len(), |i| start + i + 3);
+            continue;
+        }
+        if rest.starts_with("![CDATA[") {
+            from = body[start..].find("]]>").map_or(body.len(), |i| start + i + 3);
+            continue;
+        }
+        if rest.starts_with('/') {
+            if let Some(n) = frames.pop() {
+                scopes.truncate(scopes.len() - n);
+            }
+            from = start + 1;
+            continue;
+        }
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            from = start + 1;
+            continue;
+        }
+        let Some(end) = xml_tag_end(body, start) else { break };
+        let inner = &body[start + 1..end];
+        let self_closing = inner.trim_end().ends_with('/');
+        let qname = inner.split_whitespace().next().unwrap_or("").trim_end_matches('/');
+        let (prefix, name) = split_qname(qname);
+        let added = take_ns_decls(inner, &mut scopes);
+        if name == "pt" && ns_uri(&scopes, prefix) == Some(NS_DC) {
+            let pt = &body[start..=end];
+            let number = |name: &str| -> Option<f64> { attr_value(pt, name).and_then(|v| v.parse::<f64>().ok()) };
+            if let (Some(x), Some(y)) = (number("x"), number("y")) {
+                let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
+                points.push(deckcraft_model::LaserSample { x, y, t_ms });
+            }
+        }
+        if self_closing {
+            scopes.truncate(scopes.len() - added);
+        } else {
+            frames.push(added);
+        }
+        from = end + 1;
+    }
+    points
+}
+
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     let xml = String::from_utf8_lossy(bytes);
     // Match by namespace, not by a literal prefix: a processor may rename the prefix and keep the
@@ -1267,21 +1323,9 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     let tag = &xml[start..=tag_end];
     let attr = |name: &str| -> u8 { attr_value(tag, name).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(255) as u8).unwrap_or(255) };
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
-    let mut points = Vec::new();
     let body_start = tag_end + 1;
     let close = find_ns_close(&xml, body_start, &scope, "laser", NS_DC).unwrap_or(xml.len());
-    let mut offset = body_start;
-    while offset < close {
-        let Some((rel_start, rel_end, _, _)) = find_ns_tag(&xml[offset..close], &scope, "pt", NS_DC) else { break };
-        let (start, end) = (offset + rel_start, offset + rel_end);
-        let pt = &xml[start..=end];
-        let number = |name: &str| -> Option<f64> { attr_value(pt, name).and_then(|v| v.parse::<f64>().ok()) };
-        if let (Some(x), Some(y)) = (number("x"), number("y")) {
-            let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
-            points.push(deckcraft_model::LaserSample { x, y, t_ms });
-        }
-        offset = end + 1;
-    }
+    let mut points = read_laser_points(&xml, body_start, close, &scope);
     points.sort_by_key(|p| p.t_ms);
     (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })
 }
@@ -1309,6 +1353,18 @@ mod laser_read_tests {
             "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:dc=\"{NS_DC}\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser r=\"1\" g=\"2\" b=\"3\"/><dc:laser><dc:pt x=\"1\" y=\"2\" t=\"3\"/></dc:laser></p:ext></p:extLst></p:cSld></p:sld>"
         );
         assert!(read_slide_laser(xml.as_bytes()).is_none());
+    }
+
+    /// A namespace declared on a wrapper inside the laser element stays in scope for every point
+    /// it contains, not just the first the scanner happens to match.
+    #[test]
+    fn a_wrapper_namespace_scope_covers_every_laser_point() {
+        let xml = format!(
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"12\" g=\"34\" b=\"56\"><wrap xmlns:zz=\"{NS_DC}\"><zz:pt x=\"10.0\" y=\"20.0\" t=\"500\"/><zz:pt x=\"11.0\" y=\"21.0\" t=\"600\"/></wrap></dc:laser></p:ext></p:extLst></p:cSld></p:sld>"
+        );
+        let trace = read_slide_laser(xml.as_bytes()).expect("wrapper-scoped points still import");
+        assert_eq!(trace.points.len(), 2, "both points inside the wrapper are imported");
+        assert_eq!((trace.points[0].x, trace.points[1].t_ms), (10.0, 600));
     }
 }
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {

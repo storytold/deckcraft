@@ -1969,3 +1969,103 @@ fn a_slide_move_remaps_captured_take_content_by_identity() {
     assert_eq!(show.media_slide, Some(1), "media ownership follows the displayed slide");
     assert_eq!(show.media_clock, Some((0, 1.5)), "animation step clock is not a slide index");
 }
+
+/// Deleting the slide a take is recording must not hand its pending narration, timing, silence or
+/// mute ownership to the surviving slide: the capture owners move to the unresolved identity slot
+/// so the take is kept for recovery and never written over the survivor.
+#[test]
+fn deleting_the_captured_slide_keeps_pending_content_unresolved() {
+    use serde_json::json;
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let ids: Vec<deckcraft_model::SlideId> = before.slides.iter().map(|sl| sl.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    s.execute("slide.delete", &json!({"ids": [a]})).unwrap();
+    let after = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&before, 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.state.slide = 0;
+    show.timing_slide = 0;
+    show.narration_slide = 0;
+    show.mic_first_samples = Some((0, 5.0));
+    show.narration_muted = Some((0, 1.0));
+    show.slide_start = 0.0;
+    show.timing_base = 0.0;
+    show.remap_slide_order(&ids, &[b]);
+    assert_eq!(show.take_slide_ids, vec![b, a], "the deleted slide keeps its take identity in the unresolved slot");
+    assert_eq!(show.state.slide, 0, "the display moves to the surviving slide");
+    for owner in [show.timing_slide, show.narration_slide] {
+        assert_eq!(owner, 1, "pending capture stays with the deleted slide, not the survivor");
+    }
+    assert_eq!(show.mic_first_samples.map(|(s, _)| s), Some(1));
+    assert_eq!(show.narration_muted.map(|(s, _)| s), Some(1));
+    show.end_take_timing(3.0);
+    assert_eq!(show.timings.last().map(|(i, secs)| (*i, *secs)), Some((1, 3.0)), "pending timing is stored against the deleted slide");
+    let remap = super::resolve_take_slides(&show.take_slide_ids, &after);
+    assert_eq!(remap, [Some(0), None], "the deleted slide's pending content cannot be written to the survivor");
+}
+
+/// Pause stores the elapsed time and Resume keeps `slide_start` as the ink timestamp clock, so the
+/// stop entry must add only the new active time instead of counting the paused prefix again.
+#[test]
+fn resume_does_not_overlap_the_pause_timing_segment() {
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    show.pause_recording(2.0);
+    show.end_take_timing(2.0);
+    show.resume_recording(12.0);
+    show.end_take_timing(13.0);
+    let segments: Vec<(usize, f64)> = show.timings.clone();
+    assert_eq!(segments, [(0, 2.0), (0, 1.0)], "the paused prefix and the resumed time are disjoint");
+    let total: f64 = segments.iter().map(|(_, s)| *s).sum();
+    assert!((total - 3.0).abs() < 1e-9, "3 s of active recording, got {total}");
+    assert!((show.slide_start - 10.0).abs() < 1e-9, "the ink timestamp clock stays cumulative");
+    // A second pause/resume cycle adds only its own active time too.
+    show.pause_recording(13.0);
+    show.end_take_timing(13.0);
+    show.resume_recording(20.0);
+    show.end_take_timing(21.0);
+    let total: f64 = show.timings.iter().map(|(_, s)| *s).sum();
+    assert!((total - 4.0).abs() < 1e-9, "0-2, 12-13 and 20-21 sum to 4 s, got {total}");
+}
+
+/// Startup silence belongs to the narration owner (the departing slide), not the slide the
+/// navigation already moved `state.slide` to, so `take_narration` accepts the padding.
+#[test]
+fn startup_silence_is_padded_under_the_narration_owner() {
+    use deckcraft_media::MicIn;
+    struct TestMic;
+    impl MicIn for TestMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (48_000, vec![0.25; 48_000])
+        }
+        fn captured(&self) -> usize {
+            48_000
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+    }
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.mic_ok = true;
+    show.slide_start = 0.0;
+    show.narration_slide = 0;
+    // A navigation producer already advanced state.slide to the destination.
+    show.state.slide = 1;
+    let mic = TestMic;
+    super::observe_mic_start(&mut show, Some(&mic), 6.0);
+    assert_eq!(show.mic_first_samples, Some((0, 5.0)), "5 s of startup silence belongs to the departing slide");
+    let mut slot: super::MicSlot = Some(Box::new(TestMic));
+    super::take_narration(slot.as_deref_mut(), &mut show, 0);
+    let (slide, _, samples) = show.narration.first().expect("the departing slide's take");
+    assert_eq!(*slide, 0, "narration stays with the departing slide");
+    assert_eq!(samples.len(), 6 * 48_000, "the 5 s startup silence is prepended to the 1 s of captured speech");
+}

@@ -225,6 +225,10 @@ pub struct Show {
     /// The slide whose duration the next slide-change timing belongs to, independent of the
     /// timeline cache (two queued changes in one frame share that cache).
     timing_slide: usize,
+    /// Active recording time (from `slide_start`) already stored in `timings` for the current
+    /// slide visit. Pause stores a prefix while Resume keeps `slide_start` (the ink timestamp
+    /// clock), so later segments record only the new time instead of overlapping it.
+    timing_base: f64,
     /// When the Microphone switch was turned Off during a take; unmuting inserts the muted
     /// interval as silence so later speech keeps its place on the recording clock.
     /// `(slide, active recording seconds)` when the microphone was switched off mid-take.
@@ -345,6 +349,7 @@ impl Show {
             document_size: (doc.slide_size.width, doc.slide_size.height),
             laser_color: doc.show.laser_color,
             timing_slide: from,
+            timing_base: 0.0,
             reading,
             presenter,
             preview_only: false,
@@ -788,6 +793,7 @@ impl Show {
         self.capturing = true;
         self.timings.clear();
         self.timing_slide = self.state.slide;
+        self.timing_base = 0.0;
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
@@ -816,6 +822,7 @@ impl Show {
         if moved {
             self.step_start = now;
             self.slide_start = now;
+            self.timing_base = 0.0;
         } else if dt.is_finite() {
             self.step_start += dt;
             self.slide_start += dt;
@@ -905,13 +912,17 @@ impl Show {
         self.media_slide = self.media_slide.and_then(|i| dmap.get(i).copied().flatten());
         self.last_viewed = self.last_viewed.and_then(|i| dmap.get(i).copied().flatten());
         self.links = self.links.take().map(|(slide, a, b)| (dm(slide), a, b));
-        self.narration_slide = dm(self.narration_slide);
-        self.timing_slide = dm(self.timing_slide);
+        // Live capture owners follow the take's identity space, not the displayed deck: when the
+        // captured slide was deleted, `dm` would point them at the surviving slide and its
+        // pending narration or timing would overwrite that slide. `cm` points them at the
+        // appended unresolved slot, so the take stays recoverable and never lands on another slide.
+        self.narration_slide = cm(self.narration_slide);
+        self.timing_slide = cm(self.timing_slide);
         if let Some((slide, _)) = &mut self.narration_muted {
-            *slide = dm(*slide);
+            *slide = cm(*slide);
         }
         if let Some((slide, _)) = &mut self.mic_first_samples {
-            *slide = dm(*slide);
+            *slide = cm(*slide);
         }
         if let Some(slide) = &mut self.pause_slide {
             *slide = dm(*slide);
@@ -926,10 +937,25 @@ impl Show {
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
-        let secs = now - self.slide_start;
-        if secs.is_finite() && secs >= 0.0 {
-            self.timings.push((self.state.slide, secs));
+        self.record_timing_segment(now);
+    }
+
+    /// Store the current slide visit's elapsed time as a disjoint segment. `slide_start` is the
+    /// cumulative visit clock (ink timestamps depend on it) and `timing_base` is how much of it
+    /// has already been stored, so Pause, Resume and Stop sum to the active recording time and
+    /// separate visits to the same slide still aggregate.
+    fn record_timing_segment(&mut self, now: f64) {
+        let elapsed = now - self.slide_start;
+        if !elapsed.is_finite() {
+            return;
         }
+        let elapsed = elapsed.max(0.0);
+        if elapsed <= self.timing_base {
+            return;
+        }
+        let secs = elapsed - self.timing_base;
+        self.timing_base = elapsed;
+        self.timings.push((self.timing_slide, secs));
     }
 
     pub(crate) fn set_ink_mode(&mut self, mode: InkMode) {
@@ -1081,12 +1107,13 @@ impl Show {
                     // A live take records the departed slide's duration too, not only rehearsals.
                     // Track the departing identity explicitly: two queued changes in one frame
                     // share the rendering timeline cache.
-                    self.timings.push((self.timing_slide, now - self.slide_start));
+                    self.record_timing_segment(now);
                     self.finalize_mute_for_slide_change(now, self.timing_slide, i);
                 }
                 // Even a paused navigation moves the departing identity, so Resume records the
                 // landing slide rather than the earlier one.
                 self.timing_slide = i;
+                self.timing_base = 0.0;
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
                     self.last_viewed = from;
@@ -1680,22 +1707,20 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     // Finalize ink and laser still live on the presenter layers with the original dimensions.
     let size = show.document_size;
     show.stash_ink_size(size, true, now);
-    show.stash_laser(show.state.slide, true);
+    show.stash_laser(show.timing_slide, true);
     if show.record {
         if show.mic_tried {
             app.stop_mic();
         }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        take_narration(app.services.mic.as_deref_mut(), show, show.narration_slide);
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();
-    let mut timings = show.timings.clone();
     if show.rehearse || (show.record && show.capturing) {
-        let final_timing = (show.state.slide, now - show.slide_start);
-        timings.push(final_timing);
         // Keep the finalized timing on Show too: a normal later finish must not save an
         // incomplete take after a failed close retry restored Show.
-        show.timings.push(final_timing);
+        show.record_timing_segment(now);
     }
+    let timings = show.timings.clone();
     for (orig, secs) in timings {
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
         commands.push(json!({"id": "transition.timing", "params": {"index": orig, "after": ms}}));
@@ -1759,11 +1784,14 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
     }
     let Some(pending) = mic.filter(|m| m.captured() > 0) else { return };
     let elapsed = (now - show.slide_start).max(0.0);
-    let retained = show.narration.iter().find(|(i, _, _)| *i == show.state.slide);
+    // The narration owner lags `state.slide` across a navigation: startup silence belongs to the
+    // departing slide whose buffer `take_narration` will drain, not to the destination.
+    let slide = show.narration_slide;
+    let retained = show.narration.iter().find(|(i, _, _)| *i == slide);
     let retained_secs = retained.map_or(0.0, |(_, rate, samples)| samples.len() as f64 / f64::from((*rate).max(1)));
     let pending_rate = pending.sample_rate().max(1);
     let pending_secs = pending.captured() as f64 / f64::from(pending_rate);
-    show.mic_first_samples = Some((show.state.slide, (elapsed - retained_secs - pending_secs).max(0.0)));
+    show.mic_first_samples = Some((slide, (elapsed - retained_secs - pending_secs).max(0.0)));
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
@@ -1793,14 +1821,14 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         if show.mic_tried {
             app.stop_mic();
         }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        take_narration(app.services.mic.as_deref_mut(), show, show.narration_slide);
     } else if show.mic_tried {
         app.stop_mic();
     }
     show.stash_ink(doc, show.state.slide, live, now);
-    show.stash_laser(show.state.slide, live);
+    show.stash_laser(show.timing_slide, live);
     if live {
-        show.timings.push((show.state.slide, now - show.slide_start));
+        show.record_timing_segment(now);
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();
     if show.record {

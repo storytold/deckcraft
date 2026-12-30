@@ -183,8 +183,12 @@ impl Service {
             {
                 // A worker that already failed to load this path is the current answer even before
                 // a frame consumes its error: publish that failure now, keep the worker (so the
-                // file is not hashed again), and remember the path.
-                if let Some(detail) = load_failure {
+                // file is not hashed again), and remember the path. A repair job failure already
+                // published by `poll_job` is sticky and wins: replacing it with the older worker
+                // error would hide why the repair the user just tried did not take.
+                if let Some(detail) = load_failure
+                    && !self.job_failed
+                {
                     self.state = ModelState::Failed { detail };
                 }
                 self.failed_load_path = Some(path);
@@ -671,6 +675,43 @@ mod tests {
         assert!(!s.state.is_ready(), "the load failure is the model state now");
         s.refresh();
         assert!(!s.state.is_ready(), "a later refresh keeps the failure for the same path");
+    }
+
+    /// A failed repair import published by `poll_job` must stay the model state on later
+    /// refreshes instead of reverting to the retained worker's older load failure; the worker
+    /// failure still owns invalidation when the model file's identity changes.
+    #[test]
+    fn a_failed_repair_error_survives_a_refresh_over_a_failed_worker() {
+        let dir = crate::test_temp::TempDir::new("failed-repair-over-failed-worker");
+        let root = dir.path().to_path_buf();
+        let model = deckcraft_matte::manifest::MANIFEST.path_in(&root);
+        std::fs::create_dir_all(model.parent().expect("model parent")).expect("dir");
+        std::fs::File::create(&model).expect("model").set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("sparse model");
+        let mut s = Service::with_root(root, 0);
+        s.ensure_worker().expect("worker");
+        wait_for_load_failure(&mut s);
+        // A repair import of a wrong-size file fails while the expected-size (unloadable) model
+        // is retained; `poll_job` publishes the import error and marks the job sticky.
+        let picked = dir.path().join("picked.onnx");
+        std::fs::write(&picked, b"not the model").expect("picked file");
+        s.install(&picked.to_string_lossy()).expect("the import job started");
+        for _ in 0..400 {
+            if matches!(s.state(), ModelState::Failed { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let repair_error = match s.state() {
+            ModelState::Failed { detail } => detail,
+            other => panic!("the failed import is published: {other:?}"),
+        };
+        assert!(s.job_failed, "the failed repair job is sticky");
+        s.refresh();
+        match s.state() {
+            ModelState::Failed { detail } => assert_eq!(detail, repair_error, "the repair error stays visible across refreshes"),
+            other => panic!("the repair error was replaced: {other:?}"),
+        }
+        assert_eq!(s.job_error().as_deref(), Some(repair_error.as_str()));
     }
 
     fn wait_for_load_failure(s: &mut Service) {

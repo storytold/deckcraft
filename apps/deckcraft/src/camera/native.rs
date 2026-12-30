@@ -236,6 +236,19 @@ fn clamp_fps(wanted: f64, min: f64, max: f64) -> f64 {
     if min.is_finite() && max.is_finite() && min <= max { wanted.clamp(min, max) } else { wanted }
 }
 
+/// The stream rate to report for the matched format: the request clamped to the device's range,
+/// or on macOS the range maximum. `cameras` 0.3.2's macOS backend ignores the requested rate:
+/// `pick_frame_duration` selects the range containing the request and sets that range's
+/// `minFrameDuration` (its maximum rate: 60 fps for a 15–60 range), while `camera.config` echoes
+/// the request. Reporting the range maximum keeps the status text truthful about the stream.
+fn format_fps(wanted: u32, min: f64, max: f64, range_max_applied: bool) -> f32 {
+    if range_max_applied {
+        if min.is_finite() && max.is_finite() && min <= max && max > 0.0 { max as f32 } else { wanted as f32 }
+    } else {
+        clamp_fps(f64::from(wanted), min, max) as f32
+    }
+}
+
 fn open(
     request: &CameraRequest,
     events: SyncSender<CameraEvent>,
@@ -267,10 +280,10 @@ fn open(
     let (config, fps) = match cameras::best_format(&capabilities, &wanted) {
         Some(found) => (
             cameras::StreamConfig { resolution: found.resolution, framerate: wanted.framerate, pixel_format: found.pixel_format },
-            // The stream runs at the requested rate, not the format's maximum: report it clamped
-            // to the range the device really produces, so the status text matches the stream. A
-            // malformed inverted range would make `clamp` panic, so it falls back to the request.
-            clamp_fps(wanted.framerate as f64, found.framerate_range.min, found.framerate_range.max) as f32,
+            // Report the rate the backend will really produce: the request clamped to the
+            // device's range, except on macOS where `cameras` applies the matched range's maximum.
+            // A malformed inverted range falls back to the request instead of panicking.
+            format_fps(wanted.framerate, found.framerate_range.min, found.framerate_range.max, cfg!(target_os = "macos")),
         ),
         None => (wanted, wanted.framerate as f32),
     };
@@ -603,6 +616,15 @@ mod tests {
         assert_eq!(clamp_fps(30.0, 60.0, 15.0), 30.0, "inverted bounds: no panic, the request");
         assert_eq!(clamp_fps(30.0, f64::NAN, 60.0), 30.0, "non-finite bounds: the request");
         assert_eq!(clamp_fps(30.0, 15.0, f64::INFINITY), 30.0, "non-finite bounds: the request");
+    }
+
+    #[test]
+    fn a_macos_stream_reports_the_range_maximum_it_actually_runs_at() {
+        assert_eq!(format_fps(30, 15.0, 60.0, true), 60.0, "macOS applies the matched range's maximum, not the request");
+        assert_eq!(format_fps(30, 15.0, 60.0, false), 30.0, "other backends honour the requested rate");
+        assert_eq!(format_fps(120, 15.0, 60.0, true), 60.0, "the clamped request and the range maximum agree at the top");
+        assert_eq!(format_fps(30, 60.0, 15.0, true), 30.0, "inverted bounds fall back to the request");
+        assert_eq!(format_fps(30, 15.0, f64::NAN, true), 30.0, "non-finite bounds fall back to the request");
     }
 
     #[test]

@@ -466,7 +466,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         if !current_gesture_recorded || show.recorded.len() <= show.paused_recorded_len {
             show.paused_gesture_prefix = false;
         }
-        show.stash_laser(show.state.slide, true);
+        show.stash_laser(show.timing_slide, true);
         show.end_take_timing(now);
     }
     if !keep {

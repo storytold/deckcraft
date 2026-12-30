@@ -56,6 +56,30 @@ fn path(app: &SlideApp) -> Option<String> {
     app.session.active().and_then(|d| d.path.clone())
 }
 
+/// A presentation the embedding page sends must not replace the active deck while a recording
+/// take is unsaved; the show keeps reading the deck it started in.
+#[test]
+fn a_host_presentation_is_refused_during_an_unsaved_take() {
+    let (mut h, _) = host_app(false);
+    let app = h.state_mut();
+    let before = app.session.active().map(|d| d.uid);
+    let len = app.session.documents().len();
+    app.start_show(0, false);
+    if let Some(show) = app.show.as_mut() {
+        show.record = true;
+        show.record_view.captured = true;
+        show.take_saved = false;
+    }
+    app.open_from_host(Some("Lecture 3.pptx"), &pptx(2));
+    assert_eq!(app.session.active().map(|d| d.uid), before, "the active deck is unchanged");
+    assert_eq!(app.session.documents().len(), len, "no document was adopted");
+    assert!(app.show.is_some(), "the show stays attached");
+    // With the take ended, the same adoption goes through.
+    app.show = None;
+    app.open_from_host(Some("Lecture 3.pptx"), &pptx(2));
+    assert_eq!(app.session.active().and_then(|d| d.path.clone()).as_deref(), Some("Lecture 3.pptx"), "the host file opens once no take is pending");
+}
+
 /// The bug this prevents: Save of a .pptx the page sent came back as `<name>.deckcraft`. Save
 /// hands the page the opened file under its own name and format; Save As
 /// says it is a new file and becomes the file the next Save writes.

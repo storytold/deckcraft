@@ -46,6 +46,9 @@ impl SlideApp {
     /// Open `path` through the host's queue while showing progress.
     /// The browser opens through its host bytes immediately.
     pub fn open_path_in_background(&mut self, path: &str) {
+        if self.take_guard("opening a presentation").is_err() {
+            return;
+        }
         if self.show_if_open(path) {
             return;
         }
@@ -103,6 +106,10 @@ impl SlideApp {
             let Some(o) = self.opening.take() else { continue };
             match finished.result {
                 Ok(f) => {
+                    // A delayed picker answer must pass the same take guard as a direct open.
+                    if self.take_guard("opening a presentation").is_err() {
+                        continue;
+                    }
                     // Adoption belongs to the command path so it remains journaled and guarded.
                     let token = self.session.stage_loaded(f);
                     match self.session.execute("file.adopt", &serde_json::json!({"path": o.path, "token": token})) {
@@ -231,6 +238,30 @@ mod tests {
         assert_eq!(h.state().session.active().unwrap().doc.slides.len(), slides);
         assert_eq!(h.state().ui.recent.first(), Some(&path));
         assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts + 1);
+    }
+
+    /// A picker read that finishes while a recording take is unsaved must not adopt the result:
+    /// the delayed completion passes the same guard as a direct open.
+    #[test]
+    fn a_delayed_picker_result_is_refused_during_an_unsaved_take() {
+        let (path, bytes) = saved_as("during-take.deckcraft", 2);
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let mut h = scripted(Session::new(), files);
+        inline_jobs(&mut h);
+        let before = h.state().session.documents().len();
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        h.state_mut().open_path_in_background(&path);
+        assert!(h.state().opening.is_some());
+        h.state_mut().start_show(0, false);
+        if let Some(show) = h.state_mut().show.as_mut() {
+            show.record = true;
+            show.record_view.captured = true;
+            show.take_saved = false;
+        }
+        finish(&mut h);
+        assert_eq!(h.state().session.documents().len(), before, "no presentation was adopted");
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(h.state().show.is_some(), "the show stays attached");
     }
 
     /// #2191: opening the file that is already open shows it, unsaved edits and all, instead of

@@ -31,10 +31,7 @@ impl SlideApp {
             id,
             "window.next" | "window.select" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert"
         );
-        if document_switch && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
-            let msg = "End the recording take before switching presentations".to_string();
-            self.set_status(msg.clone());
-            self.notify(msg.clone());
+        if document_switch && let Err(msg) = self.take_guard("switching presentations") {
             return Err(msg);
         }
         if document_switch && self.show.is_some() {

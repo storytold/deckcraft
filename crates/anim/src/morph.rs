@@ -466,9 +466,16 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             continue;
         };
         if matches!(sa.kind, ShapeKind::Ink { .. }) && matches!(sb.kind, ShapeKind::Ink { .. }) {
-            // Identical shared ink stays one opaque shape; different ink keeps both slide-clock
-            // filtered contributions so the outgoing take is not dropped.
-            if content(sa) == content(sb) {
+            // Identical shared ink stays one opaque shape when every stroke is untimed; different
+            // ink keeps both slide-clock filtered contributions so the outgoing take is not
+            // dropped. Timed ink is filtered by each slide's recording clock, so equal content
+            // does not mean equal visibility: keep both contributions so the renderer applies the
+            // outgoing cutoff to the old shape and the incoming one to the new.
+            let timed = |s: &Shape| matches!(&s.kind, ShapeKind::Ink { strokes } if strokes.iter().any(|k| k.at_ms.is_some()));
+            if content(sa) == content(sb) && !timed(sa) && !timed(sb) {
+                push(sb.clone(), false, 1.0);
+            } else if content(sa) == content(sb) {
+                push(sa.clone(), true, 1.0);
                 push(sb.clone(), false, 1.0);
             } else {
                 push(sa.clone(), true, 1.0 - s);
