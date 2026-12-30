@@ -250,10 +250,7 @@ fn neighbour(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
     Ok(json!({"slide": slide, "index": index, "text": text}))
 }
 
-/// Whether alternative text is a picture's file name and nothing else: one word ending in a
-/// picture file's extension (`IMG_2041.png`, `C:\\photos\\a.JPG`), a spaced name with a file
-/// name's shape (`Screenshot 2024 at 10.00.png`), or the exact name of the file the picture
-/// came from, spaces and all.
+/// The picture file extensions an alt text may end in.
 const PICTURE_EXTENSIONS: [&str; 15] = ["png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "svg", "emf", "wmf", "heic", "avif", "ico"];
 
 /// Containers Insert Video and Insert Audio take, so a clip's default alt text (its file name,
@@ -266,6 +263,10 @@ const MEDIA_EXTENSIONS: [&str; 28] = [
     "flac", "ogg", "oga", "opus", "wma", "mka", "weba", "caf",
 ];
 
+/// Whether alternative text is a picture's file name and nothing else: one word ending in a
+/// picture file's extension (`IMG_2041.png`, `C:\\photos\\a.JPG`), a spaced name with a file
+/// name's shape (`Screenshot 2024 at 10.00.png`), or the exact name of the file the picture
+/// came from, spaces and all.
 fn is_file_name(alt: &str, file: Option<&str>) -> bool {
     is_file_name_with(alt, file, &PICTURE_EXTENSIONS, &[&PICTURE_EXTENSIONS])
 }

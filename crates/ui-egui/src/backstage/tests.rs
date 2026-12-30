@@ -94,15 +94,21 @@ fn close_prompt_open(h: &Harness<'_, SlideApp>) -> bool {
         .with(|host| host.get::<craft::ui::dialog::UnsavedChangesDialog>().is_some())
 }
 
-fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
+/// Wait until `done` — the caller's terminal state — holds. The picker and
+/// the read both run off the UI thread, and a fast open can start and finish
+/// between frames, so `opening` being `Some` may never be observed; only the
+/// outcome the caller expects proves the attempt landed. Fails loudly on
+/// timeout instead of letting the caller's assertions race a slow machine.
+fn wait_for_open(h: &mut Harness<'_, SlideApp>, what: &str, done: impl Fn(&Harness<'_, SlideApp>) -> bool) {
     for _ in 0..500 {
         h.run_steps(1);
-        if h.state().opening.is_none() {
-            break;
+        if done(h) {
+            h.run_steps(3);
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    h.run_steps(3);
+    panic!("timed out waiting for {what}");
 }
 
 #[test]
@@ -125,6 +131,21 @@ fn every_page_renders() {
         let view = h.get_by_role_and_label(Role::Group, "File view");
         assert!(view.query_all_by_label_contains(marker).any(|node| !in_navigation(&node)), "{} has its own content", shown.label());
         navigation(&h).get_by_role_and_label(Role::Button, shown.label());
+    }
+}
+
+#[test]
+fn the_embedded_about_page_hides_only_the_community_link() {
+    for hidden in [false, true] {
+        let mut h = new_app();
+        if hidden {
+            h.state_mut().hide_about_community_link();
+        }
+        h.state_mut().run("app.backstage", json!({"page": Page::About.id()})).unwrap();
+        h.run_steps(3);
+        let view = h.get_by_role_and_label(Role::Group, "File view");
+        assert_eq!(view.query_by_label("Join our community on Discord").is_none(), hidden);
+        assert!(view.query_by_label("Source on GitHub").is_some());
     }
 }
 
@@ -179,7 +200,11 @@ fn open_lists_recent_files_and_opens_one() {
     h.run_steps(2);
     assert!(h.query_all_by_label_contains("Other.pptx").next().is_none(), "the search filters by file name");
     page_choice(&h, "Quarterly review.pptx").click();
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the recent file to open", |h| {
+        h.state().session.documents().len() == 2
+            && h.state().session.active().is_some_and(|doc| doc.path.as_deref() == Some(path.as_str()))
+            && h.state().backstage.is_none()
+    });
     assert_eq!(h.state().session.documents().len(), 2);
     assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some(path.as_str()));
     assert!(h.state().backstage.is_none());
@@ -270,6 +295,73 @@ fn save_as_and_export_run_the_file_commands() {
     assert!(!h.state().session.active().unwrap().is_dirty());
     assert!(h.state().backstage.is_none());
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
+}
+
+/// A harness over a small deck whose one slide carries text, so a PDF export rasterizes it.
+fn pdf_harness(files: &Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
+    let mut session = Session::with_new();
+    session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("insert.textBox", &json!({"rect": [12, 12, 100, 22], "text": "Small text"})).unwrap();
+    harness(session, files.clone())
+}
+
+fn tick_smaller_pdf(h: &mut Harness<'_, SlideApp>) {
+    h.get_by_role_and_label(Role::Group, "File view").get_by_role_and_label(Role::CheckBox, "Smaller PDF (150 DPI)").click();
+    h.run_steps(2);
+}
+
+fn saved_pdf_width(files: &ScriptedFiles) -> u32 {
+    let bytes = files.file(&saved_path(files, "pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+    crate::test_harness::widest_pdf_image(&bytes).expect("the page is rasterized")
+}
+
+/// The 150 DPI raster is narrower than the 200 DPI default, in the ratio of the two resolutions.
+fn assert_smaller_raster(default: u32, smaller: u32) {
+    assert!(smaller < default, "the selected resolution is lower than the default");
+    assert_eq!(smaller * 4, default * 3, "150 DPI is three quarters of the default 200 DPI");
+}
+
+#[test]
+fn backstage_save_as_pdf_uses_the_selected_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = pdf_harness(&files);
+        h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Smaller PDF").is_none(), "the option is hidden for presentations");
+        select_option(&mut h, "Save as type", "PDF (*.pdf)");
+        if smaller {
+            tick_smaller_pdf(&mut h);
+        }
+        page_button(&h, "Save").click();
+        h.run_steps(3);
+        widths.push(saved_pdf_width(&files));
+        assert!(h.state().session.active().unwrap().path.is_none(), "export keeps the presentation's file association");
+    }
+    assert_smaller_raster(widths[0], widths[1]);
+}
+
+#[test]
+fn backstage_handouts_use_the_selected_pdf_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = pdf_harness(&files);
+        h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
+        h.run_steps(3);
+        page_choice(&h, "Create Handouts").click();
+        h.run_steps(3);
+        if smaller {
+            tick_smaller_pdf(&mut h);
+        }
+        page_button(&h, "Create Handouts").click();
+        h.run_steps(3);
+        widths.push(saved_pdf_width(&files));
+    }
+    assert_smaller_raster(widths[0], widths[1]);
 }
 
 /// The bug this prevents: Save of an opened .pptm (Open XML bytes, so it keeps its path) wrote
@@ -743,7 +835,9 @@ fn a_file_that_cant_be_opened_says_why() {
     h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
     h.run_steps(2);
     page_choice(&h, "Browse").click();
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the read-failure notice", |h| {
+        h.state().session.documents().is_empty() && h.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node))
+    });
     assert!(h.state().session.documents().is_empty());
     // The page stays, with the reason in the window's notice over it.
     assert!(h.query_by_role_and_label(Role::Group, "File view").is_some(), "the File view stays");
@@ -845,4 +939,188 @@ fn print_slides_follow_the_settings() {
     assert!((w - 841.89).abs() < 0.01 && (h - 595.28).abs() < 0.01);
     bs.print_layout = "slides";
     assert_eq!(print_page_size(&bs, &doc), (doc.slide_size.width as f32, doc.slide_size.height as f32), "slides print slide-shaped");
+}
+
+#[test]
+fn imported_powerpoint_offers_its_own_folder_for_the_first_native_save() {
+    let root = std::env::temp_dir().join("deckcraft-powerpoint-origin");
+    let first_dir = root.join("First");
+    let second_dir = root.join("Second");
+    let output_dir = root.join("Chosen");
+    let first_ppt = first_dir.join("Talk.ppt");
+    let second_ppt = second_dir.join("Other.ppt");
+    let saved = output_dir.join("Renamed.deckcraft");
+    let original = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ppt/tests/fixtures/old-talk.pps")).to_vec();
+    let answers = [
+        Picked::Paths(vec![second_ppt.clone()]),
+        Picked::Cancelled,
+        Picked::Saved { path: saved.clone(), file_type: None },
+        Picked::Cancelled,
+        Picked::Cancelled,
+        Picked::Cancelled,
+    ];
+    let files = Arc::new(ScriptedFiles::answering(answers).with_file(&first_ppt, original.clone()).with_file(&second_ppt, original.clone()));
+    let mut h = harness(Session::new(), files.clone());
+
+    assert!(h.state_mut().open_from_system(&[first_ppt.to_str().unwrap().to_owned()]).is_empty());
+    let first_uid = h.state().session.active().unwrap().uid;
+    assert!(h.state().session.active().unwrap().path.is_none(), "legacy PowerPoint is an import, not a writable association");
+
+    h.state_mut().run("app.openDialog", json!({})).unwrap();
+    h.run_steps(3);
+    wait_for_open(&mut h, "the second import to open", |h| {
+        h.state().session.documents().len() == 2 && h.state().session.active().is_some_and(|doc| doc.uid != first_uid && doc.title() == "Other")
+    });
+    let second = h.state().session.active().unwrap();
+    assert_eq!(second.title(), "Other");
+    assert!(second.path.is_none());
+    let second_uid = second.uid;
+
+    let first = h.state().session.documents().iter().position(|doc| doc.uid == first_uid).unwrap();
+    h.state_mut().session.set_active(first);
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let expected_slides = h.state().session.active().unwrap().doc.slides.len();
+    for expected_saved in [false, true] {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run_steps(3);
+        let request = files.requests().last().cloned().unwrap();
+        assert_eq!(request.kind, PickKind::Save);
+        assert_eq!(request.directory.as_deref(), Some(first_dir.as_path()), "Browse of the second document must not redirect the first");
+        assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+        assert_eq!(files.file(&first_ppt), Some(original.clone()));
+        assert_eq!(files.file(&saved).is_some(), expected_saved);
+        if !expected_saved {
+            assert!(files.written().is_empty());
+            assert!(h.state().session.active().unwrap().path.is_none());
+            assert!(h.state().session.active().unwrap().is_dirty());
+        }
+    }
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), saved.to_str());
+    let written = files.file(&saved).unwrap();
+    let reopened = deckcraft_engine::cmd::file::open_presentation(saved.to_str().unwrap(), &written).unwrap();
+    assert_eq!(reopened.slides.len(), expected_slides);
+
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let requests = files.requests().len();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert_eq!(files.requests().len(), requests, "subsequent Save goes directly to the chosen destination");
+    assert_ne!(files.file(&saved), Some(written));
+
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    assert_eq!(files.requests().last().unwrap().directory.as_deref(), Some(output_dir.as_path()));
+
+    let second = h.state().session.documents().iter().position(|doc| doc.uid == second_uid).unwrap();
+    h.state_mut().session.set_active(second);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.directory.as_deref(), Some(second_dir.as_path()));
+    assert_eq!(request.file_name.as_deref(), Some("Other.deckcraft"));
+    assert_eq!(files.file(&second_ppt), Some(original));
+    assert!(h.state().session.active().unwrap().path.is_none());
+
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.kind, PickKind::Save);
+    assert!(request.directory.is_none(), "a new presentation has no PowerPoint origin");
+}
+
+#[test]
+fn native_powerpoint_save_as_supplies_the_source_folder_only_for_powerpoint_documents() {
+    let directory = std::env::temp_dir().join("deckcraft-powerpoint-save-as-origin");
+    let path = directory.join("Talk.pptx");
+    let standalone = directory.join("Standalone.deckcraft");
+    let session = Session::with_new();
+    let original = deckcraft_engine::cmd::file::save_bytes(&session.doc().unwrap().doc, "pptx").unwrap();
+    let standalone_bytes = deckcraft_engine::cmd::file::save_bytes(&session.doc().unwrap().doc, "deckcraft").unwrap();
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Cancelled, Picked::Cancelled]).with_file(&path, original.clone()).with_file(&standalone, standalone_bytes),
+    );
+    let mut h = harness(Session::new(), files.clone());
+    h.state_mut().open_path(path.to_str().unwrap()).unwrap();
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert!(files.requests().is_empty(), "ordinary Save of an intact local PPTX writes in place");
+    assert_ne!(files.file(&path), Some(original));
+
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.directory.as_deref(), Some(directory.as_path()));
+    assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), path.to_str());
+
+    h.state_mut().open_path(standalone.to_str().unwrap()).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert_eq!(request.file_name.as_deref(), Some("Standalone.deckcraft"));
+    assert!(request.directory.is_none(), "standalone DeckCraft Save As keeps the picker fallback");
+}
+
+#[test]
+fn byte_only_powerpoint_open_does_not_suggest_a_native_directory() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled]).in_browser());
+    let mut h = harness(Session::new(), files.clone());
+    let legacy = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ppt/tests/fixtures/old-talk.pps"));
+    h.state_mut().open_from_host(Some("Talk.ppt"), legacy);
+    assert!(h.state().session.active().unwrap().powerpoint_source_directory.is_none());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    let request = files.requests().last().cloned().unwrap();
+    assert!(request.directory.is_none(), "a byte-only browser open does not supply a local folder");
+    assert_eq!(request.file_name.as_deref(), Some("Talk.deckcraft"));
+}
+
+#[test]
+fn print_preview_fits_vertically_at_desktop_sizes() {
+    for (width, height) in [(1440.0_f32, 900.0_f32), (1024.0_f32, 680.0_f32)] {
+        let mut session = Session::with_new();
+        for _ in 0..4 {
+            session.execute("slide.new", &json!({})).unwrap();
+        }
+        let mut h = crate::test_harness::harness_with(
+            session,
+            Services::default(),
+            Harness::builder().with_size(egui::vec2(width, height)).with_step_dt(1.0 / 60.0),
+            |platform| platform.host = platform.host.with_files(Arc::new(ScriptedFiles::new())),
+        );
+        h.state_mut().open_backstage(Page::Print);
+        h.state_mut().backstage.as_mut().unwrap().print_layout = "h4";
+        h.run_steps(3);
+        let preview = h.get_by_role_and_label(Role::Image, "Print preview").rect();
+        assert!(preview.height() >= 160.0, "at {width}x{height}: preview height {}", preview.height());
+        assert!(preview.bottom() <= height - 40.0, "at {width}x{height}: preview bottom {} leaves no room for the pager", preview.bottom());
+    }
+}
+
+#[test]
+fn document_qat_items_are_disabled_and_hidden_in_backstage() {
+    let mut h = new_app();
+    let in_title_bar = |node: Node<'_>| node.accesskit_node().bounding_box().is_some_and(|bounds| bounds.y1 <= 44.0);
+    let title_bar_has = |h: &Harness<'_, SlideApp>, label: &str| h.query_all_by(|node| node.label().as_deref() == Some(label)).any(in_title_bar);
+
+    assert!(crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(crate::qat::is_enabled(h.state(), "app.exportDialog"));
+    assert!(crate::qat::is_enabled(h.state(), "show.fromStart"));
+    assert!(title_bar_has(&h, "Save"));
+
+    h.state_mut().open_backstage(Page::Home);
+    h.run_steps(2);
+    assert!(crate::qat::is_enabled(h.state(), "app.home"));
+    assert!(!crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(!crate::qat::is_enabled(h.state(), "app.exportDialog"));
+    assert!(!crate::qat::is_enabled(h.state(), "show.fromStart"));
+    assert!(!title_bar_has(&h, "Save"), "document Save QAT button is hidden in Backstage");
+    assert!(!title_bar_has(&h, "Start from Beginning"), "Start from Beginning QAT button is hidden in Backstage");
+
+    h.state_mut().close_backstage();
+    h.run_steps(2);
+    assert!(crate::qat::is_enabled(h.state(), "file.save"));
+    assert!(title_bar_has(&h, "Save"));
 }

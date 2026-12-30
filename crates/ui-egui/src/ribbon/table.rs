@@ -256,13 +256,13 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         });
-        for (icon, label, id) in [
-            (Icon::InsertAbove, "Insert\nAbove", "table.insertRowAbove"),
-            (Icon::InsertBelow, "Insert\nBelow", "table.insertRowBelow"),
-            (Icon::InsertLeft, "Insert\nLeft", "table.insertColumnLeft"),
-            (Icon::InsertRight, "Insert\nRight", "table.insertColumnRight"),
+        for (icon, label, command) in [
+            (Icon::InsertAbove, "Insert\nAbove", CommandRef::new("table.insertRowAbove")),
+            (Icon::InsertBelow, "Insert\nBelow", CommandRef::new("table.insertRowBelow")),
+            (Icon::InsertLeft, "Insert\nLeft", CommandRef::with_params("table.insertColumnLeft", json!({"keepWidth": true}))),
+            (Icon::InsertRight, "Insert\nRight", CommandRef::with_params("table.insertColumnRight", json!({"keepWidth": true}))),
         ] {
-            Button::command(id).icon(icon.id()).label(tl!(label)).arrangement(Arrangement::Stacked).show(ui);
+            Button::command(command).icon(icon.id()).label(tl!(label)).arrangement(Arrangement::Stacked).show(ui);
         }
     });
     row.group(RibbonGroup::new("table.merge", "Merge", Icon::MergeCells.id().into()), |ui| {
@@ -288,10 +288,14 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             });
             Row::new().show(ui, |ui, _| {
-                for (label, anchor, position) in [("Top", "top", "top"), ("Center", "middle", "center"), ("Bottom", "bottom", "bottom")] {
+                for (label, anchor, tip) in [
+                    ("Top", "top", "Align text to the top of the cell"),
+                    ("Center", "middle", "Align text to the center of the cell"),
+                    ("Bottom", "bottom", "Align text to the bottom of the cell"),
+                ] {
                     Button::command(CommandRef::with_params("table.cellAlign", json!({"anchor": anchor})))
-                        .label(label)
-                        .tooltip(format!("Align text to the {position} of the cell"))
+                        .label(tl!(label))
+                        .tooltip(tl!(tip))
                         .show(ui);
                 }
                 let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
