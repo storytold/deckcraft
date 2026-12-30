@@ -25,7 +25,8 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
     }
     let grid_col = Rgba::rgb(0xD9, 0xD9, 0xD9);
     // Room for the category labels around the outside.
-    let r = (area.width().min(area.height()) / 2.0 - base * 1.9).max(base);
+    let crate::chart::CategoryText { size, col, bold } = crate::chart::CategoryText::of(rctx, c, base, text_col);
+    let r = (area.width().min(area.height()) / 2.0 - size * 1.9).max(base);
     let cen = area.center();
     let (min, max, step) = c.axis_scale(false, 5).unwrap_or((0.0, 1.0, 0.2));
     let span = crate::chart::positive_span(max - min);
@@ -53,9 +54,9 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
         ctx.set_paint(color(grid_col, 1.0));
         ctx.stroke_path(&p);
         if let Some(name) = c.categories.get(i) {
-            let q = spoke(cen, r + base * 1.3, i, n, 1.0);
-            let w = name.chars().count() as f64 * base * 0.55 + base;
-            let align = if (q.x - cen.x).abs() < base {
+            let q = spoke(cen, r + size * 1.3, i, n, 1.0);
+            let w = name.chars().count() as f64 * size * 0.55 + size;
+            let align = if (q.x - cen.x).abs() < size {
                 Align::Center
             } else if q.x > cen.x {
                 Align::Left
@@ -63,8 +64,8 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 Align::Right
             };
             let x0 = match align {
-                Align::Left => q.x - base * 0.3,
-                Align::Right => q.x - w + base * 0.3,
+                Align::Left => q.x - size * 0.3,
+                Align::Right => q.x - w + size * 0.3,
                 _ => q.x - w / 2.0,
             };
             label(
@@ -72,8 +73,8 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 rctx,
                 m,
                 name,
-                Rect::new(x0, q.y - base * 0.7, x0 + w, q.y + base * 0.7),
-                crate::chart::LabelStyle { size: base, align, anchor: Anchor::Middle, col: text_col, bold: false },
+                Rect::new(x0, q.y - size * 0.7, x0 + w, q.y + size * 0.7),
+                crate::chart::LabelStyle { size, align, anchor: Anchor::Middle, col, bold },
             );
         }
     }

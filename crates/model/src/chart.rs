@@ -349,6 +349,10 @@ pub struct Chart {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_line: Option<Line>,
     pub text_color: Option<ColorRef>,
+    /// The category labels' own text (`c:catAx/c:txPr` or `c:dateAx/c:txPr`), over `text_size`
+    /// and `text_color`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cat_axis_text: Option<AxisText>,
     pub hole_size: f64,
     pub gap_width: f64,
     pub overlap: f64,
@@ -406,6 +410,19 @@ pub struct Chart {
     /// The PPTX writer clears this before comparing modelled state. Native saves keep it too.
     #[serde(skip_serializing_if = "ChartKept::is_empty")]
     pub kept: ChartKept,
+}
+
+/// An axis' own label text (`c:txPr`): what it sets wins over the chart's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AxisText {
+    /// Text size in points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorRef>,
 }
 
 /// One legend entry's own text (`c:legendEntry/c:txPr`): what it sets wins over the legend's.
@@ -488,6 +505,7 @@ impl Default for Chart {
             chart_fill: None,
             chart_line: None,
             text_color: None,
+            cat_axis_text: None,
             hole_size: 0.5,
             gap_width: 2.19,
             overlap: -0.27,

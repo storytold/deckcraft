@@ -3959,3 +3959,49 @@ fn chart_outer_border_strokes_inside_frame_and_respects_no_fill() {
     let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
     assert_eq!(img.pixel(42, 140), [255, 255, 255, 255], "noFill border must not draw");
 }
+
+/// #2405: category labels take the category axis' own size, weight and colour, on every chart
+/// type that draws category names, and stay inside the chart.
+#[test]
+fn category_labels_draw_in_the_category_axis_own_text() {
+    use deckcraft_model::chart::AxisText;
+    let blue = ColorRef::rgb(Rgba::rgb(0, 0, 255));
+    for kind in [ChartType::Column, ChartType::Bar, ChartType::Radar] {
+        let draw = |own: Option<AxisText>| {
+            let mut c = Chart::sample(kind);
+            c.title = None;
+            c.legend = None;
+            c.series.truncate(1);
+            c.series[0].fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(200, 200, 200))));
+            c.categories = ["A", "B", "C", "D"].map(String::from).to_vec();
+            c.text_size = Some(12.0);
+            c.text_color = Some(ColorRef::rgb(Rgba::rgb(0, 160, 0)));
+            c.cat_axis_text = own;
+            let sh = Shape {
+                id: ShapeId(2405),
+                xfrm: Some(Xfrm::new(40.0, 40.0, 400.0, 300.0)),
+                kind: ShapeKind::Chart(Box::new(c)),
+                ..Default::default()
+            };
+            render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+        };
+        let is_blue = |p: [u8; 4]| p[2] > 150 && p[0] < 110 && p[1] < 110;
+        let is_green = |p: [u8; 4]| p[1] > 110 && p[0] < 90 && p[2] < 90;
+        let count = |img: &Image, hit: &dyn Fn([u8; 4]) -> bool, inside: bool| {
+            (0..480u32)
+                .flat_map(|x| (0..380u32).map(move |y| (x, y)))
+                .filter(|&(x, y)| ((40..440).contains(&x) && (40..340).contains(&y)) == inside && hit(img.pixel(x, y)))
+                .count()
+        };
+        let text = |size, bold| Some(AxisText { size, bold, color: Some(blue.clone()) });
+        let (plain, own) = (draw(None), draw(text(None, None)));
+        let (heavy, big) = (draw(text(None, Some(true))), draw(text(Some(24.0), None)));
+        assert_eq!(count(&plain, &is_blue, true), 0, "{kind:?}: the chart's own colour without one on the axis");
+        let ink = count(&own, &is_blue, true);
+        assert!(ink > 0, "{kind:?}: the names take the axis' colour");
+        assert!(count(&own, &is_green, true) > 0, "{kind:?}: the value labels keep the chart's");
+        assert!(count(&heavy, &is_blue, true) > ink, "{kind:?}: bold");
+        assert!(count(&big, &is_blue, true) > ink * 2, "{kind:?}: larger");
+        assert_eq!(count(&big, &is_blue, false), 0, "{kind:?}: larger names stay inside the chart");
+    }
+}

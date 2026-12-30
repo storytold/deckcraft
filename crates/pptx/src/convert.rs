@@ -1394,6 +1394,30 @@ fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
     Some(line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln)))
 }
 
+/// The category axis' own label text. The shared reader gives one size and colour for the whole
+/// chart, the value axis' first. Of several category axes the first counts, as it does there.
+fn read_category_axis_text(raw: &str) -> Option<dm_chart::AxisText> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let pa = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")])?;
+    let tx = pa.child(craft_xml::Local("catAx")).or_else(|| pa.child(craft_xml::Local("dateAx")))?.child(craft_xml::Local("txPr"))?;
+    // The paragraph's run properties win over the list style's defaults.
+    let props =
+        |path: &[craft_xml::Local]| tx.path(path).map(|r| craft_drawingml::read::rpr(&mut craft_drawingml::part::NoSource, r)).unwrap_or_default();
+    let para = props(&[craft_xml::Local("p"), craft_xml::Local("pPr"), craft_xml::Local("defRPr")]);
+    let list = props(&[craft_xml::Local("lstStyle"), craft_xml::Local("lvl1pPr"), craft_xml::Local("defRPr")]);
+    let solid = |fill| match fill {
+        Some(cd_style::Fill::Solid { color }) => Some(color_ref_from(color)),
+        _ => None,
+    };
+    let text = dm_chart::AxisText {
+        // The shared reader keeps chart text within the same bounds.
+        size: para.size.or(list.size).map(|s| s.clamp(1.0, 400.0)),
+        bold: para.bold.or(list.bold),
+        color: solid(para.fill).or_else(|| solid(list.fill)),
+    };
+    (text != dm_chart::AxisText::default()).then_some(text)
+}
+
 fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     let mut out = dm_chart::Chart {
         kind: chart_type_from(c.kind),
@@ -1419,6 +1443,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         chart_fill: c.chart_fill.map(fill_from),
         chart_line: None,
         text_color: c.text_color.map(color_ref_from),
+        cat_axis_text: None,
         hole_size: c.hole_size,
         gap_width: c.gap_width,
         overlap: c.overlap,
@@ -1449,6 +1474,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
         out.chart_line = read_chart_line(raw);
+        out.cat_axis_text = read_category_axis_text(raw);
     }
     out
 }
