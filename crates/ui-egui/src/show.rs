@@ -1328,12 +1328,23 @@ pub(crate) struct ShowZoomInputs<'a> {
 /// The largest narration WAV `show.narration` accepts, in bytes.
 const MAX_NARRATION_BYTES: usize = 48_000_000;
 
+/// The most narration samples one take stages across all slides: twice the per-slide sample cap
+/// (about 192 MB as f32, plus at most 128 MB of base64 while the take is saved). The per-slide cap
+/// alone leaves a multi-slide take's sum unbounded, so saving it could exhaust process memory and
+/// lose the only copy of the take; samples past this budget are cut like a per-slide overflow.
+const MAX_TAKE_NARRATION_SAMPLES: usize = 2 * ((MAX_NARRATION_BYTES - 44) / 2);
+
 fn narration_sample_cap() -> usize {
     (MAX_NARRATION_BYTES - 44) / 2
 }
 
 fn narration_room(rate: u32, kept: usize) -> usize {
     (rate as usize).saturating_mul(600).saturating_sub(kept).min(narration_sample_cap().saturating_sub(kept))
+}
+
+/// Samples a slide may hold: its own cap, limited to what the rest of the take leaves it.
+fn narration_slide_cap(other_slides: usize) -> usize {
+    narration_sample_cap().min(MAX_TAKE_NARRATION_SAMPLES.saturating_sub(other_slides))
 }
 
 struct NarrationWav {
@@ -1418,34 +1429,36 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
     let started_ms = show.mic_started_ms.filter(|(s, _)| *s == slide).map(|(_, ms)| ms.saturating_add(latency_ms));
     let prefix = started_ms.map_or(0, |ms| (u64::from(rate) * u64::from(ms) / 1000) as usize);
+    let other: usize = show.narration.iter().filter(|(i, _, _)| *i != slide).map(|(_, _, kept)| kept.len()).sum();
+    let slide_cap = narration_slide_cap(other);
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
             if let Some(prefix) = started_ms.map(|ms| (u64::from(rate) * u64::from(ms) / 1000) as usize)
                 && kept.len() < prefix
             {
                 let gap = prefix - kept.len();
-                kept.extend(std::iter::repeat_n(0.0, gap.min(narration_sample_cap().saturating_sub(kept.len()))));
+                kept.extend(std::iter::repeat_n(0.0, gap.min(slide_cap.saturating_sub(kept.len()))));
             }
-            let room = narration_room(rate, kept.len());
+            let room = narration_room(rate, kept.len()).min(slide_cap.saturating_sub(kept.len()));
             if samples.len() > room {
                 show.narration_cut = true;
             }
             kept.extend(samples.into_iter().take(room));
         }
         Some(entry) => {
-            let mut next = vec![0.0; prefix.min(narration_sample_cap())];
-            if !entry.2.is_empty() || prefix + samples.len() > narration_sample_cap() {
+            let mut next = vec![0.0; prefix.min(slide_cap)];
+            if !entry.2.is_empty() || prefix + samples.len() > slide_cap {
                 show.narration_cut = true;
             }
-            next.extend(samples.into_iter().take(narration_sample_cap().saturating_sub(next.len())));
+            next.extend(samples.into_iter().take(slide_cap.saturating_sub(next.len())));
             *entry = (slide, rate, next);
         }
         None => {
-            let mut next = vec![0.0; prefix.min(narration_sample_cap())];
-            if prefix + samples.len() > narration_sample_cap() {
+            let mut next = vec![0.0; prefix.min(slide_cap)];
+            if prefix + samples.len() > slide_cap {
                 show.narration_cut = true;
             }
-            next.extend(samples.into_iter().take(narration_sample_cap().saturating_sub(next.len())));
+            next.extend(samples.into_iter().take(slide_cap.saturating_sub(next.len())));
             show.narration.push((slide, rate, next));
         }
     }

@@ -60,7 +60,7 @@ ready** (estimated), **10–16 h** to parity.
 |---|---|---|
 | Rehearse Timings, keep timings | yes | yes |
 | Record Slide Show (narration, ink, laser, camera; Cameo) | yes | partial: narration, timing, ink and laser are retained; the camera track is still missing, while the Cameo itself shows the live camera in the show, captured by the desktop host behind `CameraIn` |
-| Clear timing / narration | yes | timings only |
+| Clear timing / narration | yes | yes: Clear Timing and Clear Narration on the current slide or all slides, from the command palette, CLI or control channel (`show.clearTiming`, `show.clearNarration` and their `…All` forms); Clear Recording drops timings and narration with the recorded ink, laser and camera/screen media |
 | Export the recorded show to video | yes | no (see [file-format-parity.md](file-format-parity.md)) |
 
 ## Reading View
@@ -100,6 +100,7 @@ Reading View in a window with navigation: present (checklist row done).
 | 2026-10-23 | trivial | Presenter view draws the notes with their formatting (bullets, numbers, indents, bold/italic) instead of plain text (#1128) |
 | 2026-11-14 | minor | A slide the show advances to again starts over, so its entrance effects play again; Back and links still show it as it was left (#2090) |
 | 2026-11-03 | minor | Ordinary show: Cmd/Ctrl+L for the laser pointer, colour in Set Up Slide Show. Clear Timing and Clear Narration on the current slide or all slides. Checklist breadth 71% |
+| 2026-11-03 | minor | Clear timing / narration row lists the current-slide and all-slides Clear Timing and Clear Narration commands; Clear Recording drops timings and narration with recorded ink, laser and camera/screen media |
 | 2026-11-03 | minor | Record Slide Show keeps per-slide narration (played in the show, written to PPTX) and a laser trace. Camera and screen capture stay open |
 | 2026-11-03 | minor | Record Slide Show keeps timings and pen ink. Camera and screen capture stay open |
 | 2026-10-10 | major | Created: show, presenter view, rehearse and record, compared with PowerPoint 16.113's Slide Show tab and menu |

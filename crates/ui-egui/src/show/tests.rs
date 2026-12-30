@@ -481,6 +481,35 @@ fn same_slide_navigation_keeps_the_takes_narration() {
     assert!(show.timings.is_empty(), "a same-slide jump adds no split timing");
 }
 
+/// A take's staged narration is capped across slides, not only per slide, so saving a long
+/// multi-slide take cannot exhaust process memory and lose the only copy of the take.
+#[test]
+fn a_take_caps_narration_across_slides() {
+    struct SampleMic(u32, Vec<f32>);
+    impl deckcraft_media::MicIn for SampleMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (self.0, std::mem::take(&mut self.1))
+        }
+        fn stop(&mut self) {}
+    }
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.mic_ok = true;
+    // Another slide already holds all but five samples of the take-wide budget.
+    show.narration = vec![(3, 48_000, vec![0.0; super::MAX_TAKE_NARRATION_SAMPLES - 5])];
+    let mut mic = SampleMic(8_000, vec![0.25; 800]);
+    super::take_narration(Some(&mut mic), &mut show, 0);
+    let (_, _, samples) = show.narration.iter().find(|(i, _, _)| *i == 0).expect("the slide's narration");
+    assert_eq!(samples.len(), 5, "only the take-wide budget left for this slide is staged");
+    assert!(show.narration_cut, "the cut narration is reported");
+    let total: usize = show.narration.iter().map(|(_, _, kept)| kept.len()).sum();
+    assert_eq!(total, super::MAX_TAKE_NARRATION_SAMPLES, "the take stays within its budget");
+}
+
 /// Adding a slide after the recorded slide leaves a staged take valid.
 #[test]
 fn an_unrelated_slide_addition_keeps_a_staged_take() {
