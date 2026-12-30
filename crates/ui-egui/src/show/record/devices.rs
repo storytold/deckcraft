@@ -82,10 +82,11 @@ pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> boo
 /// One status-capable toggle. Returns whether the requested state changed; an unavailable,
 /// denied or busy device never flips to a fake "on".
 fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allow_on: bool, blocked: Option<&str>) -> bool {
+    let name = crate::tl!(name);
     let label = match state.status {
-        DeviceStatus::On => format!("{name} on"),
-        DeviceStatus::Off => format!("{name} off"),
-        DeviceStatus::Unavailable => format!("{name} — unavailable"),
+        DeviceStatus::On => crate::i18n::fmt(crate::tl!("{name} on"), &[("name", name)]),
+        DeviceStatus::Off => crate::i18n::fmt(crate::tl!("{name} off"), &[("name", name)]),
+        DeviceStatus::Unavailable => crate::i18n::fmt(crate::tl!("{name} — unavailable"), &[("name", name)]),
     };
     let color = if state.status == DeviceStatus::On { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
     // A refused device is still clickable: the click asks it to open again. A control whose
@@ -95,12 +96,14 @@ fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allow_on: bool, bloc
     // The enabled flag is `usable`, not the on/off state: an Off or refused device is still a
     // working control, and the state itself rides along as `selected`.
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
-    let detail = blocked.unwrap_or(match state.status {
-        DeviceStatus::Unavailable if state.failed => "The device could not be opened",
-        DeviceStatus::Unavailable => "No device found",
-        DeviceStatus::On | DeviceStatus::Off => "Device is available",
+    let detail = blocked.map(|text| crate::tl!(text)).unwrap_or(match state.status {
+        DeviceStatus::Unavailable if state.failed => crate::tl!("The device could not be opened"),
+        DeviceStatus::Unavailable => crate::tl!("No device found"),
+        DeviceStatus::On | DeviceStatus::Off => crate::tl!("Device is available"),
     });
-    let resp = resp.on_hover_text(detail);
+    // A disabled control shows no tooltip from `on_hover_text`, so the explanation of a blocked
+    // or missing device rides along as the disabled hover text instead.
+    let resp = if usable { resp.on_hover_text(detail) } else { resp.on_disabled_hover_text(detail) };
     if resp.clicked() {
         if !allow_on {
             return false;

@@ -25,6 +25,14 @@ pub(super) fn paint(painter: &Painter, rect: Rect, rec: &RecordView, now: f64) {
     painter.text(pos2(center.x - 54.0, center.y), Align2::LEFT_CENTER, text(rec, now), crate::theme::font(14.0), FG);
 }
 
+/// The clock's rectangle in the bar, so the shell can expose it as a read-only label.
+pub(super) fn clock_rect(painter: &Painter, rect: Rect, rec: &RecordView, now: f64) -> Rect {
+    let center = rect.center();
+    let anchor = pos2(center.x - 54.0, center.y);
+    let size = painter.layout_no_wrap(text(rec, now), crate::theme::font(14.0), FG).size();
+    Rect::from_min_size(pos2(anchor.x, anchor.y - size.y * 0.5), size)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

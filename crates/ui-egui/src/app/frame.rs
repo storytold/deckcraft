@@ -60,6 +60,7 @@ impl SlideApp {
             self.notify(message);
         }
         self.session.camera_status = self.camera.status().clone();
+        self.session.camera_preview_on = self.camera.preview_on();
         self.session.camera_device = self.camera.device().cloned();
         self.cancel_screenshots_for_live_camera();
     }

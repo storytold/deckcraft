@@ -103,12 +103,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // Follow the slide and the view: a draft belongs to the slide it was written on, and a
     // teleprompter take restarts at the top when it is shown again.
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    let slide_ptr = doc.slides.get(slide).map(|s| Arc::as_ptr(s) as usize);
-    // A new presentation or replacement slide can reuse the old slide id, so both count.
-    if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) || rec.notes_edit.slide_ptr != slide_ptr {
+    let slide_instance = doc.slides.get(slide).map(|s| s.instance);
+    // A new presentation or replacement slide can reuse the old slide id, so both count. The
+    // slide's instance token, not its address: a notes edit replaces the slide's allocation
+    // without making it a different slide, and a refused close must not rewind the teleprompter.
+    if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) || rec.notes_edit.slide_instance != slide_instance {
         edit::flush(app, rec, doc, slide);
         let notes = doc.slides.get(slide).map(|d| d.notes.clone()).unwrap_or_default();
-        rec.notes_edit.reset_in(uid, slide_id, slide_ptr, &notes);
+        rec.notes_edit.reset_in(uid, slide_id, slide_instance, &notes);
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
     }

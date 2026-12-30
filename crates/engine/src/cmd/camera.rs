@@ -655,11 +655,12 @@ pub fn has_cameo(s: &Session) -> std::result::Result<(), String> {
 /// Enabled state of `cameo.preview`: a Cameo is selected, or a preview is running — a preview can
 /// always be stopped, even after its Cameo was deselected or deleted.
 pub fn has_cameo_or_preview(s: &Session) -> std::result::Result<(), String> {
-    // Only an open (or opening) preview counts: Denied, Lost, Busy and Unsupported are errors,
-    // and a toggle in those states would just ask the camera to start again. Requests queued
-    // earlier in the same batch count as applied, so a start followed by a stop still reaches
-    // the host after its Cameo is deselected.
-    let mut preview_on = s.camera_status.is_on();
+    // The editor's preview toggle is what the host toggles, so a queued request folds from it
+    // and not from the capture status: a show can keep capture live while the editor preview is
+    // off, and folding from capture status would read a queued toggle backwards and reject the
+    // stop. Requests queued earlier in the same batch count as applied, so a start followed by a
+    // stop still reaches the host after its Cameo was deselected.
+    let mut preview_on = s.camera_preview_on;
     for request in &s.ui_requests {
         if let crate::UiRequest::CameraPreview { on, .. } = request {
             preview_on = on.unwrap_or(!preview_on);
@@ -944,5 +945,40 @@ mod tests {
         }
         assert_eq!(requests, 2, "the start and the stop both reached the host");
         assert!(!on, "the batch leaves the camera off");
+    }
+
+    /// A show keeps capture live while the editor's preview toggle is off: a queued toggle, a
+    /// deselect and an explicit stop must all reach the host, or the editor preview is left on
+    /// after the show ends. Folding from the capture status read the toggle backwards.
+    #[test]
+    fn a_queued_toggle_and_stop_pass_through_show_owned_capture() {
+        let mut s = Session::with_new();
+        s.execute("insert.cameo", &json!({})).expect("cameo");
+        s.camera_status = deckcraft_media::camera::CameraStatus::Live(Default::default());
+        assert!(!s.camera_preview_on, "the show owns the capture; the editor preview is off");
+        let result = s
+            .execute(
+                "edit.batch",
+                &json!({"commands": [
+                    {"id": "cameo.preview", "params": {}},
+                    {"id": "edit.deselect"},
+                    {"id": "cameo.preview", "params": {"on": false}},
+                ]}),
+            )
+            .expect("batch");
+        assert_eq!(result["ran"], 3, "the stop runs after the queued toggle: {result}");
+        assert!(result["failed"].as_array().is_some_and(Vec::is_empty), "{result}");
+        // The host toggles `preview_on()`, which is off: the toggle turns the editor preview on
+        // and the explicit stop turns it off again.
+        let mut on = s.camera_preview_on;
+        let mut requests = 0;
+        for request in &s.ui_requests {
+            if let crate::UiRequest::CameraPreview { on: requested, .. } = request {
+                requests += 1;
+                on = requested.unwrap_or(!on);
+            }
+        }
+        assert_eq!(requests, 2, "the toggle and the stop both reached the host");
+        assert!(!on, "the batch leaves the editor preview off");
     }
 }

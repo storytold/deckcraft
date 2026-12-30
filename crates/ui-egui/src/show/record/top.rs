@@ -138,7 +138,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
                     export::request(rec);
-                    app.set_status("Export is waiting for the recording pipeline.");
+                    app.set_status(crate::tl!("Export is waiting for the recording pipeline."));
                 }
             }
         }
@@ -156,6 +156,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
 
     // The clock sits in the middle of the bar, whatever the groups on either side.
     timer::paint(&painter, rect, rec, now);
+    // The clock is painted text, so accessibility clients need it as a node of its own.
+    let clock = timer::clock_rect(&painter, rect, rec, now);
+    ui.interact(clock, ui.scope_id().with("record_clock"), egui::Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, timer::text(rec, now)));
 
     // Right-hand group, laid out from the right edge inward.
     let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
@@ -164,13 +168,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     right_ui.visuals_mut().override_text_color = Some(FG);
 
     if export::ui(&mut right_ui, rec) {
-        app.set_status("Export is waiting for the recording pipeline.");
+        app.set_status(crate::tl!("Export is waiting for the recording pipeline."));
     }
     more::ui(&mut right_ui, rec, now);
     if devices::screen_button(&mut right_ui, rec, now) {
         // Screen capture is a device hook with no backend yet: say so instead of queueing the
         // video-export request, which belongs to the export section.
-        app.set_status("Screen recording is not available yet.");
+        app.set_status(crate::tl!("Screen recording is not available yet."));
     }
     // An explicit Off → On (or retry after a refused device) gets a fresh start attempt; a
     // failed start still suppresses automatic retries until the user asks again.
@@ -192,17 +196,20 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
     reset::ui(&mut right_ui, rec, now);
 
-    painter.text(
-        egui::pos2(inner.max.x - 2.0, inner.max.y - 8.0),
-        egui::Align2::RIGHT_BOTTOM,
-        status_label(rec.status),
-        theme::font(10.0),
-        timer::dot_color(rec.status),
-    );
+    let status = status_label(rec.status);
+    let status_pos = egui::pos2(inner.max.x - 2.0, inner.max.y - 8.0);
+    let status_font = theme::font(10.0);
+    let status_color = timer::dot_color(rec.status);
+    painter.text(status_pos, egui::Align2::RIGHT_BOTTOM, status, status_font.clone(), status_color);
+    let status_size = painter.layout_no_wrap(status.to_string(), status_font, status_color).size();
+    let status_rect = egui::Rect::from_min_max(egui::pos2(status_pos.x - status_size.x, status_pos.y - status_size.y), status_pos);
+    ui.interact(status_rect, ui.scope_id().with("record_status"), egui::Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, status));
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
-        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
+        let text = crate::i18n::fmt(crate::tl!("Microphone: {error}"), &[("error", e)]);
+        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, text, theme::font(10.0), RED);
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)
@@ -238,15 +245,15 @@ fn end_and_close(show: &mut Show, rec: &mut RecordView, now: f64) {
 }
 
 fn status_label(status: RecordStatus) -> &'static str {
-    match status {
+    crate::tl!(match status {
         RecordStatus::Idle => "Ready",
         RecordStatus::Recording => "Recording",
         RecordStatus::Paused => "Paused",
-    }
+    })
 }
 
 fn button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(enabled, egui::Button::new(RichText::new(label).size(13.0)).frame(false))
+    ui.add_enabled(enabled, egui::Button::new(RichText::new(crate::tl!(label)).size(13.0)).frame(false))
 }
 
 #[cfg(test)]

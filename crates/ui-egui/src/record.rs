@@ -352,11 +352,11 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Recording kept: the slide it was made for is gone");
-                            if ui.button("Insert on current slide").clicked() {
+                            ui.label(crate::tl!("Recording kept: the slide it was made for is gone"));
+                            if ui.button(crate::tl!("Insert on current slide")).clicked() {
                                 let _ = app.insert_pending_audio_here();
                             }
-                            if ui.button("Discard").clicked() {
+                            if ui.button(crate::tl!("Discard")).clicked() {
                                 app.discard_pending_audio();
                             }
                         });
@@ -379,16 +379,16 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         let dot = egui::RichText::new("●").color(egui::Color32::from_rgb(0xE0, 0x3B, 0x3B));
                         ui.label(dot);
-                        ui.label("Recording audio");
+                        ui.label(crate::tl!("Recording audio"));
                         let seconds = if app.record.elapsed() > 0.0 { app.record.elapsed() } else { app.record.started_ago(monotonic_secs()) };
                         ui.monospace(elapsed_text(seconds));
                         if app.record.full() {
-                            ui.label("maximum length reached");
+                            ui.label(crate::tl!("maximum length reached"));
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button(crate::tl!("Stop")).clicked() {
                             let _ = app.stop_audio_recording();
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::tl!("Cancel")).clicked() {
                             app.cancel_audio_recording();
                         }
                     });

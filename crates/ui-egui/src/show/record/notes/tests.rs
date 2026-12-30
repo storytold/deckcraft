@@ -133,13 +133,20 @@ fn the_editor_keeps_navigation_keys_out_of_the_show() {
 
 #[test]
 fn the_teleprompter_scrolls_only_while_recording() {
-    let mut h = harness(session_with(&["A very long script\nline after line\nfor the teleprompter"]));
+    // An overflowing script makes the overlay's scroll offset observable: a short script clamps
+    // every frame to zero and would look like movement from the tick alone.
+    let long: Vec<String> = (1..=60).map(|i| format!("Line {i} of a long teleprompter script")).collect();
+    let mut h = harness(session_with(&[&long.join("\n")]));
     open_record(&mut h, 0);
     assert_eq!(view(&h).view, views::ViewKind::Teleprompter);
     assert_eq!(view(&h).teleprompter.offset, 0.0);
     h.get_by_label("Record").click();
-    h.run_steps(10);
-    assert!(view(&h).teleprompter.offset > 0.0, "the script advances with the take");
+    h.run_steps(6);
+    let first = view(&h).teleprompter.offset;
+    assert!(first > 0.0, "the rendered overlay advances with the take: {first}");
+    h.run_steps(5);
+    let second = view(&h).teleprompter.offset;
+    assert!(second > first, "the rendered script keeps moving: {first} then {second}");
     h.get_by_label("Pause").click();
     h.run_steps(3);
     // The press and release land on separate frames; measure from the settled paused state.

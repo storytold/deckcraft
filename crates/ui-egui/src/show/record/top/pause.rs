@@ -6,10 +6,10 @@ use crate::show::Show;
 
 /// The button's face. A paused take offers Resume; otherwise the button pauses.
 pub(super) fn label(status: RecordStatus) -> &'static str {
-    match status {
+    crate::tl!(match status {
         RecordStatus::Paused => "Resume",
         RecordStatus::Idle | RecordStatus::Recording => "Pause",
-    }
+    })
 }
 
 /// Pause needs a running or paused take; an idle view has nothing to hold.

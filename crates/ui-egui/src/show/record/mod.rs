@@ -350,11 +350,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     let mut keep = true;
     // The shell background is painted before the slide by the show; the pane backgrounds sit around it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
-    notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, doc, now, layout);
     keep &= !top.close;
-    // The script scrolls with the take, so it follows this frame's Record/Pause click.
+    // The script scrolls with the take, so it follows this frame's Record/Pause click; the overlay
+    // draws that offset in the same frame.
     notes::tick(ui.ctx(), &mut rec);
+    notes::overlay(ui, &mut rec, doc, show, layout);
     // Pause or Stop ends capture. Seal the departing slide before the bottom strip can navigate,
     // so buffered narration, ink, laser and timing never land on the destination slide. Resume
     // starts a fresh microphone buffer; paused navigation still works after settlement.

@@ -1077,6 +1077,54 @@ struct SlideSim {
     next_id: u32,
     shapes: Vec<usize>,
     masters: Vec<usize>,
+    /// The state before each slide edit this batch simulated, so an `edit.undo` in the same batch
+    /// pops the batch's own edit first.
+    local_undo: Vec<SlideSnap>,
+    /// Entries of the document's real undo history this batch already undid, so a second undo
+    /// steps further back instead of repeating the first.
+    history_undos: usize,
+}
+
+/// What an undo restores: the slide state the preflight simulation tracks.
+#[derive(Clone, PartialEq, Eq)]
+struct SlideSnap {
+    ids: Vec<u32>,
+    current: usize,
+    selected: Vec<u32>,
+    next_id: u32,
+    shapes: Vec<usize>,
+    masters: Vec<usize>,
+}
+
+impl SlideSim {
+    fn from_doc(doc: &deckcraft_model::Presentation, selection: &Selection) -> SlideSim {
+        let ids: Vec<u32> = doc.slides.iter().map(|s| s.id.0).collect();
+        let current = selection.slide.min(ids.len().saturating_sub(1));
+        let selected: Vec<u32> = selection.slides.iter().map(|s| s.0).filter(|id| ids.contains(id)).collect();
+        let shapes = (0..doc.slides.len()).map(|i| slide_shape_count(doc, i)).collect();
+        let masters = doc.slides.iter().map(|s| doc.masters.iter().position(|m| m.layout(s.layout).is_some()).unwrap_or(0)).collect();
+        SlideSim { ids, current, selected, next_id: doc.next_id, shapes, masters, local_undo: Vec::new(), history_undos: 0 }
+    }
+
+    fn snap(&self) -> SlideSnap {
+        SlideSnap {
+            ids: self.ids.clone(),
+            current: self.current,
+            selected: self.selected.clone(),
+            next_id: self.next_id,
+            shapes: self.shapes.clone(),
+            masters: self.masters.clone(),
+        }
+    }
+
+    fn restore(&mut self, snap: SlideSnap) {
+        self.ids = snap.ids;
+        self.current = snap.current;
+        self.selected = snap.selected;
+        self.next_id = snap.next_id;
+        self.shapes = snap.shapes;
+        self.masters = snap.masters;
+    }
 }
 
 fn sim_alloc(sim: &mut SlideSim) -> Option<u32> {
@@ -1099,19 +1147,8 @@ fn slide_shape_count(doc: &deckcraft_model::Presentation, index: usize) -> usize
 /// writes or closes them; `window.next` entries advance the simulated active document.
 fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<PreflightTarget> {
     let uids: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
-    let mut sims: std::collections::HashMap<u64, SlideSim> = app
-        .session
-        .documents()
-        .iter()
-        .map(|d| {
-            let ids: Vec<u32> = d.doc.slides.iter().map(|s| s.id.0).collect();
-            let current = d.selection.slide.min(ids.len().saturating_sub(1));
-            let selected: Vec<u32> = d.selection.slides.iter().map(|s| s.0).filter(|id| ids.contains(id)).collect();
-            let shapes = (0..d.doc.slides.len()).map(|i| slide_shape_count(&d.doc, i)).collect();
-            let masters = d.doc.slides.iter().map(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()).unwrap_or(0)).collect();
-            (d.uid, SlideSim { ids, current, selected, next_id: d.doc.next_id, shapes, masters })
-        })
-        .collect();
+    let mut sims: std::collections::HashMap<u64, SlideSim> =
+        app.session.documents().iter().map(|d| (d.uid, SlideSim::from_doc(&d.doc, &d.selection))).collect();
     let mut active = app.session.active_index().unwrap_or(0);
     let mut out = Vec::new();
     collect_serializing_targets(app, id, params, &uids, &mut sims, &mut active, &mut out, false);
@@ -1184,6 +1221,30 @@ fn collect_serializing_targets(
         }
         return;
     }
+    // An undo prefix runs before the take settles, so the slide count the export options are
+    // checked against is the undone document's, not the current one's. The batch's own slide
+    // edits are popped first; otherwise the document's real undo history supplies the restored
+    // slide ids.
+    if id == "edit.undo"
+        && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
+    {
+        if let Some(snap) = sim.local_undo.pop() {
+            sim.restore(snap);
+        } else if let Some(entry) = app
+            .session
+            .documents()
+            .iter()
+            .find(|d| d.uid == *uid)
+            .and_then(|d| d.history.undo.len().checked_sub(1 + sim.history_undos).and_then(|i| d.history.undo.get(i)))
+        {
+            let restored = SlideSim::from_doc(&entry.doc, &entry.selection);
+            let history_undos = sim.history_undos + 1;
+            *sim = restored;
+            sim.history_undos = history_undos;
+        }
+        return;
+    }
     if id == "slide.new"
         && let Some(uid) = uids.get(*active)
     {
@@ -1208,12 +1269,14 @@ fn collect_serializing_targets(
             && let Some(sim) = sims.get_mut(uid)
         {
             let Some(next_id) = sim_alloc(sim) else { return };
+            let before = sim.snap();
             let at = params
                 .get("at")
                 .and_then(Value::as_u64)
                 .map(|v| v as usize)
                 .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
                 .min(sim.ids.len());
+            sim.local_undo.push(before);
             sim.ids.insert(at, next_id);
             sim.shapes.insert(at, 0);
             sim.masters.insert(at, slide_master);
@@ -1226,14 +1289,22 @@ fn collect_serializing_targets(
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
+        let before = sim.snap();
         simulate_slide_delete(sim, params);
+        if sim.snap() != before {
+            sim.local_undo.push(before);
+        }
         return;
     }
     if id == "slide.duplicate"
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
+        let before = sim.snap();
         simulate_slide_duplicate(sim, params);
+        if sim.snap() != before {
+            sim.local_undo.push(before);
+        }
         return;
     }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveTemplate" | "file.close") && !(in_batch && id == "file.close") {
@@ -2216,6 +2287,36 @@ mod tests {
         let _ = std::fs::remove_file(save_path);
     }
 
+    /// A batch that undoes a slide deletion before exporting validates the export's slide range
+    /// against the undone document: the preflight simulator now applies the undo prefix instead
+    /// of reading the pre-undo slide count.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_export_after_an_undo_prefix_validates_the_restored_slide_count() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.new", &json!({})).expect("second slide");
+        app.session.execute("slide.delete", &json!({"index": 1})).expect("delete");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 1);
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let pdf = std::env::temp_dir().join(format!("deckcraft-undo-export-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&pdf);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.undo"},
+            {"id": "file.export", "params": {"path": pdf.to_string_lossy(), "format": "pdf", "slides": "2"}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(pdf.exists(), "the export ran after the undo restored the second slide: {reply}");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "the undo restored the slide");
+        let _ = std::fs::remove_file(pdf);
+    }
+
     /// The Quick Access Toolbar and other direct callers share the split: a batch that undoes an
     /// edit before saving must not let its own undo revert the newly committed take.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2492,6 +2593,34 @@ mod tests {
         let reply = call(&mut harness, &sender, "app.save", json!({}))?;
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "app.save refuses before settling the staged take");
+        Ok(())
+    }
+
+    /// A pending save refuses the save that would settle the take, and the status bar names the
+    /// reason: a locally fired command discards its returned error, so nothing else shows it.
+    #[test]
+    fn a_pending_save_names_its_refusal_in_the_status_bar() -> Result<(), Box<dyn Error>> {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held().in_browser());
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            move |platform| platform.host = platform.host.with_files(files),
+        );
+        harness.run_steps(2);
+        let uid = harness.state().session.active().expect("deck").uid;
+        assert!(matches!(harness.state_mut().save_document(uid), crate::app::files::SaveOutcome::Pending));
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let path = std::env::temp_dir().join("deckcraft-pending-save-status.deckcraft");
+        let refused = harness.state_mut().run("file.save", json!({"path": path.to_string_lossy()}));
+        assert!(refused.is_err(), "a pending save refuses the save that would settle the take: {refused:?}");
+        let status = harness.state().fresh_status().map(str::to_owned);
+        assert!(status.as_deref().is_some_and(|message| message.contains("still waiting")), "the refusal is shown: {status:?}");
+        assert!(harness.state().show.is_some(), "the refused save leaves the take staged");
         Ok(())
     }
 

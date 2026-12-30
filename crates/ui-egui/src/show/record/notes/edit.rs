@@ -28,7 +28,9 @@ pub(crate) struct State {
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
     /// The slide instance the draft was loaded from; a recreated slide with a reused id differs.
-    pub(super) slide_ptr: Option<usize>,
+    /// The slide's own instance token, not its address: a notes edit replaces the slide's
+    /// allocation, and that must not read as a new slide.
+    pub(super) slide_instance: Option<u64>,
     draft: Draft,
 }
 
@@ -36,7 +38,7 @@ impl State {
     /// Start a fresh draft for `slide`; the notes are loaded on the next [`ui`].
     pub(super) fn reset(&mut self, slide: Option<deckcraft_model::SlideId>) {
         self.slide = slide;
-        self.slide_ptr = None;
+        self.slide_instance = None;
         self.draft = Draft::default();
     }
 
@@ -45,12 +47,12 @@ impl State {
         &mut self,
         doc: u64,
         slide: Option<deckcraft_model::SlideId>,
-        slide_ptr: Option<usize>,
+        slide_instance: Option<u64>,
         notes: &deckcraft_model::text::TextBody,
     ) {
         self.doc = Some(doc);
         self.reset(slide);
-        self.slide_ptr = slide_ptr;
+        self.slide_instance = slide_instance;
         self.draft = Draft::new(notes);
     }
 }
@@ -74,10 +76,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     // once the field loses focus, so a refresh must not overwrite it first.
     let changed_elsewhere = !focused && !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    let slide_ptr = doc.slides.get(slide).map(|s| Arc::as_ptr(s) as usize);
-    if rec.notes_edit.slide != slide_id || rec.notes_edit.slide_ptr != slide_ptr || changed_elsewhere {
+    let slide_instance = doc.slides.get(slide).map(|s| s.instance);
+    if rec.notes_edit.slide != slide_id || rec.notes_edit.slide_instance != slide_instance || changed_elsewhere {
         rec.notes_edit.slide = slide_id;
-        rec.notes_edit.slide_ptr = slide_ptr;
+        rec.notes_edit.slide_instance = slide_instance;
         rec.notes_edit.draft = Draft::new(&notes);
     }
     // Escape leaves the field; it must not leave the Record view or stop the take.
@@ -87,7 +89,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
 
     let look = Look { size: rec.notes_px, color: Some(Color32::from_gray(224)) };
     let output = notes_editor(ui, &mut rec.notes_edit.draft, &look, |e| {
-        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text("Click to add notes")
+        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text(crate::tl!("Click to add notes"))
     });
 
     if rec.notes_edit.draft.edited {
@@ -128,8 +130,8 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, _slide: usize) {
         rec.notes_edit.draft.edited = false;
         return;
     };
-    let current_ptr = d.doc.slides.get(index).map(|s| Arc::as_ptr(s) as usize);
-    if rec.notes_edit.slide_ptr.is_some_and(|ptr| Some(ptr) != current_ptr) {
+    let current_instance = d.doc.slides.get(index).map(|s| s.instance);
+    if rec.notes_edit.slide_instance.is_some_and(|instance| Some(instance) != current_instance) {
         log::warn!("record notes: the slide instance this edit belonged to was replaced; the edit is dropped");
         rec.notes_edit.draft.edited = false;
         return;
@@ -213,7 +215,7 @@ mod tests {
         let slide_a = doc_a.slides[0].id;
         let mut app = crate::test_harness::test_app(session, crate::Services::default());
         let mut rec = RecordView::default();
-        rec.notes_edit.reset_in(uid_a, Some(slide_a), Some(Arc::as_ptr(&doc_a.slides[0]) as usize), &TextBody::from_text("A"));
+        rec.notes_edit.reset_in(uid_a, Some(slide_a), Some(doc_a.slides[0].instance), &TextBody::from_text("A"));
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited A"));
         rec.notes_edit.draft.edited = true;
         app.session.execute("file.new", &json!({})).unwrap();
@@ -230,7 +232,7 @@ mod tests {
         let (mut app, doc) = app_with("original");
         let uid = app.session.active().unwrap().uid;
         let mut rec = RecordView::default();
-        rec.notes_edit.reset_in(uid, Some(doc.slides[0].id), Some(usize::MAX), &TextBody::from_text("original"));
+        rec.notes_edit.reset_in(uid, Some(doc.slides[0].id), Some(u64::MAX), &TextBody::from_text("original"));
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
         rec.notes_edit.draft.edited = true;
         flush(&mut app, &mut rec, &doc, 0);
@@ -242,7 +244,7 @@ mod tests {
     fn reset_moves_the_draft_to_the_new_slide_and_clears_it() {
         let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
         let mut rec = RecordView {
-            notes_edit: State { slide: Some(first), doc: None, slide_ptr: None, draft: Draft::new(&TextBody::from_text("first")) },
+            notes_edit: State { slide: Some(first), doc: None, slide_instance: None, draft: Draft::new(&TextBody::from_text("first")) },
             ..Default::default()
         };
 

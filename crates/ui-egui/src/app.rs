@@ -471,6 +471,7 @@ impl SlideApp {
             self.camera.set_device(Some(device));
         }
         self.camera.set_preview(on);
+        self.session.camera_preview_on = self.camera.preview_on();
         self.cancel_screenshots_for_live_camera();
     }
 

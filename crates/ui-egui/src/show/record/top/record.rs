@@ -8,28 +8,28 @@ use crate::show::Show;
 /// The button's face. Idle offers a new take; a running or paused take offers Stop, so a pause
 /// never leaves the red button looking like it would start a second recording.
 pub(super) fn label(status: RecordStatus) -> &'static str {
-    match status {
+    crate::tl!(match status {
         RecordStatus::Idle => "● Record",
         RecordStatus::Recording | RecordStatus::Paused => "■ Stop",
-    }
+    })
 }
 
 /// What the button will do, for the hover text.
 fn hint(status: RecordStatus) -> &'static str {
-    match status {
+    crate::tl!(match status {
         RecordStatus::Idle => "Start recording",
         RecordStatus::Recording | RecordStatus::Paused => "Stop recording",
-    }
+    })
 }
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
 pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, allow_start: bool) -> bool {
     let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
-    let name = match rec.status {
+    let name = crate::tl!(match rec.status {
         RecordStatus::Idle => "Record",
         RecordStatus::Recording | RecordStatus::Paused => "Stop",
-    };
+    });
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if button.on_hover_text(hint(rec.status)).clicked() {
         if rec.status == RecordStatus::Idle && (!allow_start || show.take_save_failed()) {

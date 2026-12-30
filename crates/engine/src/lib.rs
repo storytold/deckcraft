@@ -579,6 +579,10 @@ pub struct Session {
     pub media_status: std::collections::HashMap<ShapeId, MediaStatus>,
     /// Live camera preview state, written by the UI host as its camera source reports it.
     pub camera_status: deckcraft_media::camera::CameraStatus,
+    /// Whether the editor's Camera Preview toggle is on, written by the UI host. A show can keep
+    /// capture live while the editor preview is off, so a queued `cameo.preview` request folds
+    /// from this state rather than from the capture status.
+    pub camera_preview_on: bool,
     /// The camera the live preview has open, when one is.
     pub camera_device: Option<String>,
     /// Animated GIF pictures paused with `media.gifPlay` (the others play).
@@ -628,6 +632,7 @@ impl Session {
             recovery_dir: None,
             media_status: Default::default(),
             camera_status: Default::default(),
+            camera_preview_on: false,
             camera_device: None,
             gif_paused: Default::default(),
             mac_keys: cfg!(target_os = "macos"),

@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use craft::behavior::kurbo;
-use deckcraft_geom::{Point, Xfrm};
+use deckcraft_geom::{Affine, Point, Xfrm};
 use deckcraft_media::camera::{
     CameraDesc, CameraError, CameraEvent, CameraFormat, CameraFrame, CameraId, CameraIn, CameraRequest, CameraSession, CameraState, CameraStatus,
 };
@@ -49,16 +49,16 @@ pub(crate) fn ancestor_reveal_quads(
     view: &craft::behavior::CanvasView,
 ) -> Option<Vec<[egui::Pos2; 4]>> {
     let mut ancestors = Vec::new();
-    group_ancestors(shapes, id, None, &mut ancestors);
+    group_ancestors(shapes, id, Affine::IDENTITY, &mut ancestors);
     let mut quads = Vec::new();
-    for (ancestor, xfrm) in ancestors {
+    for (ancestor, affine, (w, h)) in ancestors {
         let parent = crate::canvas::preview::shape_state_at(timeline, ancestor, time);
         let Some([l, t, r, b]) = parent.clip else { continue };
         if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
             return None;
         }
         let corner = |px: f64, py: f64| {
-            let q = xfrm.affine() * Point::new(px * xfrm.w, py * xfrm.h);
+            let q = affine * Point::new(px * w, py * h);
             view.to_screen(kurbo::Point::new(q.x, q.y))
         };
         quads.push([corner(l, t), corner(r, t), corner(r, b), corner(l, b)]);
@@ -473,19 +473,22 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     Some(ColorImage::new([width, height], pixels))
 }
 
-fn group_ancestors(shapes: &[Shape], target: ShapeId, parent: Option<(Xfrm, Xfrm)>, out: &mut Vec<(ShapeId, Xfrm)>) -> bool {
+/// The animated ancestors of `target`, outer to inner: each ancestor's id, the affine that maps
+/// its own box into slide space, and that box's size.
+///
+/// The full affine is carried, not the collapsed `child_to_parent` box: a rotated group inside a
+/// scaled one keeps its own turn, so the reveal window matches the one the renderer draws.
+fn group_ancestors(shapes: &[Shape], target: ShapeId, parent: Affine, out: &mut Vec<(ShapeId, Affine, (f64, f64))>) -> bool {
     for shape in shapes {
         let Some(x) = shape.xfrm else { continue };
-        let slide_x = match parent {
-            Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
-            None => x,
-        };
         if shape.id == target {
             return true;
         }
         if let deckcraft_model::ShapeKind::Group { children, child } = &shape.kind {
-            out.push((shape.id, slide_x));
-            if group_ancestors(children, target, Some((slide_x, *child)), out) {
+            let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+            out.push((shape.id, parent * x.affine(), (x.w, x.h)));
+            let inner = parent * deckcraft_geom::group_child_affine(&x, ch);
+            if group_ancestors(children, target, inner, out) {
                 return true;
             }
             out.pop();
@@ -558,8 +561,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
         let mut shapes = cameo_shapes(&texture, shape, x, opacity, clip, &to_screen);
         if let Some((tl, time)) = frame.as_ref() {
             let mut ancestors = Vec::new();
-            group_ancestors(&slide.shapes, shape.id, None, &mut ancestors);
-            for (ancestor, xfrm) in ancestors {
+            group_ancestors(&slide.shapes, shape.id, Affine::IDENTITY, &mut ancestors);
+            for (ancestor, affine, (w, h)) in ancestors {
                 let parent = crate::canvas::preview::shape_state_at(tl, ancestor, *time);
                 let Some([l, t, r, b]) = parent.clip else { continue };
                 if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
@@ -567,7 +570,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
                     break;
                 }
                 let corner = |px: f64, py: f64| {
-                    let q = xfrm.affine() * Point::new(px * xfrm.w, py * xfrm.h);
+                    let q = affine * Point::new(px * w, py * h);
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 };
                 let quad = [corner(l, t), corner(r, t), corner(r, b), corner(l, b)];
@@ -804,7 +807,71 @@ pub(crate) fn feather_cameo_mesh(mesh: &Mesh, shape: &Shape, w: f64, h: f64, to_
     feather_mesh(mesh, &contours, radius as f32 * scale)
 }
 
+/// Leaf triangles one feather may emit before subdivision stops. The falloff band is already
+/// sampled at half the radius, so this only caps an outline whose fan triangulation is so fine
+/// that the band would otherwise need more leaves than a paint can afford.
+const FEATHER_LEAF_BUDGET: usize = 49_152;
+/// Feathered meshes kept for the next paint, keyed by the screen-space inputs they were built from.
+const FEATHER_CACHE_LEN: usize = 4;
+
+thread_local! {
+    // Per thread: the live preview and recorded playback paint on the UI thread, and parallel
+    // test harnesses must not share meshes.
+    static FEATHER_CACHE: std::cell::RefCell<Vec<(u64, Mesh)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A feather vertex with its distance to the outline, so a subdivision vertex shared by the leaves
+/// around it is measured once instead of once per leaf.
+#[derive(Clone, Copy)]
+struct FeatherVertex {
+    v: egui::epaint::Vertex,
+    dist: f32,
+}
+
+/// Everything a feathered mesh is built from, folded into one key: the outline in screen space
+/// already carries the shape and the screen transform (so a zoom change misses), the radius is in
+/// screen pixels, the tint is in the mesh's vertex colours and the texture is the mesh's texture
+/// id.
+fn feather_key(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    radius.to_bits().hash(&mut h);
+    mesh.texture_id.hash(&mut h);
+    mesh.vertices.len().hash(&mut h);
+    mesh.indices.len().hash(&mut h);
+    for v in &mesh.vertices {
+        v.pos.x.to_bits().hash(&mut h);
+        v.pos.y.to_bits().hash(&mut h);
+        v.uv.x.to_bits().hash(&mut h);
+        v.uv.y.to_bits().hash(&mut h);
+        v.color.to_array().hash(&mut h);
+    }
+    for contour in contours {
+        contour.len().hash(&mut h);
+        for p in contour {
+            p.x.to_bits().hash(&mut h);
+            p.y.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
+    if !(radius.is_finite() && radius > 0.0) {
+        return mesh.clone();
+    }
+    let key = feather_key(mesh, contours, radius);
+    let hit = FEATHER_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let at = cache.iter().position(|(k, _)| *k == key)?;
+        let entry = cache.remove(at);
+        let feathered = entry.1.clone();
+        cache.insert(0, entry);
+        Some(feathered)
+    });
+    if let Some(feathered) = hit {
+        return feathered;
+    }
     let distance = |p: Pos2| -> f32 {
         let mut best = f32::INFINITY;
         for contour in contours {
@@ -823,61 +890,91 @@ fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
         best
     };
     let mut out = Mesh::with_texture(mesh.texture_id);
+    let mut budget = FEATHER_LEAF_BUDGET;
     for tri in mesh.indices.as_chunks::<3>().0 {
         let Some(v0) = mesh.vertices.get(tri[0] as usize).copied() else { continue };
         let Some(v1) = mesh.vertices.get(tri[1] as usize).copied() else { continue };
         let Some(v2) = mesh.vertices.get(tri[2] as usize).copied() else { continue };
         // Subdivide fine enough that leaf edges are short next to the feather radius, so small
         // soft edges still sample interior vertices inside the falloff band instead of carrying
-        // one uniform opaque interior step. Capped so a tiny radius cannot explode the mesh.
+        // one uniform opaque interior step. The floor keeps a shape smaller than its soft edge
+        // sampling its interior: below depth 3 every vertex would still be on the outline and the
+        // whole mesh would come out transparent. Capped so a tiny radius cannot explode the mesh.
         let longest = (v0.pos - v1.pos).length().max((v1.pos - v2.pos).length()).max((v2.pos - v0.pos).length());
-        let depth = if radius > 0.0 && longest.is_finite() { (longest / (radius * 0.5)).log2().ceil().clamp(0.0, 6.0) as u8 } else { 3 };
-        feather_triangle(&mut out, v0, v1, v2, depth, &distance, radius);
+        let depth = if longest.is_finite() {
+            (longest / (radius * 0.5)).log2().ceil().clamp(FEATHER_MIN_DEPTH as f32, FEATHER_MAX_DEPTH as f32) as u8
+        } else {
+            FEATHER_MIN_DEPTH
+        };
+        let a = FeatherVertex { v: v0, dist: distance(v0.pos) };
+        let b = FeatherVertex { v: v1, dist: distance(v1.pos) };
+        let c = FeatherVertex { v: v2, dist: distance(v2.pos) };
+        feather_triangle(&mut out, [a, b, c], depth, radius, &distance, &mut budget);
     }
+    FEATHER_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.insert(0, (key, out.clone()));
+        cache.truncate(FEATHER_CACHE_LEN);
+    });
     out
 }
 
-fn feather_triangle(
-    out: &mut Mesh,
-    a: egui::epaint::Vertex,
-    b: egui::epaint::Vertex,
-    c: egui::epaint::Vertex,
-    depth: u8,
-    distance: &dyn Fn(Pos2) -> f32,
-    radius: f32,
-) {
-    if depth == 0 {
+/// How deep a feather subdivides: the old uniform depth 3 gives an opaque interior on a coarse
+/// mesh, deeper for smaller radii, and never past 6. Kept as constants so the two bounds read
+/// together.
+const FEATHER_MIN_DEPTH: u8 = 3;
+const FEATHER_MAX_DEPTH: u8 = 6;
+
+fn feather_triangle(out: &mut Mesh, [a, b, c]: [FeatherVertex; 3], depth: u8, radius: f32, distance: &dyn Fn(Pos2) -> f32, budget: &mut usize) {
+    let longest = (a.v.pos - b.v.pos).length().max((b.v.pos - c.v.pos).length()).max((c.v.pos - a.v.pos).length());
+    // Distance to the outline is 1-Lipschitz, so a triangle whose nearest vertex is further than
+    // its own longest edge past the radius is wholly opaque: no part of it reaches the falloff
+    // band and it can be emitted flat. That keeps the subdivision on the band instead of the
+    // interior.
+    let opaque = a.dist.min(b.dist).min(c.dist) >= radius + longest;
+    if depth == 0 || opaque || *budget == 0 {
+        *budget = budget.saturating_sub(1);
         let base = out.vertices.len() as u32;
-        for mut v in [a, b, c] {
-            let factor = (distance(v.pos) / radius).clamp(0.0, 1.0);
-            v.color = Color32::from_rgba_premultiplied(
-                (v.color.r() as f32 * factor).round() as u8,
-                (v.color.g() as f32 * factor).round() as u8,
-                (v.color.b() as f32 * factor).round() as u8,
-                (v.color.a() as f32 * factor).round() as u8,
-            );
+        for fv in [a, b, c] {
+            let mut v = fv.v;
+            let factor = if opaque { 1.0 } else { (fv.dist / radius).clamp(0.0, 1.0) };
+            if factor < 1.0 {
+                v.color = Color32::from_rgba_premultiplied(
+                    (v.color.r() as f32 * factor).round() as u8,
+                    (v.color.g() as f32 * factor).round() as u8,
+                    (v.color.b() as f32 * factor).round() as u8,
+                    (v.color.a() as f32 * factor).round() as u8,
+                );
+            }
             out.vertices.push(v);
         }
         out.add_triangle(base, base + 1, base + 2);
         return;
     }
-    let mix = |p: egui::epaint::Vertex, q: egui::epaint::Vertex| egui::epaint::Vertex {
-        pos: pos2((p.pos.x + q.pos.x) * 0.5, (p.pos.y + q.pos.y) * 0.5),
-        uv: pos2((p.uv.x + q.uv.x) * 0.5, (p.uv.y + q.uv.y) * 0.5),
+    let ab = feather_mix(a, b, distance);
+    let bc = feather_mix(b, c, distance);
+    let ca = feather_mix(c, a, distance);
+    let next = depth - 1;
+    feather_triangle(out, [a, ab, ca], next, radius, distance, budget);
+    feather_triangle(out, [ab, b, bc], next, radius, distance, budget);
+    feather_triangle(out, [ca, bc, c], next, radius, distance, budget);
+    feather_triangle(out, [ab, bc, ca], next, radius, distance, budget);
+}
+
+/// The midpoint feather vertex, with its own distance to the outline measured once for the three
+/// leaves that share it.
+fn feather_mix(p: FeatherVertex, q: FeatherVertex, distance: &dyn Fn(Pos2) -> f32) -> FeatherVertex {
+    let v = egui::epaint::Vertex {
+        pos: pos2((p.v.pos.x + q.v.pos.x) * 0.5, (p.v.pos.y + q.v.pos.y) * 0.5),
+        uv: pos2((p.v.uv.x + q.v.uv.x) * 0.5, (p.v.uv.y + q.v.uv.y) * 0.5),
         color: Color32::from_rgba_premultiplied(
-            ((u16::from(p.color.r()) + u16::from(q.color.r())) / 2) as u8,
-            ((u16::from(p.color.g()) + u16::from(q.color.g())) / 2) as u8,
-            ((u16::from(p.color.b()) + u16::from(q.color.b())) / 2) as u8,
-            ((u16::from(p.color.a()) + u16::from(q.color.a())) / 2) as u8,
+            ((u16::from(p.v.color.r()) + u16::from(q.v.color.r())) / 2) as u8,
+            ((u16::from(p.v.color.g()) + u16::from(q.v.color.g())) / 2) as u8,
+            ((u16::from(p.v.color.b()) + u16::from(q.v.color.b())) / 2) as u8,
+            ((u16::from(p.v.color.a()) + u16::from(q.v.color.a())) / 2) as u8,
         ),
     };
-    let ab = mix(a, b);
-    let bc = mix(b, c);
-    let ca = mix(c, a);
-    feather_triangle(out, a, ab, ca, depth - 1, distance, radius);
-    feather_triangle(out, ab, b, bc, depth - 1, distance, radius);
-    feather_triangle(out, ca, bc, c, depth - 1, distance, radius);
-    feather_triangle(out, ab, bc, ca, depth - 1, distance, radius);
+    FeatherVertex { v, dist: distance(v.pos) }
 }
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
@@ -1330,6 +1427,7 @@ impl SlideApp {
             return;
         }
         self.camera.set_preview(on);
+        self.session.camera_preview_on = self.camera.preview_on();
         self.cancel_screenshots_for_live_camera();
     }
 
@@ -1338,6 +1436,7 @@ impl SlideApp {
             return;
         }
         self.camera.toggle_preview();
+        self.session.camera_preview_on = self.camera.preview_on();
         self.cancel_screenshots_for_live_camera();
     }
 
@@ -1412,6 +1511,40 @@ mod tests {
         assert_eq!(host.adjusted.len(), 1);
     }
 
+    /// The reveal clip of a nested group follows the full group affine, not the collapsed
+    /// `child_to_parent` box: a rotated group inside a scaled one keeps its own turn.
+    #[test]
+    fn ancestor_clips_carry_the_full_group_affine() {
+        let outer_x = Xfrm { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, ..Default::default() };
+        let outer_child = Xfrm { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rot: 0.0, ..Default::default() };
+        let inner_x = Xfrm { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rot: 45.0, ..Default::default() };
+        let inner_child = Xfrm { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rot: 0.0, ..Default::default() };
+        let target = Shape { id: deckcraft_model::ShapeId(9), xfrm: Some(Xfrm::new(10.0, 10.0, 20.0, 20.0)), ..Default::default() };
+        let inner = Shape {
+            id: deckcraft_model::ShapeId(8),
+            xfrm: Some(inner_x),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![target], child: inner_child },
+            ..Default::default()
+        };
+        let outer = Shape {
+            id: deckcraft_model::ShapeId(7),
+            xfrm: Some(outer_x),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![inner], child: outer_child },
+            ..Default::default()
+        };
+        let mut ancestors = Vec::new();
+        assert!(group_ancestors(&[outer], deckcraft_model::ShapeId(9), Affine::IDENTITY, &mut ancestors));
+        assert_eq!(ancestors.len(), 2, "both groups are ancestors");
+        let (id, affine, (w, h)) = ancestors[1];
+        assert_eq!(id, deckcraft_model::ShapeId(8), "the inner group is the closer ancestor");
+        assert_eq!((w, h), (100.0, 100.0), "the clip is the group's own box");
+        // The composed transform: the outer group's child space, then the inner group's own turn.
+        let expected = deckcraft_geom::group_child_affine(&outer_x, deckcraft_geom::Rect::new(0.0, 0.0, 100.0, 100.0)) * inner_x.affine();
+        let want = expected * Point::new(10.0, 90.0);
+        let got = affine * Point::new(10.0, 90.0);
+        assert!((got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6, "the clip follows the full affine: {got:?} vs {want:?}");
+    }
+
     /// A smaller feather radius subdivides finer and produces a different falloff from a wider
     /// one; a fixed depth made radii 1 and 10 identical on a 200×100 cameo.
     #[test]
@@ -1432,6 +1565,80 @@ mod tests {
         let alphas = |m: &Mesh| m.vertices.iter().map(|v| v.color.a()).collect::<Vec<_>>();
         assert_ne!(alphas(&one), alphas(&ten), "radii 1 and 10 produce different vertex alpha values");
         assert!(one.vertices.len() > wide.vertices.len(), "a wide feather subdivides less: {} vs {}", one.vertices.len(), wide.vertices.len());
+    }
+
+    /// A flat quad in screen space: two triangles, like a rectangular Cameo's fill.
+    fn quad_mesh(w: f32, h: f32) -> Mesh {
+        let mut mesh = Mesh::default();
+        for pos in [pos2(0.0, 0.0), pos2(w, 0.0), pos2(w, h), pos2(0.0, h)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: Pos2::ZERO, color: Color32::WHITE });
+        }
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        mesh
+    }
+
+    /// A soft edge wider than the Cameo once picked depth 0, which left every vertex on the
+    /// outline: the whole replacement frame rendered fully transparent.
+    #[test]
+    fn a_soft_edge_wider_than_the_cameo_still_samples_its_interior() {
+        let mesh = quad_mesh(20.0, 10.0);
+        let contours = vec![vec![pos2(0.0, 0.0), pos2(20.0, 0.0), pos2(20.0, 10.0), pos2(0.0, 10.0)]];
+        let feathered = feather_mesh(&mesh, &contours, 50.0);
+        assert!(
+            feathered.vertices.iter().any(|v| v.color.a() > 0),
+            "the interior is sampled instead of leaving every vertex on the outline: {} vertices",
+            feathered.vertices.len()
+        );
+        assert!(feathered.vertices.iter().any(|v| v.color.a() < 255), "the edge still fades");
+    }
+
+    /// A large soft-edged circle must not subdivide its whole area: the opaque interior is emitted
+    /// flat and the leaf count stays bounded. Before the prune, the depth-6 fan triangulation of a
+    /// 540 pt circle emitted 62 × 4^6 = 254k leaves, each leaf vertex scanning all 64 segments.
+    #[test]
+    fn a_large_soft_edged_circle_feathers_with_bounded_leaves() {
+        let (r, n) = (270.0_f32, 64);
+        let contour: Vec<Pos2> = (0..n)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / n as f32;
+                pos2(r + r * a.cos(), r + r * a.sin())
+            })
+            .collect();
+        let mut fan = Mesh::default();
+        for i in 1..n - 1 {
+            let base = fan.vertices.len() as u32;
+            for p in [contour[0], contour[i], contour[i + 1]] {
+                fan.vertices.push(egui::epaint::Vertex { pos: p, uv: Pos2::ZERO, color: Color32::WHITE });
+            }
+            fan.add_triangle(base, base + 1, base + 2);
+        }
+        let feathered = feather_mesh(&fan, std::slice::from_ref(&contour), 12.0);
+        let leaves = feathered.indices.len() / 3;
+        let uniform = (n - 2) * 4usize.pow(FEATHER_MAX_DEPTH as u32);
+        assert!(leaves * 2 < uniform, "the opaque interior is not subdivided: {leaves} leaves vs {uniform} uniformly subdivided");
+        assert!(feathered.vertices.iter().any(|v| v.color.a() == 255), "the interior is opaque");
+        assert!(feathered.vertices.iter().any(|v| v.color.a() > 0 && v.color.a() < 255), "the falloff band is sampled");
+    }
+
+    /// The feather cache key carries every input that changes the mesh: the outline and the screen
+    /// transform (the screen-space contour points), the radius, the tint and the texture.
+    #[test]
+    fn the_feather_cache_key_follows_every_input() {
+        let mesh = quad_mesh(200.0, 100.0);
+        let contours = vec![vec![pos2(0.0, 0.0), pos2(200.0, 0.0), pos2(200.0, 100.0), pos2(0.0, 100.0)]];
+        let base = feather_key(&mesh, &contours, 10.0);
+        assert_eq!(base, feather_key(&mesh, &contours, 10.0), "the same inputs produce the same key");
+        assert_ne!(base, feather_key(&mesh, &contours, 11.0), "the radius is in the key");
+        let moved: Vec<Vec<Pos2>> = contours.iter().map(|c| c.iter().map(|p| pos2(p.x + 3.0, p.y)).collect()).collect();
+        assert_ne!(base, feather_key(&mesh, &moved, 10.0), "the screen transform is in the key");
+        let mut tinted = mesh.clone();
+        for v in &mut tinted.vertices {
+            v.color = Color32::from_white_alpha(128);
+        }
+        assert_ne!(base, feather_key(&tinted, &contours, 10.0), "the tint is in the key");
+        let mut textured = mesh.clone();
+        textured.texture_id = egui::TextureId::Managed(1);
+        assert_ne!(base, feather_key(&textured, &contours, 10.0), "the texture is in the key");
     }
 
     #[test]

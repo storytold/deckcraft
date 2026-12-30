@@ -138,6 +138,10 @@ impl SlideApp {
                 let uid = self.session.active().map(|doc| doc.uid);
                 if let Err(error) = check_pending_take_save(self, uid).and_then(|()| self.commit_take_before_save(uid)) {
                     collapse_split_undo(self, split_undo.take());
+                    // A locally fired command discards its returned error, so the status bar is
+                    // the only place the refusal is visible: name the pending save here. The take
+                    // stays staged, and the undo consolidation above still applies.
+                    self.set_status(error.clone());
                     return Err(error);
                 }
             }
