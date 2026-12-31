@@ -109,6 +109,8 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
         let mut out = Vec::new();
         let mut viewport = None;
+        let help_open = show.help_open;
+        let mut close_help = false;
         let closed = {
             let next = show.state.peek_next(doc);
             let model = PresenterModel {
@@ -147,10 +149,16 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                         viewport = Some(ui.ctx().viewport_id());
                     }
                     presenter_body(ui, cx, &model, &mut out);
+                    if help_open && super::help::show_overlay(ui, ui.max_rect()) {
+                        close_help = true;
+                    }
                 })
                 .close_requested
                 .is_some()
         };
+        if close_help {
+            show.set_help_open(false, now);
+        }
         show.presenter_viewport = viewport;
         let mut keep = true;
         for command in out {
@@ -181,11 +189,11 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
                 return run_command(show, doc, now, command, ShowWindow::Presenter, zoom);
             }
         }
-        Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {
+        Command::Zoom { x, y } if !show.help_open && x.is_finite() && y.is_finite() && show.zoom_arm => {
             let at = Point::new(f64::from(x.clamp(0.0, 1.0)) * zoom.size.width, f64::from(y.clamp(0.0, 1.0)) * zoom.size.height);
             show.zoom_at(at, zoom);
         }
-        Command::Goto { slide } if show.presenter_grid && slide < doc.slides.len() => {
+        Command::Goto { slide } if !show.help_open && show.presenter_grid && slide < doc.slides.len() => {
             show.presenter_grid = false;
             show.blank = None;
             show.dismiss_zoom(zoom);

@@ -71,6 +71,13 @@ const MAX_CARD_HEIGHT: f32 = 480.0;
 
 /// Draws the in-show keyboard shortcut overlay over `room` and closes it on outside click or Close.
 pub(super) fn show(ui: &mut Ui, show: &mut Show, room: Rect, now: f64) {
+    if show_overlay(ui, room) {
+        show.set_help_open(false, now);
+    }
+}
+
+/// Draws the keyboard shortcut overlay over `room` and returns whether the user asked to close it.
+pub(super) fn show_overlay(ui: &mut Ui, room: Rect) -> bool {
     let margin = Env::of(ui).tokens.space.pad.roomy;
     let max_w = (room.width() - 2.0 * margin).max(0.0);
     let max_h = (room.height() - 2.0 * margin).max(0.0);
@@ -128,9 +135,7 @@ pub(super) fn show(ui: &mut Ui, show: &mut Show, room: Rect, now: f64) {
             });
         });
 
-    if close {
-        show.set_help_open(false, now);
-    }
+    close
 }
 
 fn shortcut_column(ui: &mut Ui, groups: &[ShortcutGroup]) {

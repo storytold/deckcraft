@@ -85,9 +85,19 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let mut out = Out { keep: true, actions: vec![] };
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
-    let help_before = show.help_open;
-    let media_wake =
-        if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
+    // Non-US layouts and text-only input may send `?` as Event::Text without a matched chord.
+    // Run it before `canvas_pass` / `grid_pass` so a due After timer does not advance first,
+    // and avoid consuming `?` while the Command Palette is open.
+    let help_toggled_by_text = !app.palette_open && take_question_text(&ctx);
+    if help_toggled_by_text {
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Help, ShowWindow::Audience, &pass.zoom);
+    }
+    let mut skip_help_chord = help_toggled_by_text;
+    let media_wake = if show.grid {
+        grid_pass(app, ui, bcx, &mut show, &pass, &mut skip_help_chord, &mut out)
+    } else {
+        canvas_pass(app, ui, bcx, &mut show, &pass, &mut skip_help_chord, &mut out)
+    };
     if out.keep && show.presenter && !show.reading {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
     }
@@ -98,10 +108,6 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
-    }
-    // Non-US layouts and text-only input may send `?` as Event::Text without a matched chord.
-    if out.keep && show.help_open == help_before && take_question_text(&ctx) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Help, ShowWindow::Audience, &pass.zoom);
     }
     if out.keep && show.help_open {
         help::show(ui, &mut show, pass.room, pass.now);
@@ -118,7 +124,15 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     finish(app, show, now, out.keep);
 }
 
-fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
+fn grid_pass(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    skip_help_chord: &mut bool,
+    out: &mut Out,
+) -> Option<f64> {
     let ctx = ui.ctx().clone();
     publish(bcx, show);
     bars::show(ui, show, p.doc, p.room, p.now);
@@ -139,13 +153,21 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, show, p.doc, p.now, &p.zoom, skip_help_chord, out);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
     let room = bars::slide_room(p.room, show.reading);
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
 }
 
-fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
+fn canvas_pass(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    skip_help_chord: &mut bool,
+    out: &mut Out,
+) -> Option<f64> {
     let ctx = ui.ctx().clone();
     // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
     let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
@@ -223,7 +245,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, show, p.doc, p.now, &p.zoom, skip_help_chord, out);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
@@ -445,9 +467,21 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    skip_help_chord: &mut bool,
+    out: &mut Out,
+) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
+        if command == ShowCommands::Help && *skip_help_chord {
+            *skip_help_chord = false;
+            continue;
+        }
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
     }
 }

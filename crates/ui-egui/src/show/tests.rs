@@ -2819,6 +2819,10 @@ fn help_overlay_command_precedence() {
     assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Cancel, ShowWindow::Presenter, &zoom));
     assert!(!show.help_open, "Cancel from Presenter closes help before ending the show");
     assert_eq!(show.goto, "2");
+
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Presenter, &zoom));
+    assert!(show.help_open);
+    assert!(!run_command(&mut show, &doc, 0.0, ShowCommands::End, ShowWindow::Presenter, &zoom), "End stays available while help is open");
 }
 
 /// #3283: wheel notches, trackpad scrolls, and Ctrl/Cmd+wheel zoom do not turn or zoom the
@@ -2893,4 +2897,16 @@ fn help_overlay_pauses_after_timing_and_preview_exit() {
     preview.set_help_open(false, 20.0);
     assert!(preview.queue_clock_actions(&doc, &media, 20.2, &mut actions), "remaining preview delay is preserved");
     assert!(!preview.queue_clock_actions(&doc, &media, 20.5, &mut actions), "preview closes once the remaining delay elapses");
+
+    // An origin created while help is open (e.g. a step finishing at 15 s during a 10–20 s help pause)
+    // must only shift by the interval after that origin (5 s), not the full pause (10 s).
+    let mut mid = Show::new(&doc, 0, false, false);
+    mid.slide_start = 5.0;
+    mid.step_end = 5.0;
+    mid.set_help_open(true, 10.0);
+    mid.step_end = 15.0;
+    mid.set_help_open(false, 20.0);
+    assert_eq!(mid.slide_start, 15.0, "origin before help opened shifts by full 10 s pause");
+    assert_eq!(mid.step_end, 20.0, "origin created at 15 s shifts only by the 5 s after 15 s");
+    assert_eq!(mid.next_wake(&doc, &media, 20.0), Some(25.0), "5 s After delay fires at 25 s, not 30 s");
 }

@@ -748,9 +748,10 @@ impl Show {
         if open {
             self.help_since = Some(now);
         } else if let Some(since) = self.help_since.take() {
-            let paused = (now - since).max(0.0);
-            self.slide_start += paused;
-            self.step_end += paused;
+            // Shift each origin only by the portion of the pause that elapsed after that origin.
+            let paused_after = |origin: f64| (now - since.max(origin)).max(0.0);
+            self.slide_start += paused_after(self.slide_start);
+            self.step_end += paused_after(self.step_end);
         }
     }
 

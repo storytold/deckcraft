@@ -262,7 +262,7 @@ pub(crate) fn run_command(
 }
 
 fn help_blocks(show: &Show, command: ShowCommands) -> bool {
-    show.help_open && !matches!(command, ShowCommands::Help | ShowCommands::Cancel | ShowCommands::Back)
+    show.help_open && !matches!(command, ShowCommands::Help | ShowCommands::Cancel | ShowCommands::Back | ShowCommands::End)
 }
 
 fn cancel_mode(show: &mut Show, presenter: bool, clear_typed: bool, now: f64, zoom: &ShowZoomInputs<'_>) -> bool {
