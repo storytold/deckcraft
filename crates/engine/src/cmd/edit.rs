@@ -132,6 +132,15 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
     detach_on_slide(&st.doc, &st.selection, &mut shapes);
     let mids = crate::media_refs::shapes_media(&shapes);
     let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
+    // Paste and paint in stacking order, including shapes selected inside groups.
+    if shapes.len() > 1 {
+        let mut order = HashMap::new();
+        deckcraft_model::walk(st.shapes(), &mut |sh, _| {
+            let index = order.len();
+            order.entry(sh.id).or_insert(index);
+        });
+        shapes.sort_by_key(|sh| order.get(&sh.id).copied());
+    }
     let plain = shapes.iter().filter_map(|x| x.text.as_ref().map(|t| t.text())).collect::<Vec<_>>().join("\n");
     // The theme of what is being edited: a slide's or layout's colour map, else the master's.
     let source_theme = super::text::ctx_for(&st.doc, &st.selection).map(|ctx| crate::SourceTheme {
@@ -868,6 +877,20 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_shapes_keep_slide_order() {
+        let mut s = Session::with_new();
+        let [below, above] =
+            [100, 200].map(|width| s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, width, 50]})).unwrap()["id"].clone());
+        let before = s.doc().unwrap().shapes().len();
+        s.execute("edit.select", &json!({"ids": [above, below]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+
+        let [lower, upper] = &s.doc().unwrap().shapes()[before..] else { panic!("missing pasted shapes") };
+        assert!(lower.xfrm.unwrap().w < upper.xfrm.unwrap().w, "the wider rectangle should still be on top");
+    }
 
     #[test]
     fn pasted_slides_keep_comments_attached_to_their_copied_shapes() {
