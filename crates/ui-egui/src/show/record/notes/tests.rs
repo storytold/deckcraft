@@ -241,6 +241,34 @@ fn leaving_record_keeps_a_foreign_notes_draft_open() {
 }
 
 #[test]
+fn escape_keeps_a_foreign_notes_draft_open() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.notes", &json!({"index": 0, "text": "Doc A script"})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("window.next", &json!({"index": 0})).unwrap();
+    let mut h = harness(session);
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    assert!(view(&h).has_pending_notes());
+    h.state_mut().run("window.next", json!({"index": 1})).unwrap();
+    h.state_mut().show.as_mut().unwrap().state.slide = 1;
+    h.run_steps(3);
+    // Move focus out of the notes field, then press Escape (the show's Cancel).
+    h.get_by_label("A+").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let show = h.state().show.as_ref().expect("the pending notes draft keeps the show open");
+    assert!(show.record, "the Record shell stays available to resolve the draft");
+    assert!(show.record_view.has_pending_notes(), "the foreign draft is still pending");
+    assert_eq!(show.record_view.notes_edit.draft.text, "Doc A script edit", "the edited text is kept");
+}
+
+#[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = shell(&["Keep this"]);
     open_record(&mut h, 0);

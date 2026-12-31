@@ -15,6 +15,8 @@ pub struct Toast {
     pub at: f64,
     /// Stays until closed: a failure that must not scroll away unseen.
     pub sticky: bool,
+    /// A sticky notice was already announced to assistive technology.
+    pub announced: bool,
 }
 
 /// The notice for fonts a presentation uses that aren't installed, or `None` when all are.
@@ -50,7 +52,7 @@ pub fn note(app: &mut SlideApp, text: impl Into<String>) {
         }
         return;
     }
-    app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false });
+    app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false, announced: false });
 }
 
 /// Show the notice that waited behind a sticky one, oldest first.
@@ -59,11 +61,18 @@ pub(crate) fn show_queued(app: &mut SlideApp) {
         return;
     }
     let text = app.toast_queue.remove(0);
-    app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false });
+    app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false, announced: false });
 }
 
 /// Render and dismiss the active toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
+    if let Some(toast) = app.toast.as_mut()
+        && toast.sticky
+        && !toast.announced
+    {
+        toast.announced = true;
+        craft::ui::contract::announce(ctx, toast.text.clone(), craft::ui::contract::Politeness::Assertive);
+    }
     let Some(toast) = &app.toast else {
         show_queued(app);
         return;

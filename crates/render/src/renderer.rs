@@ -799,11 +799,13 @@ impl Renderer {
                 }
                 ctx.set_transform(m);
                 let bounds = Rect::new(0.0, 0.0, w, h);
-                ctx.push_clip_layer(outline);
-                let t = f.opts.gif_times.iter().find(|g| g.0 == s.id).map(|g| g.1);
-                let pf = paint::tiled_picture_per_point(pf, pt_xy);
-                paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
-                ctx.pop_layer();
+                if !f.opts.skip_picture_fill.contains(&s.id) {
+                    ctx.push_clip_layer(outline);
+                    let t = f.opts.gif_times.iter().find(|g| g.0 == s.id).map(|g| g.1);
+                    let pf = paint::tiled_picture_per_point(pf, pt_xy);
+                    paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
+                    ctx.pop_layer();
+                }
             }
             // An object DeckCraft doesn't model (an embedded OLE object, an unknown graphic): its
             // preview picture, stretched over the frame, as PowerPoint draws it.

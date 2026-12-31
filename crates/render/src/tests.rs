@@ -2392,6 +2392,34 @@ fn a_picture_and_an_embedded_objects_preview_draw_their_fill_behind_transparent_
 }
 
 #[test]
+fn skipping_a_live_picture_fill_keeps_the_border_and_poster_fallback() {
+    let png = {
+        let img = image::RgbaImage::from_fn(8, 4, |_, _| image::Rgba([20, 20, 160, 255]));
+        let mut out = std::io::Cursor::new(vec![]);
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut p = Presentation::default();
+    let media = p.add_media("blue.png", "image/png", png).expect("media");
+    let line = deckcraft_model::style::Line::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(220, 0, 0)), 8.0);
+    let sh = Shape {
+        id: ShapeId(631),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 100.0)),
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+        line: Some(line),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![sh];
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let skipped = render_slide(&p, 0, &RenderOpts { scale: 1.0, skip_picture_fill: &[ShapeId(631)], ..Default::default() });
+    assert!(full.pixel(200, 150)[2] > 140, "premise: the poster fills the shape: {:?}", full.pixel(200, 150));
+    assert_eq!(skipped.pixel(200, 150), [255, 255, 255, 255], "the poster fill is omitted while the live frame is available");
+    let border = |img: &Image| img.pixel(96, 150);
+    assert!(border(&full)[0] > 180 && border(&full)[1] < 60, "premise: the border is painted: {:?}", border(&full));
+    assert!(border(&skipped)[0] > 180 && border(&skipped)[1] < 60, "the border survives the poster omission: {:?}", border(&skipped));
+}
+
+#[test]
 fn a_picture_in_a_placeholder_shows_the_layout_placeholders_fill_behind_transparent_pixels() {
     // #2068: a slide picture with an empty `p:spPr` in a layout picture placeholder that sets a
     // fill shows that fill behind its clear pixels. Its own fill (none included) and its own

@@ -97,6 +97,7 @@ impl CanvasTool for ShowTool<'_> {
             if self.show.laser
                 && self.show.capturing
                 && let Some(pointer) = cx.pointer
+                && !(self.show.record && !self.show.recording_preview && self.show.record_view.chrome_contains(cx.rect, pointer.pos))
             {
                 let at = self.show.view.to_doc(pointer.pos);
                 let t_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;

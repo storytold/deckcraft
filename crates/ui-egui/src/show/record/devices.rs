@@ -74,10 +74,11 @@ pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> boo
 /// One status-capable toggle. Returns whether the requested state changed; an unavailable,
 /// denied or busy device never flips to a fake "on".
 fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str) -> bool {
+    let name = tl!(name);
     let label = match state.status {
-        DeviceStatus::On => format!("{name} on"),
-        DeviceStatus::Off => format!("{name} off"),
-        DeviceStatus::Unavailable => format!("{name} — unavailable"),
+        DeviceStatus::On => crate::i18n::fmt(tl!("{name} on"), &[("name", name)]),
+        DeviceStatus::Off => crate::i18n::fmt(tl!("{name} off"), &[("name", name)]),
+        DeviceStatus::Unavailable => crate::i18n::fmt(tl!("{name} — unavailable"), &[("name", name)]),
     };
     let color = if state.status == DeviceStatus::On { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
     // A refused device is still clickable: the click asks it to open again.
@@ -87,9 +88,9 @@ fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str) -> bool {
     // working control, and the state itself rides along as `selected`.
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
     let detail = match state.status {
-        DeviceStatus::Unavailable if state.failed => "The device could not be opened",
-        DeviceStatus::Unavailable => "No device found",
-        DeviceStatus::On | DeviceStatus::Off => "Device is available",
+        DeviceStatus::Unavailable if state.failed => tl!("The device could not be opened"),
+        DeviceStatus::Unavailable => tl!("No device found"),
+        DeviceStatus::On | DeviceStatus::Off => tl!("Device is available"),
     };
     let resp = resp.on_hover_text(detail);
     if resp.clicked() {
@@ -98,4 +99,55 @@ fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::super::RecordView;
+    use super::*;
+
+    fn painted_texts(out: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn device_labels_and_status_follow_the_interface_language() {
+        let lang = crate::i18n::use_fixture(
+            "de",
+            "@id\tlanguage.name\tDeutsch
+\tCamera\tKamera
+\t{name} — unavailable\t{name} — nicht verfügbar
+\tNo device found\tKein Gerät gefunden
+",
+        );
+        crate::i18n::set_current(lang);
+        let ctx = egui::Context::default();
+        let mut rec = RecordView::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = camera_button(ui, &mut rec, 0.0);
+        });
+        out.textures_delta.clear();
+        let texts = painted_texts(&out);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(texts.iter().any(|t| t.contains("Kamera — nicht verfügbar")), "the device status is translated: {texts:?}");
+    }
 }

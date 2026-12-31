@@ -78,6 +78,26 @@ fn a_trackpad_twist_rotates_the_shape_under_the_canvas() {
     assert!((shape_rot(harness.state()) - 0.0).abs() < 0.01, "one undo, got {}", shape_rot(harness.state()));
 }
 
+/// A sticky failure notice (the microphone-loss toast) is announced through the live region, so
+/// a screen-reader user hears that the take was cancelled without focus moving off the canvas.
+/// The announcement itself is the runtime's live region; what the notice owns is that it is
+/// announced once, as it appears.
+#[test]
+fn a_sticky_notice_is_announced_to_assistive_technology() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().toast = Some(crate::toast::Toast {
+        text: "The microphone stopped: unplugged. The take was cancelled.".into(),
+        at: crate::now_ms(),
+        sticky: true,
+        announced: false,
+    });
+    h.run_steps(2);
+    let toast = h.state().toast.as_ref().expect("the notice is still up");
+    assert!(toast.announced, "the sticky notice was announced through the live region");
+    assert!(toast.text.contains("The microphone stopped"), "{}", toast.text);
+}
+
 /// The browser "PNG images (all slides)" export yields one image per slide, not just the selected one (#64).
 #[test]
 fn web_export_all_slides_gives_one_file_per_slide() {

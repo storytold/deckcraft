@@ -82,6 +82,27 @@ fn host_saves_go_back_to_the_opened_file() {
     assert_eq!(reopened.doc.slides.len(), 3);
 }
 
+/// A staged Show take lives only in the Show, so neither Save nor Save As may hand the page a
+/// document snapshot that omits it.
+#[test]
+fn a_staged_take_refuses_the_file_service_saves() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = crate::show::Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    app.show = Some(show);
+    app.save();
+    let status = app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(status.contains("recorded take"), "Save reports the staged take: {status}");
+    app.save_as_dialog("deckcraft");
+    assert!(calls(&got).is_empty(), "the file service received no snapshot: {:?}", calls(&got));
+    let uid = app.session.active().unwrap().uid;
+    let _ = app.save_document(uid);
+    assert!(calls(&got).is_empty(), "the document save boundary refuses too: {:?}", calls(&got));
+}
+
 /// A presentation the page never sent is a new file, as Save As: the page must not overwrite a
 /// file of the same name. The next Save goes back to it.
 #[test]

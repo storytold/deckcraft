@@ -373,8 +373,11 @@ pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &
     });
 }
 
-/// Shows effects whose picks leave the menu open for further adjustments.
-pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+/// Shows effects whose picks leave the menu open for further adjustments. When `ids` is non-empty
+/// (the Camera Format tab's selected Cameos), every pick targets only those shapes; an empty list
+/// keeps the full-selection behavior of the other callers.
+pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, ids: &[u32]) {
+    let targeted = |params: Value| super::camera_format::with_cameo_ids(params, ids);
     Menu::submenu_row(ui, tl!("Shadow"), |ui, _| {
         for (l, v) in [
             ("No Shadow", "none"),
@@ -385,31 +388,31 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             ("Perspective", "perspective"),
         ] {
             if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"shadow": v}));
+                let _ = app.run("shape.effects", targeted(json!({"shadow": v})));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Reflection"), |ui, _| {
         for (l, v) in [("No Reflection", "none"), ("Tight", "tight"), ("Half", "half"), ("Full", "full")] {
             if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"reflection": v}));
+                let _ = app.run("shape.effects", targeted(json!({"reflection": v})));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Glow"), |ui, _| {
         if MenuItem::new(tl!("No Glow")).keep_open(true).show(ui).ran {
-            let _ = app.run("shape.effects", json!({"glow": null}));
+            let _ = app.run("shape.effects", targeted(json!({"glow": null})));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
             if MenuItem::new(format!("{r} pt glow")).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"glow": r}));
+                let _ = app.run("shape.effects", targeted(json!({"glow": r})));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Soft Edges"), |ui, _| {
         for r in [0.0, 1.0, 2.5, 5.0, 10.0, 25.0] {
             if MenuItem::new(if r == 0.0 { tl!("No Soft Edges").to_string() } else { format!("{r} pt") }).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"softEdges": r}));
+                let _ = app.run("shape.effects", targeted(json!({"softEdges": r})));
             }
         }
     });
@@ -430,7 +433,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             "artDeco",
         ] {
             if MenuItem::new(b).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"bevel": b}));
+                let _ = app.run("shape.effects", targeted(json!({"bevel": b})));
             }
         }
     });

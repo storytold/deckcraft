@@ -266,6 +266,25 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
         "miter" => deckcraft_model::style::LineJoin::Miter,
         _ => deckcraft_model::style::LineJoin::Round,
     });
+    // A Cameo whose theme style gives its outline a width inherits that width through
+    // `resolve::line`: `line.width == None` does not mean the drawn border is absent. A
+    // colour-only change keeps that inherited width instead of replacing it with the 1 pt
+    // default; resolve the effective widths before the edit mutably borrows the document.
+    let effective_widths: std::collections::HashMap<deckcraft_model::ShapeId, Option<f64>> = {
+        let mut widths = std::collections::HashMap::new();
+        if let Ok(st) = s.doc()
+            && let Some(ctx) = crate::cmd::text::ctx_for(&st.doc, &st.selection)
+        {
+            for id in targets(s, p).unwrap_or_default() {
+                if let Some(sh) = st.shape(id) {
+                    deckcraft_model::walk(std::slice::from_ref(sh), &mut |child, _| {
+                        widths.insert(child.id, deckcraft_model::resolve::line(&ctx, child).0.width);
+                    });
+                }
+            }
+        }
+        widths
+    };
     edit_group_appearance(s, p, "shape.line", |sh| {
         if reset {
             sh.line = None;
@@ -273,14 +292,16 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Only a Cameo takes the frame default; other shapes may inherit their width.
         let cameo = sh.is_cameo();
+        let effective_width = effective_widths.get(&sh.id).copied().flatten();
         let l = sh.line.get_or_insert_with(Line::default);
         if none {
             l.fill = Some(Fill::None);
         }
         if let Some(c) = &color {
             l.fill = Some(Fill::solid(c.clone()));
-            // A Cameo's outline with no width yet gets PowerPoint's 1 pt, so it is visible.
-            if cameo && l.width.is_none() && !none {
+            // A Cameo's outline with no effective width yet gets PowerPoint's 1 pt, so it is
+            // visible; an inherited width from the theme or a parent stays in force.
+            if cameo && l.width.is_none() && !none && effective_width.is_none() {
                 l.width = Some(1.0);
             }
         }

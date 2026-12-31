@@ -33,9 +33,20 @@ pub(super) fn intent(rec: &RecordView) -> Closing {
     if rec.status == RecordStatus::Idle { Closing::Now } else { Closing::Confirm }
 }
 
+/// The Edit button's label and hover text, in the interface language.
+pub(super) fn labels() -> (String, &'static str) {
+    (format!("‹ {}", tl!("Edit")), tl!("Leave the Record view"))
+}
+
+/// The close confirmation's title, message and answers, in the interface language.
+pub(super) fn confirm_labels() -> (&'static str, &'static str, &'static str, &'static str) {
+    (tl!("End recording?"), tl!("The recording so far will be kept."), tl!("Keep recording"), tl!("End recording"))
+}
+
 /// Draw the Edit button. Returns true when it was clicked; the view is left untouched.
 pub(super) fn ui(ui: &mut Ui, _rec: &RecordView) -> bool {
-    button(ui, "‹ Edit", true).on_hover_text("Leave the Record view").clicked()
+    let (label, hint) = labels();
+    button(ui, &label, true).on_hover_text(hint).clicked()
 }
 
 /// Draw the close confirmation while `rec.close_confirm` is set.
@@ -60,19 +71,20 @@ pub(super) fn confirm(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> Option<Ve
     let mut verdict = None;
     // Anchored to the screen rather than laid out in the top bar: the question must be drawn
     // at full size even when the bar has no room left for it.
-    let _window = egui::Window::new("End recording?")
+    let (title, message, keep, end) = confirm_labels();
+    let _window = egui::Window::new(title)
         .id(ui.scope_id().with("record_close_confirm"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
         .show(&ctx, |ui| {
-            ui.label("The recording so far will be kept.");
+            ui.label(message);
             ui.horizontal(|ui| {
-                if button(ui, "Keep recording", true).clicked() {
+                if button(ui, keep, true).clicked() {
                     verdict = Some(Verdict::Keep);
                 }
-                if button(ui, "End recording", true).clicked() {
+                if button(ui, end, true).clicked() {
                     verdict = Some(Verdict::End);
                 }
             });
@@ -167,5 +179,30 @@ mod tests {
         rec.close_confirm = true;
         apply_verdict(&mut rec, Verdict::End);
         assert!(rec.close_confirm, "End is the caller's decision to stop and close");
+    }
+
+    #[test]
+    fn the_edit_control_and_confirmation_follow_the_interface_language() {
+        let lang = crate::i18n::use_fixture(
+            "de",
+            "@id\tlanguage.name\tDeutsch
+\tEdit\tBearbeiten
+\tLeave the Record view\tAufnahmeansicht verlassen
+\tEnd recording?\tAufnahme beenden?
+\tThe recording so far will be kept.\tDie bisherige Aufnahme bleibt erhalten.
+\tKeep recording\tWeiter aufnehmen
+\tEnd recording\tAufnahme beenden
+",
+        );
+        crate::i18n::set_current(lang);
+        let (label, hint) = labels();
+        let (title, message, keep, end) = confirm_labels();
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(label, "‹ Bearbeiten", "the Edit button is translated");
+        assert_eq!(hint, "Aufnahmeansicht verlassen");
+        assert_eq!(title, "Aufnahme beenden?", "the confirmation title is translated");
+        assert_eq!(message, "Die bisherige Aufnahme bleibt erhalten.");
+        assert_eq!(keep, "Weiter aufnehmen");
+        assert_eq!(end, "Aufnahme beenden");
     }
 }

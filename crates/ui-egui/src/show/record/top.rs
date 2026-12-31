@@ -73,6 +73,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     painter.rect_stroke(rect, CornerRadius::same(10), egui::Stroke::new(1.0, Color32::from_gray(64)), egui::StrokeKind::Inside);
 
     let mut out = Out { close: false };
+    let audio_active = app.audio_recording();
     // Shortcuts are read before the widgets so a focused button does not also act on the key.
     // While the close confirmation is up the modal owns Escape.
     let mut close_requested = false;
@@ -99,7 +100,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                     // shell can finalize it; take the first and let the next pass start again.
                     if !record_pressed {
                         record_pressed = true;
-                        rec.toggle_record(show, now);
+                        if !rec.toggle_record(show, now, audio_active) && audio_active && rec.status == RecordStatus::Idle {
+                            app.set_status("Stop or cancel the audio recording before starting a show recording.");
+                        }
                     }
                 }
                 Shortcut::Pause => {
@@ -164,7 +167,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         rec.camera_bubble = rec.devices.camera.is_on();
     }
     pause::ui(&mut right_ui, show, rec, now, !pause_pressed);
-    record::ui(&mut right_ui, show, rec, now, !record_pressed && !pause_pressed);
+    record::ui(app, &mut right_ui, show, rec, now, !record_pressed && !pause_pressed, audio_active);
     reset::ui(&mut right_ui, rec, now);
 
     painter.text(

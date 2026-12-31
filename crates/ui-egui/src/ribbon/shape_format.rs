@@ -171,7 +171,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .trailing_icon(DisclosureGlyph::menu_button())
                 .popup(PopupKind::Menu)
                 .show(ui);
-            Menu::new(tl!("Shape Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+            Menu::new(tl!("Shape Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx, &[]));
         });
     });
     row.group(RibbonGroup::new("shapeFormat.wordArt", "Decorative Text Styles", Icon::TextEffects.id().into()), |ui| {
@@ -232,7 +232,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
     });
     arrange_group(app, row);
-    size_group(app, row);
+    size_group(app, row, &[]);
     row.group(RibbonGroup::new("shapeFormat.format", "Format", Icon::FormatBackground.id().into()), |ui| {
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
             .icon(Icon::FormatBackground.id())

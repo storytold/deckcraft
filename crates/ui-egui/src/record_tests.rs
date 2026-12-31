@@ -215,6 +215,28 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     assert_eq!(app.toast.as_ref().map(|t| t.text.clone()), Some("Saved".to_string()));
 }
 
+#[test]
+fn the_recording_bar_labels_follow_the_interface_language() {
+    let lang = crate::i18n::use_fixture(
+        "de",
+        "@id\tlanguage.name\tDeutsch
+\tRecording audio\tAufnahme läuft
+\tStop\tStopp
+\tCancel\tAbbrechen
+\tRecording not saved\tAufnahme nicht gespeichert
+\tRetry save\tErneut speichern
+",
+    );
+    crate::i18n::set_current(lang);
+    let labels = crate::record::bar_labels();
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    assert_eq!(
+        labels,
+        ["Aufnahme läuft", "Stopp", "Abbrechen", "Aufnahme nicht gespeichert", "Erneut speichern"],
+        "the recording bar's labels follow the interface language"
+    );
+}
+
 /// The take outlives the slide it started on: closing that presentation while recording stops the
 /// microphone and inserts the audio on the slide in view instead of losing it.
 #[test]

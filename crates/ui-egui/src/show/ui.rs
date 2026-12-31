@@ -116,8 +116,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if show.record && !show.recording_preview {
         let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
         // Record controls run on the unheld frame time: Pause/Resume must see elapsed wall time,
-        // while slide playback continues to use the held `now` above.
-        out.keep &= super::record::ui(app, ui, &mut show, &doc, frame::clock(&ctx), &layout);
+        // while slide playback continues to use the held `now` above. The shell returns the final
+        // keep decision: a pending notes draft vetoes an exit that other paths (Escape) requested.
+        out.keep = super::record::ui(app, ui, &mut show, &doc, frame::clock(&ctx), &layout);
     }
     finish(app, show, now, out.keep);
 }

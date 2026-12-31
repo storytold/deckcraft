@@ -390,6 +390,7 @@ fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
         master: master_ptr(doc, slide),
         ink_until_ms: None,
         hidden: hidden_on_entry(doc, slide),
+        skip_picture_fill: vec![],
         plays: vec![],
         gif: 0,
     }
@@ -447,58 +448,7 @@ pub(crate) fn prepare(
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
-    let key = Key {
-        slide,
-        step: show.state.step,
-        size,
-        doc: Arc::as_ptr(doc) as usize,
-        master: master_ptr(doc, slide),
-        ink_until_ms: show.ink_until_ms(doc, slide, now),
-        hidden: hidden.clone(),
-        plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
-        gif: crate::media::gif_key(gifs),
-    };
-    let back_key = BackKey { slide, size, doc: key.doc, master: key.master };
-    let frame_key = FrameKey::Frame(key.clone());
-    let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
-    if texture.is_none()
-        && !animating
-        && let Some(queues) = &show.frames.queues
-        && queues.next.contains(&key)
-    {
-        // The preview queue is independent, so this wait cannot wait for a presenter render.
-        queues.next.finish(Duration::from_secs(5));
-        show.frames.receive(ctx, doc);
-        texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
-    }
     let tl = show.timeline(doc).clone();
-    let rendered = texture.is_none();
-    let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
-    let texture = texture.unwrap_or_else(|| {
-        let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image = render_frame(
-            doc,
-            slide,
-            tl.clone(),
-            key.step,
-            t,
-            size,
-            hidden.clone(),
-            &times,
-            render_threads(),
-            &plays,
-            &stamps,
-            key.ink_until_ms,
-            backdrop.as_deref(),
-        );
-        put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
-    });
-    show.frames.current = Some((frame_key, texture));
-    show.frames.shown = Some(slide);
-    if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
-        show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
-    }
-    show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
     let framed: Vec<_> =
         clips.iter().filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some()).map(|clip| clip.0).collect();
     let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));
@@ -508,7 +458,7 @@ pub(crate) fn prepare(
     // the shape, and adding its id would double-draw everything above it in the overlay.
     let camera_texture = camera.texture().cloned();
     let camera_opaque = camera.frame().is_none_or(|f| f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-    let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
+    let anim = super::live_state(&tl, show.state.step, t, &plays, &stamps);
     let cameos: Vec<(
         ShapeId,
         deckcraft_geom::Xfrm,
@@ -546,13 +496,67 @@ pub(crate) fn prepare(
                         if let Some(p) = picture {
                             state.opacity *= p.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
                         }
-                        let shape_texture = camera.cameo_texture(shape, false, ctx).or_else(|| camera_texture.clone())?;
+                        let shape_texture = camera.cameo_texture(shape, Some(&slide_ctx), false, ctx).or_else(|| camera_texture.clone())?;
                         crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, parent, affine, state, turn, shape_texture))
                     })
                     .collect()
             })
             .unwrap_or_default()
     };
+    let skip_picture_fill: Vec<ShapeId> = cameos.iter().map(|(id, ..)| *id).collect();
+    let key = Key {
+        slide,
+        step: show.state.step,
+        size,
+        doc: Arc::as_ptr(doc) as usize,
+        master: master_ptr(doc, slide),
+        ink_until_ms: show.ink_until_ms(doc, slide, now),
+        hidden: hidden.clone(),
+        skip_picture_fill,
+        plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
+        gif: crate::media::gif_key(gifs),
+    };
+    let back_key = BackKey { slide, size, doc: key.doc, master: key.master };
+    let frame_key = FrameKey::Frame(key.clone());
+    let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
+    if texture.is_none()
+        && !animating
+        && let Some(queues) = &show.frames.queues
+        && queues.next.contains(&key)
+    {
+        // The preview queue is independent, so this wait cannot wait for a presenter render.
+        queues.next.finish(Duration::from_secs(5));
+        show.frames.receive(ctx, doc);
+        texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
+    }
+    let rendered = texture.is_none();
+    let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
+    let texture = texture.unwrap_or_else(|| {
+        let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            key.ink_until_ms,
+            &key.skip_picture_fill,
+            backdrop.as_deref(),
+        );
+        put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
+    });
+    show.frames.current = Some((frame_key, texture));
+    show.frames.shown = Some(slide);
+    if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
+        show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
+    }
+    show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, ..)| *id)).collect();
     let top_order = |id: ShapeId| {
         doc.slides
@@ -701,7 +705,7 @@ fn prepare_transition(
             key.ink_until_ms = tr.from_ink;
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.from_ink, None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.from_ink, &[], None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -721,6 +725,12 @@ pub(super) fn slide_has_timed_ink(doc: &Presentation, slide: usize) -> bool {
         }
     });
     timed
+}
+
+/// Adds a live-frame overlay clipped to the slide: foreground shapes above a Cameo must not
+/// extend into a letterboxed show's black bars.
+fn add_clipped_overlay(painter: &egui::Painter, slide_rect: Rect, shape: egui::Shape) {
+    painter.with_clip_rect(slide_rect).add(shape);
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
@@ -778,7 +788,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
         if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
-            painter.add(shape);
+            add_clipped_overlay(painter, slide_rect, shape);
         }
     };
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
@@ -862,5 +872,37 @@ fn swap_old_new(source: Source) -> Source {
         Source::OldContent => Source::NewContent,
         Source::NewContent => Source::OldContent,
         Source::Black | Source::White => source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn the_live_overlay_is_clipped_to_the_slide_rect() {
+        let ctx = Context::default();
+        let slide = Rect::from_min_max(egui::pos2(100.0, 80.0), egui::pos2(500.0, 380.0));
+        let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw(), |ui| {
+            add_clipped_overlay(
+                ui.painter(),
+                slide,
+                egui::Shape::rect_filled(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 1000.0)), 0.0, Color32::WHITE),
+            );
+        });
+        out.textures_delta.clear();
+        let painted: Vec<_> = out.shapes.iter().filter(|cs| matches!(cs.shape, egui::Shape::Rect(_))).collect();
+        assert_eq!(painted.len(), 1, "the overlay shape is painted");
+        let clip = painted[0].clip_rect;
+        assert!(
+            (clip.min.x - slide.min.x).abs() < 0.01
+                && (clip.min.y - slide.min.y).abs() < 0.01
+                && (clip.max.x - slide.max.x).abs() < 0.01
+                && (clip.max.y - slide.max.y).abs() < 0.01,
+            "the foreground overlay is clipped to the slide: {clip:?} vs {slide:?}"
+        );
     }
 }

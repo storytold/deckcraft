@@ -53,6 +53,7 @@ pub(super) fn render_frame(
     plays: &[TriggerPlay],
     stamps: &[StepStamp],
     ink_until_ms: Option<u32>,
+    skip_picture_fill: &[ShapeId],
     backdrop: Option<&deckcraft_render::Image>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
@@ -69,6 +70,7 @@ pub(super) fn render_frame(
         gif_times: times,
         threads,
         ink_until_ms,
+        skip_picture_fill,
         ..Default::default()
     };
     match backdrop {
@@ -207,7 +209,7 @@ pub(super) fn prefetch_job(
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
         let tl = ShowState::timeline(&doc, next);
-        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None, None)
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None, &[], None)
     }
 }
 

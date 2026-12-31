@@ -120,12 +120,28 @@ impl CameraHost {
         }
     }
 
+    /// The picture corrections a Cameo's live texture needs: its stored adjustments with duotone
+    /// scheme colours resolved against the slide's colour context, as the static picture path does.
+    fn cameo_adjust(shape: &deckcraft_model::Shape, resolve: Option<&deckcraft_model::resolve::Ctx<'_>>) -> deckcraft_model::style::PictureAdjust {
+        let adjust = Self::cameo_picture(shape).map(|p| p.adjust.clone()).unwrap_or_default();
+        match resolve {
+            Some(rctx) => deckcraft_render::resolved_adjust(&adjust, rctx, None),
+            None => adjust,
+        }
+    }
+
     /// The frame texture for one Cameo, with its own picture corrections applied. Shared
     /// frames reuse the uncorrected texture; corrected ones and the editor's grayscale view are
     /// cached per shape, frame and setting. The slideshow passes `grayscale = false`.
-    pub(crate) fn cameo_texture(&self, shape: &deckcraft_model::Shape, grayscale: bool, ctx: &egui::Context) -> Option<TextureHandle> {
+    pub(crate) fn cameo_texture(
+        &self,
+        shape: &deckcraft_model::Shape,
+        resolve: Option<&deckcraft_model::resolve::Ctx<'_>>,
+        grayscale: bool,
+        ctx: &egui::Context,
+    ) -> Option<TextureHandle> {
         let base = self.texture()?.clone();
-        let adjust = Self::cameo_picture(shape).map(|p| p.adjust.clone()).unwrap_or_default();
+        let adjust = Self::cameo_adjust(shape, resolve);
         if adjust == deckcraft_model::style::PictureAdjust::default() && !grayscale {
             return Some(base);
         }
@@ -509,10 +525,45 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if picture_alpha <= 0.0 {
             continue;
         }
-        let texture = app.camera.cameo_texture(shape, app.ui.grayscale, ctx).unwrap_or_else(|| texture.clone());
+        let texture = app.camera.cameo_texture(shape, Some(&resolve), app.ui.grayscale, ctx).unwrap_or_else(|| texture.clone());
         layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity * picture_alpha, opaque, clip, &to_screen, &scheme)));
     }
     layers
+}
+
+/// The Cameo ids the editor paints live on slide `slide` in this pass: the same visibility,
+/// ancestor and picture-transparency checks as [`preview_layers`], without building the meshes.
+/// Used to omit each live Cameo's poster fill from the base slide texture while its frame shows.
+pub(crate) fn live_cameo_ids_for_editor(
+    app: &SlideApp,
+    doc: &Presentation,
+    slide: usize,
+    frame: Option<(&deckcraft_anim::Timeline, f64)>,
+) -> Vec<ShapeId> {
+    if !app.camera.preview_on() || app.camera.texture().is_none() {
+        return vec![];
+    }
+    let Some(s) = doc.slides.get(slide) else { return vec![] };
+    let Some(resolve) = deckcraft_model::resolve::Ctx::for_slide(doc, s) else { return vec![] };
+    let mut out = Vec::new();
+    for placement in cameo_placements(&resolve, &s.shapes) {
+        let shape = placement.shape;
+        let st = frame.map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, t));
+        if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
+            continue;
+        }
+        let (ancestor_opacity, _) =
+            frame.map_or((1.0, None), |(tl, t)| ancestor_state(&placement, |id| crate::canvas::preview::shape_state_at(tl, id, t)));
+        if ancestor_opacity <= 0.0 {
+            continue;
+        }
+        let picture_alpha = CameraHost::cameo_picture(shape).and_then(|p| p.alpha).unwrap_or(1.0).clamp(0.0, 1.0);
+        if picture_alpha <= 0.0 {
+            continue;
+        }
+        out.push(shape.id);
+    }
+    out
 }
 
 /// The overlay texture of the shapes not in `skip` (those stacked strictly above one live layer),
@@ -1691,6 +1742,7 @@ pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)
 mod tests {
     use super::*;
     use deckcraft_media::camera::testing::FakeCamera;
+    use serde_json::json;
 
     fn started(fake: &FakeCamera) -> CameraHost {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
@@ -1841,11 +1893,11 @@ mod tests {
             fill: Some(Fill::Picture(PictureFill { adjust: PictureAdjust { grayscale: true, ..Default::default() }, ..Default::default() })),
             ..Default::default()
         };
-        let _ = host.cameo_texture(&shape(1), false, &ctx).expect("corrected texture");
-        let _ = host.cameo_texture(&shape(2), false, &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(1), None, false, &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(2), None, false, &ctx).expect("corrected texture");
         assert_eq!(host.adjusted.borrow().len(), 2);
         host.frame = Some(frame(2));
-        let _ = host.cameo_texture(&shape(1), false, &ctx).expect("corrected texture");
+        let _ = host.cameo_texture(&shape(1), None, false, &ctx).expect("corrected texture");
         let cache = host.adjusted.borrow();
         assert!(
             cache.iter().all(|(_, s, ..)| *s == 2),
@@ -2516,15 +2568,44 @@ mod tests {
             |id, adjust| Shape { id: ShapeId(id), fill: Some(Fill::Picture(PictureFill { adjust, ..Default::default() })), ..Default::default() };
         let gray = shape(1, PictureAdjust { grayscale: true, ..Default::default() });
         let plain = shape(2, PictureAdjust::default());
-        let gray_tex = host.cameo_texture(&gray, false, &ctx).expect("corrected texture");
-        let plain_tex = host.cameo_texture(&plain, false, &ctx).expect("base texture");
+        let gray_tex = host.cameo_texture(&gray, None, false, &ctx).expect("corrected texture");
+        let plain_tex = host.cameo_texture(&plain, None, false, &ctx).expect("base texture");
         assert_ne!(gray_tex.id(), base.id(), "the corrected Cameo gets its own texture");
         assert_eq!(plain_tex.id(), base.id(), "uncorrected Cameo keeps the shared texture");
         // The editor's View → Grayscale applies to the live frame without changing the shared one.
-        let editor_gray = host.cameo_texture(&plain, true, &ctx).expect("grayscale texture");
+        let editor_gray = host.cameo_texture(&plain, None, true, &ctx).expect("grayscale texture");
         assert_ne!(editor_gray.id(), base.id(), "grayscale gets an editor-only texture");
-        assert_eq!(host.cameo_texture(&plain, true, &ctx).expect("cached grayscale").id(), editor_gray.id());
-        assert_eq!(host.cameo_texture(&plain, false, &ctx).expect("shared texture").id(), base.id());
+        assert_eq!(host.cameo_texture(&plain, None, true, &ctx).expect("cached grayscale").id(), editor_gray.id());
+        assert_eq!(host.cameo_texture(&plain, None, false, &ctx).expect("shared texture").id(), base.id());
+    }
+
+    #[test]
+    fn a_live_recolor_duotone_resolves_the_scheme_accent_before_adjusting() {
+        use deckcraft_model::style::{ColorBase, ColorRef};
+        let mut s = deckcraft_engine::Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let id = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("picture.recolor", &json!({"ids": [id], "preset": "accent1Dark"})).unwrap();
+        let doc = s.doc().unwrap().doc.clone();
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, &doc.slides[0]).expect("slide context");
+        let shape = doc.slides[0].shape(ShapeId(u32::try_from(id).unwrap())).expect("cameo");
+        let adjust = CameraHost::cameo_adjust(shape, Some(&ctx));
+        let (dark, light) = adjust.duotone.as_ref().expect("accent1Dark is a duotone");
+        let accent = ctx.color(&ColorRef::scheme(deckcraft_color::SchemeSlot::Accent1), None);
+        assert!(matches!(dark.base, ColorBase::Rgb { rgb } if rgb == deckcraft_color::Rgba::BLACK), "dark stops stay black");
+        assert!(
+            matches!(light.base, ColorBase::Rgb { rgb } if rgb == accent),
+            "the light stop resolves to the slide's accent1, not a scheme reference"
+        );
+
+        // The same adjustment the live texture applies turns a grey frame into the accent tint
+        // instead of the black-and-white fallback unresolved references get.
+        let rgba = vec![128u8, 128, 128, 255];
+        let out = deckcraft_render::adjust_rgba(1, 1, &rgba, &adjust);
+        let t = 128.0 / 255.0;
+        let want = [(f64::from(accent.r) * t).round() as u8, (f64::from(accent.g) * t).round() as u8, (f64::from(accent.b) * t).round() as u8];
+        assert_eq!(&out[..3], &want, "the live frame takes the accent colour");
+        assert!(want[0] != want[1] || want[1] != want[2], "premise: the accent is not a grey");
     }
 
     #[test]

@@ -269,3 +269,28 @@ fn a_colour_keeps_the_highlighter_selected() {
     assert_eq!(h.state().1.ink.color, 5);
     assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[5]));
 }
+
+/// The strip's labels and accessible names go through the translation system.
+#[test]
+fn the_record_strip_labels_follow_the_interface_language() {
+    let lang = crate::i18n::use_fixture(
+        "de",
+        "@id\tlanguage.name\tDeutsch
+\tNo slides\tKeine Folien
+\tSlide {n} of {count}\tFolie {n} von {count}
+\tPen\tStift
+\tEraser: nothing to erase yet\tRadierer: noch nichts zu radieren
+\tEraser: 1 stroke\tRadierer: 1 Strich
+\tEraser: {n} strokes\tRadierer: {n} Striche
+\tInk colour {n}\tTintenfarbe {n}
+",
+    );
+    crate::i18n::set_current(lang);
+    assert_eq!(slide_count_label(0, 0), "Keine Folien");
+    assert_eq!(slide_count_label(1, 3), "Folie 2 von 3");
+    assert_eq!(tool_name(InkTool::Pen), "Stift");
+    assert_eq!(eraser_hint(0), "Radierer: noch nichts zu radieren");
+    assert_eq!(eraser_hint(1), "Radierer: 1 Strich");
+    assert_eq!(eraser_hint(2), "Radierer: 2 Striche");
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+}

@@ -77,6 +77,17 @@ pub fn camera_rotation(raw: &str, w: f64, h: f64) -> Option<kurbo::Affine> {
     camera::from_raw(raw).and_then(|c| camera::affine(&c, w, h))
 }
 
+/// `adjust` with its duotone colours resolved to plain RGB against `rctx`'s colours and the
+/// placeholder colour `ph` (theme background pictures recolour with `phClr`), matching the static
+/// picture path (`paint::resolved`), so callers applying adjustments outside the slide renderer
+/// key and paint the selected accents instead of unresolved references.
+pub fn resolved_adjust(adjust: &deckcraft_model::style::PictureAdjust, rctx: &Ctx, ph: Option<Rgba>) -> deckcraft_model::style::PictureAdjust {
+    let Some((d, l)) = &adjust.duotone else { return adjust.clone() };
+    let mut out = adjust.clone();
+    out.duotone = Some((deckcraft_model::style::ColorRef::rgb(rctx.color(d, ph)), deckcraft_model::style::ColorRef::rgb(rctx.color(l, ph))));
+    out
+}
+
 /// Apply a picture's colour corrections to RGBA bytes, for callers that paint a live texture
 /// outside the slide renderer.
 pub fn adjust_rgba(width: u32, height: u32, rgba: &[u8], adjust: &deckcraft_model::style::PictureAdjust) -> Vec<u8> {

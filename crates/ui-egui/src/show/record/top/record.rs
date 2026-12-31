@@ -23,7 +23,8 @@ fn hint(status: RecordStatus) -> &'static str {
 }
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, allow: bool) -> bool {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ui(app: &mut crate::SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, allow: bool, audio_active: bool) -> bool {
     let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = match rec.status {
@@ -32,10 +33,14 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, a
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if button.on_hover_text(hint(rec.status)).clicked() {
+        if audio_active && rec.status == RecordStatus::Idle {
+            app.set_status("Stop or cancel the audio recording before starting a show recording.");
+            return false;
+        }
         if !allow {
             return false;
         }
-        return rec.toggle_record(show, now);
+        return rec.toggle_record(show, now, audio_active);
     }
     false
 }
@@ -67,11 +72,11 @@ mod tests {
         let mut rec = RecordView::default();
         assert_eq!(rec.status, RecordStatus::Idle);
 
-        rec.toggle_record(&mut show, 0.0);
+        rec.toggle_record(&mut show, 0.0, false);
         assert_eq!(rec.status, RecordStatus::Recording);
         assert!(rec.captured, "a started take is captured");
 
-        rec.toggle_record(&mut show, 3.0);
+        rec.toggle_record(&mut show, 3.0, false);
         assert_eq!(rec.status, RecordStatus::Idle);
         assert!(rec.pending.is_none(), "Stop queues nothing by itself");
     }
@@ -85,7 +90,7 @@ mod tests {
         rec.pause(&mut show, 5.0);
         assert_eq!(rec.status, RecordStatus::Paused);
 
-        rec.toggle_record(&mut show, 6.0);
+        rec.toggle_record(&mut show, 6.0, false);
         assert_eq!(rec.status, RecordStatus::Idle);
     }
 }

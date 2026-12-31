@@ -227,6 +227,7 @@ impl crate::SlideApp {
                 text: "Save or discard the staged recording before starting a show".into(),
                 at: crate::now_ms(),
                 sticky: true,
+                announced: false,
             });
             return false;
         }

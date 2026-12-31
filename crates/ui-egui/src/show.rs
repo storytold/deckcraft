@@ -231,6 +231,9 @@ struct Key {
     ink_until_ms: Option<u32>,
     /// Media hidden while not playing.
     hidden: Vec<ShapeId>,
+    /// Live Cameos whose poster fill is omitted from the base frame while the UI paints the
+    /// camera frame over them.
+    skip_picture_fill: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
@@ -811,7 +814,11 @@ impl Show {
             if self.narration_lead_in.is_some_and(|(index, _)| index == slide) {
                 self.narration_lead_in = None;
             }
-            self.step_start = now;
+            // Preserve a delay the incoming transition gave the slide's first animation
+            // (`after_enter` sets `step_start` past the transition): rebase the visit on `now`
+            // without dropping the remaining wait.
+            let delay = (self.step_start - held).max(0.0);
+            self.step_start = if delay.is_finite() { now + delay } else { now };
             self.slide_start = now;
             for (_, due) in &mut self.pending_media {
                 *due = now + (*due - held).max(0.0);
@@ -946,12 +953,13 @@ impl Show {
             if !stroke.in_take {
                 continue;
             }
-            let mut pts = Vec::new();
-            for q in stroke.points.iter().take(4096) {
-                let (x, y) = (q.x as f64 * w, q.y as f64 * h);
-                if x.is_finite() && y.is_finite() {
-                    pts.push((x, y));
-                }
+            let mut pts: Vec<(f64, f64)> =
+                stroke.points.iter().map(|q| (q.x as f64 * w, q.y as f64 * h)).filter(|(x, y)| x.is_finite() && y.is_finite()).collect();
+            // Downsample the whole stroke to the recorded point limit, keeping both endpoints,
+            // as the laser save path does, instead of cutting off the tail.
+            if pts.len() > 4096 {
+                let last = pts.len() - 1;
+                pts = (0..4096).map(|k| pts[k * last / 4095]).collect();
             }
             if pts.len() >= 2 {
                 self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));

@@ -434,7 +434,7 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
             .popup(PopupKind::Menu)
             .enabled(commands::resolve(ui.ctx(), "shape.fill").enabled)
             .show(ui);
-        Menu::new(Word::plain(tl!("Shape Effects"))).opened_by(&effects.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+        Menu::new(Word::plain(tl!("Shape Effects"))).opened_by(&effects.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx, &[]));
     });
 }
 

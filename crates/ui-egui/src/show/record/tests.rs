@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use deckcraft_model::Presentation;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 
 use super::*;
 use serde_json::json;
@@ -47,9 +47,9 @@ fn record_toggles_from_idle_and_pause_needs_a_take() {
     // Pause does nothing before the first take.
     rec.pause(&mut show, 1.0);
     assert_eq!(rec.status, RecordStatus::Idle);
-    rec.toggle_record(&mut show, 2.0);
+    rec.toggle_record(&mut show, 2.0, false);
     assert_eq!(rec.status, RecordStatus::Recording);
-    rec.toggle_record(&mut show, 3.0);
+    rec.toggle_record(&mut show, 3.0, false);
     assert_eq!(rec.status, RecordStatus::Idle);
 }
 
@@ -288,6 +288,11 @@ fn the_views_menu_switches_layouts() {
     let mut h = shell(2);
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
+    assert_eq!(
+        h.get_by_label("Views").accesskit_node().value().as_deref(),
+        Some("Teleprompter"),
+        "the closed dropdown exposes the selected view to assistive technology"
+    );
     h.get_by_label("Views").click();
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Slide").click();
@@ -295,6 +300,7 @@ fn the_views_menu_switches_layouts() {
     let rec = &h.state().show.as_ref().unwrap().record_view;
     assert_eq!(rec.view, views::ViewKind::Slide);
     assert!(!rec.notes_open, "Slide view hides the notes");
+    assert_eq!(h.get_by_label("Views").accesskit_node().value().as_deref(), Some("Slide"));
 }
 
 #[test]
@@ -380,6 +386,49 @@ fn a_show_take_owns_the_microphone_against_audio_recording() {
         assert!(err.contains("show recording"), "{status:?}: {err}");
         assert!(!app.audio_recording());
     }
+}
+
+#[test]
+fn an_idle_show_record_view_owns_the_microphone_against_audio_recording() {
+    let mut app = app_with(1);
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    assert_eq!(show.record_view.status, RecordStatus::Idle);
+    assert!(!show.record_view.captured, "premise: the Record view is idle before its first take");
+    app.show = Some(show);
+    let err = app.start_audio_recording().expect_err("the open Record view owns the shared microphone");
+    assert!(err.contains("show recording"), "{err}");
+    assert!(!app.audio_recording());
+}
+
+#[test]
+fn a_record_press_is_refused_while_standalone_audio_is_active() {
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    let mut rec = RecordView::default();
+    assert!(!rec.toggle_record(&mut show, 1.0, true), "standalone audio owns the shared microphone");
+    assert_eq!(rec.status, RecordStatus::Idle);
+    assert!(!rec.captured, "no show take was started");
+}
+
+#[test]
+fn the_laser_records_points_only_over_the_slide_not_record_chrome() {
+    let mut h = shell(1);
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    h.state_mut().show.as_mut().unwrap().laser = true;
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 1000.0));
+    let layout = layout(full, &doc, &h.state().show.as_ref().unwrap().record_view);
+    h.input_mut().events.push(egui::Event::PointerMoved(layout.notes.center()));
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().laser_live.is_empty(), "moving over the notes pane must not add a recorded laser point");
+    h.input_mut().events.push(egui::Event::PointerMoved(layout.slide.center()));
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().laser_live.is_empty(), "movement over the slide still records the laser path");
 }
 
 #[test]

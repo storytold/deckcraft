@@ -25,5 +25,46 @@ pub(super) fn bubble(ui: &Ui, rec: &RecordView, layout: &Layout) {
     painter.rect_filled(body, CornerRadius::same((r * 0.25) as u8), Color32::from_gray(150));
     let lens = egui::Rect::from_center_size(body.center(), egui::vec2(r * 0.8, r * 0.8));
     painter.circle_filled(lens.center(), r * 0.4, Color32::from_gray(60));
-    painter.text(rect.center() + vec2(0.0, r * 1.25), egui::Align2::CENTER_CENTER, "Camera", crate::theme::font(10.0), Color32::from_gray(160));
+    painter.text(rect.center() + vec2(0.0, r * 1.25), egui::Align2::CENTER_CENTER, tl!("Camera"), crate::theme::font(10.0), Color32::from_gray(160));
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use egui::Rect;
+
+    #[test]
+    fn the_camera_placeholder_label_follows_the_interface_language() {
+        let lang = crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCamera\tKamera\n");
+        crate::i18n::set_current(lang);
+        let ctx = egui::Context::default();
+        let rec = RecordView { camera_bubble: true, ..Default::default() };
+        let layout = Layout {
+            full: Rect::NOTHING,
+            top: Rect::NOTHING,
+            notes: Rect::NOTHING,
+            slide: Rect::NOTHING,
+            bottom: Rect::NOTHING,
+            camera: egui::Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(120.0, 120.0)),
+            views: Rect::NOTHING,
+            camera_preview: Rect::NOTHING,
+            next: None,
+        };
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw(), |ui| bubble(ui, &rec, &layout));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(texts.iter().any(|t| t == "Kamera"), "the camera placeholder label is translated: {texts:?}");
+    }
 }

@@ -161,7 +161,8 @@ struct Running {
     device: CameraDesc,
     fps: f32,
     seq: u64,
-    /// When the last frame arrived (or the stream opened); a stalled stream ends the session.
+    /// When the last accepted frame arrived (or the stream opened); a stalled stream ends the
+    /// session. Malformed frames that `deliver` rejects do not refresh it.
     last_frame: web_time::Instant,
     /// Whether `Opened` has been sent (it waits for the first frame, whose size is authoritative on
     /// macOS even when `Camera::config` echoes the request).
@@ -174,16 +175,26 @@ fn run(commands: Receiver<Command>) {
         if let Some(current) = running.as_mut() {
             match cameras::next_frame(&current.camera, FRAME_WAIT) {
                 Ok(frame) => {
-                    current.last_frame = web_time::Instant::now();
-                    if !deliver(current, frame) {
+                    let now = web_time::Instant::now();
+                    let accepted = match deliver(current, frame) {
+                        Delivery::Accepted => true,
+                        Delivery::Rejected => false,
+                        Delivery::Closed => {
+                            running = None;
+                            continue;
+                        }
+                    };
+                    if frame_arrival(&mut current.last_frame, accepted, now) {
+                        send_terminal(&current.events, CameraEvent::Failed(CameraError::Lost));
                         running = None;
                     }
                 }
                 Err(cameras::Error::Timeout) => {
                     // A stream that opens but never delivers a frame (`Starting`), or stops
                     // delivering after one (`Live`), gets a bounded lifetime and a terminal
-                    // reason the UI acts on.
-                    if current.last_frame.elapsed() >= FRAME_STALL {
+                    // reason the UI acts on. A stream that keeps sending only malformed frames
+                    // is stalled too: rejected arrivals do not reset the deadline.
+                    if frame_arrival(&mut current.last_frame, false, web_time::Instant::now()) {
                         send_terminal(&current.events, CameraEvent::Failed(CameraError::Lost));
                         running = None;
                     }
@@ -367,8 +378,30 @@ fn planes_fit(format: cameras::PixelFormat, width: usize, height: usize, stride:
     }
 }
 
-/// Convert and forward one frame. Returns false when the UI dropped the session.
-fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
+/// What one read from the camera did to the running session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    /// A valid frame was converted and queued.
+    Accepted,
+    /// The frame was malformed or undecodable and skipped; the stream keeps going.
+    Rejected,
+    /// The UI dropped the session.
+    Closed,
+}
+
+/// Record a frame arrival (or a timeout) against the stall deadline. Only an accepted frame
+/// refreshes the deadline; returns whether the stream has now stalled.
+fn frame_arrival(last_frame: &mut web_time::Instant, accepted: bool, now: web_time::Instant) -> bool {
+    if accepted {
+        *last_frame = now;
+        false
+    } else {
+        now.saturating_duration_since(*last_frame) >= FRAME_STALL
+    }
+}
+
+/// Convert and forward one frame.
+fn deliver(running: &mut Running, frame: cameras::Frame) -> Delivery {
     let (width, height) = (frame.width, frame.height);
     let source_format = pixel_format(frame.pixel_format);
     let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
@@ -377,25 +410,25 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
         && let Some((jw, jh)) = jpeg_dimensions(&frame.plane_primary)
         && frame_pixels(jw, jh).is_none()
     {
-        return true;
+        return Delivery::Rejected;
     }
-    let Some(pixels) = frame_pixels(width, height) else { return true };
+    let Some(pixels) = frame_pixels(width, height) else { return Delivery::Rejected };
     // Short raw planes would panic inside the converter (YUYV slices rows, NV12 indexes the
     // chroma plane): skip a malformed frame instead of ending the worker without a reason.
     if !planes_fit(frame.pixel_format, width as usize, height as usize, frame.stride as usize, frame.plane_primary.len(), frame.plane_secondary.len())
     {
-        return true;
+        return Delivery::Rejected;
     }
     // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
-    let Ok(rgba) = cameras::to_rgba8(&frame) else { return true };
+    let Ok(rgba) = cameras::to_rgba8(&frame) else { return Delivery::Rejected };
     if rgba.len() != pixels * 4 {
-        return true;
+        return Delivery::Rejected;
     }
     if !running.opened {
         running.opened = true;
         let info = CameraInfo { device: running.device.clone(), width, height, fps: running.fps, source_format };
         if !send(&running.events, CameraEvent::Opened(info)) {
-            return false;
+            return Delivery::Closed;
         }
     }
     let event = CameraEvent::Frame(CameraFrame {
@@ -407,7 +440,7 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
         rgba: Arc::from(rgba.into_boxed_slice()),
     });
     running.seq = running.seq.wrapping_add(1);
-    send(&running.events, event)
+    if send(&running.events, event) { Delivery::Accepted } else { Delivery::Closed }
 }
 
 /// Send unless the UI is gone. A disconnected receiver means the session was abandoned.
@@ -593,6 +626,18 @@ mod tests {
         assert_eq!(clamp_fps(30.0, 60.0, 15.0), 30.0, "inverted bounds: no panic, the request");
         assert_eq!(clamp_fps(30.0, f64::NAN, 60.0), 30.0, "non-finite bounds: the request");
         assert_eq!(clamp_fps(30.0, 15.0, f64::INFINITY), 30.0, "non-finite bounds: the request");
+    }
+
+    #[test]
+    fn rejected_frames_do_not_refresh_the_stall_deadline() {
+        let start = web_time::Instant::now();
+        let mut last = start;
+        assert!(!frame_arrival(&mut last, false, start + Duration::from_secs(4)), "still inside the stall window");
+        assert!(!frame_arrival(&mut last, true, start + Duration::from_secs(4)), "an accepted frame refreshes the deadline");
+        assert_eq!(last, start + Duration::from_secs(4));
+        assert!(!frame_arrival(&mut last, false, start + Duration::from_secs(8)), "a rejected arrival keeps the accepted deadline");
+        assert!(!frame_arrival(&mut last, true, start + Duration::from_secs(8)), "a valid frame before the deadline recovers the stream");
+        assert!(frame_arrival(&mut last, false, start + Duration::from_secs(14)), "five seconds with only rejected frames or timeouts is a stall");
     }
 
     #[test]

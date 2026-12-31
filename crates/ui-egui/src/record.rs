@@ -230,7 +230,9 @@ impl SlideApp {
             self.set_status("Open a presentation first");
             return Err("Open a presentation first".into());
         }
-        if self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || (show.record && !show.recording_preview)) {
+            // The shared microphone belongs to the open Record view even before its first take:
+            // a standalone take would make both recorders drain the same device.
             let error = "Finish or cancel the show recording before starting an audio recording".to_string();
             self.set_status(error.clone());
             return Err(error);
@@ -256,7 +258,7 @@ impl SlideApp {
             self.cancel_audio_recording();
             let text = format!("The microphone stopped: {e}. The take was cancelled.");
             // The status bar expires and the File tab hides it: keep a notice up until dismissed.
-            self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
+            self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true, announced: false });
             self.set_status(text);
             return;
         }
@@ -348,6 +350,13 @@ impl SlideApp {
     }
 }
 
+/// The labels the floating record bar paints, in the interface language: the recording state,
+/// the recovery notice and the buttons under them.
+#[cfg(test)]
+pub(crate) fn bar_labels() -> [&'static str; 5] {
+    [tl!("Recording audio"), tl!("Stop"), tl!("Cancel"), tl!("Recording not saved"), tl!("Retry save")]
+}
+
 /// The floating record bar: elapsed time, Stop and Cancel.
 pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
     let recording = app.record.is_recording();
@@ -368,24 +377,24 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if pending && !recording {
-                            ui.label("Recording not saved");
-                            if ui.button("Retry save").clicked() {
+                            ui.label(tl!("Recording not saved"));
+                            if ui.button(tl!("Retry save")).clicked() {
                                 let _ = app.run("record.audioStop", serde_json::json!({}));
                             }
                         } else {
                             let dot = egui::RichText::new("●").color(egui::Color32::from_rgb(0xE0, 0x3B, 0x3B));
                             ui.label(dot);
-                            ui.label("Recording audio");
+                            ui.label(tl!("Recording audio"));
                             let seconds = if app.record.elapsed() > 0.0 { app.record.elapsed() } else { app.record.started_ago(monotonic_secs()) };
                             ui.monospace(elapsed_text(seconds));
                             if app.record.full() {
-                                ui.label("maximum length reached");
+                                ui.label(tl!("maximum length reached"));
                             }
-                            if ui.button("Stop").clicked() {
+                            if ui.button(tl!("Stop")).clicked() {
                                 let _ = app.run("record.audioStop", serde_json::json!({}));
                             }
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tl!("Cancel")).clicked() {
                             let _ = app.run("record.audioCancel", serde_json::json!({}));
                         }
                     });

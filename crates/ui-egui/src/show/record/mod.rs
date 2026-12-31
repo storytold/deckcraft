@@ -258,11 +258,14 @@ impl RecordView {
     }
 
     /// Record or stop, the red button's one action. Returns whether capture changed state.
-    pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64) -> bool {
+    pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64, audio_active: bool) -> bool {
         match self.status {
             // A stopped take stays staged until leaving the Record view saves it; starting a
             // new take here would clear its timings, narration, ink and laser first.
             RecordStatus::Idle if self.captured || show.take_save_failed() => false,
+            // A standalone Record ▸ Audio take owns the microphone; starting the show take here
+            // would make both recorders drain the same device.
+            RecordStatus::Idle if audio_active => false,
             RecordStatus::Idle => {
                 self.start(show, now);
                 true

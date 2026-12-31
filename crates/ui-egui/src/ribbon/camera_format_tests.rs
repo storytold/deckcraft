@@ -4,7 +4,7 @@
 use deckcraft_engine::Session;
 use deckcraft_model::ShapeId;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -162,4 +162,60 @@ fn the_camera_border_eyedropper_answer_reaches_the_selected_cameos() {
         _ => None,
     };
     assert_eq!(hex.as_deref(), Some("FF0000"), "the sampled colour is the Cameo's border");
+}
+
+/// A blank deck with a Cameo and an ordinary rectangle selected together (the rectangle first, so
+/// the selection's first shape differs from the selected Cameo), on the Camera Format tab.
+fn mixed_cameo_app() -> (Harness<'static, SlideApp>, ShapeId, ShapeId) {
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let cameo = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 100, 144, 72]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [rect, cameo]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Camera Format".into();
+    h.run_steps(4);
+    (h, ShapeId(cameo as u32), ShapeId(rect as u32))
+}
+
+fn type_into(h: &mut Harness<'_, SlideApp>, name: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name).type_text(text);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+/// The Camera Format Size group shows and resizes only the selected Cameos, not an ordinary shape
+/// picked alongside them.
+#[test]
+fn the_camera_size_controls_target_only_the_selected_cameos() {
+    let (mut h, cameo, rect) = mixed_cameo_app();
+    let shown = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Width").accesskit_node().numeric_value().unwrap();
+    assert!((shown - 2.25).abs() < 1e-6, "the field shows the Cameo's width, not the rectangle's: {shown}");
+    type_into(&mut h, "Width", "1");
+    let st = h.state().session.active().unwrap();
+    let doc = &st.doc;
+    let w = |id: ShapeId| doc.slides[0].shape(id).unwrap().xfrm.unwrap().w;
+    assert!((w(cameo) - 72.0).abs() < 0.01, "the Cameo resized to 1 in: {}", w(cameo));
+    assert!((w(rect) - 144.0).abs() < 0.01, "the ordinary rectangle was left alone: {}", w(rect));
+}
+
+/// Camera Effects targets only the selected Cameos when the selection also holds an ordinary shape.
+#[test]
+fn camera_effects_target_only_the_selected_cameos() {
+    let (mut h, cameo, rect) = mixed_cameo_app();
+    h.get_by_label("Camera Effects").click();
+    h.run_steps(3);
+    h.get_by_label("Shadow").hover();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Outer").click();
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    let doc = &st.doc;
+    let outer_shadow = |id: ShapeId| doc.slides[0].shape(id).and_then(|s| s.effects.as_ref()).and_then(|e| e.outer_shadow.as_ref()).is_some();
+    assert!(outer_shadow(cameo), "the Cameo received the outer shadow");
+    assert!(!outer_shadow(rect), "the ordinary rectangle was left alone");
 }

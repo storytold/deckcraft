@@ -753,7 +753,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, &[], None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -804,8 +804,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, &[], Some(&back));
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, &[], None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -941,6 +941,52 @@ fn resuming_recording_shifts_an_active_transition_clock() {
     show.resume_recording(21.0);
     let after = show.trans.as_mut().expect("the transition is still active").progress(21.0);
     assert!((after - before).abs() < 1e-9, "the paused interval is not counted: {after} vs {before}");
+}
+
+#[test]
+fn resuming_recording_keeps_the_incoming_transition_delay_of_its_first_animation() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 2000})).unwrap();
+    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    let action = show.state.next(&doc);
+    assert!(matches!(action, ShowAction::Slide(1)), "{action:?}");
+    show.pause_recording(2.0);
+    // Navigation while paused happens at the held time 2.0; the 2 s fade pushes the automatic
+    // first animation to 4.0.
+    assert!(show.apply(action, &doc, 12.0));
+    assert!((show.step_start - 4.0).abs() < 1e-9, "premise: the first animation waits for the transition: {}", show.step_start);
+    show.resume_recording(12.0);
+    assert!((show.step_start - 14.0).abs() < 1e-9, "Resume keeps the remaining transition delay: {}", show.step_start);
+    assert!((show.slide_start - 12.0).abs() < 1e-9, "the new visit's slide clock starts at Resume");
+    let tr = show.trans.as_ref().expect("the fade is still active");
+    assert!((tr.start - 12.0).abs() < 1e-9, "the transition's clock restarts at Resume: {}", tr.start);
+}
+
+#[test]
+fn a_long_ink_stroke_is_downsampled_without_losing_its_tail() {
+    let doc = Presentation::default();
+    let mut show = Show::new(&doc, 0, false, false);
+    let points: Vec<Pos2> = (0..10_000).map(|i| pos2(i as f32 / 9_999.0, 0.5)).collect();
+    show.ink_strokes.push(super::InkStroke {
+        points,
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(0, 0, 0),
+        width: 3.0,
+        at_ms: Some(100),
+        in_take: true,
+    });
+    show.stash_ink(&doc, 0, true, 1.0);
+    assert_eq!(show.recorded.len(), 1, "the stroke is recorded");
+    let (_, pts, ..) = &show.recorded[0];
+    assert_eq!(pts.len(), 4096, "downsampled to the recorded point limit");
+    assert!(pts[0].0.abs() < 1e-6 && (pts[0].1 - 270.0).abs() < 1e-6, "the first point is kept: {:?}", pts[0]);
+    let last = *pts.last().unwrap();
+    assert!((last.0 - 960.0).abs() < 0.01, "the stroke's tail survives downsampling: {last:?}");
+    assert!(pts.windows(2).all(|w| w[0].0 < w[1].0), "the downsampled stroke keeps its direction");
 }
 
 #[test]

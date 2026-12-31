@@ -161,12 +161,14 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
 }
 
-/// Shows point-bound dimensions in the user's units and the size-position command.
-pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    let bx = app
-        .session
-        .active()
-        .and_then(|d| d.selection.shapes.first().and_then(|id| d.shape(*id).map(|s| deckcraft_engine::cmd::xfrm_of(&d.doc, &d.selection, s))));
+/// Shows point-bound dimensions in the user's units and the size-position command. When `ids` is
+/// non-empty (the Camera Format tab's selected Cameos), the fields display and resize only those
+/// targets instead of the whole selection.
+pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>, ids: &[u32]) {
+    let bx = app.session.active().and_then(|d| {
+        let first = ids.first().copied().map(deckcraft_model::ShapeId).or_else(|| d.selection.shapes.first().copied())?;
+        d.shape(first).map(|s| deckcraft_engine::cmd::xfrm_of(&d.doc, &d.selection, s))
+    });
     let shown = match app.session.prefs.units {
         deckcraft_geom::Unit::Inches => UnitKind::Inches,
         deckcraft_geom::Unit::Centimeters => UnitKind::Centimetres,
@@ -190,7 +192,11 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         .flatten()
                 });
                 if let Some(value) = field.settle(|_, value| value.take()).flatten() {
-                    let _ = app.run("shape.resize", json!({(param): value.max(0.0)}));
+                    let mut params = json!({(param): value.max(0.0)});
+                    if !ids.is_empty() {
+                        params["ids"] = json!(ids);
+                    }
+                    let _ = app.run("shape.resize", params);
                 }
             }
         });

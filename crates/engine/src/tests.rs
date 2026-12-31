@@ -3346,6 +3346,54 @@ fn shape_line_sets_compound_and_arrow_sizes() {
 }
 
 #[test]
+fn a_cameo_border_recolor_keeps_its_inherited_width() {
+    use deckcraft_color::SchemeSlot;
+    use deckcraft_model::{ColorRef, Line, ShapeStyle};
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(u32::try_from(id).unwrap());
+    s.edit(|doc, sel| {
+        let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+        master.theme.format.lines[0] = Line::solid(ColorRef::scheme(SchemeSlot::Accent1), 4.0);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+        let cameo = deckcraft_model::find_shape_mut(&mut slide.shapes, id).expect("cameo");
+        let mut style = ShapeStyle::accent(SchemeSlot::Accent2);
+        style.line_ref = (1, ColorRef::scheme(SchemeSlot::Accent2));
+        cameo.style = Some(style);
+        cameo.line = None;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("shape.line", &json!({"id": id.0, "color": "#ff0000"})).unwrap();
+    let st = s.doc().unwrap();
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(&st.doc, &st.doc.slides[0]).unwrap();
+    let cameo = st.shape(id).expect("cameo");
+    assert_eq!(deckcraft_model::resolve::line(&ctx, cameo).0.width, Some(4.0), "the theme border width survives a colour change");
+
+    // With no inherited width anywhere, the colour-only change gives the Cameo PowerPoint's 1 pt
+    // default so its outline is visible.
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+    s.edit(|doc, sel| {
+        let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+        master.theme.format.lines[0].width = None;
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+        let cameo = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(id as u32)).expect("cameo");
+        cameo.style = None;
+        cameo.line = None;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("shape.line", &json!({"id": id, "color": "#ff0000"})).unwrap();
+    let st = s.doc().unwrap();
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(&st.doc, &st.doc.slides[0]).unwrap();
+    let cameo = st.shape(ShapeId(id as u32)).expect("cameo");
+    assert_eq!(deckcraft_model::resolve::line(&ctx, cameo).0.width, Some(1.0), "no effective width defaults to 1 pt");
+}
+
+#[test]
 fn shape_effects_props_adjust_shadow_glow_and_reflection() {
     // The Format Shape pane's Effects page: shadow, glow and reflection details.
     let mut s = Session::with_new();

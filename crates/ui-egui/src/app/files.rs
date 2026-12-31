@@ -466,6 +466,10 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        // A staged Show take lives only in the Show: a snapshot save would omit it.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            return self.file_failure("finish the recorded take before saving the presentation".into());
+        }
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -872,6 +876,10 @@ impl SlideApp {
 
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
+        // A staged Show take lives only in the Show: saving the document snapshot would omit it.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            return self.file_failure("finish the recorded take before saving the presentation".into());
+        }
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
