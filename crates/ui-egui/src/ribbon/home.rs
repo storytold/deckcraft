@@ -156,7 +156,8 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                 .enabled(commands::resolve(ui.ctx(), "format.font").enabled)
                 .show(ui);
             if let Some(family) = picked.host_picked.as_ref().or(picked.picked.as_ref()).or_else(|| picked.edit.events.committed()) {
-                let _ = app.run("format.font", json!({"family": family}));
+                // The family applies to Korean, Japanese and Chinese text too, when it draws it.
+                let _ = app.run("format.font", json!({"family": family, "followEastAsia": true}));
             }
             // Actions have their own index: action 0 is Rescan even with two theme faces and many families.
             if picked.action == Some(0) {

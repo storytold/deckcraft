@@ -32,6 +32,7 @@ const SAMPLE_PT: std::ops::RangeInclusive<f32> = 12.0..=28.0;
 pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
     let mut fields = DialogFields::new();
     fields.set("family", params["family"].as_str().unwrap_or(""));
+    fields.set("familyWas", params["family"].as_str().unwrap_or(""));
     fields.set("size", params["size"].as_f64().unwrap_or(18.0));
     fields.set("spacing", params["spacing"].as_f64().unwrap_or(0.0));
     for key in ["bold", "italic"] {
@@ -113,6 +114,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
         }));
         // PLAN: plan error: no hidden Json row kind in Param; the hidden custom row needs a response without a raw egui allocation
         rows.push(Param::custom("colorWas", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false));
+        rows.push(Param::new("familyWas", "", ParamKind::text("")).shown(false));
         let ready = !fields.text("family").unwrap_or_default().trim().is_empty();
         ParamDialog::new("font", tl!("Font"), rows)
             .layout(ParamLayout::Document)
@@ -155,6 +157,11 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
         "caps": fields.text("caps").unwrap_or("none"),
         "spacing": fields.number("spacing"),
     });
+    // A newly picked family applies to Korean, Japanese and Chinese text too. An untouched Font field
+    // doesn't ask for it, so changing only the size keeps the text's own East Asian typeface.
+    if fields.text("family") != fields.text("familyWas") {
+        params["followEastAsia"] = json!(true);
+    }
     let color = fields.text("color").unwrap_or_default();
     let original = match fields.get("colorWas") {
         Some(FieldValue::Json(value)) => value,

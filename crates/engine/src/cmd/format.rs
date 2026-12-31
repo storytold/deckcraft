@@ -16,6 +16,7 @@ use super::{
 use crate::{DocState, Result, Session};
 use deckcraft_model::ShapeId;
 
+mod east_asian;
 mod font;
 mod painter;
 mod paragraph;
@@ -70,7 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Font",
             ["Home", "Font"],
             None,
-            "{family, eastAsia?: family, complexScript?: family} — `family` is the Latin typeface (`a:latin`); the other two set the East Asian (`a:ea`) and complex-script (`a:cs`) typefaces, which are left alone when not given",
+            "{family, eastAsia?: family, complexScript?: family, followEastAsia?: bool} — `family` is the Latin typeface (`a:latin`); the other two set the East Asian (`a:ea`) and complex-script (`a:cs`) typefaces, which are left alone when not given. `followEastAsia` (the Home font box and the Font dialog) also sets the East Asian one to `family` when that family draws the selected Korean, Japanese or Chinese text",
             has_text_or_shapes,
             font
         ),
@@ -131,7 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Font…",
             ["Home", "Font"],
             Some("Cmd+T"),
-            "{family?, size?: pt, bold?: bool, italic?: bool, underline?: none|sng|dbl|heavy|dotted|dash|wavy, color?, strike?: none|sng|dbl, baseline?: none|super|sub|<fraction>, caps?: none|small|all, spacing?: pt} — with none of these, opens the Font dialog",
+            "{family?, followEastAsia?: bool (as in `format.font`), size?: pt, bold?: bool, italic?: bool, underline?: none|sng|dbl|heavy|dotted|dash|wavy, color?, strike?: none|sng|dbl, baseline?: none|super|sub|<fraction>, caps?: none|small|all, spacing?: pt} — with none of these, opens the Font dialog",
             has_text_or_shapes,
             font_dialog
         ),

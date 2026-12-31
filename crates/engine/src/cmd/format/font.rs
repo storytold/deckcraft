@@ -1,6 +1,7 @@
 use super::{
     Arc, Caps, ColorRef, ColorTransform, Fill, Result, RunProps, SchemeSlot, Session, Shape, ShapeId, ShapeKind, Strike, Value, bad, bool_or,
-    bool_param, color_param, current_run, ed, edit_shapes, f64_param, format_run, format_run_levels, json, ok, on_param, resolve, str_param,
+    bool_param, color_param, current_run, east_asian, ed, edit_shapes, f64_param, format_run, format_run_levels, json, ok, on_param, resolve,
+    str_param,
 };
 
 pub(super) fn bold(s: &mut Session, p: &Value) -> Result<Value> {
@@ -69,7 +70,9 @@ pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
     // Setting only the Latin one leaves a CJK run drawing -- and saving -- in whatever `a:ea`
     // named before, so the two are settable (#786). Left out, they keep their value, which is
     // what `format.font` has always done.
-    let ea = typeface_param(p, "eastAsia")?;
+    // An explicit `eastAsia` wins over `followEastAsia`.
+    let followed = east_asian::followed(s, p, "format.font", &f)?;
+    let ea = typeface_param(p, "eastAsia")?.or(followed);
     let cs = typeface_param(p, "complexScript")?;
     format_run(s, &move |r| {
         r.font = Some(f.clone());
@@ -297,6 +300,8 @@ pub(super) fn spacing(s: &mut Session, p: &Value) -> Result<Value> {
 /// Character formatting applied together, so the Font dialog is one undo step.
 struct FontEdits {
     family: Option<String>,
+    /// The East Asian typeface that goes with `family` ([`east_asian::followed`]).
+    family_ea: Option<String>,
     size: Option<f64>,
     bold: Option<bool>,
     italic: Option<bool>,
@@ -325,6 +330,9 @@ impl FontEdits {
     fn write(&self, r: &mut RunProps) {
         if let Some(f) = &self.family {
             r.font = Some(f.clone());
+        }
+        if let Some(f) = &self.family_ea {
+            r.font_ea = Some(f.clone());
         }
         if let Some(v) = self.size {
             r.size = Some(v);
@@ -436,7 +444,19 @@ fn font_edits(p: &Value) -> Result<FontEdits> {
             Some(n.clamp(-100.0, 400.0))
         }
     };
-    Ok(FontEdits { family, size, bold: font_bool(p, "bold")?, italic: font_bool(p, "italic")?, underline, color, strike, baseline, caps, spacing })
+    Ok(FontEdits {
+        family,
+        family_ea: None,
+        size,
+        bold: font_bool(p, "bold")?,
+        italic: font_bool(p, "italic")?,
+        underline,
+        color,
+        strike,
+        baseline,
+        caps,
+        spacing,
+    })
 }
 
 /// A colour as a `format.fontDialog` / `format.color` parameter, including transforms.
@@ -510,7 +530,10 @@ fn font_dialog_params(s: &Session) -> Value {
 }
 
 pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
-    let edits = font_edits(p)?;
+    let mut edits = font_edits(p)?;
+    if let Some(family) = &edits.family {
+        edits.family_ea = east_asian::followed(s, p, "format.fontDialog", family)?;
+    }
     if edits.is_empty() {
         s.ui_requests.push(crate::UiRequest::Dialog { id: "font".into(), params: font_dialog_params(s) });
         return ok();

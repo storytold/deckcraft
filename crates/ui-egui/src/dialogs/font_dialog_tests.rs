@@ -133,6 +133,32 @@ fn ok_with_color_untouched_keeps_a_color_the_dialog_cannot_send_back() {
     }
 }
 
+/// Korean text takes a newly picked Korean font, and keeps its typeface when OK only changes the size.
+#[test]
+fn only_a_newly_picked_family_changes_the_east_asian_typeface() {
+    if !deckcraft_fonts::FontDb::global().has_family("NanumGothic") {
+        assert!(option_env!("CRAFT_FONTS_REQUIRED").is_none(), "CRAFT_FONTS_REQUIRED must embed NanumGothic");
+        return;
+    }
+    let mut h = harness();
+    h.state_mut().session.execute("format.font", &json!({"family": "NanumGothic", "eastAsia": "Batang"})).unwrap();
+    let mut ok_with = |field: &str, value: serde_json::Value| {
+        h.state_mut().run("format.fontDialog", json!({})).unwrap();
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        for (method, params) in
+            [("ui.dialog.set", json!({"dialog": "top", "field": field, "value": value})), ("ui.dialog.confirm", json!({"dialog": "top"}))]
+        {
+            crate::dialogs::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
+            h.run_steps(3);
+        }
+        props(&h)
+    };
+    assert_eq!(ok_with("size", json!(30)).font_ea.as_deref(), Some("Batang"), "the size alone");
+    assert_eq!(ok_with("family", json!("Inter")).font_ea.as_deref(), Some("Batang"), "a Latin-only family");
+    assert_eq!(ok_with("family", json!("NanumGothic")).font_ea.as_deref(), Some("NanumGothic"), "a Korean family");
+}
+
 /// Escape closes the font dialog instead of leaving it open over the editing canvas (#2775).
 #[test]
 fn escape_closes_the_font_dialog() {
