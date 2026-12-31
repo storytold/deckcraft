@@ -1039,7 +1039,8 @@ mod tests {
         let notice = "A notice from the control channel";
         let reply = call(&mut harness, &sender, "ui.notify", json!({"text": notice}))?;
         assert_eq!(reply["ok"], true, "{reply}");
-        assert!(harness.query_by_label(notice).is_some(), "the posted notice is visible");
+        // The live Status announces the same text as the visible toast.
+        assert!(harness.get_by_role_and_label(egui::accesskit::Role::Label, notice).rect().is_positive(), "the posted notice is visible");
 
         let all = call(&mut harness, &sender, "ui.iconSheet", json!({}))?;
         let filtered = call(&mut harness, &sender, "ui.iconSheet", json!({"filter": "Arrow"}))?;
@@ -1425,7 +1426,7 @@ mod tests {
         assert!(client.is_finished(), "the frame answered the request");
         client.join().map_err(|_| "the client thread panicked")??;
         harness.run_steps(2);
-        assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
+        assert!(harness.get_by_role_and_label(egui::accesskit::Role::Label, notice).rect().is_positive(), "the request ran in the frame");
         Ok(())
     }
 }

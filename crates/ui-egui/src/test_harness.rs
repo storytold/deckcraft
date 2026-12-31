@@ -2,6 +2,17 @@ use std::sync::Arc;
 
 use crate::{Platform, Services, Session, SlideApp};
 
+/// The window keeps the layout bounds before it clips the platform's accessibility tree.
+/// Use these for paint geometry and the centres of handles, and `node.rect()` for visible bounds.
+pub(crate) fn layout_rect(ctx: &egui::Context, node: egui_kittest::Node<'_>) -> egui::Rect {
+    use craft::ui::runtime::{egui::access::NodeKey, windows::WindowHost};
+    use egui_kittest::kittest::NodeT as _;
+
+    let (id, _) = node.accesskit_node().locate();
+    let tree = WindowHost::of(ctx).access_tree(egui::ViewportId::ROOT).expect("settled window tree");
+    tree.bounds_of(NodeKey::from_raw(id.0)).filter(|rect| rect.is_positive()).expect("node with layout bounds")
+}
+
 /// Builds the production window on its own context with isolated settings and file picks.
 pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Harness<'static, SlideApp> {
     harness_with(session, services, egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {})

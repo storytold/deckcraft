@@ -41,6 +41,16 @@ fn ruler(h: &mut Harness<'_, SlideApp>) -> serde_json::Value {
     h.state_mut().session.execute("format.ruler", &json!({})).unwrap()
 }
 
+// The stacked handles' press areas overlap. Clipping a press area at the strip edge
+// moves its centre towards its neighbour, but the drawn marker stays in place.
+fn marker(h: &Harness<'_, SlideApp>, label: &str) -> Pos2 {
+    let node = h.get_by_label(label);
+    let center = crate::test_harness::layout_rect(&h.ctx, node).center();
+    let visible = node.rect();
+    assert!(visible.is_positive() && visible.contains(center), "{label} at {center:?} outside visible bounds {visible:?}");
+    center
+}
+
 #[test]
 fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let _gpu = crate::gpu_lock::gpu_lock();
@@ -60,21 +70,21 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let x0 = initial["x"].as_f64().unwrap() as f32;
     let rx = |q: f32| slide.min.x + (x0 + q) * scale;
 
-    let first = h.get_by_label(words.first_line_indent.as_str()).rect().center();
+    let first = marker(&h, words.first_line_indent.as_str());
     drag(&mut h, first, Pos2::new(rx(36.0), first.y));
     let r = ruler(&mut h);
     let first_line = r["marginLeft"].as_f64().unwrap() + r["indent"].as_f64().unwrap();
-    assert!(r["indent"].as_f64().unwrap() > initial["indent"].as_f64().unwrap());
+    assert!(r["indent"].as_f64().unwrap() > initial["indent"].as_f64().unwrap(), "dragging {first:?}: {initial} -> {r}");
     assert!((first_line - 36.0).abs() <= 1.0, "the first marker follows the drop");
     assert_eq!(r["marginLeft"], initial["marginLeft"]);
 
-    let hanging = h.get_by_label(words.hanging_indent.as_str()).rect().center();
+    let hanging = marker(&h, words.hanging_indent.as_str());
     drag(&mut h, hanging, Pos2::new(rx(18.0), hanging.y));
     let r = ruler(&mut h);
     let (left, indent) = (r["marginLeft"].as_f64().unwrap(), r["indent"].as_f64().unwrap());
     assert!((left - 18.0).abs() <= 1.0 && (left + indent - first_line).abs() <= 1.0, "hanging preserves the absolute first line: {r}");
 
-    let strip_y = h.get_by_label(words.left_indent.as_str()).rect().center().y;
+    let strip_y = marker(&h, words.left_indent.as_str()).y;
     click(&mut h, Pos2::new(rx(144.0), strip_y));
     let r = ruler(&mut h);
     assert_eq!(r["tabs"].as_array().unwrap().len(), initial["tabs"].as_array().unwrap().len() + 1);

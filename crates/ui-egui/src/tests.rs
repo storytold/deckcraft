@@ -249,7 +249,8 @@ fn one_escape_closes_the_icons_library_over_a_typed_query() {
 
 #[test]
 fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
-    use egui_kittest::kittest::Queryable;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
     let mut p = deckcraft_model::Presentation::default();
     let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
     let mut body = deckcraft_model::text::TextBody::from_text("Hello");
@@ -262,9 +263,10 @@ fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
     harness.state_mut().session.execute("file.openBytes", &json!({"name": "a.pptx", "data": data})).unwrap();
     harness.run_steps(2);
     assert_eq!(notices(&harness.ctx).len(), 1, "one notice for the opened document");
-    assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_some());
+    let toast = harness.get(By::new().role(Role::Label).label_contains("Qqq Nonexistent Sans"));
+    assert!(toast.rect().is_positive(), "the missing-font notice is visible");
     // Closed, it stays closed for that document.
-    harness.get_by_label("Dismiss").click();
+    toast.get_by_role_and_label(Role::Button, "Dismiss").click();
     harness.run_steps(2);
     assert!(notices(&harness.ctx).is_empty());
     harness.run_steps(2);
@@ -928,6 +930,9 @@ fn harness() -> egui_kittest::Harness<'static, SlideApp> {
 /// message used to vanish).
 #[test]
 fn missing_recent_is_marked_and_its_error_shows() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+
     let mut harness = harness();
     let missing = "/deckcraft-tests/172/missing.deckcraft";
     harness.state_mut().ui.recent = vec![missing.to_string()];
@@ -946,7 +951,10 @@ fn missing_recent_is_marked_and_its_error_shows() {
     }
     harness.run_steps(2);
     assert!(!notices(&harness.ctx).is_empty(), "the open error was raised");
-    assert!(harness.get_all_by_label_contains("missing.deckcraft").count() >= 2, "the open error is drawn on the page, next to the entry");
+    let error = harness.get(By::new().role(Role::Label).label_contains("missing.deckcraft"));
+    assert!(error.rect().is_positive(), "the open error is drawn on the page");
+    let drawn = By::new().label_contains("missing.deckcraft").predicate(|node| node.role() != Role::Status);
+    assert!(harness.get_all(drawn).filter(|node| node.rect().is_positive()).count() >= 2, "the entry remains visible beside the error");
 }
 
 /// The existence probe tells present files from missing ones and never touches remote paths.

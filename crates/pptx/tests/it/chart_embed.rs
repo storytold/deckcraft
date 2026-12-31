@@ -91,6 +91,70 @@ fn chart_of(bytes: &[u8]) -> deckcraft_model::Chart {
         .expect("pie chart")
 }
 
+fn first_chart_mut(p: &mut deckcraft_model::Presentation) -> &mut Chart {
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    let ShapeKind::Chart(c) = &mut slide.shapes[0].kind else { panic!("expected chart") };
+    c
+}
+
+#[test]
+fn hidden_labels_and_deletions_survive_reuse_and_rebuild() {
+    use craft_drawingml::chart as sdk;
+    for delete_category in [false, true] {
+        // Generate the input independently of the DeckCraft adapter. One axis is deleted,
+        // the other has only its tick labels hidden. The second legend entry stays styled.
+        let mut chart = sdk::Chart::sample(sdk::ChartType::Column);
+        chart.cat_hidden = true;
+        chart.cat_deleted = delete_category;
+        chart.y_hidden = true;
+        chart.y_deleted = !delete_category;
+        chart.legend_entries = vec![
+            sdk::LegendEntry { idx: 0, deleted: true, ..Default::default() },
+            sdk::LegendEntry { idx: 1, bold: Some(true), ..Default::default() },
+        ];
+        let (xml, _) = sdk::write::chart_xml(&chart);
+        let source = with_workbook(&rewrite(
+            &chart_pptx(),
+            |name, bytes| {
+                if name == "ppt/charts/chart1.xml" { xml.clone() } else { bytes }
+            },
+            &[],
+        ));
+        let check = |c: &Chart| {
+            assert!(c.cat_hidden && c.y_hidden);
+            assert_eq!((c.cat_deleted, c.y_deleted), (delete_category, !delete_category));
+            assert!(c.legend_entries.iter().any(|e| e.idx == 0 && e.deleted));
+            assert!(c.legend_entries.iter().any(|e| e.idx == 1 && !e.deleted && e.bold == Some(true)));
+        };
+        let mut p = deckcraft_pptx::import(&source).expect("import");
+        {
+            let c = first_chart_mut(&mut p);
+            check(c);
+            // Native presentation.json must retain the distinction too.
+            let json = serde_json::to_vec(c).expect("serialize");
+            *c = serde_json::from_slice(&json).expect("reopen");
+            check(c);
+        }
+        let saved = chart_of(&deckcraft_pptx::export(&p).expect("unchanged"));
+        check(&saved);
+        assert!(saved.kept.parts.iter().any(|part| part.bytes == WORKBOOK), "unchanged chart lost its workbook");
+
+        first_chart_mut(&mut p).title = Some("Updated".into());
+        let rebuilt = chart_of(&deckcraft_pptx::export(&p).expect("edited"));
+        check(&rebuilt);
+        assert_eq!(rebuilt.title.as_deref(), Some("Updated"));
+        assert!(rebuilt.kept.parts.is_empty(), "edited chart reused a stale workbook");
+    }
+}
+
+#[test]
+fn older_native_charts_keep_their_visible_legend_and_label_only_hiding() {
+    let chart: Chart = serde_json::from_str(r#"{"yHidden":true,"legendEntries":[{"idx":1,"bold":true}]}"#).expect("older chart");
+    assert!(chart.y_hidden && !chart.y_deleted);
+    assert!(!chart.cat_hidden && !chart.cat_deleted);
+    assert!(!chart.legend_entries[0].deleted);
+}
+
 #[test]
 fn an_unchanged_chart_keeps_its_embedded_workbook() {
     let src = with_workbook(&chart_pptx());

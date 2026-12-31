@@ -8,7 +8,7 @@ use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, WordSetCx as _,
 };
 use craft::ui::display::Divider;
-use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
+use craft::ui::list::{List, ListRow, ThumbAspect, ThumbPoints, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
 use craft::ui::runtime::env::{Env, Label};
@@ -309,6 +309,12 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
     }
 }
 
+fn master_thumb_size(points: f32) -> (ThumbPoints, f32) {
+    let size = ThumbPoints::new(points as u16);
+    let scale = if points.is_finite() && points > ThumbPoints::MAX as f32 { points / size.get() as f32 } else { 1.0 };
+    (size, scale)
+}
+
 fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let Some(state) = app.session.active() else { return };
     let doc = state.doc.clone();
@@ -317,7 +323,14 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let words = cx.words::<ThumbWords>();
     let store = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
-    let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
+    let ratio = (doc.slide_size.width / doc.slide_size.height) as f32;
+    let aspect = ThumbAspect::from_ratio(ratio);
+    // Leave room for the tree disclosure, indentation and thumbnail frame at narrow pane widths.
+    let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
+    let points = (((ui.available_width() - 64.0).max(0.0) / ratio) + 8.0).floor();
+    let (size, scale) = master_thumb_size(points);
+    // ThumbPoints caps the base size at 100; scale by the requested width so wide panes keep growing.
+    let size = ThumbSize::Custom(size);
     let mut rows = Vec::new();
     for (mi, master) in doc.masters.iter().enumerate() {
         rows.push(((mi, None), words.master.fill(&[("name", &master.name)])));
@@ -343,9 +356,11 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             } else {
                 words.master.fill(&[("name", &doc.masters[master].name)])
             };
-            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumb_aspect(ThumbSize::Large, aspect, move |cx, rect| {
-                thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, store, pictures)
-            })
+            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumbnails_only().thumb_scale(scale).thumb_aspect(
+                size,
+                aspect,
+                move |cx, rect| thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, store, pictures),
+            )
         });
     for event in out.events {
         let pick = match event {
@@ -375,6 +390,17 @@ mod tests {
     use super::*;
     use crate::Services;
     use crate::test_harness::Framed;
+
+    #[test]
+    fn master_thumbnail_widths_grow_beyond_the_shared_cap() {
+        assert_eq!(master_thumb_size(8.0), (ThumbPoints::new(12), 1.0));
+        assert_eq!(master_thumb_size(12.0), (ThumbPoints::new(12), 1.0));
+        assert_eq!(master_thumb_size(80.0), (ThumbPoints::new(80), 1.0));
+        assert_eq!(master_thumb_size(240.0), (ThumbPoints::new(100), 2.4));
+        assert_eq!(master_thumb_size(400.0), (ThumbPoints::new(100), 4.0));
+        assert_eq!(master_thumb_size(f32::INFINITY), (ThumbPoints::new(u16::MAX), 1.0));
+        assert_eq!(master_thumb_size(f32::NAN), (ThumbPoints::new(12), 1.0));
+    }
 
     fn slides(count: usize) -> Result<Session, String> {
         let mut session = Session::with_new();
@@ -414,7 +440,82 @@ mod tests {
         h.get_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).rect()
     }
 
-    fn scroll_to_first_thumbnail(h: &mut Harness<'_, Framed>) {
+    // The platform clips each item to its viewport, even reducing an offscreen tile to
+    // an edge of the list. Check the whole laid-out tile against the visible list.
+    fn fully_visible_tile(h: &Harness<'_, Framed>, number: usize) -> Option<Rect> {
+        let label = number.to_string();
+        let node = h.query_by_role_and_label(Role::ListItem, &label)?;
+        let layout = crate::test_harness::layout_rect(&h.ctx, node);
+        view(h).contains_rect(layout).then_some(layout)
+    }
+
+    /// Master thumbnails retain their accessible names and hierarchy while fitting the resized pane.
+    #[test]
+    fn master_pane_thumbnails_keep_names_and_select_layouts() -> Result<(), String> {
+        let mut session = slides(2)?;
+        session.execute("view.slideMaster", &json!({"master": 0})).map_err(|error| error.to_string())?;
+        let mut h = editor(session, 900.0);
+        let master = &deck(&h)?.doc.masters[0];
+        let master_name = ThumbWords::english().master.fill(&[("name", &master.name)]).to_string();
+        let layout_name = master.layouts.first().ok_or("the master has a layout")?.name.clone();
+        let master_rect = h.get_by_role_and_label(Role::TreeItem, &master_name).rect();
+        let layout_rect = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        fn paints_name(shape: &egui::Shape, name: &str, row: Rect) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.job.text == name && row.contains(text.pos),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| paints_name(shape, name, row)),
+                _ => false,
+            }
+        }
+        for (name, row) in [(&master_name, master_rect), (&layout_name, layout_rect)] {
+            assert!(!h.output().shapes.iter().any(|shape| paints_name(&shape.shape, name, row)), "the row does not paint its name");
+        }
+        assert!(master_rect.height() > 60.0 && layout_rect.height() > 60.0, "both rows show large thumbnails");
+        assert!(layout_rect.top() > master_rect.top(), "the layout remains under its master");
+        h.get_by_role_and_label(Role::TreeItem, &layout_name).click();
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        h.state_mut().ui.thumbs_width = 320.0;
+        h.run_steps(5);
+        let wide = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        h.state_mut().ui.thumbs_width = 410.0;
+        h.run_steps(5);
+        let wider = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        assert!(wider.height() > wide.height(), "the preview grows when pane width exceeds the 100-point base cap");
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+
+        h.key_press(Key::ArrowUp);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Master { master: 0 });
+        let resized_layout = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        let old_bottom = resized_layout.top() + wide.height();
+        assert!(resized_layout.bottom() > old_bottom, "the newly exposed part of the layout row remains after selecting the master");
+        let at = Pos2::new(resized_layout.center().x, (old_bottom + resized_layout.bottom()) / 2.0);
+        assert!(resized_layout.contains(at) && h.ctx.content_rect().contains(at), "the click is inside the newly exposed visible row");
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+
+        h.state_mut().ui.thumbs_width = 120.0;
+        h.run_steps(5);
+        let narrow = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        assert!(narrow.height() < layout_rect.height(), "the thumbnail shrinks with the pane");
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        h.key_press(Key::ArrowUp);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Master { master: 0 });
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        Ok(())
+    }
+
+    fn scroll_to_first_thumbnail(h: &mut Harness<'_, Framed>) -> Result<Rect, String> {
         h.hover_at(view(h).center());
         h.event(Event::MouseWheel {
             unit: MouseWheelUnit::Point,
@@ -424,7 +525,7 @@ mod tests {
             source: MouseWheelSource::Wheel,
         });
         h.run_steps(12);
-        assert!(view(h).contains_rect(tile(h, 1)), "the user's scroll reaches the first slide");
+        fully_visible_tile(h, 1).ok_or_else(|| "the user's scroll did not reveal the first slide".into())
     }
 
     /// A command jump reveals once; another pass or an unchanged current slide never fights a user's wheel.
@@ -433,27 +534,20 @@ mod tests {
         let mut h = editor(slides(30)?, 800.0);
         h.state_mut().run("slide.go", json!({"index": 29}))?;
         h.run_steps(12);
-        let jumped = tile(&h, 30);
-        assert!(view(&h).contains_rect(jumped), "the command reveals the last tile inside the grid");
-        let visible = h
+        assert!(fully_visible_tile(&h, 30).is_some(), "the command reveals the last tile inside the grid");
+        let (visible, before) = h
             .query_all_by_role(Role::ListItem)
-            .find_map(|node| {
-                let rect = node.rect();
-                node.accesskit_node()
-                    .label()
-                    .and_then(|label| label.parse::<usize>().ok())
-                    .filter(|number| *number < 30 && view(&h).contains_rect(rect))
-            })
+            .filter_map(|node| node.accesskit_node().label()?.parse::<usize>().ok())
+            .filter(|number| *number < 30)
+            .find_map(|number| fully_visible_tile(&h, number).map(|rect| (number, rect)))
             .ok_or("a neighbour of the last tile is visible")?;
-        let before = tile(&h, visible);
         h.state_mut().run("slide.go", json!({"index": visible - 1}))?;
         h.run_steps(12);
-        assert_eq!(tile(&h, visible), before, "revealing an in-view slide leaves the view still");
-        scroll_to_first_thumbnail(&mut h);
-        let first = tile(&h, 1);
-        assert!(h.query_by_role_and_label(Role::ListItem, &visible.to_string()).is_none_or(|node| !view(&h).contains_rect(node.rect())));
+        assert_eq!(fully_visible_tile(&h, visible), Some(before), "revealing an in-view slide leaves the view still");
+        let first = scroll_to_first_thumbnail(&mut h)?;
+        assert!(fully_visible_tile(&h, visible).is_none(), "the user's scroll moves slide {visible} out of view");
         h.run_steps(12);
-        assert_eq!(tile(&h, 1), first, "the unchanged current slide does not undo that scroll");
+        assert_eq!(fully_visible_tile(&h, 1), Some(first), "the unchanged current slide does not undo that scroll");
         assert_eq!(deck(&h)?.selection.slide, visible - 1);
         Ok(())
     }
@@ -469,12 +563,9 @@ mod tests {
         }
         session.execute("slide.go", &json!({"index": first})).map_err(|error| error.to_string())?;
         let mut h = editor(session, 800.0);
-        scroll_to_first_thumbnail(&mut h);
+        scroll_to_first_thumbnail(&mut h)?;
         assert_eq!(deck(&h)?.selection.slide, first);
-        assert!(
-            h.query_by_role_and_label(Role::ListItem, &(first + 1).to_string()).is_none_or(|node| !view(&h).contains_rect(node.rect())),
-            "the active slide's thumbnail is offscreen"
-        );
+        assert!(fully_visible_tile(&h, first + 1).is_none(), "the active slide's thumbnail is offscreen");
 
         h.key_press_modifiers(Modifiers::COMMAND, Key::F);
         h.run_steps(4);
@@ -486,7 +577,7 @@ mod tests {
             h.key_press(Key::Enter);
             h.run_steps(12);
             assert_eq!(deck(&h)?.selection.slide, index);
-            assert!(view(&h).contains_rect(tile(&h, index + 1)), "Find reveals slide {}", index + 1);
+            assert!(fully_visible_tile(&h, index + 1).is_some(), "Find reveals slide {}", index + 1);
             assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "the thumbnail reveal leaves focus in Find");
         }
         Ok(())
@@ -737,7 +828,7 @@ mod tests {
         h.run_steps(12);
 
         assert_eq!(deck(&h)?.selection.slide, matched);
-        assert!(view(&h).contains_rect(tile(&h, matched + 1)), "Find reveals the matched slide's thumbnail");
+        assert!(fully_visible_tile(&h, matched + 1).is_some(), "Find reveals the matched slide's thumbnail");
         assert!(!h.state().sorter.collapsed.contains(&matched_fold));
         assert!(h.state().sorter.collapsed.contains(&other_fold), "the unrelated section remains folded");
         assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
