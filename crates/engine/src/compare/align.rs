@@ -71,6 +71,15 @@ pub fn align(cur: &Presentation, rev: &mut Presentation) -> Option<bool> {
         }
         if let Some(open) = pairs.get(&j).and_then(|i| cur.slides.get(*i)) {
             super::noise::settle(&open.shapes, &mut slide.shapes, &media, 0);
+            // The same picture behind the slide, or sound of its transition, by another of its copies.
+            let mut first = Slide { background: open.background.clone(), transition: open.transition.clone(), ..Default::default() };
+            visit_mut::slide(&mut first, &mut |id: &mut MediaId| follow(id, &media));
+            if first.background == slide.background {
+                slide.background.clone_from(&open.background);
+            }
+            if first.transition == slide.transition {
+                slide.transition.clone_from(&open.transition);
+            }
         }
     }
     rev.next_id = ids.0;

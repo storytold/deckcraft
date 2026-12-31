@@ -708,7 +708,7 @@ mod tests {
 
         use deckcraft_model::style::PictureFill;
         use deckcraft_model::text::{Action, Hyperlink, TextBody};
-        use deckcraft_model::{MediaId, MediaItem, Shape, ShapeId, ShapeKind, SlideId, defaults};
+        use deckcraft_model::{Background, Fill, MediaId, MediaItem, Shape, ShapeId, ShapeKind, SlideId, Transition, defaults};
 
         let mut cur = defaults::new_presentation(None);
         let first = cur.add_media("a.png", "image/png", vec![7; 64]).unwrap();
@@ -722,7 +722,10 @@ mod tests {
             sl.id = SlideId(cur.alloc_id().unwrap());
             sl.shapes = vec![Shape { id: ShapeId(cur.alloc_id().unwrap()), name: "Box".into(), ..Default::default() }];
             if i == 1 {
-                sl.shapes[0].kind = ShapeKind::Picture { fill: PictureFill { media: copy, ..Default::default() } };
+                let fill = PictureFill { media: copy, ..Default::default() };
+                sl.shapes[0].kind = ShapeKind::Picture { fill: fill.clone() };
+                sl.background = Some(Background::Fill { fill: Fill::Picture(fill) });
+                sl.transition = Some(Transition { kind: "fade".into(), sound: Some(copy), ..Default::default() });
             }
             cur.slides.push(Arc::new(sl));
         }

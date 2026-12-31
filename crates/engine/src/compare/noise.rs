@@ -1,6 +1,7 @@
 //! What saving a file may rewrite in an object without changing it: numbers are rounded, outlines
 //! rescaled, angles turned a full circle, and the parts it keeps renumbered.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use deckcraft_model::{MediaId, Shape};
@@ -41,11 +42,6 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
             let rounding = if x.abs().max(y.abs()) < 1.0 { 1e-4 } else { 1e-3 };
             (x - y).abs() < rounding || (key == "rot" && turn.min(360.0 - turn) < 1e-3)
         }
-        (Value::String(x), Value::String(y)) if matches!(key, "raw" | "xml") => {
-            // Reading XML makes every line end one line feed.
-            let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
-            markup(&lines(x)).eq(markup(&lines(y)))
-        }
         // The plain grid by its name in a presentation and by its id in a .pptx.
         (Value::String(x), Value::String(y)) if key == "style" => {
             [x, y].iter().all(|s| matches!(s.as_str(), "grid" | "{5940675A-B579-460E-94D1-54222C63F5DA}"))
@@ -74,8 +70,14 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
         (Value::Object(x), Value::Object(y)) => {
             let path = outline(x).zip(outline(y));
             let drawn = path.as_ref().is_some_and(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.near(q)));
-            x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))).all(|k| {
-                (drawn && matches!(k.as_str(), "w" | "h" | "d")) || same(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), k)
+            x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))).all(|k| match (k.as_str(), x.get(k), y.get(k)) {
+                ("w" | "h" | "d", ..) if drawn => true,
+                ("raw" | "xml", Some(Value::String(a)), Some(Value::String(b))) => {
+                    // Reading XML makes every line end one line feed.
+                    let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+                    a == b && links(x) == links(y) || markup(&lines(a), &links(x)).eq(markup(&lines(b), &links(y)))
+                }
+                (k, a, b) => same(a.unwrap_or(&Value::Null), b.unwrap_or(&Value::Null), k),
             })
         }
         _ => false,
@@ -104,9 +106,26 @@ fn kept(a: Option<&Value>, b: Option<&Value>) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same(a, b, ""))
 }
 
+/// What each relationship id in the XML of a chart or object stands for: where a link out of the file
+/// goes, the media item of a part, or the place of a chart's relationship among them, which
+/// [`kept`] compares in order. Not the picture it is shown with, which only one of the two may have.
+fn links(o: &Map<String, Value>) -> HashMap<&str, Cow<'_, str>> {
+    fn list(v: Option<&Value>) -> &[Value] {
+        v.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+    }
+    let rels = list(o.get("kept").and_then(|k| k.get("rels"))).iter().enumerate().filter_map(|(i, r)| {
+        let out = r.get("external").and_then(Value::as_bool) == Some(true);
+        let to = r.get("target").and_then(Value::as_str).filter(|_| out).map_or_else(|| i.to_string().into(), Cow::Borrowed);
+        Some((r.get("id")?.as_str()?, to))
+    });
+    let parts = list(o.get("parts")).iter().filter(|p| !preview(p)).filter_map(|p| Some((p.get(0)?.as_str()?, p.get(2)?.to_string().into())));
+    rels.chain(parts).collect()
+}
+
 /// The tags, attributes and texts of an XML part, without its declaration, the picture it is shown
-/// with, the ids that only hold within a file and the white space that only sets it out.
-fn markup(xml: &str) -> impl Iterator<Item = &str> {
+/// with, the ids that only hold within a file and the white space that only sets it out. A
+/// relationship id is what it stands for in `links`.
+fn markup<'a>(xml: &'a str, links: &HashMap<&str, Cow<'a, str>>) -> impl Iterator<Item = Cow<'a, str>> {
     let mut rest = xml.trim_start_matches('\u{feff}');
     let mut out = vec![];
     let mut picture = false;
@@ -118,7 +137,7 @@ fn markup(xml: &str) -> impl Iterator<Item = &str> {
         rest = after;
         // White space alone is a text only when it is all an element holds.
         if !picture && (!text.trim_ascii().is_empty() || (!text.is_empty() && opened && tag.starts_with("</"))) {
-            out.push(text);
+            out.push(text.into());
         }
         opened = false;
         if tag.starts_with("<?") {
@@ -126,7 +145,7 @@ fn markup(xml: &str) -> impl Iterator<Item = &str> {
         }
         if tag.starts_with("<!") {
             if !picture {
-                out.push(tag);
+                out.push(tag.into());
             }
             continue;
         }
@@ -140,13 +159,22 @@ fn markup(xml: &str) -> impl Iterator<Item = &str> {
             "p:pic" => {}
             _ if picture => {}
             _ => {
-                out.push(name);
-                out.extend(parts.filter(|t| !t.starts_with("r:") && !t.starts_with("spid=")));
+                out.push(name.into());
+                for t in parts.filter(|t| !t.starts_with("spid=")) {
+                    match t.split_once('=').filter(|_| t.starts_with("r:")) {
+                        Some((name, id)) => {
+                            if let Some(to) = links.get(id.trim_matches(['"', '\''])) {
+                                out.extend([name.into(), to.clone()]);
+                            }
+                        }
+                        None => out.push(t.into()),
+                    }
+                }
                 if closed {
-                    out.push("/");
+                    out.push("/".into());
                 } else if name.starts_with('/') {
                     out.pop();
-                    out.push("/");
+                    out.push("/".into());
                 } else {
                     opened = true;
                 }
@@ -232,7 +260,12 @@ mod tests {
         let picture = "<p:pic><p:nvPicPr/><a:blip r:embed=\"rId4\"/></p:pic>";
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let (object, image) = (format!("{rel}/oleObject"), format!("{rel}/image"));
+        let linked = |a: &str, b: &str| {
+            let rel = |id: &str, to: &str| json!({"id": id, "target": format!("https://example.com/{to}"), "external": true});
+            json!({"raw": format!("<a:hlinkClick r:id=\"{a}\"/><a:hlinkClick r:id=\"{b}\"/>"), "kept": {"rels": [rel(a, "a"), rel(b, "b")]}})
+        };
         for (a, b) in [
+            (linked("rId1", "rId2"), linked("rId7", "rId3")),
             (json!({"rot": -10.0, "insetL": 5.400002502677223}), json!({"rot": 350.0, "insetL": 5.4})),
             (json!({"w": 320.0, "h": 240.0, "d": "M 0 240 L 160 0 Z"}), json!({"w": 100000.0, "h": 75000.0, "d": "M 0 75000 L 50000 0 Z"})),
             (ole(" spid=\"_x0000_s92162\"", "rId4", ""), ole("", "rId3", picture)),
@@ -257,7 +290,17 @@ mod tests {
     fn an_edit_is_a_change() {
         let ole = |space: &str| json!({"xml": format!("<p:oleObj name=\"A {space}B\"/>")});
         let after_picture = |pic: &str, name: &str| json!({"xml": format!("<p:oleObj>{pic}<p:blipFill/></p:pic ><p:x name=\"{name}\"/></p:oleObj>")});
+        // Which of its links or parts each reference names.
+        let chart = |a: &str, b: &str, external: bool| {
+            let rel = |id: &str| json!({"id": id, "target": format!("to {id}"), "external": external});
+            json!({"raw": format!("<a:hlinkClick r:id=\"{a}\"/><a:hlinkClick r:id=\"{b}\"/>"), "kept": {"rels": [rel("rId1"), rel("rId2")]}})
+        };
+        let object =
+            |a: &str, b: &str| json!({"xml": format!("<x r:a=\"{a}\" r:b=\"{b}\"/>"), "parts": [["rId1", "x/data", 7], ["rId2", "x/data", 8]]});
         for (a, b) in [
+            (chart("rId1", "rId2", true), chart("rId2", "rId1", true)),
+            (chart("rId1", "rId2", false), chart("rId2", "rId1", false)),
+            (object("rId1", "rId2"), object("rId2", "rId1")),
             (json!({"rot": 10.0}), json!({"rot": 350.0})),
             (json!({"insetL": 5.4}), json!({"insetL": 365.4})),
             (json!({"w": 320.0, "h": 240.0, "d": "M 0 240 L 160 0 Z"}), json!({"w": 320.0, "h": 240.0, "d": "M 0 240 L 170 0 Z"})),
