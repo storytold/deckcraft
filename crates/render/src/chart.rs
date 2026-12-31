@@ -213,18 +213,19 @@ pub(crate) struct CategoryText {
 }
 
 impl CategoryText {
-    pub(crate) fn of(rctx: &Ctx, c: &Chart, base: f64, text_col: Rgba) -> Self {
+    /// An axis size over a fifth of `area` is held there, so the names stay inside the chart.
+    pub(crate) fn of(rctx: &Ctx, c: &Chart, area: Rect, base: f64, text_col: Rgba) -> Self {
         let own = c.cat_axis_text.as_ref();
         CategoryText {
-            size: own.and_then(|t| t.size).unwrap_or(base),
+            size: own.and_then(|t| t.size).map_or(base, |s| s.min((area.width().min(area.height()) / 5.0).max(base))),
             col: own.and_then(|t| t.color.as_ref()).map_or(text_col, |col| rctx.color(col, None)),
             bold: own.and_then(|t| t.bold).unwrap_or(false),
         }
     }
 }
 
-pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
-    let LabelStyle { size, align, anchor, col, bold } = style;
+fn label_body(text: &str, style: &LabelStyle) -> TextBody {
+    let LabelStyle { size, align, anchor, col, bold } = *style;
     let mut body = TextBody::from_text(text);
     body.body.inset_l = Some(0.0);
     body.body.inset_r = Some(0.0);
@@ -243,6 +244,24 @@ pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, 
             run.props.fill = Some(Fill::solid(ColorRef::rgb(col)));
         }
     }
+    body
+}
+
+/// How wide the widest category name is in `text`, in ems, on two lines when `wrapped`.
+pub(crate) fn category_names_ems(rctx: &Ctx, c: &Chart, text: CategoryText, wrapped: bool) -> f64 {
+    let CategoryText { size, col, bold } = text;
+    let style = LabelStyle { size, align: Align::Left, anchor: Anchor::Top, col, bold };
+    let opts = deckcraft_text::Opts { rect: Rect::ZERO, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: true };
+    let width = |name: &String| {
+        let body = if wrapped { label_body(&split_label(name), &style) } else { label_body(name, &style) };
+        let shape = Shape { text: Some(body.clone()), ..Default::default() };
+        deckcraft_text::layout(rctx, &shape, &body, &opts).content_width
+    };
+    c.categories.iter().map(width).fold(0.0, f64::max) / size
+}
+
+pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
+    let body = label_body(text, &style);
     let tmp = Shape { text: Some(body.clone()), ..Default::default() };
     crate::draw_text(
         ctx,
@@ -444,9 +463,15 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let bar_kind = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
     let horiz = if combo { bar_kind.is_some_and(ChartType::horizontal) } else { c.kind.horizontal() };
     area = draw_axis_titles(ctx, rctx, &AxisTitleDrawing { chart: c, transform: m, base, text_color: text_col, horiz }, area);
-    let cat_text = CategoryText::of(rctx, c, base, text_col);
-    // Large category names leave a horizontal bar chart most of its width.
-    let cat_gutter = (cat_text.size * 4.5).min((base * 4.5).max(area.width() * 0.4));
+    let mut cat_text = CategoryText::of(rctx, c, area, base, text_col);
+    let mut cat_gutter = base * 4.5;
+    if horiz && cat_text.size > base {
+        // Names larger than the chart's text get the width they need, up to 40% of the chart. Past
+        // that they shrink to fit, down to the chart's text size.
+        let ems = category_names_ems(rctx, c, cat_text, false) + 0.4;
+        cat_gutter = (cat_text.size * ems).min(area.width() * 0.4).max(cat_gutter);
+        cat_text.size = cat_text.size.min(cat_gutter / ems).max(base);
+    }
     // As many major units as the value axis has room for labels (PowerPoint's automatic unit).
     let axis_len = if horiz { area.width() - cat_gutter } else { area.height() - cat_text.size * 1.8 };
     let max_intervals = (axis_len / if horiz { base * 6.0 } else { base * 1.9 }).floor().clamp(2.0, 12.0) as usize;
@@ -486,9 +511,15 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         Rect::new(area.x0 + gutter, area.y0, area.x1, auto_plot_bottom(area, base, 1.6))
     } else {
         let (x0, x1) = (area.x0 + gutter, area.x1 - gutter_r);
+        let band = (x1 - x0) / nspan;
+        if cat_text.size > base {
+            // Names larger than the chart's text shrink to their band, down to that size.
+            let ems = category_names_ems(rctx, c, cat_text, category_names_wrap(c, cat_text.size, band));
+            cat_text.size = cat_text.size.min(band / ems).max(base);
+        }
         // The names get 1.8 lines of their own size. Names larger than the chart's text that wrap
         // get the room they need beyond its 1.8 lines on both of theirs, so they stay off the legend.
-        let wraps = category_names_wrap(c, cat_text.size, (x1 - x0) / nspan);
+        let wraps = category_names_wrap(c, cat_text.size, band);
         let lines = if wraps && cat_text.size > base { 2.4 } else { 1.8 };
         Rect::new(x0, area.y0, x1, auto_plot_bottom(area, 1.0, base * 1.8 + (cat_text.size - base) * lines))
     };

@@ -3996,6 +3996,7 @@ fn category_labels_draw_in_the_category_axis_own_text() {
         let text = |size, bold| Some(AxisText { size, bold, color: Some(blue.clone()) });
         let (plain, own) = (draw(None), draw(text(None, None)));
         let (heavy, big) = (draw(text(None, Some(true))), draw(text(Some(24.0), None)));
+        let huge = draw(text(Some(400.0), None));
         assert_eq!(count(&plain, &is_blue, true), 0, "{kind:?}: the chart's own colour without one on the axis");
         let ink = count(&own, &is_blue, true);
         assert!(ink > 0, "{kind:?}: the names take the axis' colour");
@@ -4003,6 +4004,8 @@ fn category_labels_draw_in_the_category_axis_own_text() {
         assert!(count(&heavy, &is_blue, true) > ink, "{kind:?}: bold");
         assert!(count(&big, &is_blue, true) > ink * 2, "{kind:?}: larger");
         assert_eq!(count(&big, &is_blue, false), 0, "{kind:?}: larger names stay inside the chart");
+        assert!(count(&huge, &is_blue, true) > 0, "{kind:?}: 400 pt names draw");
+        assert_eq!(count(&huge, &is_blue, false), 0, "{kind:?}: 400 pt names stay inside the chart");
     }
 }
 
@@ -4027,6 +4030,40 @@ fn large_wrapped_category_labels_stay_above_the_legend() {
     let (first, last) = (names.first().copied().expect("names"), names.last().copied().expect("names"));
     assert!(last - first > 24, "the names take two lines ({first}..{last})");
     assert!(legend.first().is_some_and(|&top| last < top), "names end at {last}, the legend starts at {:?}", legend.first());
+}
+
+/// Category names larger than the chart's text shrink to the room there is for them instead of
+/// running out of the chart, and names that fit keep their size (#2405).
+#[test]
+fn large_category_labels_stay_inside_the_chart() {
+    use deckcraft_model::chart::AxisText;
+    let extent = |kind, name: &str, size: f64| {
+        let mut c = Chart::sample(kind);
+        c.title = None;
+        c.legend = None;
+        c.categories = vec![name.to_string(); 4];
+        c.text_size = Some(10.0);
+        c.cat_axis_text = Some(AxisText { size: Some(size), bold: None, color: Some(ColorRef::rgb(Rgba::rgb(255, 0, 255))) });
+        let sh =
+            Shape { id: ShapeId(2408), xfrm: Some(Xfrm::new(300.0, 100.0, 500.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        let is_name = |p: [u8; 4]| p[0] > 200 && p[1] < 80 && p[2] > 200;
+        let cols: Vec<u32> = (0..960).filter(|&x| (0..540).any(|y| is_name(img.pixel(x, y)))).collect();
+        (cols.first().copied().expect("names"), cols.last().copied().expect("names"))
+    };
+    for kind in [ChartType::Column, ChartType::Bar, ChartType::Radar] {
+        for name in ["A", "Region A", "WWWWWWWW", "Northern Region A"] {
+            for size in [24.0, 48.0, 400.0] {
+                let (left, right) = extent(kind, name, size);
+                assert!(left >= 300 && right < 800, "{kind:?}, {name} at {size}: spans {left}..{right}, the chart 300..800");
+            }
+        }
+    }
+    let width = |size| {
+        let (left, right) = extent(ChartType::Bar, "A", size);
+        right - left
+    };
+    assert!(width(48.0) > width(24.0) * 3 / 2, "a short name keeps its size");
 }
 
 /// Category names smaller than the chart's text keep both of their lines inside the chart when

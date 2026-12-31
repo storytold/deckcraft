@@ -25,8 +25,18 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
     }
     let grid_col = Rgba::rgb(0xD9, 0xD9, 0xD9);
     // Room for the category labels around the outside.
-    let crate::chart::CategoryText { size, col, bold } = crate::chart::CategoryText::of(rctx, c, base, text_col);
-    let r = (area.width().min(area.height()) / 2.0 - size * 1.9).max(base);
+    let mut text = crate::chart::CategoryText::of(rctx, c, area, base, text_col);
+    let half = area.width().min(area.height()) / 2.0;
+    let mut r = half - text.size * 1.9;
+    if text.size > base {
+        // Names larger than the chart's text take up to half of the radius for their width. Past
+        // that they shrink to fit, down to the chart's text size.
+        let ems = crate::chart::category_names_ems(rctx, c, text, false) + 1.0;
+        text.size = text.size.min((area.width() / 2.0 - half * 0.5) / ems).max(base);
+        r = (half - text.size * 1.9).min((area.width() / 2.0 - text.size * ems).max(half * 0.5));
+    }
+    let r = r.max(base);
+    let crate::chart::CategoryText { size, col, bold } = text;
     let cen = area.center();
     let (min, max, step) = c.axis_scale(false, 5).unwrap_or((0.0, 1.0, 0.2));
     let span = crate::chart::positive_span(max - min);
