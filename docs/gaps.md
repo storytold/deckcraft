@@ -20,7 +20,7 @@ revision history.
 | 1 | PPTX corpus is only decks we author (no PowerPoint reference renders) | File format | B | 20–35 | [file-format-parity.md](file-format-parity.md) |
 | 2 | Startup crashes on some Windows GPUs (#40, #59) | Stability | B | 6–12 | this file |
 | 3 | SVG pictures don't render (EMF/WMF/EMF+ do) | File format | B | 4–8 | [file-format-parity.md](file-format-parity.md) |
-| 4 | Localization: English, German, French and Spanish only | Localization | B (2 more languages) | 40–71 | [localization-parity.md](localization-parity.md) |
+| 4 | Localization: English, German, French, Spanish and Czech only | Localization | B (2 more languages) | 40–71 | [localization-parity.md](localization-parity.md) |
 | 5 | No native OS print dialog (`File › Print` uses PDF preview/export) | Feature | | 5–8 | [file-format-parity.md](file-format-parity.md) |
 | 6 | Fonts: only Regular, Bold and Italic faces (#69) | Feature | B | 3–5 | [ui-parity.md](ui-parity.md) |
 | 7 | Image paste fails on Windows (#763); Linux not re-checked | Feature | B | 2–4 | [ui-parity.md](ui-parity.md) |
@@ -322,7 +322,7 @@ Detail in [hardware-parity.md](hardware-parity.md).
 
 Detail in [localization-parity.md](localization-parity.md).
 
-- **English, German, French and Spanish only** (merged #1488, #2106, #2759 via `craft-i18n`; #15). The interface
+- **English, German, French, Spanish and Czech only** (merged #1488, #2106, #2759 via `craft-i18n`, Czech #162, partial and AI-assisted; #15). The interface
   reads the shared craft-i18n catalogs and follows the system language; German covers the ribbon,
   menus, palette, status bar, File tab, dialogs and panes, French (#1492) much of the same, not yet
   native-reviewed, and Spanish (#2607) about as much, with its DeckCraft rows (not the shared rows) native-reviewed.
