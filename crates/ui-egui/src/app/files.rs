@@ -120,17 +120,19 @@ fn captures_shapes(command: &str) -> bool {
 fn open_request(purpose: &str) -> PickRequest {
     let request = PickRequest::open(purpose);
     match purpose {
-        "picture" => request.filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
-        "audio" => request
-            .filter("Audio", &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"]),
-        "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
-        "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
+        "picture" => request.filter(tl!("Pictures"), &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+        "audio" => request.filter(
+            tl!("Audio"),
+            &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"],
+        ),
+        "video" => request.filter(tl!("Video"), &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
+        "theme" => request.filter(tl!("Themes and presentations"), &["thmx", "pptx", "potx", "ppsx"]).filter(tl!("Office Theme"), &["thmx"]),
         _ => request
-            .filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
+            .filter(tl!("Presentations"), &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps"])
             .filter("DeckCraft", &["deckcraft"])
             .filter("PowerPoint", &["pptx", "potx", "ppsx"])
             .filter("PowerPoint 97-2003", &["ppt", "pot", "pps"])
-            .filter("Outline", &["txt", "md", "rtf"]),
+            .filter(crate::i18n::tc("file type", "Outline"), &["txt", "md", "rtf"]),
     }
 }
 fn purpose_of(purpose: &str) -> FilePurpose {

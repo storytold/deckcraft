@@ -113,7 +113,7 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, _p
         host.open(
             HyperlinkDialog::new(current_link_of(app.session.active()), None)
                 .key("hyperlink".to_owned())
-                .place_groups(vec![LinkPlaceGroup::new("Slide Titles", places)])
+                .place_groups(vec![LinkPlaceGroup::new(tl!("Slide Titles"), places)])
                 .starting_place(0)
                 .parts(HyperlinkParts::Basic)
                 .held_ok(),
@@ -146,11 +146,11 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
                     params["slide"] = json!(index);
                     Ok(())
                 }
-                _ => Err("Unsupported hyperlink target".to_owned()),
+                _ => Err(tl!("Unsupported hyperlink target").to_owned()),
             };
             target.and_then(|()| app.run("insert.hyperlink", params).map(|_| ()))
         }
-        _ => Err("Unsupported hyperlink action".to_owned()),
+        _ => Err(tl!("Unsupported hyperlink action").to_owned()),
     };
     if let Some(dialog) = host.get_mut::<HyperlinkDialog>() {
         dialog.answer_ok(result.map_err(Into::into));

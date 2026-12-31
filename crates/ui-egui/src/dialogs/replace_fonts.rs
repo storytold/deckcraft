@@ -29,7 +29,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 Param::new("from", tl!("Replace"), ParamKind::choice(options, Some(String::new()))),
                 Param::custom("to", tl!("With"), |ui, fields, custom| {
                     let mut family = fields.text("to").unwrap_or_default().to_owned();
-                    let output = FontPicker::new("With", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).show(ui);
+                    let output = FontPicker::new(tl!("With"), Bind::bound(&mut family), crate::ribbon::fonts::catalog()).show(ui);
                     custom.gesture(&output.edit.events);
                     custom.unparsed(output.edit.unparsed);
                     if fields.text("to") != Some(family.as_str()) {
@@ -59,7 +59,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, host: &mut Dialog
     if result.id != dialog_id(("replaceFonts", owner)) {
         return Err(tl!("The presentation changed while Replace Font was open. Close and reopen the dialog.").to_owned());
     }
-    let dialog = host.get_mut_by_id::<HostedParamDialog>(result.id).ok_or_else(|| "The Replace Fonts dialog is no longer open.".to_owned())?;
+    let dialog = host.get_mut_by_id::<HostedParamDialog>(result.id).ok_or_else(|| tl!("The Replace Fonts dialog is no longer open.").to_owned())?;
     let from = result.fields.text("from").unwrap_or_default();
     let to = result.fields.text("to").unwrap_or_default().trim();
     let answer = app.run("font.replace", json!({"from": from, "to": to}))?;

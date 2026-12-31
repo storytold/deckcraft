@@ -119,7 +119,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 None => Entry::separator(),
             })
             .collect();
-        if let Some(kind) = Menu::new("Chart types").opened_by(&chart.response, Trigger::Click).pick(ui, &entries).picked {
+        if let Some(kind) = Menu::new(tl!("Chart types")).opened_by(&chart.response, Trigger::Click).pick(ui, &entries).picked {
             let _ = app.run("insert.chart", json!({"type": kind}));
         }
     });
@@ -130,9 +130,12 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .enabled(commands::resolve(ui.ctx(), "insert.zoom").enabled)
             .popup(PopupKind::Dialog)
             .show(ui);
-        Popover::new("Zoom destinations", Bind::kept()).overlay(|overlay| overlay.opened_by(&zoom.response, Trigger::Click)).show(ui, |ui, cx| {
-            zoom_menu(app, ui, cx);
-        });
+        Popover::new(tl!("Zoom destinations"), Bind::kept()).overlay(|overlay| overlay.opened_by(&zoom.response, Trigger::Click)).show(
+            ui,
+            |ui, cx| {
+                zoom_menu(app, ui, cx);
+            },
+        );
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "hyperlink"})))
             .label(tl!("Link"))
             .icon(Icon::Link.id())
@@ -194,7 +197,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .enabled(commands::resolve(ui.ctx(), "insert.wordArt").enabled)
             .show(ui);
-        Menu::new("Decorative Text styles").opened_by(&decorative.response, Trigger::Click).show(ui, |ui, _| {
+        Menu::new(tl!("Decorative Text styles")).opened_by(&decorative.response, Trigger::Click).show(ui, |ui, _| {
             for style in 0..6 {
                 MenuItem::command(CommandRef::with_params("insert.wordArt", json!({"style": style})))
                     .label(crate::i18n::fmt(tl!("Decorative Text style {n}"), &[("n", (style + 1).to_string().as_str())]))

@@ -166,9 +166,9 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
 pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let picked: Vec<_> = ticked(&result.fields).into_iter().collect();
     if picked.is_empty() {
-        return Err("Tick at least one slide to insert".to_owned());
+        return Err(tl!("Tick at least one slide to insert").to_owned());
     }
-    let source = result.fields.get("source").ok_or("Missing source presentation")?;
+    let source = result.fields.get("source").ok_or(tl!("Missing source presentation"))?;
     let source = serde_json::to_value(source).map_err(|error| error.to_string())?;
     // PLAN: assumed fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> (shell-w6)
     app.reuse_slides(&source, result.fields.bool("keep").unwrap_or(false), &picked)

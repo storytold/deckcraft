@@ -50,7 +50,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             Param::custom("family", tl!("Font"), move |ui, fields, custom| {
                 let mut family = fields.text("family").unwrap_or_default().to_owned();
                 let groups = [HostFontGroup::new(None, theme_rows.as_slice())];
-                let output = FontPicker::new("Font", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
+                let output = FontPicker::new(tl!("Font"), Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
                 if let Some(picked) = output.host_picked {
                     family = picked;
                 }
@@ -99,7 +99,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 Entry::new(NumberPick::Number(6.0), tl!("Very loose")),
             ];
             let mut spacing = fields.number("spacing");
-            let output = NumberField::new("Spacing", Bind::bound(&mut spacing)).unit_kind(UnitKind::Points).presets(&presets).show(ui);
+            let output = NumberField::new(tl!("Spacing"), Bind::bound(&mut spacing)).unit_kind(UnitKind::Points).presets(&presets).show(ui);
             custom.gesture(&output.edit.events);
             custom.unparsed(output.edit.unparsed || spacing.is_none());
             if spacing != fields.number("spacing") {
@@ -118,7 +118,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             .layout(ParamLayout::Document)
             .caption_column(true)
             .ok_enabled(ready)
-            .ok_reason("Choose a font".into())
+            .ok_reason(tl!("Choose a font").into())
             .below(|ui, fields| {
                 let size = fields.number("size").unwrap_or(18.0).clamp(*SAMPLE_PT.start() as f64, *SAMPLE_PT.end() as f64) as f32;
                 // PLAN: plan error: DocRun takes a data colour and the framework offers no text ink for a document-size run

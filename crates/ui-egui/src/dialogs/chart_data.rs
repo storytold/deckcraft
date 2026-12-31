@@ -21,7 +21,7 @@ fn grid_value(fields: &DialogFields) -> Result<Vec<Vec<String>>, String> {
         .get("grid")
         .and_then(|value| serde_json::to_value(value).ok())
         .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or_else(|| "Chart data must be rows of text cells".to_owned())
+        .ok_or_else(|| tl!("Chart data must be rows of text cells").to_owned())
 }
 
 fn replace_grid(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {

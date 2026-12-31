@@ -177,7 +177,7 @@ impl SlideApp {
         let secs = ((monotonic_ms() - o.started_ms) / 1000.0).max(0.0);
         let mut open = true;
         // The window behind dims, as production's, so it reads as blocked while the file opens.
-        let shown = BlockingOverlay::new("Opening presentation")
+        let shown = BlockingOverlay::new(tl!("Opening presentation"))
             .scrim(true)
             .opened(Bind::bound(&mut open))
             .message(crate::i18n::fmt(tl!("Opening {name}…"), &[("name", name.as_str())]))
@@ -232,7 +232,7 @@ impl OpeningJobs {
         snapshot: Vec<(u64, Option<String>)>,
         roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>,
     ) -> Result<u64, String> {
-        let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
+        let key = self.next_key.checked_add(1).ok_or_else(|| tl!("The opening attempt limit was reached").to_owned())?;
         self.next_key = key;
         let path = path.to_owned();
         let host = host.clone();

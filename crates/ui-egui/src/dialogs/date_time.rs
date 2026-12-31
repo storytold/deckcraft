@@ -52,11 +52,12 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
                 let current = fields.text("format").map(str::to_owned);
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.0.to_owned()).with_text(|row| std::borrow::Cow::Borrowed(row.1.as_str()));
-                let out = List::new("Available formats").select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection)).show_items(
-                    ui,
-                    &source,
-                    &mut |kind, _| ListRow::new(rows.iter().find(|row| row.0 == kind.as_str()).map_or_else(|| kind.clone(), |row| row.1.clone())),
-                );
+                let out =
+                    List::new(tl!("Available formats")).select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection)).show_items(
+                        ui,
+                        &source,
+                        &mut |kind, _| ListRow::new(rows.iter().find(|row| row.0 == kind.as_str()).map_or_else(|| kind.clone(), |row| row.1.clone())),
+                    );
                 if selection.items.first() != current.as_ref() {
                     if let Some(kind) = selection.items.first() {
                         fields.set("format", kind.clone());

@@ -68,12 +68,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         )
         .options_in_row();
         if !has_selection {
-            scope = scope.disabled_option("sel", "Select text or a shape to apply a language to selected text.");
+            scope = scope.disabled_option("sel", tl!("Select text or a shape to apply a language to selected text."));
         }
         let rows = rows.clone();
         let params = vec![
             scope,
-            Param::custom("lang", "Language", move |ui, fields, _| {
+            Param::custom("lang", tl!("Language"), move |ui, fields, _| {
                 let heading = Text::new(if fields.text("scope") == Some("all") {
                     tl!("Mark all text in the presentation as:")
                 } else {
@@ -83,7 +83,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                 let current = fields.text("lang").and_then(|tag| rows.iter().find(|row| row.1.eq_ignore_ascii_case(tag))).map(|row| row.1.clone());
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
-                let mut list = List::new("Language").listbox().select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection));
+                let mut list = List::new(tl!("Language")).listbox().select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection));
                 // A measuring pass rebuilds this body but its scroll is discarded, so it must not consume the one-shot reveal.
                 let reveal = if craft::ui::runtime::measure::active(ui.ctx()) {
                     None
