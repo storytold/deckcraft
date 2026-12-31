@@ -20,7 +20,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
     .into_iter()
     .map(|(name, characters)| {
         IconPickerGroup::new(
-            tl!(name),
+            name,
             characters
                 .chars()
                 .map(|character| {
@@ -32,7 +32,10 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
     })
     .collect();
     HostedParamDialog::new(ctx, "symbol", DialogFields::new(), move |fields| {
-        let groups = groups.clone();
+        let mut groups = groups.clone();
+        for group in &mut groups {
+            group.name = tl!(&group.name).to_owned();
+        }
         let params = vec![
             Param::read_only_text("instructions", "", tl!("Click a symbol to insert it at the insertion point.")).full_width(),
             Param::custom("symbol", tl!("Symbols"), move |ui, _, cx| {
