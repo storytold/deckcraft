@@ -29,19 +29,30 @@ pub fn start() {
             log::error!("no document");
             return;
         };
-        let Some(canvas) = document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
-            log::error!("missing <canvas id=\"{CANVAS_ID}\">");
-            return;
-        };
+        let canvas = document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok());
         // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing DeckCraft,
         // opens presentations in it and stores what it saves (`host`); `data-host="page"` on the
         // canvas opts a page in that runs DeckCraft in its own document. The presenter popup is
         // never the framed page.
         let hash = web_sys::window().and_then(|window| window.location().hash().ok()).unwrap_or_default();
         let hosted = role_token(&hash).is_none();
-        let bridge = if hosted { crate::host::Bridge::detect(&canvas) } else { None };
+        // Connected before the canvas check, so a page that hosts DeckCraft hears of a missing
+        // canvas. `Host::connect` reads `data-host` from the element it is given; without a canvas,
+        // the document's root stands in (a `?host=parent` page needs no attribute).
+        let host_element = canvas.as_ref().map(|c| -> web_sys::Element { c.clone().into() }).or_else(|| document.document_element());
+        let bridge = if hosted { host_element.as_ref().and_then(crate::host::Bridge::detect) } else { None };
+        let Some(canvas) = canvas else {
+            log::error!("missing <canvas id=\"{CANVAS_ID}\">");
+            if let Some(bridge) = &bridge {
+                bridge.post_failed(&format!("missing <canvas id=\"{CANVAS_ID}\">"));
+            }
+            return;
+        };
         if hosted && bridge.is_none() && query_param("host").as_deref() == Some("parent") {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
+        }
+        if hosted && bridge.is_none() && query_param("host_origin").is_some() {
+            log::warn!("?host_origin= is not supported by this build's host bridge (same-origin parents only); saves download instead");
         }
         let presenter_disabled =
             bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
@@ -72,7 +83,7 @@ pub fn start() {
                     }
                     let wake = cc.egui_ctx.clone();
                     let files = BrowserFiles::new(move || wake.request_repaint());
-                    let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
+                    let files = if app_bridge.is_some() { files.page_saves(crate::host::page_save) } else { files };
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
                         .i18n(deckcraft_ui_egui::i18n::host_i18n())
@@ -191,10 +202,12 @@ struct WebShell {
 }
 
 impl eframe::App for WebShell {
-    /// Delegate one eframe logic pass to the wrapped application, opening the files the parent
-    /// page sent first and telling it about unsaved changes after.
+    /// Delegate one eframe logic pass to the wrapped application: first the page's save
+    /// confirmations and the files it sent are applied, then the app runs, then unsaved changes are
+    /// reported to the page.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(bridge) = &self.bridge {
+            bridge.sync_saves(&mut self.app, ctx);
             bridge.open_files(&mut self.app);
         }
         self.app.logic(ctx);

@@ -11,6 +11,7 @@ use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+use crate::save_origin::{self, SaveOrigin};
 
 pub(crate) fn smaller_pdf_label() -> &'static str {
     tl!("Smaller PDF (150 DPI)")
@@ -73,6 +74,13 @@ impl SaveSource {
             Self::Document(snapshot) => Some(snapshot),
             Self::Copy => None,
         }
+    }
+
+    /// The document this save is of, with the snapshot it saves: only a presentation's own Save and
+    /// Save As have one. An outline or an exported copy has none, so the page can't confirm a
+    /// document through it.
+    fn origin(&self, uid: u64) -> Option<SaveOrigin> {
+        self.document_snapshot().map(|snapshot| SaveOrigin { uid, snapshot: snapshot.clone() })
     }
 }
 
@@ -1077,7 +1085,10 @@ impl SlideApp {
         let mut tickets = Vec::new();
         if browser {
             for (name, bytes) in files {
-                let ticket = self.host.files().save(request(&name), bytes);
+                // The page's confirmation of a presentation's save is bound to this document now, at
+                // post time; a copy (no origin) is done once the page took it.
+                let origin = source.origin(uid);
+                let ticket = save_origin::posting(origin, || self.host.files().save(request(&name), bytes));
                 self.pending_files.push(PendingFile {
                     ticket,
                     target,
@@ -1158,7 +1169,12 @@ impl SlideApp {
                         // The session's legacy String path cannot represent every native path.
                         // Never record a lossy name and redirect a subsequent Save to another file.
                         if let Some(path) = path.to_str() {
-                            mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_owned())).map_err(|e| e.to_string())?;
+                            if self.host.files().saves_to_page() && presentation_save_format(path) == Some("deckcraft") {
+                                // The page took the bytes, but only its confirmation marks this snapshot saved.
+                                self.session.set_saved_path(uid, path.to_owned());
+                            } else {
+                                mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_owned())).map_err(|e| e.to_string())?;
+                            }
                             self.ui.recent.retain(|p| p != path);
                             self.ui.recent.insert(0, path.to_owned());
                             self.ui.recent.truncate(RECENT_MAX);
@@ -1257,7 +1273,8 @@ impl SlideApp {
                 deckcraft_engine::io::write_file_new(&out, bytes)
                     .map_err(|error| format!("{error} ({} of {} outputs saved)", index, transfer.files.len()))?;
             } else {
-                self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+                let origin = transfer.source.origin(transfer.batch.borrow().uid);
+                save_origin::posting(origin, || self.host.files().write(&out, bytes, intent)).map_err(|e| e.to_string())?;
             }
         }
         Ok(())
