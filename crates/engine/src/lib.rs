@@ -1205,11 +1205,17 @@ impl Session {
             st.doc = boundary.before.doc.clone();
             st.selection = boundary.before.selection.clone();
             st.history = boundary.before.history.clone();
-            for m in current_marks {
+            // Do not resurrect marks that were evicted by MAX_HISTORY_MARKS during the canceled edit.
+            st.history.marks.retain(|x| current_marks.iter().any(|c| c.id == x.id));
+            let restored_cursor = st.history.cursor();
+            for mut m in current_marks {
                 if m.id > boundary.mark_start {
                     if st.history.marks.len() >= cmd::history::MAX_HISTORY_MARKS {
                         let drop = st.history.marks.iter().position(|x| x.stale).unwrap_or(0);
                         st.history.marks.remove(drop);
+                    }
+                    if !m.stale && m.at == restored_cursor {
+                        m.first_label = None;
                     }
                     st.history.marks.push(m);
                 }
