@@ -11,6 +11,7 @@ use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+use crate::save_origin::{self, SaveOrigin};
 
 pub(crate) fn smaller_pdf_label() -> &'static str {
     tl!("Smaller PDF (150 DPI)")
@@ -72,6 +73,13 @@ impl SaveSource {
             Self::Document(snapshot) => Some(snapshot),
             Self::Outline(_) | Self::Copy => None,
         }
+    }
+
+    /// The document this save is of, with the snapshot it saves: only a presentation's own Save and
+    /// Save As have one. An outline or an exported copy has none, so the page can't confirm a
+    /// document through it.
+    fn origin(&self, uid: u64) -> Option<SaveOrigin> {
+        self.document_snapshot().map(|snapshot| SaveOrigin { uid, snapshot: snapshot.clone() })
     }
 }
 
@@ -448,12 +456,21 @@ impl SlideApp {
         args["slides"] = json!(picked);
         let result = match self.reuse_target {
             Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[]),
-            _ => self.session.execute("slide.reuse", &args).map(|_| ()).map_err(|e| e.to_string()),
+            _ => self.session.execute("slide.reuse", &args).map_err(|e| e.to_string()),
         };
         match result {
-            Ok(()) => {
+            Ok(out) => {
                 self.reuse_target = None;
-                self.set_status_message(crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides"));
+                let lost = out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0);
+                self.set_status_message(if lost > 0 {
+                    crate::i18n::Message::Count(
+                        lost,
+                        "Removed {n} link to a slide that was not reused",
+                        "Removed {n} links to slides that were not reused",
+                    )
+                } else {
+                    crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides")
+                });
                 Ok(())
             }
             Err(e) => {
@@ -721,7 +738,7 @@ impl SlideApp {
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params, &slides)
+            self.execute_on_target(&target, name, &cmd, &params, &slides).map(|_| ())
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
@@ -732,7 +749,7 @@ impl SlideApp {
     }
 
     /// Run on the captured place and slide selection, restoring the user's current view afterward.
-    /// A missing document or slide cancels the file.
+    /// A missing document or slide cancels the file. Returns the command's result.
     fn execute_on_target(
         &mut self,
         target: &FileTarget,
@@ -740,10 +757,10 @@ impl SlideApp {
         cmd: &str,
         params: &Value,
         slides: &[deckcraft_model::SlideId],
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
-            return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
+            return self.session.execute(cmd, params).map_err(|e| e.to_string());
         };
         let Some(idx) = self.session.documents().iter().position(|d| d.uid == *doc) else {
             return Err(format!("{name} was not applied: the presentation it was chosen for is closed"));
@@ -769,7 +786,7 @@ impl SlideApp {
             st.selection.text = None;
             st.selection.cells = None;
         }
-        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
+        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
         if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
             // Restore A before reactivating B; insertion can have shifted A's viewed slide.
             if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
@@ -1025,7 +1042,10 @@ impl SlideApp {
         let mut tickets = Vec::new();
         if browser {
             for (name, bytes) in files {
-                let ticket = self.host.files().save(request(&name), bytes);
+                // The page's confirmation of a presentation's save is bound to this document now, at
+                // post time; a copy (no origin) is done once the page took it.
+                let origin = source.origin(uid);
+                let ticket = save_origin::posting(origin, || self.host.files().save(request(&name), bytes));
                 self.pending_files.push(PendingFile {
                     ticket,
                     target,
@@ -1084,11 +1104,17 @@ impl SlideApp {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
                     let mut cleanup_warning = None;
                     if records && let Some(snapshot) = transfer.source.document_snapshot() {
-                        cleanup_warning = mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
-                            .map_err(|e| e.to_string())?;
-                        let path = path.to_string_lossy().to_string();
-                        self.ui.recent.retain(|p| p != &path);
-                        self.ui.recent.insert(0, path);
+                        let file = path.to_string_lossy().to_string();
+                        if self.host.files().saves_to_page() && presentation_save_format(&file) == Some("deckcraft") {
+                            // The page hosting the app took the bytes: this is the file from now on, but the
+                            // presentation counts as saved only once the page confirms it stored them.
+                            self.session.set_saved_path(uid, file.clone());
+                        } else {
+                            cleanup_warning =
+                                mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(file.clone())).map_err(|e| e.to_string())?;
+                        }
+                        self.ui.recent.retain(|p| p != &file);
+                        self.ui.recent.insert(0, file);
                         self.ui.recent.truncate(RECENT_MAX);
                     }
                     Ok(cleanup_warning)
@@ -1196,7 +1222,8 @@ impl SlideApp {
                 }
                 SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
-            self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+            let origin = transfer.source.origin(transfer.batch.borrow().uid);
+            save_origin::posting(origin, || self.host.files().write(&out, bytes, intent)).map_err(|e| e.to_string())?;
         }
         Ok(())
     }

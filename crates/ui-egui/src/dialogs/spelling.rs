@@ -171,14 +171,7 @@ fn dictionary_line(info: &Value, words: &Words) -> Label {
             info["found"].as_str().map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f)).unwrap_or_else(|| info["lang"].as_str().unwrap_or_default());
         WordTemplate::new(words.get(Word::plain("Dictionary: {dictionary}"))).fill(&[("dictionary", dictionary)]).into()
     } else {
-        let fallback = words.get(Word::plain("a dictionaries folder"));
-        let folder = info["folders"].as_array().and_then(|a| a.get(1).or(a.first())).and_then(Value::as_str).unwrap_or(&fallback);
-        WordTemplate::new(
-            words.get(Word::plain(
-                "No {lang} dictionary is installed, so only common misspellings are found. Put a Hunspell .aff/.dic pair in {folder}.",
-            )),
-        )
-        .fill(&[("lang", info["lang"].as_str().unwrap_or("en-US")), ("folder", folder)])
-        .into()
+        let lang = info["lang"].as_str().filter(|s| !s.is_empty()).unwrap_or("en-US");
+        Label::from(crate::i18n::fmt(tl!("No dictionary installed for {lang}. Only common misspellings are checked."), &[("lang", lang)]))
     }
 }
