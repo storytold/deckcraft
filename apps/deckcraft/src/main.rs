@@ -589,6 +589,53 @@ fn parse_builtin_displays(json: &[u8]) -> BuiltinDisplays {
     out
 }
 
+/// Runs a short-lived display-detection helper and returns its stdout if it exits cleanly before `timeout`.
+#[cfg(any(target_os = "macos", test))]
+fn run_display_helper(mut cmd: std::process::Command, timeout: std::time::Duration) -> Option<Vec<u8>> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if std::io::Read::read_to_end(&mut stdout, &mut bytes).is_ok() {
+                let _ = tx.send(bytes);
+            }
+        });
+    }
+    let bytes = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
+    let status = wait_child_until(&mut child, deadline);
+    match (bytes, status) {
+        (Some(bytes), Some(status)) if status.success() => Some(bytes),
+        _ => None,
+    }
+}
+
+/// Polls `child` until exit or `deadline`, killing it (with a brief reap grace) once the deadline passes.
+#[cfg(any(target_os = "macos", test))]
+fn wait_child_until(child: &mut std::process::Child, deadline: std::time::Instant) -> Option<std::process::ExitStatus> {
+    let mut killed = false;
+    let mut stop = deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return (!killed).then_some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        let now = std::time::Instant::now();
+        if now >= stop {
+            if killed {
+                return None;
+            }
+            let _ = child.kill();
+            killed = true;
+            stop = now + std::time::Duration::from_millis(200);
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10).min(stop.saturating_duration_since(now)));
+    }
+}
+
 /// On macOS, winit names every display `Monitor #<model_number>`, so tag built-in panels via
 /// `system_profiler` (workspace forbids `unsafe_code`).
 #[cfg(target_os = "macos")]
@@ -634,35 +681,9 @@ fn tag_builtin_monitors(system: Arc<dyn craft::window::system::WindowSystem>) ->
     if system.monitors().len() < 2 {
         return system;
     }
-    let builtins = match std::process::Command::new("/usr/sbin/system_profiler")
-        .args(["SPDisplaysDataType", "-json"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            let (tx, rx) = std::sync::mpsc::channel();
-            if let Some(mut stdout) = child.stdout.take() {
-                std::thread::spawn(move || {
-                    let mut bytes = Vec::new();
-                    if std::io::Read::read_to_end(&mut stdout, &mut bytes).is_ok() {
-                        let _ = tx.send(bytes);
-                    }
-                });
-            }
-            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                Ok(bytes) if child.wait().is_ok_and(|s| s.success()) => parse_builtin_displays(&bytes),
-                Ok(_) => BuiltinDisplays::default(),
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    BuiltinDisplays::default()
-                }
-            }
-        }
-        Err(_) => BuiltinDisplays::default(),
-    };
+    let mut cmd = std::process::Command::new("/usr/sbin/system_profiler");
+    cmd.args(["SPDisplaysDataType", "-json"]);
+    let builtins = run_display_helper(cmd, std::time::Duration::from_secs(2)).map(|bytes| parse_builtin_displays(&bytes)).unwrap_or_default();
     if builtins.is_empty() {
         return system;
     }
@@ -728,6 +749,23 @@ mod tests {
         let retina = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("Monitor #41042", [2940, 1912]), [446, 2160], [2940, 1912], 2.0);
         assert!(!parsed.matches(&lg));
         assert!(parsed.matches(&retina));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn display_helper_bounds_wait_and_kills_hung_child() {
+        let mut silent = std::process::Command::new("/bin/sh");
+        silent.args(["-c", "sleep 30"]);
+        let started = std::time::Instant::now();
+        assert_eq!(run_display_helper(silent, std::time::Duration::from_millis(100)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "silent hung helper blocked too long");
+
+        // Closing stdout sends EOF before exit; wait_child_until must still kill the child at the deadline.
+        let mut eof_hang = std::process::Command::new("/bin/sh");
+        eof_hang.args(["-c", "printf ok; exec >&-; sleep 30"]);
+        let started = std::time::Instant::now();
+        assert_eq!(run_display_helper(eof_hang, std::time::Duration::from_millis(150)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "helper that closed stdout then hung blocked too long");
     }
 
     /// Repeated exit paths must not finish a successor's Nightly record or start an update twice.

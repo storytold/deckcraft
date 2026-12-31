@@ -1,7 +1,7 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::{Presentation, Show, ShowZoomInputs, Ui};
 use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
-use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
+use crate::presenter_view::{NextPic, PresenterModel, PresenterSurface, PreviewPic, presenter_body, slide_aspect};
 use craft::behavior::Monitor;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::i18n::Word;
@@ -106,6 +106,21 @@ pub(crate) struct SavedEditor {
     pub(crate) wait_frames: u8,
 }
 
+/// Placement verification state for the local Presenter View window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PresenterPlacement {
+    /// Waiting until audience and presenter windows are confirmed on separate displays.
+    Pending,
+    /// Non-dual-display mode (remote popup, single display forced, or host reports no monitor list).
+    Unplaced,
+    /// Both windows are confirmed on separate displays, awaiting one-time full screen.
+    Confirmed,
+    /// Presenter View was confirmed on its display and sent full screen once.
+    Fullscreen,
+    /// Dual-display separation or placement failed or timed out; notes remain hidden.
+    Failed(&'static str),
+}
+
 /// Progress of moving the root window onto the audience display before entering full screen.
 #[derive(Clone, Debug)]
 pub(crate) enum DisplayMove {
@@ -181,7 +196,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = None;
         return true;
     }
-    if show.is_moving_displays() {
+    if matches!(show.display_move, DisplayMove::Pending) || show.is_moving_displays() {
         return true;
     }
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
@@ -204,6 +219,13 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
         let mut out = Vec::new();
         let mut viewport = None;
+        let surface = match (&show.presenter_plan, show.presenter_placement) {
+            (_, PresenterPlacement::Failed(reason)) => PresenterSurface::Failed(reason),
+            (Some(_), PresenterPlacement::Confirmed | PresenterPlacement::Fullscreen) => PresenterSurface::Ready,
+            (Some(_), PresenterPlacement::Pending) => PresenterSurface::Pending,
+            (None, PresenterPlacement::Unplaced) => PresenterSurface::Ready,
+            _ => PresenterSurface::Failed("Separate displays could not be confirmed."),
+        };
         let closed = {
             let next = show.state.peek_next(doc);
             let model = PresenterModel {
@@ -229,7 +251,8 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                     Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
                 },
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
-                can_swap_displays: show.presenter_plan.is_some(),
+                can_swap_displays: show.presenter_plan.is_some() && matches!(surface, PresenterSurface::Ready),
+                placement: surface,
             };
             let plan = show.presenter_plan.as_ref();
             let place_rect = plan.map(|p| presenter_window_rect(&p.presenter));
@@ -261,17 +284,19 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = viewport;
         if let (Some(vp), Some(plan)) = (viewport, show.presenter_plan.as_ref()) {
             let host = WindowHost::of(ui.ctx());
-            if !show.presenter_placed {
+            if show.presenter_placement == PresenterPlacement::Pending {
                 if !host.positions_reported() {
-                    show.presenter_placed = true;
+                    // Fail closed when positions cannot be read: never mark placed or fullscreen.
+                    show.presenter_plan = None;
+                    show.presenter_placement =
+                        PresenterPlacement::Failed("Display positions are unavailable, so Presenter View placement could not be confirmed.");
                 } else if let Some(facts) = host.facts(vp) {
                     let window_center = facts.outer.unwrap_or(facts.inner).center();
                     if monitor_rect_pts(&plan.presenter).contains(window_center) {
-                        show.presenter_placed = true;
+                        show.presenter_placement = PresenterPlacement::Confirmed;
                     } else if show.presenter_place_waits >= MAX_DISPLAY_WAIT_FRAMES {
-                        // Stop retrying without full-screening Presenter View over the audience display.
-                        show.presenter_placed = true;
-                        show.presenter_fullscreen = true;
+                        // Fail closed without claiming placed/fullscreen or rendering notes over the audience display.
+                        show.presenter_placement = PresenterPlacement::Failed("Could not move Presenter View to its separate display.");
                     } else {
                         if show.presenter_place_waits == 0 {
                             host.act(vp, WindowAction::SetOuterPosition(presenter_window_rect(&plan.presenter).min));
@@ -279,11 +304,19 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                         show.presenter_place_waits += 1;
                         ui.ctx().request_repaint();
                     }
+                } else if show.presenter_place_waits >= MAX_DISPLAY_WAIT_FRAMES {
+                    show.presenter_plan = None;
+                    show.presenter_placement =
+                        PresenterPlacement::Failed("Presenter View position could not be read, so separate screens could not be confirmed.");
+                } else {
+                    show.presenter_place_waits += 1;
+                    ui.ctx().request_repaint();
                 }
             }
-            if show.presenter_placed && !show.presenter_fullscreen {
+            if show.presenter_placement == PresenterPlacement::Confirmed {
                 host.act(vp, WindowAction::SetFullscreen(true));
-                show.presenter_fullscreen = true;
+                show.presenter_placement = PresenterPlacement::Fullscreen;
+                ui.ctx().request_repaint();
             }
         }
         let mut keep = true;

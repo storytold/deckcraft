@@ -20,7 +20,8 @@ mod ui;
 mod zoom;
 
 pub(crate) use presenter::{
-    DisplayMove, MAX_DISPLAY_WAIT_FRAMES, MAX_FULLSCREEN_EXIT_FRAMES, SavedEditor, audience_target_pos, choose_displays, format_elapsed, same_monitor,
+    DisplayMove, MAX_DISPLAY_WAIT_FRAMES, MAX_FULLSCREEN_EXIT_FRAMES, PresenterPlacement, SavedEditor, audience_target_pos, choose_displays,
+    format_elapsed, same_monitor,
 };
 use presenter::{NOTES_DEFAULT, PresenterTimer};
 #[cfg(test)]
@@ -39,12 +40,10 @@ pub struct Show {
     pub(crate) presenter_viewport: Option<egui::ViewportId>,
     /// Dual-display placement chosen when the show started.
     pub(crate) presenter_plan: Option<presenter::DisplayPlan>,
-    /// Whether the presenter viewport's monitor placement was verified once after opening.
-    pub(crate) presenter_placed: bool,
+    /// Verified placement status for Presenter View; notes stay hidden until confirmed or explicitly non-dual.
+    pub(crate) presenter_placement: PresenterPlacement,
     /// Passes waited while confirming Presenter View landed on its target display.
     pub(crate) presenter_place_waits: u8,
-    /// Whether the dual-display Presenter View window was sent full screen once after placement.
-    pub(crate) presenter_fullscreen: bool,
     /// Progress of moving the root window to the audience display before entering full screen.
     pub(crate) display_move: DisplayMove,
     remote_images: crate::presenter::DeltaCache,
@@ -223,9 +222,8 @@ impl Show {
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
             presenter_viewport: None,
             presenter_plan: None,
-            presenter_placed: false,
+            presenter_placement: PresenterPlacement::Pending,
             presenter_place_waits: 0,
-            presenter_fullscreen: false,
             display_move: DisplayMove::Pending,
             remote_images: Default::default(),
             hold: None,
@@ -804,9 +802,8 @@ impl Show {
         std::mem::swap(&mut plan.audience, &mut plan.presenter);
         let target = plan.audience.clone();
         self.presenter_viewport = None;
-        self.presenter_placed = false;
+        self.presenter_placement = PresenterPlacement::Pending;
         self.presenter_place_waits = 0;
-        self.presenter_fullscreen = false;
         self.display_move = DisplayMove::ExitingFullscreen { target, wait_frames: 0 };
     }
 

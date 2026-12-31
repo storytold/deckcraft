@@ -12,7 +12,7 @@ use craft::web_host::link::{LinkLimits, LinkState, WindowLink};
 use craft::web_host::popup::{PopupOpener, PopupPeer};
 use deckcraft_ui_egui::presenter::{Command, Preview, Snapshot, SnapshotDelta, merge};
 // PLAN: assumed pub const SHOW_SCOPE: craft::ui::runtime::commands::CommandScope in presenter_view (show-w7)
-use deckcraft_ui_egui::presenter_view::{NextPic, PresenterModel, PreviewPic, SHOW_SCOPE, presenter_body};
+use deckcraft_ui_egui::presenter_view::{NextPic, PresenterModel, PresenterSurface, PreviewPic, SHOW_SCOPE, presenter_body};
 use deckcraft_ui_egui::show::{Blank, GridSource};
 
 const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
@@ -168,6 +168,7 @@ impl PopupApp {
             },
             slides: GridSource::Pictures(&slides),
             can_swap_displays: false,
+            placement: PresenterSurface::Ready,
         };
         let mut out = Vec::new();
         presenter_body(ui, cx, &model, &mut out);

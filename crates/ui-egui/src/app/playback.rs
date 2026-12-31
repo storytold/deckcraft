@@ -205,13 +205,29 @@ impl SlideApp {
         match show.display_move.clone() {
             show::DisplayMove::Done => {}
             show::DisplayMove::Pending => {
-                if !show.wants_dual_display(&doc, remote) || !host.positions_reported() {
+                if !show.wants_dual_display(&doc, remote) {
+                    show.presenter_placement = show::PresenterPlacement::Unplaced;
                     show.display_move = show::DisplayMove::Done;
                     return;
                 }
                 let monitors = host.monitors();
+                if monitors.len() < 2 {
+                    show.presenter_placement = show::PresenterPlacement::Unplaced;
+                    show.display_move = show::DisplayMove::Done;
+                    return;
+                }
+                if !host.positions_reported() {
+                    show.presenter_plan = None;
+                    show.presenter_placement =
+                        show::PresenterPlacement::Failed("Display positions are unavailable, so separate screens could not be confirmed.");
+                    show.display_move = show::DisplayMove::Done;
+                    return;
+                }
                 let editor_monitor = host.monitor_of(root);
                 let Some(plan) = show::choose_displays(&monitors, editor_monitor.as_ref()) else {
+                    show.presenter_plan = None;
+                    show.presenter_placement =
+                        show::PresenterPlacement::Failed("Displays share one desktop, so separate screens could not be confirmed.");
                     show.display_move = show::DisplayMove::Done;
                     return;
                 };
@@ -219,10 +235,13 @@ impl SlideApp {
                 let already_there = editor_monitor.as_ref().is_some_and(|m| show::same_monitor(m, &plan.audience));
                 let already_fullscreen = facts.is_some_and(|f| f.state == WindowState::Fullscreen);
                 show.presenter_plan = Some(plan.clone());
-                // Save editor geometry before any early return so a later Swap Displays still restores it on exit.
-                if let Some(f) = facts
+                show.presenter_placement = show::PresenterPlacement::Pending;
+                // Reset any earlier restore progress so a subsequent show always re-sends geometry on exit.
+                if let Some(saved) = self.editor_restore.as_mut() {
+                    saved.sent = false;
+                    saved.wait_frames = 0;
+                } else if let Some(f) = facts
                     && !already_fullscreen
-                    && self.editor_restore.is_none()
                 {
                     self.editor_restore = Some(show::SavedEditor {
                         outer: f.outer.unwrap_or(f.inner),
@@ -254,6 +273,12 @@ impl SlideApp {
                 ctx.request_repaint();
             }
             show::DisplayMove::ExitingFullscreen { target, wait_frames } => {
+                if wait_frames == 0
+                    && let Some(saved) = self.editor_restore.as_mut()
+                {
+                    saved.sent = false;
+                    saved.wait_frames = 0;
+                }
                 let facts = host.facts(root);
                 let exited = facts.is_some_and(|f| f.state != WindowState::Fullscreen);
                 if exited {
@@ -264,8 +289,10 @@ impl SlideApp {
                     show.display_move = show::DisplayMove::Moving { target, wait_frames: 0 };
                     ctx.request_repaint();
                 } else if wait_frames >= show::MAX_FULLSCREEN_EXIT_FRAMES {
-                    // Fail conservatively: do not move a stuck fullscreen window or fullscreen Presenter View over it.
+                    // Fail conservatively: do not move a stuck fullscreen window or expose Presenter View notes over it.
                     show.presenter_plan = None;
+                    show.presenter_placement =
+                        show::PresenterPlacement::Failed("Could not exit full screen to move the slide show to the audience display.");
                     show.display_move = show::DisplayMove::Done;
                 } else {
                     show.display_move = show::DisplayMove::ExitingFullscreen { target, wait_frames: wait_frames + 1 };
@@ -277,8 +304,9 @@ impl SlideApp {
                 if arrived {
                     show.display_move = show::DisplayMove::Done;
                 } else if wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
-                    // Fail conservatively: do not fullscreen Presenter View onto a display where the root window stayed.
+                    // Fail conservatively: do not expose Presenter View notes when the root window never separated.
                     show.presenter_plan = None;
+                    show.presenter_placement = show::PresenterPlacement::Failed("Could not move the slide show to the audience display.");
                     show.display_move = show::DisplayMove::Done;
                 } else {
                     show.display_move = show::DisplayMove::Moving { target, wait_frames: wait_frames + 1 };
@@ -294,11 +322,19 @@ impl SlideApp {
             return;
         }
         let Some(facts) = host.facts(root) else {
-            self.editor_restore = Some(saved);
+            if saved.wait_frames < show::MAX_DISPLAY_WAIT_FRAMES {
+                saved.wait_frames += 1;
+                self.editor_restore = Some(saved);
+                ctx.request_repaint();
+            }
             return;
         };
         if facts.state == WindowState::Fullscreen {
-            self.editor_restore = Some(saved);
+            if saved.wait_frames < show::MAX_FULLSCREEN_EXIT_FRAMES {
+                saved.wait_frames += 1;
+                self.editor_restore = Some(saved);
+                ctx.request_repaint();
+            }
             return;
         }
         if !saved.sent {
@@ -306,6 +342,7 @@ impl SlideApp {
             host.act(root, WindowAction::SetInnerSize(saved.inner_size));
             if saved.maximized {
                 saved.sent = true;
+                saved.wait_frames = 0;
                 self.editor_restore = Some(saved);
                 ctx.request_repaint();
             }

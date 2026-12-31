@@ -242,9 +242,8 @@ fn presenter_view_fullscreens_only_in_dual_display_mode_once_placed() {
     let vp = h.state().show.as_ref().and_then(|s| s.presenter_viewport).expect("presenter viewport opened");
     {
         let show = h.state_mut().show.as_mut().unwrap();
-        show.presenter_placed = false;
+        show.presenter_placement = crate::show::PresenterPlacement::Pending;
         show.presenter_place_waits = 0;
-        show.presenter_fullscreen = false;
     }
     let vp_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
         h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect()
@@ -267,7 +266,7 @@ fn presenter_view_fullscreens_only_in_dual_display_mode_once_placed() {
     h.input_mut().viewports.entry(vp).or_default().inner_rect = Some(target_rect);
     h.run_steps(1);
     assert!(vp_cmds(&h).contains(&egui::ViewportCommand::Fullscreen(true)), "expected Presenter View fullscreen: {:?}", vp_cmds(&h));
-    assert!(h.state().show.as_ref().is_some_and(|s| s.presenter_fullscreen));
+    assert!(h.state().show.as_ref().is_some_and(|s| s.presenter_placement == crate::show::PresenterPlacement::Fullscreen));
 
     // Subsequent passes do not fight the user by sending Fullscreen(true) again.
     h.input_mut().viewports.entry(vp).or_default().fullscreen = Some(false);
@@ -289,7 +288,9 @@ fn single_display_forced_presenter_does_not_fullscreen() {
     h.state_mut().start_show_with(0, false, crate::show::PresenterStart::Forced);
     h.run_steps(2);
     let vp = h.state().show.as_ref().and_then(|s| s.presenter_viewport);
-    assert!(h.state().show.as_ref().is_some_and(|s| s.presenter_plan.is_none() && !s.presenter_fullscreen));
+    assert!(
+        h.state().show.as_ref().is_some_and(|s| s.presenter_plan.is_none() && s.presenter_placement == crate::show::PresenterPlacement::Unplaced)
+    );
     if let Some(vp) = vp {
         let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
         assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "single-display presenter stays windowed: {cmds:?}");
@@ -340,8 +341,7 @@ fn swap_displays_exits_fullscreen_moves_root_preserves_state_and_restores_origin
         assert!(show.state.slide == 1);
         let _ = action;
         show.presenter_viewport = Some(egui::ViewportId::from_hash_of("old-presenter"));
-        show.presenter_placed = true;
-        show.presenter_fullscreen = true;
+        show.presenter_placement = crate::show::PresenterPlacement::Fullscreen;
     }
 
     // Trigger SwapDisplays while root is fullscreen on LG.
@@ -364,7 +364,7 @@ fn swap_displays_exits_fullscreen_moves_root_preserves_state_and_restores_origin
         let show = h.state().show.as_ref().unwrap();
         assert_eq!(show.presenter_plan.as_ref().map(|p| &p.audience), Some(&retina));
         assert_eq!(show.presenter_plan.as_ref().map(|p| &p.presenter), Some(&lg));
-        assert!(show.presenter_viewport.is_none() && !show.presenter_placed && !show.presenter_fullscreen);
+        assert!(show.presenter_viewport.is_none() && show.presenter_placement == crate::show::PresenterPlacement::Pending);
         assert!(show.is_moving_displays());
     }
 
@@ -502,9 +502,8 @@ fn presenter_view_move_timeout_does_not_fullscreen_over_audience() {
     let vp = h.state().show.as_ref().and_then(|s| s.presenter_viewport).expect("presenter viewport opened");
     {
         let show = h.state_mut().show.as_mut().unwrap();
-        show.presenter_placed = false;
+        show.presenter_placement = crate::show::PresenterPlacement::Pending;
         show.presenter_place_waits = 0;
-        show.presenter_fullscreen = false;
     }
 
     for _ in 0..=crate::show::MAX_DISPLAY_WAIT_FRAMES {
@@ -518,7 +517,11 @@ fn presenter_view_move_timeout_does_not_fullscreen_over_audience() {
         );
     }
     let show = h.state().show.as_ref().unwrap();
-    assert!(show.presenter_placed && show.presenter_fullscreen, "timeout should stop retrying");
+    assert!(
+        matches!(show.presenter_placement, crate::show::PresenterPlacement::Failed(_)),
+        "timeout must transition to Failed without claiming placed/fullscreen, got {:?}",
+        show.presenter_placement
+    );
 }
 
 #[test]
@@ -587,7 +590,11 @@ fn root_never_exits_fullscreen_fails_conservatively() {
     let show = h.state().show.as_ref().unwrap();
     assert!(matches!(show.display_move, crate::show::DisplayMove::Done), "expected Done after exit timeout");
     assert!(show.presenter_plan.is_none(), "expected presenter_plan cleared after exit timeout");
-    assert!(!show.presenter_fullscreen, "Presenter View must not fullscreen after exit timeout");
+    assert!(
+        matches!(show.presenter_placement, crate::show::PresenterPlacement::Failed(_)),
+        "Presenter View must fail closed after exit timeout, got {:?}",
+        show.presenter_placement
+    );
     if let Some(vp) = show.presenter_viewport {
         let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
         assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "Presenter View must not fullscreen over stuck root: {cmds:?}");
@@ -634,7 +641,11 @@ fn root_never_moves_to_audience_display_fails_conservatively() {
     let show = h.state().show.as_ref().unwrap();
     assert!(matches!(show.display_move, crate::show::DisplayMove::Done), "expected Done after move timeout");
     assert!(show.presenter_plan.is_none(), "expected presenter_plan cleared after move timeout");
-    assert!(!show.presenter_fullscreen, "Presenter View must not fullscreen after move timeout");
+    assert!(
+        matches!(show.presenter_placement, crate::show::PresenterPlacement::Failed(_)),
+        "Presenter View must fail closed after move timeout, got {:?}",
+        show.presenter_placement
+    );
     if let Some(vp) = show.presenter_viewport {
         let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
         assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "Presenter View must not fullscreen on root display: {cmds:?}");
@@ -689,4 +700,173 @@ fn restore_editor_move_timeout_does_not_maximize_on_wrong_display() {
         );
     }
     assert!(h.state().editor_restore.is_none(), "expected editor_restore cleared after timeout");
+}
+
+#[test]
+fn missing_positions_fails_closed_without_fullscreen_or_notes() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg, retina]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| {
+            platform.install.window_system = system;
+            platform.install.shell_info.backend = craft::host::target::Backend::Wayland;
+        },
+    );
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.presenter_plan.is_none(), "missing positions must not create a placement plan");
+    assert!(
+        matches!(show.presenter_placement, crate::show::PresenterPlacement::Failed(_)),
+        "missing positions must fail closed, got {:?}",
+        show.presenter_placement
+    );
+    for vp in [egui::ViewportId::ROOT].into_iter().chain(show.presenter_viewport) {
+        let cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
+        assert!(!cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "must not fullscreen with missing positions: {cmds:?}");
+    }
+}
+
+#[test]
+fn second_show_after_restore_sent_resets_progress_and_hides_editor_while_pending() {
+    use egui_kittest::kittest::Queryable;
+
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg.clone(), retina]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let set_root = |h: &mut egui_kittest::Harness<'static, crate::SlideApp>, pos: egui::Pos2, size: egui::Vec2, fullscreen: bool, maximized: bool| {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        let rect = egui::Rect::from_min_size(pos, size);
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.fullscreen = Some(fullscreen);
+        info.maximized = Some(maximized);
+    };
+    let root_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
+        h.output().viewport_output.get(&egui::ViewportId::ROOT).into_iter().flat_map(|v| v.commands.clone()).collect()
+    };
+
+    let editor_pos = egui::pos2(240.0, 1100.0);
+    let editor_size = egui::vec2(1200.0, 800.0);
+    let lg_pos = crate::show::audience_target_pos(&lg);
+
+    // Show 1 captures maximized editor_restore on Retina and starts moving to LG.
+    set_root(&mut h, editor_pos, editor_size, false, true);
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, editor_pos, editor_size, false, true);
+    h.run_steps(1);
+
+    // End Show 1 on LG (non-fullscreen) so restore_editor sends OuterPosition and sets sent=true.
+    h.state_mut().show = None;
+    set_root(&mut h, lg_pos, editor_size, false, false);
+    h.run_steps(1);
+    h.state_mut().editor_restore.as_mut().expect("maximized restore still pending").wait_frames = 5;
+    assert!(h.state().editor_restore.is_some_and(|s| s.sent && s.wait_frames == 5));
+
+    // Show 2 starts before maximize finishes; saved restore progress must reset.
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, lg_pos, editor_size, false, false);
+    h.run_steps(1);
+    let saved = h.state().editor_restore.expect("editor_restore preserved across second show");
+    assert!(!saved.sent && saved.wait_frames == 0, "second show must reset restore progress, got {saved:?}");
+
+    // Exit Show 2 while still fullscreen on LG: editor must stay hidden while restore is pending.
+    h.state_mut().show = None;
+    set_root(&mut h, lg_pos, editor_size, true, false);
+    h.run_steps(1);
+    assert!(h.state().editor_restore.is_some());
+    assert!(h.query_by_label("Ribbon").is_none(), "editor ribbon must stay hidden while restore is pending");
+
+    // Once fullscreen exits on LG, restore_editor must re-send OuterPosition and InnerSize.
+    set_root(&mut h, lg_pos, editor_size, false, false);
+    h.run_steps(1);
+    let cmds = root_cmds(&h);
+    assert!(
+        cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(p) if (*p - editor_pos).length() < 0.5)),
+        "expected restore OuterPosition re-sent after second show: {cmds:?}"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(c, egui::ViewportCommand::InnerSize(s) if (*s - editor_size).length() < 0.5)),
+        "expected restore InnerSize re-sent after second show: {cmds:?}"
+    );
+}
+
+#[test]
+fn presenter_body_hides_notes_when_pending_or_failed() {
+    use crate::presenter_view::{NextPic, PresenterModel, PresenterSurface, PreviewPic, presenter_body};
+    use crate::show::commands::ShowCommands;
+    use craft::ui::runtime::commands::CommandSet as _;
+    use craft::ui::runtime::env::{RootEnv, WindowKey};
+    use craft::ui::runtime::frame::FrameInput;
+    use craft::ui::shell::{AppShell, embed};
+    use egui_kittest::kittest::Queryable;
+
+    let notes = deckcraft_model::text::TextBody::from_text("SECRET NOTES");
+    for surface in [PresenterSurface::Pending, PresenterSurface::Failed("placement timed out")] {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .with_context_setup(|ctx| {
+                let install = craft::ui::runtime::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows));
+                embed::install(ctx, install, &crate::app::ui_fonts()).unwrap();
+                embed::before_input(ctx, |_| FrameInput::new(RootEnv::default()));
+            })
+            .build_ui(|ui| {
+                let pictures = Vec::new();
+                let mut out = Vec::new();
+                AppShell::new(WindowKey::main())
+                    .page(
+                        true,
+                        ShowCommands::SCOPE,
+                        |_| None,
+                        |ui, cx, ()| {
+                            let model = PresenterModel {
+                                aspect: 16.0 / 9.0,
+                                slide: 0,
+                                total: 1,
+                                ended: false,
+                                elapsed: 0.0,
+                                paused: false,
+                                notes: &notes,
+                                notes_px: 18.0,
+                                blank: None,
+                                grid: false,
+                                zoom_armed: false,
+                                zoomed: false,
+                                zoom_frame: None,
+                                current: PreviewPic::Pending,
+                                next: NextPic::End,
+                                slides: crate::show::GridSource::Pictures(&pictures),
+                                can_swap_displays: true,
+                                placement: surface,
+                            };
+                            presenter_body(ui, cx, &model, &mut out);
+                        },
+                    )
+                    .show(ui, &mut ());
+            });
+        h.run_steps(1);
+        assert!(h.query_by_label("SECRET NOTES").is_none(), "notes leaked in {surface:?}");
+        assert!(h.query_by_label("Notes").is_none(), "notes header shown in {surface:?}");
+        assert!(h.query_by_label("Swap Displays").is_none(), "Swap Displays shown in {surface:?}");
+        if matches!(surface, PresenterSurface::Failed(_)) {
+            assert!(h.query_by_label("Presenter View placement failed").is_some());
+            assert!(h.query_by_label("placement timed out").is_some());
+            assert!(h.query_by_label("End Show").is_some());
+        }
+    }
 }
