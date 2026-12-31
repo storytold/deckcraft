@@ -392,6 +392,36 @@ thread_local! {
     pub(crate) static TEXT_CELLS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Finite, non-negative border width ordered exactly without rounding.
+#[derive(Clone, Copy, Debug)]
+struct BorderWidth(f64);
+
+impl BorderWidth {
+    fn new(width: f64) -> Self {
+        Self(if width.is_finite() && width > 0.0 { width } else { 0.0 })
+    }
+}
+
+impl Ord for BorderWidth {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for BorderWidth {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for BorderWidth {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for BorderWidth {}
+
 /// Precedence key for resolving conflicting borders on a shared table grid edge.
 ///
 /// Explicit cell borders (`specificity = u8::MAX`) beat table-style defaults; within a
@@ -401,7 +431,7 @@ thread_local! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct BorderRank {
     specificity: u8,
-    width_mpt: u64,
+    width: BorderWidth,
     style_rank: u8,
     order: usize,
 }
@@ -427,6 +457,8 @@ struct ResolvedSegment<'a> {
     line: usize,
     start: usize,
     end: usize,
+    origin_start: usize,
+    origin_end: usize,
     rank: BorderRank,
     paint: BorderPaint<'a>,
 }
@@ -435,13 +467,9 @@ fn explicit_line_visible(rctx: &Ctx, line: &deckcraft_model::style::Line) -> boo
     match &line.fill {
         None | Some(Fill::None) => false,
         Some(Fill::Solid { color: c }) => rctx.color(c, None).a > 0,
-        Some(Fill::Gradient(g)) => g.stops.iter().any(|s| rctx.color(&s.color, None).a > 0),
+        Some(Fill::Gradient(g)) => g.stops.is_empty() || g.stops.iter().any(|s| rctx.color(&s.color, None).a > 0),
         Some(_) => true,
     }
-}
-
-fn width_mpt(width: f64) -> u64 {
-    (width.clamp(0.0, 10_000.0) * 1000.0).round() as u64
 }
 
 fn line_style_rank(line: &deckcraft_model::style::Line) -> u8 {
@@ -462,21 +490,21 @@ fn cell_border<'a>(rctx: &Ctx, cell: &'a Cell, lk: &CellLook, side: usize, order
                 return None;
             }
             let raw_w = l.width.filter(|w| w.is_finite()).unwrap_or(1.0).max(0.0);
-            let rank = BorderRank { specificity: u8::MAX, width_mpt: width_mpt(raw_w), style_rank: line_style_rank(l), order };
+            let rank = BorderRank { specificity: u8::MAX, width: BorderWidth::new(raw_w), style_rank: line_style_rank(l), order };
             Some((rank, BorderPaint::Explicit(l, raw_w.max(0.25))))
         }
         None => {
             let (col, wd, spec) = match lk.sides.get(side).copied().flatten() {
                 Some(b) => (b.0, b.1, lk.side_ranks.get(side).copied().unwrap_or(1).max(1)),
-                None => match lk.border {
-                    Some(b) => (b.0, b.1, 1),
-                    None => return None,
-                },
+                None => {
+                    let b = lk.border?;
+                    (b.0, b.1, 1)
+                }
             };
             if col.a == 0 || !wd.is_finite() || wd <= 0.0 {
                 return None;
             }
-            let rank = BorderRank { specificity: spec, width_mpt: width_mpt(wd), style_rank: 2, order };
+            let rank = BorderRank { specificity: spec, width: BorderWidth::new(wd), style_rank: 2, order };
             Some((rank, BorderPaint::Style(col, wd.max(0.25))))
         }
     }
@@ -530,7 +558,19 @@ fn resolve_line<'a>(horizontal: bool, edges: &[GridEdge<'a>], out: &mut Vec<Reso
                 if let Some((seg, _)) = current.take() {
                     out.push(seg);
                 }
-                current = Some((ResolvedSegment { horizontal, line: w.line, start: a, end: b, rank: w.rank, paint: w.paint }, w.owner));
+                current = Some((
+                    ResolvedSegment {
+                        horizontal,
+                        line: w.line,
+                        start: a,
+                        end: b,
+                        origin_start: w.start,
+                        origin_end: w.end,
+                        rank: w.rank,
+                        paint: w.paint,
+                    },
+                    w.owner,
+                ));
             }
             (None, _) => {
                 if let Some((seg, _)) = current.take() {
@@ -548,6 +588,54 @@ fn resolve_axis<'a>(horizontal: bool, mut edges: Vec<GridEdge<'a>>, out: &mut Ve
     edges.sort_unstable_by_key(|e| (e.line, e.start));
     for chunk in edges.chunk_by(|a, b| a.line == b.line) {
         resolve_line(horizontal, chunk, out);
+    }
+}
+
+fn segment_endpoints(horizontal: bool, line: usize, start: usize, end: usize, grid: (&[f64], &[f64])) -> Option<((f64, f64), (f64, f64))> {
+    let (xs, ys) = grid;
+    if horizontal {
+        ys.get(line).and_then(|&y| xs.get(start).zip(xs.get(end)).map(|(&x0, &x1)| ((x0, y), (x1, y))))
+    } else {
+        xs.get(line).and_then(|&x| ys.get(start).zip(ys.get(end)).map(|(&y0, &y1)| ((x, y0), (x, y1))))
+    }
+}
+
+fn stroke_resolved_border(ctx: &mut RenderContext, rctx: &Ctx, seg: &ResolvedSegment<'_>, grid: (&[f64], &[f64]), m: Affine) {
+    let Some((a, b)) = segment_endpoints(seg.horizontal, seg.line, seg.start, seg.end, grid) else { return };
+    let mut p = BezPath::new();
+    p.move_to(a);
+    p.line_to(b);
+    match seg.paint {
+        BorderPaint::Explicit(line, wd) => {
+            if (seg.start != seg.origin_start || seg.end != seg.origin_end)
+                && let Some((oa, ob)) = segment_endpoints(seg.horizontal, seg.line, seg.origin_start, seg.origin_end, grid)
+            {
+                let mut full = BezPath::new();
+                full.move_to(oa);
+                full.line_to(ob);
+                let dash_offset = if seg.horizontal { (a.0 - oa.0).abs() } else { (a.1 - oa.1).abs() };
+                crate::stroke_segment(
+                    ctx,
+                    rctx,
+                    crate::StrokeStyle { line, ph: None, m, lw: wd, alpha: 1.0 },
+                    crate::StrokeSegment {
+                        path: &p,
+                        extent: Some(&full),
+                        dash_offset,
+                        cap_start: seg.start == seg.origin_start,
+                        cap_end: seg.end == seg.origin_end,
+                    },
+                );
+                return;
+            }
+            crate::stroke(ctx, rctx, line, None, &p, None, m, wd, 1.0);
+        }
+        BorderPaint::Style(col, wd) => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(col, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(wd));
+            ctx.stroke_path(&p);
+        }
     }
 }
 
@@ -602,24 +690,7 @@ fn draw_borders(
     resolve_axis(false, vert, &mut segments);
     segments.sort_unstable_by_key(|s| (s.rank, s.horizontal, s.line, s.start));
     for seg in segments {
-        let ends = if seg.horizontal {
-            ys.get(seg.line).and_then(|&y| xs.get(seg.start).zip(xs.get(seg.end)).map(|(&x0, &x1)| ((x0, y), (x1, y))))
-        } else {
-            xs.get(seg.line).and_then(|&x| ys.get(seg.start).zip(ys.get(seg.end)).map(|(&y0, &y1)| ((x, y0), (x, y1))))
-        };
-        let Some((a, b)) = ends else { continue };
-        let mut p = BezPath::new();
-        p.move_to(a);
-        p.line_to(b);
-        match seg.paint {
-            BorderPaint::Explicit(line, wd) => crate::stroke(ctx, rctx, line, None, &p, None, m, wd, 1.0),
-            BorderPaint::Style(col, wd) => {
-                ctx.set_transform(m);
-                ctx.set_paint(color(col, 1.0));
-                ctx.set_stroke(kurbo::Stroke::new(wd));
-                ctx.stroke_path(&p);
-            }
-        }
+        stroke_resolved_border(ctx, rctx, &seg, grid, m);
     }
 }
 
