@@ -9,7 +9,7 @@ use craft::ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape
 use craft::ui::style::{DataColor, Ink, StateSet, TypeRole};
 use deckcraft_anim::ShowAction;
 use deckcraft_model::Presentation;
-use egui::{Color32, CornerRadius, Rect, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, pos2, vec2};
 use std::sync::Arc;
 
 craft::ui::words! {
@@ -251,7 +251,7 @@ impl CanvasTool for ShowTool<'_> {
                     let points: Vec<Pos2> = stroke
                         .iter()
                         .zip(self.show.stroke_captured.last().map(|c| c.as_slice()).unwrap_or(&[]))
-                        .filter(|(_, captured)| *captured)
+                        .filter(|(_, captured)| **captured)
                         .map(|(p, _)| pos2((p.x / w) as f32, (p.y / h) as f32))
                         .collect();
                     if points.len() >= 2 {

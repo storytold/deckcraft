@@ -1584,7 +1584,8 @@ pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show:
                 show.narration_cut = true;
                 merged.truncate(room);
             }
-            *entry = (slide, rate, merged);
+            *take_rate = rate;
+            *kept = merged;
         }
         Some(entry) => {
             *entry = (slide, rate, samples);

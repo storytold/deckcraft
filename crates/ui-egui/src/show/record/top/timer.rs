@@ -18,11 +18,6 @@ pub(super) fn dot_color(status: RecordStatus) -> Color32 {
     }
 }
 
-/// Paint the status dot and the clock inside the bar. `rect` is the whole floating bar.
-pub(super) fn paint(ui: &egui::Ui, rect: Rect, rec: &RecordView, now: f64) {
-    paint_between(ui, rect, rec, now, rect.min.x, rect.max.x);
-}
-
 /// Paint the clock between `left` and `right` (bar coordinates): centred in the bar when it fits,
 /// otherwise shifted so the whole clock stays inside the gap.
 pub(super) fn paint_between(ui: &egui::Ui, rect: Rect, rec: &RecordView, now: f64, left: f32, right: f32) {

@@ -17,7 +17,7 @@ mod record;
 mod reset;
 mod timer;
 
-use egui::{Align, Color32, CornerRadius, Layout as EguiLayout, Rect, RichText, Ui, UiBuilder, vec2};
+use egui::{Align, Color32, CornerRadius, Layout as EguiLayout, RichText, Ui, UiBuilder, vec2};
 
 use super::devices;
 use super::{Layout, RecordStatus, RecordView};
@@ -152,7 +152,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         out.close = true;
         return out;
     }
-    let left_edge = child.min_rect().max.x() + 8.0;
+    let left_edge = child.min_rect().max.x + 8.0;
 
     // Right-hand group, laid out from the right edge inward. Its max_rect is the whole bar so its
     // measured width can position the clock instead of a fixed half that long device labels
@@ -182,7 +182,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     pause::ui(&mut right_ui, show, rec, now, !pause_pressed);
     record::ui(app, &mut right_ui, show, rec, now, !record_pressed && !pause_pressed, audio_active);
     reset::ui(&mut right_ui, rec, now);
-    let right_edge = right_ui.min_rect().min.x() - 8.0;
+    let right_edge = right_ui.min_rect().min.x - 8.0;
 
     // The clock sits in the middle when the controls leave room; otherwise it moves left of them,
     // never over the right-hand controls or the Edit button.
