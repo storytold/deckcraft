@@ -27,18 +27,41 @@ pub struct AnimPaneState {
     picked: Option<PickedAnims>,
 }
 
+impl AnimPaneState {
+    /// Drop cached row picks (e.g. when the pane is hidden so external selection changes are not observed).
+    pub(super) fn clear(&mut self) {
+        self.picked = None;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AnimKey {
     shape: ShapeId,
     class: AnimClass,
     effect: String,
     option: String,
+    start: AnimStart,
+    duration_ms: u32,
+    delay_ms: u32,
+    repeat: u32,
     paragraph: Option<u32>,
+    trigger: Option<ShapeId>,
 }
 
 impl AnimKey {
     fn from_anim(a: &deckcraft_model::anim::Animation) -> Self {
-        Self { shape: a.shape, class: a.class, effect: a.effect.clone(), option: a.option.clone(), paragraph: a.paragraph }
+        Self {
+            shape: a.shape,
+            class: a.class,
+            effect: a.effect.clone(),
+            option: a.option.clone(),
+            start: a.start,
+            duration_ms: a.duration_ms,
+            delay_ms: a.delay_ms,
+            repeat: a.repeat,
+            paragraph: a.paragraph,
+            trigger: a.trigger,
+        }
     }
 }
 
@@ -251,7 +274,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         let new_anchor = selection.anchor.filter(|&i| i < anims.len());
         if new_selected.is_empty() {
             app.anim_pane.picked = None;
-            run(app, "edit.deselect", json!({}));
+            run(app, "edit.select", json!({"ids": []}));
         } else {
             let mut shapes = Vec::new();
             for &i in &new_selected {
@@ -263,11 +286,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             let ids: Vec<u32> = shapes.iter().map(|id| id.0).collect();
             app.anim_pane.picked =
                 Some(PickedAnims { uid, slide: slide_index, selected: new_selected, lead: new_lead, anchor: new_anchor, shapes, anim_keys });
-            if ids.is_empty() {
-                run(app, "edit.deselect", json!({}));
-            } else {
-                run(app, "edit.select", json!({"ids": ids}));
-            }
+            run(app, "edit.select", json!({"ids": ids}));
         }
     }
     if let Some(request) = out.menu.filter(|request| request.key < anims.len()) {

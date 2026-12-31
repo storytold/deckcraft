@@ -178,6 +178,9 @@ pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
     } else if app.session.active().is_some_and(|doc| !doc.selection.target.is_page_master()) {
         outer.push(Pane::Thumbs);
     }
+    if app.ui.pane.as_deref() != Some("animation") {
+        app.anim_pane.clear();
+    }
     if let Some(id) = &app.ui.pane {
         outer.push(Pane::Task(id.clone()));
     }
