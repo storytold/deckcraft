@@ -252,3 +252,30 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
         "the audio lands on the slide in view"
     );
 }
+
+/// A targetless picker answer (queued with no presentation open) must not create a fresh
+/// presentation and adopt an unsaved take into it.
+#[test]
+fn a_targetless_picker_answer_is_refused_during_an_unsaved_take() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("the show is running");
+        show.record = true;
+        show.record_view.captured = true;
+        show.take_saved = false;
+    }
+    let before = app.session.documents().len();
+    let active = app.session.active().map(|d| d.uid);
+    let err = app.execute_on_target(&crate::FileTarget::Absent, "Picture", "slide.new", &json!({})).expect_err("the take refuses the answer");
+    assert!(err.contains("End the recording take"), "{err}");
+    assert_eq!(app.session.documents().len(), before, "no presentation was created for the answer");
+    assert_eq!(app.session.active().map(|d| d.uid), active, "the deck on screen is unchanged");
+    assert!(app.show.is_some(), "the show keeps its take");
+    // With no unsaved take the targetless answer creates the presentation it runs on.
+    app.show = None;
+    app.execute_on_target(&crate::FileTarget::Absent, "Picture", "slide.new", &json!({})).expect("no take to guard");
+    assert_eq!(app.session.documents().len(), before + 1);
+}

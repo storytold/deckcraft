@@ -2661,3 +2661,53 @@ fn the_show_end_command_respects_the_show_hold() {
     let doc = harness.state().session.active().unwrap().doc.clone();
     assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2000), "the held clock, not the wall time");
 }
+
+/// Deleting the slide a paused take was held on still closes its ink visit: after Undo restores
+/// the slide, a later stroke keeps its offset by the deleted visit, and Pause's timing segment is
+/// not recorded a second time.
+#[test]
+fn deleting_a_paused_slides_visit_keeps_its_ink_offset_after_undo() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let ids: Vec<deckcraft_model::SlideId> = before.slides.iter().map(|sl| sl.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    s.execute("slide.delete", &json!({"ids": [a]})).unwrap();
+    let after = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&before, 0, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    // Record slide A for two seconds, then pause: Pause stores the timing segment.
+    show.pause_recording(2.0);
+    show.end_take_timing(2.0);
+    assert_eq!(show.timings, vec![(0, 2.0)]);
+    assert!(!show.keeps_recording(), "the take is paused");
+    let mut mic: super::MicSlot = None;
+    show.finalize_deleted_capture(&ids, &[b], &mut mic, 2.0);
+    show.remap_slide_order(&ids, &[b], &after, 2.0);
+    assert_eq!(show.ink_visits, vec![(1, 2.0)], "the deleted paused visit follows its identity");
+    let total: f64 = show.timings.iter().map(|(_, secs)| *secs).sum();
+    assert!((total - 2.0).abs() < 1e-9, "Pause's segment is not recorded again: {total}");
+    // Undo restores A, and the presenter returns to it while still paused.
+    s.execute("edit.undo", &json!({})).unwrap();
+    let restored = s.active().unwrap().doc.clone();
+    show.remap_slide_order(&[b], &ids, &restored, 2.5);
+    let back = show.state.goto(&restored, 0);
+    assert!(show.apply(back, &restored, 2.0));
+    // Resume, then draw 500 ms into the restored visit.
+    show.resume_recording(12.0);
+    show.ink_strokes.push(super::InkStroke {
+        slide: 0,
+        points: vec![pos2(0.1, 0.1), pos2(0.5, 0.5)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(255, 0, 0),
+        width: 2.25,
+        at_ms: Some(500),
+        in_take: true,
+    });
+    show.stash_ink(&restored, 0, true, 12.5);
+    let entry = show.recorded.last().expect("the stroke was saved");
+    assert_eq!(entry.0, 0, "the stroke belongs to the restored slide");
+    assert_eq!(entry.5, 2500, "offset by the two-second paused visit before its deletion");
+    assert_eq!(show.recorded.len(), 1, "only the stroke drawn after Resume is recorded");
+}

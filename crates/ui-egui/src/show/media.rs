@@ -10,6 +10,10 @@ use deckcraft_anim::AnimState;
 /// The media-host voice for slide transition sounds (no shape has this id).
 pub(crate) const TRANSITION_SOUND: ShapeId = ShapeId(u32::MAX);
 
+/// A media click the presenter made by hand on the slide, kept distinct from automatic cues so
+/// it still runs while a paused take holds automatic media.
+pub(super) const MANUAL_TOGGLE: &str = "manual-toggle";
+
 /// Start the media of a newly shown slide: media from the previous slide stops unless it plays
 /// across slides; media set to start automatically plays. Everything stops at the end.
 pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
@@ -18,6 +22,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
         return;
     }
     show.media_slide = cur;
+    let held = show.take_paused();
     // A pending start belongs to the slide it was scheduled on.
     show.pending_media.clear();
     let trans = cur.and_then(|i| doc.slides.get(i)).and_then(|s| s.transition.as_ref());
@@ -41,10 +46,19 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             app.media.stop(id);
         }
     }
-    if let Some(media) = sound {
-        // Loop Until Next Sound: it repeats until another slide's sound or Stop Previous Sound.
-        let clip = deckcraft_model::MediaClip { media, volume: 1.0, loop_play: sound_loop, ..Default::default() };
-        app.media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
+    let mut deferred = false;
+    if held {
+        // Automatic media waits with the held take clock; Record Resume starts the deferred
+        // transition sound and autoplay clips from the held_media pass.
+        show.held_transition_sound = sound.map(|media| (media, sound_loop));
+        deferred = sound.is_some();
+    } else {
+        show.held_transition_sound = None;
+        if let Some(media) = sound {
+            // Loop Until Next Sound: it repeats until another slide's sound or Stop Previous Sound.
+            let clip = deckcraft_model::MediaClip { media, volume: 1.0, loop_play: sound_loop, ..Default::default() };
+            app.media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
+        }
     }
     if let Some(i) = cur {
         for (id, _, clip) in crate::media::slide_media(doc, i) {
@@ -54,9 +68,14 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0)),
+                // While the take is paused automatic media waits for Resume.
+                _ if held => deferred = true,
                 _ => app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show),
             }
         }
+    }
+    if deferred {
+        show.held_media = true;
     }
 }
 
@@ -91,7 +110,7 @@ fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentati
     // The presenter took over the clip: a start scheduled for it must not fire later.
     let cancelled_start = cancel_pending_media(show, id);
     match effect {
-        "toggle" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
+        "toggle" | MANUAL_TOGGLE => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
         "pause" if cancelled_start && !app.media.is_playing(id) => {}
         "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
         "stop" => app.media.stop(id),
@@ -104,9 +123,22 @@ fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentati
 /// Hidden playback: dispatch overdue automatic starts and media cues in time order, so a pause due
 /// before a delayed start cancels it even when one pass observes both.
 pub(super) fn run_ordered_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    // A paused take holds automatic starts and animation media cues until Resume; a manual click
+    // on the slide's media still takes effect.
+    let held = show.take_paused();
     loop {
-        let cue = show.media_cues.iter().enumerate().filter(|(_, c)| c.2 <= now).map(|(i, c)| (c.2, i)).min_by(|a, b| a.0.total_cmp(&b.0));
-        let pending = show.pending_media.iter().enumerate().filter(|(_, p)| p.1 <= now).map(|(i, p)| (p.1, i)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let cue = show
+            .media_cues
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.2 <= now && (!held || c.1 == MANUAL_TOGGLE))
+            .map(|(i, c)| (c.2, i))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let pending = if held {
+            None
+        } else {
+            show.pending_media.iter().enumerate().filter(|(_, p)| p.1 <= now).map(|(i, p)| (p.1, i)).min_by(|a, b| a.0.total_cmp(&b.0))
+        };
         match (cue, pending) {
             (Some((ct, i)), Some((pt, _))) if ct < pt => {
                 let (id, effect, _) = show.media_cues.remove(i);

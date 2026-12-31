@@ -391,3 +391,123 @@ fn the_record_shell_fits_the_slide_before_painting() {
     assert_eq!(inside, layout.slide, "the slide is fitted to the Record layout");
     assert!(full.contains_rect(inside) && inside.width() < full.width(), "the slide is a subset of the window");
 }
+
+/// A manual play and pause of a held voice during Pause survives Resume: the generation token
+/// Pause saved no longer matches, so Resume leaves the presenter's pause in place.
+#[test]
+fn a_manual_pause_during_a_held_take_survives_resume() {
+    use crate::media::Owner;
+    let mut h = harness(app_with(1));
+    open_record(&mut h, 0);
+    let (uid, doc, media) = {
+        let st = h.state_mut().session.active_mut().unwrap();
+        let media = Arc::make_mut(&mut st.doc).add_media("tone.wav", "audio/wav", tone_wav()).unwrap();
+        (st.uid, st.doc.clone(), media)
+    };
+    let clip = deckcraft_model::MediaClip { media, volume: 0.0, ..Default::default() };
+    let id = deckcraft_model::ShapeId(1003);
+    h.state_mut().media.play(uid, &doc, id, &clip, None, Owner::Show);
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    h.get_by_label("Pause").click();
+    h.run_steps(3);
+    assert_eq!(h.state().media.status(id).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "Pause holds the voice");
+    // While held, the presenter plays the clip and then pauses it by hand.
+    h.state_mut().media.toggle(uid, &doc, id, &clip, Owner::Show);
+    h.state_mut().media.toggle(uid, &doc, id, &clip, Owner::Show);
+    h.run_steps(2);
+    h.get_by_label("Resume").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().media.status(id).map(|s| s.state),
+        Some(deckcraft_media::PlayState::Paused),
+        "the manual pause made during the held take stays effective after Resume"
+    );
+}
+
+/// A slide opened while the take is Paused does not start its automatic media until Resume.
+#[test]
+fn navigation_during_pause_holds_the_destination_slides_automatic_media() {
+    use deckcraft_model::{MediaClip, ShapeKind};
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.edit(|doc, _| {
+        let media = doc
+            .add_media("tone.wav", "audio/wav", tone_wav())
+            .ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no media".into() })?;
+        let id = deckcraft_model::ShapeId(
+            doc.alloc_id().ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no id".into() })?,
+        );
+        let shape = deckcraft_model::Shape {
+            id,
+            xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 40.0, 40.0)),
+            kind: ShapeKind::Media(MediaClip { media, autoplay: true, duration_ms: 5_000, ..Default::default() }),
+            ..Default::default()
+        };
+        Arc::make_mut(&mut doc.slides[1]).shapes.push(shape);
+        Ok(())
+    })
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = crate::test_harness::test_app_on(&ctx, s, crate::Services::default());
+    app.ui.presenter_view = false;
+    let mut h = harness((ctx, app));
+    open_record(&mut h, 0);
+    let id = h
+        .state()
+        .session
+        .active()
+        .and_then(|d| d.doc.slides.get(1))
+        .and_then(|sl| sl.shapes.iter().find_map(|sh| matches!(sh.kind, ShapeKind::Media(_)).then_some(sh.id)))
+        .expect("the destination slide's automatic clip");
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    h.get_by_label("Pause").click();
+    h.run_steps(3);
+    h.get_by_label("Next slide").click();
+    h.run_steps(3);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1, "the presenter moved to the destination slide");
+    assert!(h.state().media.status(id).is_none(), "automatic media waits while the take is paused");
+    h.get_by_label("Resume").click();
+    h.run_steps(3);
+    assert!(h.state().media.is_playing(id), "Resume starts the destination slide's automatic media");
+}
+
+/// A failed `show.end` that keeps the take memory-only holds Show-owned media with the take
+/// clock, and Resume restarts the held voice.
+#[test]
+fn a_failed_show_end_holds_show_media_with_the_take() {
+    use crate::media::Owner;
+    let mut h = harness(app_with(2));
+    open_record(&mut h, 0);
+    let (uid, doc, media) = {
+        let st = h.state_mut().session.active_mut().unwrap();
+        let media = Arc::make_mut(&mut st.doc).add_media("tone.wav", "audio/wav", tone_wav()).unwrap();
+        (st.uid, st.doc.clone(), media)
+    };
+    let clip = deckcraft_model::MediaClip { media, volume: 0.0, duration_ms: 5_000, play_across_slides: true, ..Default::default() };
+    let voice = deckcraft_model::ShapeId(1004);
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    h.state_mut().media.play(uid, &doc, voice, &clip, None, Owner::Show);
+    h.run_steps(1);
+    assert!(h.state().media.is_playing(voice), "the Show voice plays with the take");
+    let blocked = std::env::temp_dir().join(format!("deckcraft-blocked-media-{}", std::process::id()));
+    let _ = std::fs::remove_file(&blocked);
+    std::fs::write(&blocked, b"this is a file, not a folder").unwrap();
+    h.state_mut().session.recovery_dir = Some(blocked.join("recovery"));
+    // Deleting the slide with recorded timing leaves the take with an unresolved slide.
+    let first = h.state().session.active().unwrap().doc.slides[0].id;
+    h.state_mut().run("slide.delete", json!({"ids": [first]})).unwrap();
+    h.run_steps(1);
+    let err = h.state_mut().run("show.end", json!({})).expect_err("the end is refused");
+    assert!(err.contains("close is held"), "{err}");
+    let show = h.state().show.as_ref().expect("the show stays open with its take");
+    assert_eq!(show.record_view.status, RecordStatus::Paused, "the held take is paused");
+    assert_eq!(h.state().media.status(voice).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "Show media is held with the take clock");
+    h.run_steps(2);
+    h.get_by_label("Resume").click();
+    h.run_steps(3);
+    assert!(h.state().media.is_playing(voice), "Resume restarts the held voice");
+    let _ = std::fs::remove_file(&blocked);
+}

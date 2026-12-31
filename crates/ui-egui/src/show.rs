@@ -107,6 +107,8 @@ pub struct Show {
     save_memory_only: bool,
     /// A held close stopped show-owned media; Record Resume must restart autoplay media.
     pub(crate) held_media: bool,
+    /// A transition sound whose slide was entered while the take was paused; Resume starts it.
+    pub(crate) held_transition_sound: Option<(deckcraft_model::MediaId, bool)>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
@@ -369,6 +371,7 @@ impl Show {
             record_paused_at: None,
             save_memory_only: false,
             held_media: false,
+            held_transition_sound: None,
             pause_slide: None,
             last_now: 0.0,
             paused_gesture_prefix: false,
@@ -656,6 +659,11 @@ impl Show {
         self.rehearse || (self.record && self.capturing)
     }
 
+    /// Whether a recording take is paused: automatic media waits while its clock is held.
+    pub(crate) fn take_paused(&self) -> bool {
+        self.record && !self.recording_preview && self.record_paused_at.is_some()
+    }
+
     /// A take that quitting must not silently drop, capturing or already stopped but unsaved.
     #[allow(dead_code)]
     pub(crate) fn has_unsaved_take(&self) -> bool {
@@ -896,12 +904,21 @@ impl Show {
     /// is still owed — and the slide's elapsed time is stored. The capture that follows the
     /// deletion belongs to the slide on screen.
     pub(crate) fn finalize_deleted_capture(&mut self, old_ids: &[SlideId], new_ids: &[SlideId], mic: &mut MicSlot, now: f64) {
-        // A stopped or paused take has nothing live to finalize: deleting a slide must leave its
-        // stored take content unchanged instead of recording inspection time against it.
+        let deleted = |i: usize| old_ids.get(i).is_some_and(|id| !new_ids.contains(id));
+        // A paused take already stored its timing segment, but deleting the slide it was paused
+        // on still closes that slide's ink visit: a later visit (for example after Undo) keeps
+        // its offset. Paused strokes stay excluded (they are not `in_take`).
         if !self.keeps_recording() {
+            if let Some(paused_at) = self.record_paused_at
+                && !self.recording_preview
+                && self.record
+                && deleted(self.timing_slide)
+            {
+                let elapsed = (paused_at - self.slide_start).max(0.0);
+                self.close_ink_visit(self.timing_slide, elapsed);
+            }
             return;
         }
-        let deleted = |i: usize| old_ids.get(i).is_some_and(|id| !new_ids.contains(id));
         if deleted(self.narration_slide) {
             let slide = self.narration_slide;
             // What the microphone holds now was captured for the deleted slide: drain it there.
@@ -924,15 +941,21 @@ impl Show {
                 Some(paused_at) => (paused_at - self.slide_start).max(0.0),
                 None => (now - self.slide_start).max(0.0),
             };
-            if elapsed > 0.0 {
-                if let Some((_, total)) = self.ink_visits.iter_mut().find(|(slide, _)| *slide == self.timing_slide) {
-                    *total += elapsed;
-                } else {
-                    self.ink_visits.push((self.timing_slide, elapsed));
-                }
-            }
+            self.close_ink_visit(self.timing_slide, elapsed);
             // The deleted slide's elapsed time is stored against it before the owner moves.
             self.record_timing_segment(now);
+        }
+    }
+
+    /// Add a completed slide visit to the ink offset later visits to that identity use.
+    fn close_ink_visit(&mut self, slide: usize, elapsed: f64) {
+        if elapsed <= 0.0 {
+            return;
+        }
+        if let Some((_, total)) = self.ink_visits.iter_mut().find(|(s, _)| *s == slide) {
+            *total += elapsed;
+        } else {
+            self.ink_visits.push((slide, elapsed));
         }
     }
 
@@ -1993,6 +2016,21 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
 /// until recovery storage is available.
 pub(crate) const HELD_CLOSE: &str = "Could not save the take to disk; close is held until recovery storage is available.";
 
+/// Hold Show-owned media with a failed close: the take's clock stops, so the Show's media stops
+/// with it. A Record view that can resume the take keeps the paused voices and their playback
+/// generations, so Resume continues exactly those; without one the media is stopped.
+fn hold_recording_media(app: &mut SlideApp, show: &mut Show, now: f64) {
+    let resumable = show.record && matches!(show.record_view.status, record::RecordStatus::Recording | record::RecordStatus::Paused);
+    if resumable {
+        let held = app.media.pause_show_playing();
+        show.record_view.paused_media.extend(held);
+        show.held_media = true;
+    } else {
+        app.media.stop_owned(crate::media::Owner::Show);
+    }
+    show.hold_after_failed_close(now);
+}
+
 /// Complete an open show through the normal close path: save its captured take into its deck (or
 /// stage it as a recovery file), close the presenter view and stop show-owned media. Returns
 /// `false` and puts the show back on the app when recovery storage is unavailable, so the take is
@@ -2013,7 +2051,7 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
                 show.take_saved = false;
                 show.capturing = false;
                 app.stop_mic();
-                show.hold_after_failed_close(now);
+                hold_recording_media(app, &mut show, now);
                 let msg = HELD_CLOSE.to_string();
                 show.set_record_notice(&msg);
                 app.show = Some(show);
@@ -2032,7 +2070,7 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
             show.take_saved = false;
             show.capturing = false;
             app.stop_mic();
-            show.hold_after_failed_close(now);
+            hold_recording_media(app, &mut show, now);
             let msg = HELD_CLOSE.to_string();
             show.set_record_notice(&msg);
             app.show = Some(show);

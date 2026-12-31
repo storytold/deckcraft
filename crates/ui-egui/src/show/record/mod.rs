@@ -92,8 +92,9 @@ pub(crate) struct RecordView {
     pub(super) more_open: bool,
     /// The open More menu's rectangle last frame, so a wheel over it is not the slide's.
     pub(super) more_rect: Option<Rect>,
-    /// Show-owned media voices Pause stopped, so Resume restarts exactly those.
-    pub(super) paused_media: Vec<deckcraft_model::ShapeId>,
+    /// Show-owned media voices Pause stopped with their playback generations, so Resume
+    /// restarts exactly those neither the presenter nor automatic playback changed since.
+    pub(super) paused_media: Vec<(deckcraft_model::ShapeId, u64)>,
     pub(super) ink: InkState,
     pub(in crate::show) devices: devices::Devices,
     /// The teleprompter overlay drawn last frame, so a click or wheel over it is not the slide's.
@@ -453,12 +454,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         rec.devices.mic.failed = true;
     }
     if show.held_media && rec.status == RecordStatus::Recording {
-        // A held close stopped show-owned media; resuming capture restarts the slide's autoplay.
+        // A held close or a slide opened while paused stopped/deferred show-owned media;
+        // resuming capture restarts the slide's autoplay and transition sound without
+        // overriding a clip the presenter already played or paused by hand.
         show.held_media = false;
         let uid = show.doc_uid;
+        if let Some((media, sound_loop)) = show.held_transition_sound.take() {
+            let clip = deckcraft_model::MediaClip { media, volume: 1.0, loop_play: sound_loop, ..Default::default() };
+            app.media.play(uid, doc, super::media::TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
+        }
         let pending: std::collections::HashSet<_> = show.pending_media.iter().map(|(id, _)| *id).collect();
         for (id, _, clip) in crate::media::slide_media(doc, show.state.slide) {
-            if crate::show::play_on_enter(&clip, show.without_narration(doc)) && !pending.contains(&id) {
+            if crate::show::play_on_enter(&clip, show.without_narration(doc)) && !pending.contains(&id) && app.media.status(id).is_none() {
                 app.media.play(uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
             }
         }

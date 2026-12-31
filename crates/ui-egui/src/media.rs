@@ -34,6 +34,9 @@ struct Owned {
     clip: MediaClip,
     /// Address of the source bytes this voice was started with.
     source: usize,
+    /// Playback generation at this voice's last state change. A held Pause token resumes only
+    /// the voices Pause stopped, not ones the presenter played, paused or sought while held.
+    generation: u64,
 }
 
 /// A probed duration. `source` keeps that allocation alive so a later buffer cannot reuse the
@@ -55,6 +58,8 @@ pub struct MediaHost {
     durations: HashMap<usize, Probed>,
     /// Animated GIF clocks for `doc`: when each started and, while paused, the time it holds.
     gifs: HashMap<ShapeId, (f64, Option<f64>)>,
+    /// Monotonic token for a voice's last play, pause or seek.
+    generation: u64,
 }
 
 /// An animated GIF picture on a slide: its box, play time, frame and seconds to the next frame.
@@ -118,6 +123,7 @@ impl MediaHost {
             videos: HashMap::new(),
             durations: HashMap::new(),
             gifs: HashMap::new(),
+            generation: 0,
         }
     }
 
@@ -254,7 +260,18 @@ impl MediaHost {
             self.videos.remove(&id);
         }
         self.player.play(key(id), media_key as u64, &bytes, spec, from);
-        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key });
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key, generation });
+    }
+
+    /// Mark a voice's state as changed by playback.
+    fn touch(&mut self, id: ShapeId) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        if let Some(owned) = self.owners.get_mut(&id) {
+            owned.generation = generation;
+        }
     }
 
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
@@ -288,23 +305,29 @@ impl MediaHost {
 
     pub fn pause(&mut self, id: ShapeId) {
         self.player.pause(key(id));
+        self.touch(id);
     }
 
-    /// Pause every Show-owned voice that is playing and report the ones it stopped, so a later
-    /// [`MediaHost::resume_voices`] restarts exactly those: a voice the presenter paused by hand
-    /// stays paused.
-    pub fn pause_show_playing(&mut self) -> Vec<ShapeId> {
+    /// Pause every Show-owned voice that is playing and report the ones it stopped with their
+    /// playback generation, so a later [`MediaHost::resume_voices`] restarts exactly those that
+    /// were not changed since: a voice the presenter paused or replayed by hand stays as it is.
+    pub fn pause_show_playing(&mut self) -> Vec<(ShapeId, u64)> {
         let ids: Vec<ShapeId> = self.owners.iter().filter(|(id, o)| o.owner == Owner::Show && self.is_playing(**id)).map(|(id, _)| *id).collect();
-        for id in &ids {
-            self.pause(*id);
+        let mut held = Vec::with_capacity(ids.len());
+        for id in ids {
+            self.pause(id);
+            if let Some(owned) = self.owners.get(&id) {
+                held.push((id, owned.generation));
+            }
         }
-        ids
+        held
     }
 
-    /// Continue the voices `pause_show_playing` stopped, from the position each held.
-    pub fn resume_voices(&mut self, doc_uid: u64, doc: &Presentation, ids: &[ShapeId]) {
-        for id in ids {
-            let Some(clip) = self.owners.get(id).map(|o| o.clip.clone()) else { continue };
+    /// Continue the voices `pause_show_playing` stopped, from the position each held, when the
+    /// voice has not been played, paused or sought since Pause took it.
+    pub fn resume_voices(&mut self, doc_uid: u64, doc: &Presentation, held: &[(ShapeId, u64)]) {
+        for (id, generation) in held {
+            let Some(clip) = self.owners.get(id).filter(|o| o.generation == *generation).map(|o| o.clip.clone()) else { continue };
             if self.status(*id).is_some_and(|s| s.state == PlayState::Paused) {
                 self.play(doc_uid, doc, *id, &clip, None, Owner::Show);
             }
@@ -354,6 +377,7 @@ impl MediaHost {
             }
         }
         self.player.seek(key(id), t);
+        self.touch(id);
     }
 
     /// The current video frame of shape `id`, once one has decoded.
