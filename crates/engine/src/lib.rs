@@ -223,6 +223,8 @@ pub struct DocState {
     pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
+    /// The order of the last host confirmation applied to this document ([`Session::confirm_saved`]).
+    pub confirmed_order: u64,
     /// The themes read when this document opened, keyed by its original masters.
     opened_themes: Vec<cmd::design::OpenedTheme>,
     pub interaction: Option<Interaction>,
@@ -265,6 +267,7 @@ impl DocState {
         let doc = Arc::new(doc);
         DocState {
             saved_doc: doc.clone(),
+            confirmed_order: 0,
             opened_themes: Vec::new(),
             doc,
             selection: Selection::default(),
@@ -669,6 +672,36 @@ impl Session {
                 st.notes_before = None;
             }
         }
+    }
+    /// Makes `path` the file document `uid` saves to, because the page hosting the app took its
+    /// bytes: the next Save writes there. The document is not marked saved by this; the page's
+    /// confirmation does that ([`Session::confirm_saved`]). False when the document is gone.
+    pub fn set_saved_path(&mut self, uid: u64, path: String) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        st.path = Some(path);
+        st.opened_format = None;
+        st.revision += 1;
+        true
+    }
+    /// Marks document `uid` saved as `snapshot`, which the page hosting the app confirmed it stored
+    /// for the save with request id `order`. Edits made since the snapshot keep the document dirty.
+    /// Returns false, and changes nothing, when the document is gone or `order` is not newer than
+    /// the last confirmation applied: a late answer to an older save must not replace a newer
+    /// saved state.
+    pub fn confirm_saved(&mut self, uid: u64, snapshot: Arc<Presentation>, order: u64) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        if order <= st.confirmed_order {
+            return false;
+        }
+        st.confirmed_order = order;
+        st.saved_doc = snapshot;
+        st.revision += 1;
+        if !st.is_dirty()
+            && let Some(dir) = &self.recovery_dir
+        {
+            crate::recovery::discard(dir, uid);
+        }
+        true
     }
     pub fn next_untitled(&mut self) -> String {
         self.untitled += 1;

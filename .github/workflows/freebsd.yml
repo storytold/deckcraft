@@ -32,3 +32,5 @@ jobs:
       # qualify the required Chinese input after the pin advances; that gate stays explicitly
       # pending in docs/egui-037-migration-plan.md section 5.1.
       craft-fonts-ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
