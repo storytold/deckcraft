@@ -492,6 +492,7 @@ fn a_retained_rejected_take_cannot_be_overwritten_by_record() {
         show.timings.push((recorded, 2.0));
         show.recorded.push(crate::show::RecordedStroke {
             slide: recorded,
+            visit: 0,
             points: vec![(0.1, 0.1), (0.2, 0.2)],
             mode: crate::show::InkMode::Pen,
             color: deckcraft_color::Rgba::rgb(255, 0, 0),

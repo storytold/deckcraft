@@ -103,6 +103,9 @@ impl RecordedSlide {
 #[derive(Clone, Debug)]
 struct RecordedStroke {
     slide: RecordedSlide,
+    /// The slide visit that produced the stroke. A later visit of the same slide replaces the
+    /// earlier one, so the saved ink layer holds a single visit's strokes.
+    visit: u64,
     points: Vec<(f64, f64)>,
     mode: InkMode,
     color: Rgba,
@@ -270,6 +273,11 @@ pub struct Show {
     /// Media effects set off and not yet carried out: (shape, effect id).
     media_cues: Vec<(ShapeId, String)>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time).
+    /// Whether the take's pause is holding the show's own media, and the show-owned voices it
+    /// stopped. The resume restarts exactly those, so a clip the presenter had paused stays
+    /// paused.
+    take_media_held: bool,
+    take_media_paused: Vec<ShapeId>,
     pub(crate) pending_media: Vec<(ShapeId, f64)>,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
@@ -452,6 +460,8 @@ impl Show {
             media_clock: None,
             media_cues: vec![],
             pending_media: vec![],
+            take_media_held: false,
+            take_media_paused: vec![],
             hidden_anchor: None,
             hidden: false,
         }
@@ -739,6 +749,8 @@ impl Show {
         self.slide_visit = self.slide_visit.wrapping_add(1);
         self.ink_strokes.clear();
         self.laser_live.clear();
+        self.take_media_held = false;
+        self.take_media_paused.clear();
         // A pen drag that spans a stop and a restart belongs to the old take up to the stop: clear
         // the captured flags so only points collected after the restart join the new take.
         for stroke in &mut self.strokes {
@@ -917,6 +929,8 @@ impl Show {
             {
                 let visit = self.slide_visit;
                 self.narration.retain(|n| n.slide.id != slide.id || n.visit == visit);
+                // The ink of the visit the pause superseded is replaced, not duplicated.
+                self.recorded.retain(|s| s.slide.id != slide.id || s.visit == visit);
             }
         } else if dt.is_finite() {
             if self.transition_elapsed(held).is_some() {
@@ -1199,6 +1213,7 @@ impl Show {
             if pts.len() >= 2 {
                 self.recorded.push(RecordedStroke {
                     slide,
+                    visit: self.slide_visit,
                     points: pts,
                     mode: stroke.mode,
                     color: stroke.color,
@@ -1369,6 +1384,9 @@ impl Show {
                 // it has no microphone samples; the deck's own narration stays unless supplied.
                 if live && let Some(slide) = self.slide {
                     self.narration.retain(|n| n.slide.id != slide.id || n.visit == visit);
+                    // The ink of the superseded visit is replaced, not duplicated: the saved
+                    // ink layer of this slide holds the current visit's strokes only.
+                    self.recorded.retain(|s| s.slide.id != slide.id || s.visit == visit);
                 }
                 self.slide_visit = visit;
                 if self.preview_only {
@@ -1737,6 +1755,9 @@ pub(crate) fn dispatch_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
     media::show_media(app, show, doc_uid, doc, now);
     media::run_pending_media(app, show, doc_uid, doc, now);
     media::run_media_cues(app, show, doc_uid, doc);
+    // A held take holds the show's own media: a clip that plays during the hold does not run
+    // ahead of the recorded narration and ink.
+    media::reconcile_take_media(app, show);
 }
 
 /// Hand the microphone's buffer to the slide it was spoken on. The buffer's start is derived from

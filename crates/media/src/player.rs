@@ -413,6 +413,16 @@ impl Player {
         });
     }
 
+    /// Start a paused voice again, from the position it stopped at.
+    pub fn resume(&mut self, key: u64) {
+        self.with(|m| {
+            if let Some(v) = m.voices.iter_mut().find(|v| v.key == key && v.state == PlayState::Paused) {
+                v.state = PlayState::Playing;
+            }
+        });
+        self.ensure_stream();
+    }
+
     /// Remove voice `key`.
     pub fn stop(&mut self, key: u64) {
         self.with(|m| m.voices.retain(|v| v.key != key));

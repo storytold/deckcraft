@@ -45,6 +45,18 @@ impl SlideApp {
             self.set_status(problem.clone());
             return Err(problem);
         }
+        // A deck reorder during a take would move the slide the take records against: the
+        // canvas reads the playback index while the take keeps the slide's identity. Refuse
+        // the move while the show holds an unsaved take on this deck.
+        if id == "slide.move"
+            && let Some(show) = self.show.as_ref()
+            && self.session.active().is_some_and(|d| show.doc_uid.is_none_or(|uid| uid == d.uid))
+            && show.has_unsaved_take()
+        {
+            let problem = "End the current show to save or discard its recording before moving slides".to_string();
+            self.set_status(problem.clone());
+            return Err(problem);
+        }
         let mut r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {

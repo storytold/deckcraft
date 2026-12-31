@@ -495,6 +495,9 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
     if was_recording && show.record_view.status != RecordStatus::Recording {
         show.finalize_take_segment(app, &doc, now);
     }
+    // The take's pause holds the show's own media, so a clip keeps its position against the
+    // recorded narration and ink across the hold.
+    super::media::reconcile_take_media(app, show);
     // Only the window's own start/resume opens the microphone; automation cannot resume speech
     // capture on an existing On-microphone take.
     if ui_caller
@@ -554,6 +557,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if was_recording && rec.status != RecordStatus::Recording {
         show.finalize_take_segment(app, doc, now);
     }
+    // The take's pause holds the show's own media, so a clip keeps its position against the
+    // recorded narration and ink across the hold.
+    super::media::reconcile_take_media(app, show);
     // The microphone follows the take's lifecycle: open it after a start or resume, report a
     // stream that stopped (and a buffer that filled) while capturing, and close it when the user
     // turns the device off. Samples already taken are kept by the pause/stop path above.

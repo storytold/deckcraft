@@ -2205,6 +2205,7 @@ fn a_rejected_take_is_kept_for_a_retry() {
     show.timings.push((recorded_slide(&doc, slide), 1.5));
     show.recorded.push(super::RecordedStroke {
         slide: recorded_slide(&doc, slide),
+        visit: 0,
         points: vec![(f64::NAN, 1.0), (2.0, 3.0)],
         mode: super::InkMode::Pen,
         color: deckcraft_color::Rgba::rgb(255, 0, 0),
@@ -2250,6 +2251,31 @@ fn a_rejected_take_is_kept_for_a_retry() {
     assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(1_500));
     let status = app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
     assert!(status.contains("Recording saved") && status.contains("microphone stopped: the device was unplugged"), "{status}");
+}
+
+/// A deck reorder during a take is refused: the take records against the slide's identity,
+/// while the canvas reads the playback index, so a reorder would send the ink and narration
+/// of one slide to another (thread `show.rs:1058`).
+#[test]
+fn a_slide_move_during_a_take_is_refused() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let first = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide = Some(recorded_slide(&doc, first));
+    app.show = Some(show);
+    let err = app.run("slide.move", json!({"from": 0, "to": 1})).unwrap_err();
+    assert!(err.contains("before moving slides"), "{err}");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].id, first, "the order is unchanged");
 }
 
 /// Capture is bound to slide identity, not index: a slide moved during the show gets its own
@@ -2511,6 +2537,50 @@ fn a_pen_drag_is_recorded_and_saved() {
     assert!(saved, "the recorded pen stroke is saved");
 }
 
+/// The ink of a superseded visit is replaced, not duplicated: a slide visited twice keeps the
+/// strokes of the last visit only, so the saved ink layer matches the saved timing (thread
+/// `show.rs:1371`).
+#[test]
+fn a_later_visit_replaces_the_ink_of_an_earlier_one() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.apply(ShowAction::Slide(0), &doc, 0.0);
+    show.record_ink(&doc, &[craft::behavior::kurbo::Point::new(10.0, 10.0), craft::behavior::kurbo::Point::new(80.0, 60.0)], 1.0);
+    show.apply(ShowAction::Slide(1), &doc, 2.0);
+    show.apply(ShowAction::Slide(0), &doc, 3.0);
+    show.record_ink(&doc, &[craft::behavior::kurbo::Point::new(30.0, 30.0), craft::behavior::kurbo::Point::new(90.0, 70.0)], 4.0);
+    assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Saved));
+    let doc = app.session.active().unwrap().doc.clone();
+    let strokes: Vec<usize> = doc.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|sh| match &sh.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes, vec![1], "the ink layer holds the last visit's stroke only");
+    let first_point = doc.slides[0]
+        .shapes
+        .iter()
+        .filter_map(|sh| match &sh.kind {
+            deckcraft_model::ShapeKind::Ink { strokes } => strokes.first().and_then(|s| s.points.first()).map(|p| p.0),
+            _ => None,
+        })
+        .next()
+        .expect("the saved stroke");
+    assert!((first_point - 30.0).abs() < 1e-6, "the saved stroke is the later visit's: {first_point}");
+}
+
 /// The Morph ink filter walks group children, not only top-level ink shapes.
 #[test]
 fn morph_ink_filter_walks_group_children() {
@@ -2583,6 +2653,7 @@ fn a_rejected_close_save_keeps_the_show_for_a_retry() {
         show.slide = Some(recorded_slide(&doc, slide));
         show.recorded.push(super::RecordedStroke {
             slide: recorded_slide(&doc, slide),
+            visit: 0,
             points: vec![(f64::NAN, 1.0)],
             mode: super::InkMode::Pen,
             color: deckcraft_color::Rgba::BLACK,
@@ -2626,6 +2697,7 @@ fn starting_another_show_never_finalizes_an_open_take() {
     show.slide = Some(recorded_slide(&doc, slide));
     show.recorded.push(super::RecordedStroke {
         slide: recorded_slide(&doc, slide),
+        visit: 0,
         points: vec![(f64::NAN, 1.0)],
         mode: super::InkMode::Pen,
         color: deckcraft_color::Rgba::BLACK,

@@ -10,6 +10,42 @@ use deckcraft_anim::AnimState;
 /// The media-host voice for slide transition sounds (no shape has this id).
 pub(crate) const TRANSITION_SOUND: ShapeId = ShapeId(u32::MAX);
 
+/// Hold the show's own media while a take is paused, and restart exactly what the pause
+/// stopped. Every show-owned voice that plays is held, so a clip that starts during the hold
+/// is held too and the recorded narration, ink and media stay in step. A clip the presenter
+/// had already paused stays paused: it is not among the voices the pause stopped, so the
+/// resume does not restart it.
+pub(super) fn reconcile_take_media(app: &mut SlideApp, show: &mut Show) {
+    if show.record_paused_at.is_some() {
+        if !show.take_media_held {
+            show.take_media_held = true;
+        }
+        for id in app.media.ids() {
+            if app.media.owner(id) != Some(crate::media::Owner::Show) || !app.media.is_playing(id) {
+                continue;
+            }
+            app.media.pause(id);
+            if !show.take_media_paused.contains(&id) {
+                show.take_media_paused.push(id);
+            }
+        }
+        return;
+    }
+    if !show.take_media_held {
+        return;
+    }
+    show.take_media_held = false;
+    for id in std::mem::take(&mut show.take_media_paused) {
+        // Only a voice the pause stopped, still owned by the show and still waiting to play,
+        // is started again.
+        if app.media.owner(id) == Some(crate::media::Owner::Show)
+            && app.media.status(id).is_some_and(|s| s.state == deckcraft_media::PlayState::Paused)
+        {
+            app.media.resume(id);
+        }
+    }
+}
+
 /// Start the media of a newly shown slide: media from the previous slide stops unless it plays
 /// across slides; media set to start automatically plays. Everything stops at the end.
 pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
@@ -54,6 +90,9 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0)),
+                // A held take holds the show's media: a clip that would start now waits for the
+                // resume, so it does not run ahead of the recorded narration and ink.
+                _ if show.record_paused_at.is_some() => show.pending_media.push((id, now)),
                 _ => app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show),
             }
         }
@@ -517,6 +556,27 @@ mod tests {
         run_pending_media(&mut app, &mut show, uid, &doc, 21.5);
         assert!(app.media.is_playing(id), "the clip starts when its remaining delay ends");
         assert!(show.pending_media.is_empty());
+    }
+
+    /// A paused take holds the show's own media, and the resume restarts exactly what the pause
+    /// stopped, so the recorded narration, ink and media stay in step (thread
+    /// `show/record/mod.rs:239`).
+    #[test]
+    fn a_paused_take_holds_the_show_media_and_resumes_it() {
+        let mut app = app_with_delayed_clip(None);
+        let doc = app.session.active().unwrap().doc.clone();
+        let uid = app.session.active().unwrap().uid;
+        let mut show = Show::new(&doc, 0, false, false);
+        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        let id = crate::media::slide_media(&doc, 0).into_iter().next().map(|(id, _, _)| id).expect("the slide's clip");
+        assert!(app.media.is_playing(id), "the clip plays with the slide");
+        show.pause_recording(10.5);
+        reconcile_take_media(&mut app, &mut show);
+        assert!(!app.media.is_playing(id), "the paused take holds the clip");
+        assert_eq!(app.media.status(id).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "the clip waits to play again");
+        show.resume_recording(12.0);
+        reconcile_take_media(&mut app, &mut show);
+        assert!(app.media.is_playing(id), "the resumed take restarts the clip");
     }
 
     /// A slide entered while the recording is paused has its delayed automatic starts rebuilt
