@@ -188,6 +188,7 @@ fn shape_cells(
         // draw them, so a phrase isn't cut into items at every space; not in a symbol font
         // (`a:sym`), which PowerPoint uses for the symbol codes alone (Wingdings' space is about
         // four times a text font's).
+        // Nor in the font a symbol code got, which is for that code alone.
         // Emoji, and pictographs asked to look like text (U+FE0E), pick their own face.
         let neutral =
             cluster.iter().all(|c| script::script_of(*c).is_none()) && !deckcraft_fonts::is_emoji_cluster(cluster) && !cluster.contains(&'\u{FE0E}');
@@ -231,7 +232,7 @@ fn shape_cells(
         for f in char_face.get_mut(a..b).into_iter().flatten() {
             *f = fi;
         }
-        prev = Some(face);
+        prev = code.is_none().then_some(face);
     }
     let mut cells: Vec<Cell> = (0..n)
         .map(|i| Cell {

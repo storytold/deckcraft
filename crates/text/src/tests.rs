@@ -2263,6 +2263,21 @@ fn text_in_a_missing_symbol_font_draws_its_symbols() {
     }
 }
 
+/// What follows a symbol code is drawn as if the code weren't there.
+#[test]
+fn text_after_a_symbol_code_keeps_its_font() {
+    let last = |text: &str| {
+        let (p, mut sh) = setup(text, 900.0, 300.0);
+        let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+        para.props.bullet = Some(Bullet::None);
+        (para.runs[0].props.font, para.runs[0].props.font_sym) = (Some("Arial".into()), Some("Symbol".into()));
+        let l = lay(&p, &sh, 900.0, 300.0);
+        let run = l.runs.last().unwrap();
+        (run.face.family.clone(), run.glyphs.last().unwrap().0)
+    };
+    assert_eq!(last("\u{F06D} 5"), last("a 5"));
+}
+
 #[test]
 fn symbols_are_no_small_capitals() {
     let (p, mut sh) = setup("m\u{F06D}", 900.0, 300.0);
