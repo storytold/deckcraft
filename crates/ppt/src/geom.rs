@@ -160,6 +160,52 @@ pub fn preset_name(shape_type: u16) -> Option<&'static str> {
     })
 }
 
+/// The shape a WordArt shape type bends its text to.
+pub fn text_warp(shape_type: u16) -> &'static str {
+    match shape_type {
+        137 => "textStop",
+        138 => "textTriangle",
+        139 => "textTriangleInverted",
+        140 => "textChevron",
+        141 => "textChevronInverted",
+        142 => "textRingInside",
+        143 => "textRingOutside",
+        144 => "textArchUp",
+        145 => "textArchDown",
+        146 => "textCircle",
+        147 => "textButton",
+        148 => "textArchUpPour",
+        149 => "textArchDownPour",
+        150 => "textCirclePour",
+        151 => "textButtonPour",
+        152 => "textCurveUp",
+        153 => "textCurveDown",
+        154 => "textCascadeUp",
+        155 => "textCascadeDown",
+        156 => "textWave1",
+        157 => "textWave2",
+        158 => "textDoubleWave1",
+        159 => "textWave4",
+        160 => "textInflate",
+        161 => "textDeflate",
+        162 => "textInflateBottom",
+        163 => "textDeflateBottom",
+        164 => "textInflateTop",
+        165 => "textDeflateTop",
+        166 => "textDeflateInflate",
+        167 => "textDeflateInflateDeflate",
+        168 => "textFadeRight",
+        169 => "textFadeLeft",
+        170 => "textFadeUp",
+        171 => "textFadeDown",
+        172 => "textSlantUp",
+        173 => "textSlantDown",
+        174 => "textCanUp",
+        175 => "textCanDown",
+        _ => "textPlain",
+    }
+}
+
 /// Whether a shape type is a connector.
 pub fn is_connector(shape_type: u16) -> bool {
     (32..=40).contains(&shape_type)

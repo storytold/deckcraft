@@ -959,3 +959,36 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// A slide of the test document holding `shapes`, imported with `extra` records in its document.
+fn slide_of(shapes: &[Vec<u8>], extra: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], extra));
+    p.slides[0].as_ref().clone()
+}
+
+/// `fopt` with complex values after the simple ones.
+fn fopt_with(entries: &[(u16, u32)], complex: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let all: Vec<(u16, u32)> = entries.iter().copied().chain(complex.iter().map(|(id, v)| (0x8000 | id, v.len() as u32))).collect();
+    let mut b: Vec<u8> = all.iter().flat_map(|(id, op)| [&id.to_le_bytes()[..], &op.to_le_bytes()].concat()).collect();
+    b.extend(complex.iter().flat_map(|(_, v)| v.clone()));
+    atom(rt::FOPT, all.len() as u16, &b)
+}
+/// WordArt keeps its text in the shape's properties: it is written over the box, in the shape's fill.
+#[test]
+fn word_art_shows_its_text() {
+    let art = |shape_type: u16| {
+        let props =
+            fopt_with(&[(prop::FILL_COLOR, 0x0000_00FF)], &[(prop::WORD_ART_TEXT, utf16("Hello\0")), (prop::WORD_ART_FONT, utf16("Arial\0"))]);
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(shape_type, 2050, 0xA00), props, anchor(1600, 800, 2400, 2400)]);
+        slide_of(&[shape], &[]).shapes[0].clone()
+    };
+    let s = art(144);
+    let text = s.text.as_ref().unwrap();
+    assert_eq!(text.text(), "Hello");
+    let run = &text.paragraphs[0].runs[0].props;
+    assert_eq!(run.fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0xFF, 0, 0)))));
+    assert_eq!(run.font.as_deref(), Some("Arial"));
+    assert_eq!(s.fill, Some(Fill::None));
+    assert_ne!(text.body.warp, art(136).text.as_ref().unwrap().body.warp, "an arch isn't straight");
+}
