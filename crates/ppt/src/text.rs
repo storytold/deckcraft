@@ -143,10 +143,10 @@ pub fn read_pf(c: &mut Cursor) -> Option<Pf> {
         pf.space_after = Some(c.i16()?);
     }
     if bit(m, 8) {
-        pf.left_margin = Some(c.u16()?);
+        pf.left_margin = margin(c.u16()?);
     }
     if bit(m, 10) {
-        pf.indent = Some(c.u16()?);
+        pf.indent = margin(c.u16()?);
     }
     if bit(m, 15) {
         pf.default_tab = Some(c.u16()?);
@@ -443,6 +443,8 @@ pub struct TextBlock {
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
     pub outline_index: Option<usize>,
+    /// The text's own PowerPoint 2000 formatting, for text that isn't in the slide list.
+    pub numbering: Vec<Pf9>,
 }
 
 /// Read a text block from a run of records starting at its `TextHeaderAtom` (inside a client text
@@ -502,6 +504,12 @@ fn read_style_runs(r: &Rec, total: u32, b: &mut TextBlock) {
     }
 }
 
+/// A margin or indent in master units. One past the seven inches a file may ask for is damage, and
+/// would push the text off its box.
+fn margin(v: u16) -> Option<u16> {
+    (v <= 4032).then_some(v)
+}
+
 fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     let mut out = [(None, None); 5];
     let mut c = Cursor::new(r.data);
@@ -518,10 +526,10 @@ fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     for (l, slot) in out.iter_mut().enumerate() {
         let l = l as u32;
         if bit(m, 3 + l) {
-            slot.0 = c.u16();
+            slot.0 = c.u16().and_then(margin);
         }
         if bit(m, 8 + l) {
-            slot.1 = c.u16();
+            slot.1 = c.u16().and_then(margin);
         }
     }
     out

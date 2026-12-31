@@ -16,6 +16,8 @@ pub mod prop {
     pub const TEXT_BOTTOM: u16 = 0x0084;
     pub const WRAP_TEXT: u16 = 0x0085;
     pub const ANCHOR_TEXT: u16 = 0x0087;
+    pub const TEXT_FLOW: u16 = 0x0088;
+    pub const TEXT_DIRECTION: u16 = 0x0089;
     pub const CROP_TOP: u16 = 0x0100;
     pub const CROP_BOTTOM: u16 = 0x0101;
     pub const CROP_LEFT: u16 = 0x0102;
@@ -207,6 +209,8 @@ pub struct RawShape<'a> {
     pub placeholder: Option<Placeholder>,
     /// The records of the shape's text box (`OfficeArtClientTextbox`).
     pub text: Option<Rec<'a>>,
+    /// The PowerPoint 2000 formatting of the text in its own text box.
+    pub numbering: Vec<crate::text::Pf9>,
 }
 
 /// The top-level shapes and the background shape of a `DrawingContainer`.
@@ -273,6 +277,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         is_group: false,
         placeholder: None,
         text: None,
+        numbering: vec![],
     };
     // Tables in specificity order: primary, then secondary and tertiary.
     let mut tables: Vec<Rec> = vec![];
@@ -315,6 +320,10 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                 };
             }
             rt::CLIENT_DATA => {
+                s.numbering = crate::doc::ppt9(&r)
+                    .and_then(|mut tag| tag.find(|r| r.kind == rt::STYLE_TEXT_PROP9))
+                    .map(|r| crate::text::read_style9(r.data))
+                    .unwrap_or_default();
                 if let Some(p) = r.child(rt::PLACEHOLDER_ATOM) {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
