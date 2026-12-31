@@ -887,6 +887,7 @@ fn overflow_report_line_bounds_union_transformed_lines() {
         transform: Affine::rotate(std::f64::consts::FRAC_PI_4),
         body: TextBody::default(),
         autofit: None,
+        columns: 1,
         clip_requested: false,
     };
     let r = super::text_overflow_entry(0, &pt).expect("entry");
@@ -915,6 +916,7 @@ fn overflow_report_applies_tolerance_in_slide_points() {
             transform: Affine::scale(scale),
             body: TextBody::default(),
             autofit: None,
+            columns: 1,
             clip_requested: false,
         };
         super::text_overflow_entry(0, &pt).expect("entry").overflow

@@ -21,6 +21,8 @@ pub struct PlacedText {
     pub body: TextBody,
     /// Resolved autofit mode for this text body (`None` = default).
     pub autofit: Option<AutoFit>,
+    /// Resolved column count for this text body.
+    pub columns: u32,
     /// Whether the resolved body properties request vertical or horizontal clipping.
     pub clip_requested: bool,
 }
@@ -197,7 +199,8 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
     }
     let bp = resolve::body(rctx, s);
     let clip_requested = cell_clip || bp.vert_overflow == Some(TextOverflow::Clip) || bp.horz_overflow == Some(TextOverflow::Clip);
-    out.texts.push(PlacedText { shape: owner, layout, transform: m, body: placed, autofit: bp.autofit, clip_requested });
+    let columns = bp.columns.unwrap_or(1);
+    out.texts.push(PlacedText { shape: owner, layout, transform: m, body: placed, autofit: bp.autofit, columns, clip_requested });
 }
 
 /// The size and transform a shape's text is set in. `rel` is the shape's transform relative to
