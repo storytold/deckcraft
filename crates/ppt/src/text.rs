@@ -443,6 +443,8 @@ pub struct TextBlock {
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
     pub outline_index: Option<usize>,
+    /// Links and actions on parts of the text: (first character, the one after the last, what it does).
+    pub links: Vec<(u32, u32, crate::doc::Interaction)>,
 }
 
 /// Read a text block from a run of records starting at its `TextHeaderAtom` (inside a client text
@@ -453,6 +455,7 @@ pub fn read_block<'a>(records: impl Iterator<Item = Rec<'a>>) -> Option<TextBloc
     let mut b = TextBlock::default();
     let mut started = false;
     let mut style: Option<Rec> = None;
+    let mut interaction = None;
     for r in records {
         match r.kind {
             rt::TEXT_HEADER if started => break,
@@ -465,6 +468,13 @@ pub fn read_block<'a>(records: impl Iterator<Item = Rec<'a>>) -> Option<TextBloc
             rt::TEXT_BYTES => b.chars = r.data.iter().map(|&c| u16::from(c)).collect(),
             rt::STYLE_TEXT_PROP => style = Some(r),
             rt::TEXT_RULER => b.ruler = read_ruler(&r),
+            // What a stretch of text does, then the stretch.
+            rt::INTERACTIVE_INFO => interaction = crate::doc::interaction(&r),
+            rt::TEXT_INTERACTIVE_INFO => {
+                if let (Some(i), Some(from), Some(to)) = (interaction.take(), r.u32(0), r.u32(4)) {
+                    b.links.push((from, to, i));
+                }
+            }
             rt::OUTLINE_TEXT_REF => b.outline_ref = r.u32(0),
             rt::SLIDE_NUMBER_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::SlideNumber))),
             rt::DATETIME_MC | rt::GENERIC_DATE_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::DateTime))),

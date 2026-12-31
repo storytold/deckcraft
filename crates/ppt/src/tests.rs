@@ -1,7 +1,7 @@
 //! End-to-end tests over `.ppt` files built here from records (never files made by PowerPoint).
 #![allow(clippy::unwrap_used)]
 
-use deckcraft_model::text::{Align, Bullet, RunKind};
+use deckcraft_model::text::{Action, Align, Bullet, Hyperlink, RunKind};
 use deckcraft_model::{Background, Fill, PhType, Presentation, Rgba, ShapeKind, Slide};
 
 use crate::doc::rt;
@@ -958,4 +958,47 @@ fn outline_numbering_from_the_ppt9_tag() {
     let paras = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs;
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
+}
+
+/// A slide of the test document holding `shapes`, imported with `extra` records in its document.
+fn slide_of(shapes: &[Vec<u8>], extra: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], extra));
+    p.slides[0].as_ref().clone()
+}
+
+fn interactive(hover: bool, action: u8, jump: u8, link: u32) -> Vec<u8> {
+    let mut b = le32(&[0, link]);
+    b.extend_from_slice(&[action, 0, jump, 0, 0, 0, 0, 0]);
+    container(rt::INTERACTIVE_INFO, u16::from(hover), &[atom(rt::INTERACTIVE_INFO_ATOM, 0, &b)])
+}
+
+/// The links of a stretch of text and of a shape: to a page, a slide of the file, the next slide.
+#[test]
+fn links_are_read() {
+    let link = |id: u32, strings: &[(u16, &str)]| {
+        let mut kids = vec![atom(rt::EX_HYPERLINK_ATOM, 0, &id.to_le_bytes())];
+        kids.extend(strings.iter().map(|(i, s)| atom(rt::CSTRING, *i, &utf16(s))));
+        container(rt::EX_HYPERLINK, 0, &kids)
+    };
+    let list = container(rt::EX_OBJ_LIST, 0, &[link(1, &[(0, "Site"), (1, "http://example.com/")]), link(2, &[(3, &format!("{SLIDE_ID},1,Intro"))])]);
+    let span = |from: u32, to: u32| atom(rt::TEXT_INTERACTIVE_INFO, 0, &le32(&[from, to]));
+    let text = text_box(4, "See this and that", &[interactive(false, 4, 0, 1), span(4, 8), interactive(false, 4, 0, 2), span(13, 17)]);
+    let boxed = container(rt::SP_CONTAINER, 0, &[fsp(202, 2049, 0xA00), anchor(400, 500, 2000, 1200), text]);
+    let button = container(
+        rt::SP_CONTAINER,
+        0,
+        &[
+            fsp(1, 2050, 0xA00),
+            anchor(400, 500, 2000, 1200),
+            container(rt::CLIENT_DATA, 0, &[interactive(false, 3, 1, 0), interactive(true, 4, 0, 1)]),
+        ],
+    );
+    let s = slide_of(&[boxed, button], &[list]);
+    let action = |l: &Option<Hyperlink>| l.as_ref().map(|l| l.action.clone());
+    let url = Action::Url { url: "http://example.com/".into() };
+    let runs = &s.shapes[0].text.as_ref().unwrap().paragraphs[0].runs;
+    let linked: Vec<_> = runs.iter().map(|r| (r.text.as_str(), action(&r.props.link))).collect();
+    assert_eq!(linked, [("See ", None), ("this", Some(url.clone())), (" and ", None), ("that", Some(Action::Slide { slide: s.id }))]);
+    assert_eq!((action(&s.shapes[1].click), action(&s.shapes[1].hover)), (Some(Action::NextSlide), Some(url)));
 }

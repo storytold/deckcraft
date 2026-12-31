@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_model::style::{Dash, LineCap, LineEnd, LineJoin, PictureFill, PictureMode, Shadow};
-use deckcraft_model::text::{Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop};
+use deckcraft_model::text::{
+    Action, Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, Hyperlink, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop,
+};
 use deckcraft_model::{
     Background, ColorRef, Effects, Fill, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation, Run, RunProps,
     Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
@@ -79,6 +81,10 @@ struct Ctx<'a> {
     /// The slides' outline numbering, by slide id and text type ([`doc::outline_numbering`]).
     numbering: HashMap<(u32, u32), Vec<Vec<text::Pf9>>>,
     defaults: Props<'a>,
+    /// What links and actions point at, by `exHyperlinkId`.
+    links: HashMap<u32, doc::ExLink>,
+    /// Slides by the slide id a link names them with.
+    slide_ids: HashMap<u32, SlideId>,
     /// Master shapes by master slide id and shape id, for slide shapes that inherit from one
     /// (`hspMaster`). Keyed by master too, so a shape id repeated in another master can't replace
     /// this master's shape.
@@ -103,6 +109,8 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         inline_media: HashMap::new(),
         numbering: doc::outline_numbering(&d.document),
         defaults: draw::default_props(dgg),
+        links: doc::ex_links(&d.document),
+        slide_ids: HashMap::new(),
         master_props: HashMap::new(),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -144,11 +152,14 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
             notes_of.entry(id).or_insert(i);
         }
     }
-    for s in &d.slides {
-        if s.rec.kind != rt::SLIDE {
-            continue;
-        }
-        if let Some(slide) = cx.slide(d, s, &masters, &notes_of) {
+    // Every slide's id before any slide, as links point forwards too.
+    let slides: Vec<(&Listed, SlideId)> =
+        d.slides.iter().filter(|s| s.rec.kind == rt::SLIDE).filter_map(|s| cx.alloc().map(|id| (s, SlideId(id)))).collect();
+    for (s, id) in &slides {
+        cx.slide_ids.entry(s.slide_id).or_insert(*id);
+    }
+    for (s, id) in slides {
+        if let Some(slide) = cx.slide(d, s, id, &masters, &notes_of) {
             cx.p.slides.push(Arc::new(slide));
         }
     }
@@ -319,7 +330,14 @@ impl<'a> Ctx<'a> {
         ls
     }
 
-    fn slide(&mut self, d: &Doc<'a>, s: &Listed<'a>, masters: &HashMap<u32, MasterInfo>, notes_of: &HashMap<u32, usize>) -> Option<Slide> {
+    fn slide(
+        &mut self,
+        d: &Doc<'a>,
+        s: &Listed<'a>,
+        id: SlideId,
+        masters: &HashMap<u32, MasterInfo>,
+        notes_of: &HashMap<u32, usize>,
+    ) -> Option<Slide> {
         let atom = doc::slide_atom(&s.rec);
         // An unknown master falls back to the first main master. Title masters share their main
         // master's index, so including them would tie, and HashMap order would pick the winner.
@@ -335,7 +353,6 @@ impl<'a> Ctx<'a> {
             let m = self.p.masters.get(index)?;
             m.layouts.iter().find(|l| l.kind == kind).or_else(|| m.layouts.first()).map(|l| l.id)
         })?;
-        let id = SlideId(self.alloc()?);
         let drawing = draw::drawing(&s.rec);
         // The n-th outline block of a text type takes the n-th numbering entry for that type.
         let mut seen: HashMap<u32, usize> = HashMap::new();
@@ -503,9 +520,64 @@ impl<'a> Ctx<'a> {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
+        for i in &raw.interactions {
+            let link = self.hyperlink(i);
+            let slot = if i.hover { &mut s.hover } else { &mut s.click };
+            *slot = slot.take().or(link);
+        }
         Some(s)
     }
 
+    /// What clicking or pointing at a shape or text does. `None` for nothing, or for something
+    /// this can't say (an OLE verb, a custom show).
+    fn hyperlink(&self, i: &doc::Interaction) -> Option<Hyperlink> {
+        let link = self.links.get(&i.link);
+        let action = match i.action {
+            // InteractiveInfoActionEnum: a program, a jump, a hyperlink.
+            2 => Action::Program { path: link.map(|l| l.target.clone()).filter(|t| !t.is_empty())? },
+            3 => match i.jump {
+                1 => Action::NextSlide,
+                2 => Action::PreviousSlide,
+                3 => Action::FirstSlide,
+                4 => Action::LastSlide,
+                5 => Action::LastViewed,
+                6 => Action::EndShow,
+                _ => return None,
+            },
+            4 => {
+                let link = link?;
+                // A place in this file: "slide id,number,title".
+                let slide = || link.location.split(',').next().and_then(|id| id.trim().parse().ok()).and_then(|id: u32| self.slide_ids.get(&id));
+                match (link.target.is_empty(), link.location.is_empty()) {
+                    (true, _) => Action::Slide { slide: *slide()? },
+                    (false, true) => Action::Url { url: link.target.clone() },
+                    (false, false) => Action::Url { url: format!("{}#{}", link.target, link.location) },
+                }
+            }
+            _ => return None,
+        };
+        Some(Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None })
+    }
+
+    /// The links on a text block, in order and not overlapping: (start, end, hover, link).
+    fn text_links(&self, block: &TextBlock) -> Vec<(usize, usize, bool, Hyperlink)> {
+        let mut out: Vec<_> = block
+            .links
+            .iter()
+            .filter(|(from, to, _)| from < to)
+            .filter_map(|(from, to, i)| Some((*from as usize, *to as usize, i.hover, self.hyperlink(i)?)))
+            .collect();
+        out.sort_by_key(|l| (l.0, l.2));
+        let mut end = 0;
+        out.retain(|l| {
+            let keep = l.0 >= end;
+            if keep {
+                end = l.1;
+            }
+            keep
+        });
+        out
+    }
     /// The picture a `pib` or `fillBlip` property names: a blip store entry (1-based), or a blip
     /// held in the property's own complex bytes.
     fn picture(&mut self, props: &Props<'a>, id: u16) -> Option<MediaId> {
@@ -693,6 +765,7 @@ impl<'a> Ctx<'a> {
                 .and_then(|r| text::read_block(r.clone()))
                 .map(|mut b| {
                     b.outline_index = Some(i as usize);
+                    b.links.extend(own.links.iter().copied());
                     b
                 })
                 .or(Some(own)),
@@ -743,6 +816,7 @@ impl<'a> Ctx<'a> {
         // run, break and field made text with many runs quadratic: 1M one-character runs, about 10 MB
         // of file, took minutes.
         let run_at = |starts: &[usize], i: usize| starts.partition_point(|&s| s <= i).checked_sub(1);
+        let links = self.text_links(block);
         let mut out = vec![];
         let mut start = 0usize;
         loop {
@@ -785,7 +859,21 @@ impl<'a> Ctx<'a> {
             }
             let mut i = start;
             while i < end {
-                let props = self.run_props(&cf_at(i), &scope.scheme);
+                let mut props = self.run_props(&cf_at(i), &scope.scheme);
+                // The link here, and where it next starts or ends.
+                let next_link = links.partition_point(|l| l.1 <= i);
+                let link_change = match links.get(next_link) {
+                    Some((from, to, hover, link)) if *from <= i => {
+                        *(if *hover { &mut props.hover } else { &mut props.link }) = Some(link.clone());
+                        // A link is underlined without its text saying so.
+                        if !*hover && props.underline.as_deref() == Some("none") {
+                            props.underline = None;
+                        }
+                        *to
+                    }
+                    Some((from, ..)) => *from,
+                    None => end,
+                };
                 let c = chars.get(i).copied().unwrap_or(0);
                 if let Some(k) = fields.get(&i) {
                     let field = match k {
@@ -806,7 +894,7 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 // A text run: up to the next format change, field, break or the paragraph's end.
-                let next_change = char_starts.get(char_starts.partition_point(|&s| s <= i)).copied().unwrap_or(end).min(end);
+                let next_change = char_starts.get(char_starts.partition_point(|&s| s <= i)).copied().unwrap_or(end).min(end).min(link_change);
                 let mut j = i;
                 while j < next_change && !fields.contains_key(&j) && chars.get(j) != Some(&0x0B) {
                     j += 1;

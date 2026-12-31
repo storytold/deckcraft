@@ -207,6 +207,8 @@ pub struct RawShape<'a> {
     pub placeholder: Option<Placeholder>,
     /// The records of the shape's text box (`OfficeArtClientTextbox`).
     pub text: Option<Rec<'a>>,
+    /// What clicking the shape, or pointing at it, does.
+    pub interactions: Vec<crate::doc::Interaction>,
 }
 
 /// The top-level shapes and the background shape of a `DrawingContainer`.
@@ -273,6 +275,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         is_group: false,
         placeholder: None,
         text: None,
+        interactions: vec![],
     };
     // Tables in specificity order: primary, then secondary and tertiary.
     let mut tables: Vec<Rec> = vec![];
@@ -318,6 +321,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                 if let Some(p) = r.child(rt::PLACEHOLDER_ATOM) {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
+                s.interactions.extend(r.children_of(rt::INTERACTIVE_INFO).filter_map(|i| crate::doc::interaction(&i)));
             }
             rt::CLIENT_TEXTBOX => s.text = Some(r),
             _ => {}
