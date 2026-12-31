@@ -35,12 +35,15 @@ impl SlideApp {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
-                    let (name, _, _) = super::files::save_target(d.path.as_deref(), &d.title());
-                    match self.save_document(uid) {
-                        SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
-                        SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
-                        SaveOutcome::Cancelled => Err("The save was cancelled".into()),
-                        SaveOutcome::Failed(reason) => Err(reason),
+                    let (name, _, _) = super::files::save_target(d);
+                    match deckcraft_engine::cmd::file::validate_presentation_save(Some(&name), params.get("format").and_then(Value::as_str)) {
+                        Err(error) => Err(error.to_string()),
+                        Ok(()) => match self.save_document(uid) {
+                            SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
+                            SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
+                            SaveOutcome::Cancelled => Err("The save was cancelled".into()),
+                            SaveOutcome::Failed(reason) => Err(reason),
+                        },
                     }
                 }
                 None => Err("no presentation is open".into()),
@@ -222,6 +225,9 @@ impl SlideApp {
             }
             "show.presenter" => {
                 self.ui.presenter_view = self.flag(p, self.ui.presenter_view);
+                if self.presenter_disabled {
+                    return Ok(json!({"on": false, "window": false}));
+                }
                 return Ok(json!({"on": self.ui.presenter_view, "window": !cfg!(target_arch = "wasm32") || self.services.presenter.is_some()}));
             }
             "show.keepCursor" => {
@@ -282,7 +288,7 @@ impl SlideApp {
             }
             "app.about" => self.open_dialog("about", p.clone()),
             "app.checkUpdates" => {
-                // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
+                // Managed installs explain their external update path instead of checking.
                 #[cfg(not(target_arch = "wasm32"))]
                 updates_ui::request_check(self)?;
                 #[cfg(target_arch = "wasm32")]
@@ -292,6 +298,8 @@ impl SlideApp {
                 if !self.palette_open {
                     self.palette_state = Default::default();
                 }
+                // The overlay opened last wins: the non-blocking icon sheet makes way for the palette.
+                self.icon_sheet = None;
                 self.palette_open = true;
             }
             "app.preferences" => self.open_dialog("preferences", p.clone()),
@@ -395,9 +403,11 @@ impl SlideApp {
             CommandPalette::remember(&mut self.palette_recents, fired.command.clone());
         }
         // Ctrl+= and Ctrl+Shift+= are also Subscript and Superscript: the key formats while text or shapes are
-        // selected and zooms only with nothing to format. Buttons keep zooming.
+        // selected and zooms only with nothing to format. Buttons keep zooming. With the File view open the
+        // remap is skipped, so the key zooms as before and formats nothing behind the File view (#2652).
         let id = if id == "view.zoomIn"
             && fired.source == FireSource::Key
+            && !self.backstage_open()
             && self.session.active().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty())
         {
             if fired.mods.shift || ctx.input(|i| i.modifiers.shift) { "format.superscript" } else { "format.subscript" }
@@ -405,7 +415,13 @@ impl SlideApp {
             id
         };
         match id {
-            "edit.paste" => self.paste(ctx, fired.pasted.clone()),
+            "edit.paste" | "edit.pasteText" if !["text", "html"].iter().any(|key| fired.command.params.get(*key).is_some()) => {
+                if id == "edit.pasteText" {
+                    self.paste_text(ctx);
+                } else {
+                    self.paste(ctx, fired.pasted.clone());
+                }
+            }
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
                 self.publish_clipboard(ctx, id == "edit.cut");
             }
