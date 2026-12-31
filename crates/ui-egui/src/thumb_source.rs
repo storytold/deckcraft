@@ -116,9 +116,18 @@ impl ThumbSource<ThumbKey> for DeckThumbs {
     }
 }
 
-/// Returns the shared deck thumbnail store.
+/// Returns the thumbnail store of the presentation being drawn: slide ids repeat across presentations, so each one
+/// shown in a window of its own keeps its own store.
 pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
-    Thumbnails::in_context(ctx, "deckcraft.slides", ThumbnailOptions::new())
+    let shown = ctx.data(|data| data.get_temp::<Option<u64>>(egui::Id::unique(SHOWN))).flatten();
+    Thumbnails::in_context(ctx, ("deckcraft.slides", shown), ThumbnailOptions::new())
+}
+
+const SHOWN: &str = "deckcraft.thumbs.shown";
+
+/// Sets the presentation whose thumbnails the pass being drawn shows.
+pub(crate) fn show_presentation(ctx: &egui::Context, uid: Option<u64>) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SHOWN), uid));
 }
 
 /// Shows a deck thumbnail picture.
