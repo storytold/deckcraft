@@ -453,9 +453,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         rec.devices.mic.status = super::record::devices::DeviceStatus::Unavailable;
         rec.devices.mic.failed = true;
     }
-    if show.held_media && rec.status == RecordStatus::Recording {
+    if show.held_media && !show.ended && rec.status == RecordStatus::Recording {
         // A held close or a slide opened while paused stopped/deferred show-owned media;
-        // resuming capture restarts the slide's autoplay and transition sound without
+        // resuming capture restarts the deferred clips and transition sound without
         // overriding a clip the presenter already played or paused by hand.
         show.held_media = false;
         let uid = show.doc_uid;
@@ -464,10 +464,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             app.media.play(uid, doc, super::media::TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
         }
         let pending: std::collections::HashSet<_> = show.pending_media.iter().map(|(id, _)| *id).collect();
-        for (id, _, clip) in crate::media::slide_media(doc, show.state.slide) {
-            if crate::show::play_on_enter(&clip, show.without_narration(doc)) && !pending.contains(&id) && app.media.status(id).is_none() {
-                app.media.play(uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
+        for id in std::mem::take(&mut show.deferred_media) {
+            if pending.contains(&id) || app.media.status(id).is_some() {
+                continue;
             }
+            let Some((_, _, clip)) = crate::media::slide_media(doc, show.state.slide).into_iter().find(|(sid, _, _)| *sid == id) else {
+                continue;
+            };
+            app.media.play(uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
         }
     }
     views::ui(ui, &mut rec, layout);

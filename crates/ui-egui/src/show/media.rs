@@ -69,7 +69,10 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0)),
                 // While the take is paused automatic media waits for Resume.
-                _ if held => deferred = true,
+                _ if held => {
+                    show.deferred_media.push(id);
+                    deferred = true;
+                }
                 _ => app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show),
             }
         }
@@ -105,10 +108,19 @@ pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) -> bool {
     show.pending_media.len() != before
 }
 
+/// The presenter took the clip over by hand: drop its deferred Resume start and any automatic cue
+/// already queued for it, so a later Resume cannot replay or resume it behind their back.
+pub(super) fn take_manual_control(show: &mut Show, id: ShapeId) -> bool {
+    let cancelled = cancel_pending_media(show, id);
+    show.deferred_media.retain(|deferred| *deferred != id);
+    show.media_cues.retain(|(cue_id, effect, _)| *cue_id != id || effect == MANUAL_TOGGLE);
+    cancelled
+}
+
 fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, id: ShapeId, effect: &str) {
     let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { return };
     // The presenter took over the clip: a start scheduled for it must not fire later.
-    let cancelled_start = cancel_pending_media(show, id);
+    let cancelled_start = if effect == MANUAL_TOGGLE { take_manual_control(show, id) } else { cancel_pending_media(show, id) };
     match effect {
         "toggle" | MANUAL_TOGGLE => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
         "pause" if cancelled_start && !app.media.is_playing(id) => {}

@@ -2711,3 +2711,43 @@ fn deleting_a_paused_slides_visit_keeps_its_ink_offset_after_undo() {
     assert_eq!(entry.5, 2500, "offset by the two-second paused visit before its deletion");
     assert_eq!(show.recorded.len(), 1, "only the stroke drawn after Resume is recorded");
 }
+
+/// Reaching the end screen is not entering another slide: media deferred while a take was paused
+/// must not start behind it after Resume.
+#[test]
+fn ending_the_show_drops_media_deferred_while_paused() {
+    let s = deckcraft_engine::Session::with_new();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    show.pause_recording(1.0);
+    let clip = deckcraft_model::ShapeId(7);
+    show.held_media = true;
+    show.held_transition_sound = Some((deckcraft_model::MediaId(0), false));
+    show.deferred_media.push(clip);
+    assert!(show.apply(ShowAction::End, &doc, 2.0));
+    assert!(show.ended);
+    assert!(!show.held_media, "no deferred Resume start survives the end screen");
+    assert!(show.held_transition_sound.is_none(), "no deferred transition sound survives the end screen");
+    assert!(show.deferred_media.is_empty(), "the end screen has no autoplay clips to start");
+}
+
+/// A manual media click takes the clip over: its deferred Resume start and any automatic cue
+/// still queued for it are dropped, so Resume cannot replay or pause it behind the presenter.
+#[test]
+fn a_manual_media_click_drops_its_deferred_start_and_queued_cues() {
+    let s = deckcraft_engine::Session::with_new();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    let clip = deckcraft_model::ShapeId(7);
+    let other = deckcraft_model::ShapeId(9);
+    show.deferred_media.push(clip);
+    show.media_cues.push((clip, "play".into(), 1.0));
+    show.media_cues.push((other, "play".into(), 1.0));
+    show.pending_media.push((clip, 3.0));
+    super::media::take_manual_control(&mut show, clip);
+    assert!(show.deferred_media.is_empty(), "the manually controlled clip is not started on Resume");
+    assert_eq!(show.media_cues, vec![(other, "play".into(), 1.0)], "the automatic cue for the clip is cancelled; other clips keep theirs");
+    assert!(show.pending_media.is_empty(), "the clip's delayed automatic start is cancelled too");
+}

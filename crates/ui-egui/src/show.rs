@@ -109,6 +109,9 @@ pub struct Show {
     pub(crate) held_media: bool,
     /// A transition sound whose slide was entered while the take was paused; Resume starts it.
     pub(crate) held_transition_sound: Option<(deckcraft_model::MediaId, bool)>,
+    /// Autoplay clips deferred while the take was paused; Resume starts exactly these unless the
+    /// presenter took one over by hand.
+    pub(crate) deferred_media: Vec<deckcraft_model::ShapeId>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
@@ -372,6 +375,7 @@ impl Show {
             save_memory_only: false,
             held_media: false,
             held_transition_sound: None,
+            deferred_media: Vec::new(),
             pause_slide: None,
             last_now: 0.0,
             paused_gesture_prefix: false,
@@ -1324,6 +1328,10 @@ impl Show {
             }
             ShowAction::End => {
                 self.ended = true;
+                // The end screen is not a slide: media deferred while paused must not start behind it.
+                self.held_media = false;
+                self.held_transition_sound = None;
+                self.deferred_media.clear();
                 if self.preview_only {
                     return false;
                 }

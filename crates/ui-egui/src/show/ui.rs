@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{cancel_pending_media, media_bar_height, media_bar_target, shapes_under_pointer, show_media};
+use super::media::{media_bar_height, media_bar_target, shapes_under_pointer, show_media};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, MicSlot, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -509,12 +509,13 @@ fn media_bar(
     let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", id.0)).max_rect(rect));
     let result = controls.show(&mut child);
     if result.toggle {
-        // The user took control: a delayed automatic start must not restart the clip later.
-        cancel_pending_media(show, id);
+        // The user took control: a delayed automatic start and any deferred Resume start must not
+        // restart the clip later.
+        super::media::take_manual_control(show, id);
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
-        cancel_pending_media(show, id);
+        super::media::take_manual_control(show, id);
         app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
     }
 }
