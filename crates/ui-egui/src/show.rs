@@ -658,6 +658,21 @@ impl Show {
         self.rehearse || (self.record && (self.capturing || self.record_view.captured))
     }
 
+    /// The slides carrying staged take data: the slides the take-settlement batch replaces.
+    pub(crate) fn take_touched_slides(&self) -> Vec<usize> {
+        let mut touched: Vec<usize> = self
+            .timings
+            .iter()
+            .map(|(i, _)| *i)
+            .chain(self.recorded.iter().map(|(i, ..)| *i))
+            .chain(self.narration.iter().map(|(i, ..)| *i))
+            .chain(self.laser_saved.iter().map(|(i, _)| *i))
+            .collect();
+        touched.sort_unstable();
+        touched.dedup();
+        touched
+    }
+
     /// Whether a recording take is still actively capturing.
     pub(crate) fn capture_active(&self) -> bool {
         self.record_view.status == record::RecordStatus::Recording

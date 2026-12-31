@@ -1051,22 +1051,6 @@ fn feather_mix(p: FeatherVertex, q: FeatherVertex, distance: &dyn Fn(Pos2) -> f3
     FeatherVertex { v, dist: distance(v.pos) }
 }
 
-/// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
-/// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
-#[allow(clippy::too_many_arguments)]
-fn paint_cameo(
-    painter: &egui::Painter,
-    texture: &TextureHandle,
-    shape: &Shape,
-    local: (f64, f64),
-    opacity: f64,
-    clip: Option<[f64; 4]>,
-    effective: (f64, f64, Affine),
-    to_screen: &dyn Fn(Point) -> Pos2,
-) {
-    painter.extend(cameo_shapes(texture, shape, local, opacity, clip, effective, to_screen));
-}
-
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
@@ -1126,22 +1110,6 @@ pub(crate) fn cameo_shapes(
         .map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::from_rgba_unmultiplied(0, 0, 0, v.color.a()) })
         .collect();
     vec![egui::Shape::mesh(backing), egui::Shape::mesh(mesh)]
-}
-
-/// [`paint_cameo`], but the caller clips the painter: the caller owns clipping because a Cameo
-/// may hang over the slide's edge or out of the zoom window.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_cameo_clipped(
-    painter: &egui::Painter,
-    texture: &TextureHandle,
-    shape: &Shape,
-    local: (f64, f64),
-    opacity: f64,
-    clip: Option<[f64; 4]>,
-    effective: (f64, f64, Affine),
-    to_screen: &dyn Fn(Point) -> Pos2,
-) {
-    paint_cameo(painter, texture, shape, local, opacity, clip, effective, to_screen);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
@@ -2387,7 +2355,8 @@ mod tests {
         assert!(!placed[0].1.grouped);
         let (gw, gh, back) = live_cameo_geometry(&placed[0].1, &state);
         assert_eq!((gw, gh), (x.w, x.h), "an ungrouped Cameo keeps its local outline");
-        assert_eq!(back, Affine::IDENTITY);
+        let probe = back * Point::new(3.0, 4.0);
+        assert!((probe.x - 3.0).abs() < 1e-9 && (probe.y - 4.0).abs() < 1e-9, "an ungrouped Cameo keeps the identity back map");
     }
 
     /// A recorded Cameo plays its clip in the picture frame; it is not a live camera layer, so

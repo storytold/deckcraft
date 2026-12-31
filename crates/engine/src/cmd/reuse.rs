@@ -1020,20 +1020,24 @@ mod reuse_ink_tests {
                 Ok(())
             })
             .unwrap();
-        source
-            .execute("ink.stroke", &json!({"index": 0, "points": [[800.0, 400.0], [900.0, 500.0]], "width": 4.0}))
-            .unwrap();
+        source.execute("ink.stroke", &json!({"index": 0, "points": [[800.0, 400.0], [900.0, 500.0]], "width": 4.0})).unwrap();
         let deck = source.doc().unwrap().doc.clone();
         let bytes = crate::cmd::file::save_bytes(&deck, "deckcraft").unwrap();
         let data = crate::cmd::base64_encode(&bytes);
 
         let mut dest = crate::Session::with_new();
         dest.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0]})).unwrap();
-        let reused = dest.active().unwrap().doc.slides.iter().find(|s| !s.shapes.is_empty()).cloned().expect("reused slide");
-        let ink = reused.shapes.iter().find_map(|sh| match &sh.kind {
-            crate::deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
-            _ => None,
-        });
+        let ink = dest
+            .active()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .flat_map(|slide| slide.shapes.iter())
+            .find_map(|sh| match &sh.kind {
+                deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
+                _ => None,
+            });
         let strokes = ink.expect("reused slide keeps its ink");
         let points = &strokes[0].points;
         assert!((points[0].0 - 400.0).abs() < 1e-6 && (points[0].1 - 200.0).abs() < 1e-6, "ink point scales with the slide: {points:?}");

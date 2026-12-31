@@ -324,6 +324,7 @@ impl ShowFrames {
     }
 
     /// The prepared current presenter picture.
+    #[cfg(test)]
     pub(crate) fn current_texture(&self) -> Option<&CachedTexture> {
         self.current.as_ref().map(|(_, texture)| texture)
     }
@@ -340,6 +341,7 @@ impl ShowFrames {
     }
 
     /// Retained current pixels, if their texture has not been evicted.
+    #[cfg(test)]
     pub(crate) fn current_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
         let key = &self.current.as_ref()?.0;
         self.store.as_ref()?.source(ctx, key, key.revision())
@@ -431,11 +433,7 @@ pub(crate) struct AncestorReveal {
 
 /// The transformed reveal windows of `id`'s animated ancestors, outer to inner. An invalid clip
 /// (an empty reveal window) hides the shape completely.
-fn ancestor_reveals(
-    shapes: &[deckcraft_model::Shape],
-    id: ShapeId,
-    anim: &impl Fn(ShapeId) -> ShapeState,
-) -> Vec<AncestorReveal> {
+fn ancestor_reveals(shapes: &[deckcraft_model::Shape], id: ShapeId, anim: &impl Fn(ShapeId) -> ShapeState) -> Vec<AncestorReveal> {
     let mut ancestors = Vec::new();
     crate::camera::group_ancestors(shapes, id, deckcraft_geom::Affine::IDENTITY, &mut ancestors);
     let mut out = Vec::new();
@@ -453,7 +451,7 @@ fn ancestor_reveals(
 }
 
 /// Clip paint shapes to the reveal windows of their ancestors, in outer-to-inner order.
-fn clip_by_ancestors(shapes: &mut Vec<egui::Shape>, reveals: Option<&Vec<AncestorReveal>>, view: &CanvasView) {
+fn clip_by_ancestors(shapes: &mut Vec<egui::Shape>, reveals: Option<&[AncestorReveal]>, view: &CanvasView) {
     let Some(reveals) = reveals else { return };
     for reveal in reveals {
         let [l, t, r, b] = reveal.clip;
@@ -732,10 +730,8 @@ pub(crate) fn prepare(
     }
     let top_order = |id: ShapeId| paint.iter().position(|&x| x == id).unwrap_or(usize::MAX);
     live_order.sort_by_key(|id| top_order(*id));
-    let reveals: Vec<(ShapeId, Vec<AncestorReveal>)> = live_order
-        .iter()
-        .map(|&id| (id, doc.slides.get(slide).map_or_else(Vec::new, |s| ancestor_reveals(&s.shapes, id, &anim))))
-        .collect();
+    let reveals: Vec<(ShapeId, Vec<AncestorReveal>)> =
+        live_order.iter().map(|&id| (id, doc.slides.get(slide).map_or_else(Vec::new, |s| ancestor_reveals(&s.shapes, id, &anim)))).collect();
     // A group the animation makes translucent is drawn as its own opacity layer; splitting its
     // children around a live child would apply that opacity twice and let overlapping siblings
     // show through each other, so its split stops at the group. Its children therefore stay in the
@@ -836,7 +832,7 @@ pub(crate) fn prepare(
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
-    show.frames.complete = if !show.presenter || (key.skip.is_empty() && key.fill.is_empty()) {
+    let complete = if !show.presenter || (key.skip.is_empty() && key.fill.is_empty()) {
         None
     } else {
         let mut full_key = key.clone();
@@ -867,6 +863,7 @@ pub(crate) fn prepare(
         });
         Some((full, texture))
     };
+    show.frames.complete = complete;
     show.frames.shown = Some(slide);
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
         show.remote_preview = show.frames.presenter_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
@@ -1131,7 +1128,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             let clipped = cx.painter.with_clip_rect(slide_rect);
             let effective = crate::camera::live_cameo_geometry(x, st);
             let mut shapes = crate::camera::cameo_shapes(texture, shape, x.local, st.opacity, st.clip, effective, &to_screen);
-            let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals);
+            let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals.as_slice());
             clip_by_ancestors(&mut shapes, reveals, &view);
             clipped.extend(shapes);
         } else {
@@ -1142,7 +1139,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             let reveal = state.as_ref().and_then(|state| state.clip);
             let mut video_shapes = Vec::new();
             if crate::media::paint_clip_clipped(&mut video_shapes, media, doc, frame.key.slide, *id, (doc_uid, *x, *rect, *cameo), clip, reveal) {
-                let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals);
+                let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals.as_slice());
                 clip_by_ancestors(&mut video_shapes, reveals, &view);
                 let video_clip = if clip.full_screen && media.is_playing_in(doc_uid, *id) { view.rect } else { slide_rect };
                 let mut clipped = cx.painter.with_clip_rect(video_clip);
@@ -1215,18 +1212,11 @@ mod reveal_tests {
         let group = deckcraft_model::Shape {
             id: ShapeId(1),
             xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 50.0, 200.0, 100.0)),
-            kind: deckcraft_model::ShapeKind::Group {
-                children: vec![child],
-                child: deckcraft_geom::Xfrm::new(0.0, 0.0, 200.0, 100.0),
-            },
+            kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 200.0, 100.0) },
             ..Default::default()
         };
         let state = |id: ShapeId| {
-            if id == ShapeId(1) {
-                ShapeState { clip: Some([0.25, 0.0, 0.75, 1.0]), ..Default::default() }
-            } else {
-                ShapeState::default()
-            }
+            if id == ShapeId(1) { ShapeState { clip: Some([0.25, 0.0, 0.75, 1.0]), ..Default::default() } } else { ShapeState::default() }
         };
         let reveals = ancestor_reveals(&[group], ShapeId(2), &state);
         assert_eq!(reveals.len(), 1, "one revealing ancestor");

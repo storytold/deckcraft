@@ -1222,11 +1222,7 @@ fn sim_history_step(app: &SlideApp, uid: u64, sim: &mut SlideSim, redo: bool) {
             let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return };
             let stack = if *from_redo { &doc.history.redo } else { &doc.history.undo };
             let Some(entry) = stack.get(*index) else { return };
-            (
-                SlideSim::from_doc(&entry.doc, &entry.selection).snap(),
-                DocId::Real(Arc::as_ptr(&entry.doc) as usize),
-                Arc::clone(&entry.doc),
-            )
+            (SlideSim::from_doc(&entry.doc, &entry.selection).snap(), DocId::Real(Arc::as_ptr(&entry.doc) as usize), Arc::clone(&entry.doc))
         }
     };
     // The engine's `restore` pushes the current state onto the opposite stack directly, without
@@ -1256,29 +1252,18 @@ fn sim_settle_take(app: &SlideApp, uid: Option<u64>, sims: &mut std::collections
     }
     // The slides the take's own batch replaces: every slide carrying saved timing, ink,
     // narration or laser, plus the `show.setup` presentation edit.
-    let mut touched: Vec<usize> = show
-        .timings
+    let touched = show.take_touched_slides();
+    let interaction = app
+        .session
+        .documents()
         .iter()
-        .map(|(i, _)| *i)
-        .chain(show.recorded.iter().map(|(i, ..)| *i))
-        .chain(show.narration.iter().map(|(i, ..)| *i))
-        .chain(show.laser_saved.iter().map(|(i, _)| *i))
-        .collect();
-    touched.sort_unstable();
-    touched.dedup();
-    let interaction = app.session.documents().iter().find(|d| d.uid == uid).and_then(|d| {
-        d.interaction.as_ref().filter(|i| !Arc::ptr_eq(&i.doc, &d.doc)).map(|i| (i.doc.clone(), i.selection.clone()))
-    });
+        .find(|d| d.uid == uid)
+        .and_then(|d| d.interaction.as_ref().filter(|i| !Arc::ptr_eq(&i.doc, &d.doc)).map(|i| (i.doc.clone(), i.selection.clone())));
     let Some(sim) = sims.get_mut(&uid) else { return };
     if let Some((interaction_doc, interaction_selection)) = interaction {
         let pre_drag = SlideSim::from_doc(&interaction_doc, &interaction_selection);
         let cost = deckcraft_engine::undo_cost(&interaction_doc, &sim.doc);
-        let entry = SimEntry::Snap {
-            snap: pre_drag.snap(),
-            doc_id: DocId::Real(Arc::as_ptr(&interaction_doc) as usize),
-            doc: interaction_doc,
-            cost,
-        };
+        let entry = SimEntry::Snap { snap: pre_drag.snap(), doc_id: DocId::Real(Arc::as_ptr(&interaction_doc) as usize), doc: interaction_doc, cost };
         push_sim_undo(app, uid, sim, entry);
     }
     let entry_doc = Arc::clone(&sim.doc);
@@ -1591,20 +1576,27 @@ fn collect_serializing_targets(
     // Any other undoable engine command replaces the document (`s.edit`), even when the
     // simulator does not model its edit: mark the document identity and the touched slide so
     // the undo stack (and its byte cost) still matches what the run path will produce.
-    if id != "edit.batch"
-        && let Some(uid) = uids.get(*active)
-        && deckcraft_engine::cmd::command_specs().iter().any(|spec| spec.id == id && spec.undoable)
+    if let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
-        sim.edit_doc();
-        if id == "design.slideSize" {
-            for index in 0..sim.doc.slides.len() {
-                sim.clone_slide(index);
-            }
-        } else if !sim.doc.slides.is_empty() {
-            let index = sim.current.min(sim.doc.slides.len() - 1);
+        mark_unmodeled_command(id, sim);
+    }
+}
+
+/// Mark an engine command the simulator does not model when it is undoable: `s.edit` replaces
+/// the presentation and the touched slide's `Arc`, so the undo stack sees a document change.
+fn mark_unmodeled_command(id: &str, sim: &mut SlideSim) {
+    if id == "edit.batch" || !deckcraft_engine::cmd::command_specs().iter().any(|spec| spec.id == id && spec.undoable) {
+        return;
+    }
+    sim.edit_doc();
+    if id == "design.slideSize" {
+        for index in 0..sim.doc.slides.len() {
             sim.clone_slide(index);
         }
+    } else if !sim.doc.slides.is_empty() {
+        let index = sim.current.min(sim.doc.slides.len() - 1);
+        sim.clone_slide(index);
     }
 }
 
@@ -2820,7 +2812,7 @@ mod tests {
         let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
         assert_eq!(reply["ok"], true, "the saveAs path is the later save's destination: {reply}");
         assert!(save_path.exists(), "the saves ran: {reply}");
-        let _ = std::fs::remove_file(save_path);
+        let _ = std::fs::remove_file(&save_path);
         let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
         let doc = app.session.active().expect("deck").doc.clone();
         let uid = app.session.active().expect("deck").uid;

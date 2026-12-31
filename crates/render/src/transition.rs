@@ -105,6 +105,7 @@ fn copy_opts<'a>(o: &RenderOpts<'a>) -> RenderOpts<'a> {
         state: o.state,
         skip: o.skip,
         skip_fill: o.skip_fill,
+        skip_group_shadow: o.skip_group_shadow,
         skip_text: o.skip_text,
         editing_text: o.editing_text,
         gif_times: o.gif_times,

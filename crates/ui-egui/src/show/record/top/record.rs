@@ -23,14 +23,7 @@ fn hint(status: RecordStatus) -> &'static str {
 }
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
-pub(super) fn ui(
-    app: &mut crate::SlideApp,
-    ui: &mut Ui,
-    show: &mut Show,
-    rec: &mut RecordView,
-    now: f64,
-    allow_start: bool,
-) -> bool {
+pub(super) fn ui(app: &mut crate::SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, allow_start: bool) -> bool {
     let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = crate::tl!(match rec.status {

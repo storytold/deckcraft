@@ -1653,8 +1653,20 @@ fn write_cameo_video_node(
     // Retained playback keeps the poster's visibility it was imported with; a new recording
     // without retained settings hides it while autoplaying and shows it while waiting for a click.
     let show = match playback {
-        Some(clip) => if clip.hide_while_not_playing { "0" } else { "1" },
-        None => if entry { "0" } else { "1" },
+        Some(clip) => {
+            if clip.hide_while_not_playing {
+                "0"
+            } else {
+                "1"
+            }
+        }
+        None => {
+            if entry {
+                "0"
+            } else {
+                "1"
+            }
+        }
     };
     let full_screen = playback.is_some_and(|clip| clip.full_screen);
     let video_attrs: &[(&str, &str)] = if full_screen { &[("fullScrn", "1")] } else { &[] };
