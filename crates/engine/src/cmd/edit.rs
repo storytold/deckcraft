@@ -225,8 +225,8 @@ fn copied_png(s: &Session, cmd: &str) -> Option<Vec<u8>> {
     let b = super::arrange::union_bounds(&xs)?.inflate(8.0, 8.0);
     let (w, h) = (b.width().max(1.0), b.height().max(1.0));
     let mut scale = PICTURE_SCALE.min((PICTURE_PIXELS / (w * h)).sqrt()).min(f64::from(deckcraft_render::MAX_SIDE) / w.max(h));
-    // The renderer rounds each side up to a whole pixel, which can carry the picture past the limit.
-    while (w * scale).ceil() * (h * scale).ceil() > PICTURE_PIXELS {
+    // The renderer rounds each side up to a whole pixel, which can carry the picture past either limit.
+    while (w * scale).ceil() * (h * scale).ceil() > PICTURE_PIXELS || (w.max(h) * scale).ceil() > f64::from(deckcraft_render::MAX_SIDE) {
         scale *= 0.999;
     }
     Some(draw_copied_shapes(s, cmd, scale).ok()?.0.to_png_at(deckcraft_render::dpi_for_scale(scale)))
