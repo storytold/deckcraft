@@ -78,7 +78,6 @@ struct Ctx<'a> {
     inline_media: HashMap<usize, Option<MediaId>>,
     /// The slides' outline numbering, by slide id and text type ([`doc::outline_numbering`]).
     numbering: HashMap<(u32, u32), Vec<Vec<text::Pf9>>>,
-    defaults: Props<'a>,
     /// Master shapes by master slide id and shape id, for slide shapes that inherit from one
     /// (`hspMaster`). Keyed by master too, so a shape id repeated in another master can't replace
     /// this master's shape.
@@ -102,7 +101,6 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         media: HashMap::new(),
         inline_media: HashMap::new(),
         numbering: doc::outline_numbering(&d.document),
-        defaults: draw::default_props(dgg),
         master_props: HashMap::new(),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -119,7 +117,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
     }
 
     // Main masters first, then title masters as layouts of theirs.
-    let mut masters: HashMap<u32, MasterInfo> = HashMap::new();
+    let mut masters: HashMap<u32, MasterInfo<'a>> = HashMap::new();
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::MAIN_MASTER) {
         if let Some(info) = cx.main_master(m, environment, size) {
             masters.insert(m.slide_id, info);
@@ -157,7 +155,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
 
 /// A converted master: where it went and what its slides inherit.
 #[derive(Clone)]
-struct MasterInfo {
+struct MasterInfo<'a> {
     index: usize,
     scheme: Scheme,
     styles: Arc<StyleSheet>,
@@ -165,6 +163,10 @@ struct MasterInfo {
     layout: Option<LayoutId>,
     /// This master's slide id, then its main master's for a title master.
     ids: Chain,
+    /// The text of the master's footer, where an asterisk stands for the footer a slide gives.
+    footer: String,
+    /// The master's background, for the slides that follow it with a colour scheme of their own.
+    background: Option<RawShape<'a>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -172,7 +174,7 @@ impl<'a> Ctx<'a> {
         self.p.alloc_id()
     }
 
-    fn main_master(&mut self, m: &Listed<'a>, environment: Option<Rec<'a>>, size: Size) -> Option<MasterInfo> {
+    fn main_master(&mut self, m: &Listed<'a>, environment: Option<Rec<'a>>, size: Size) -> Option<MasterInfo<'a>> {
         let scheme = scheme_of(&m.rec).unwrap_or(DEFAULT_SCHEME);
         let styles = Arc::new(StyleSheet::new(environment, Some(&m.rec)));
         let theme = self.theme(&scheme, &styles);
@@ -183,8 +185,14 @@ impl<'a> Ctx<'a> {
         let ids = [Some(m.slide_id), None];
         let scope = Scope { scheme, styles: &styles, outline: &m.outline, numbering: &[], master: true, masters: ids };
         master.background = drawing.background.as_ref().and_then(|b| self.background(b, &scope));
+        let mut footer = String::new();
         for raw in &drawing.shapes {
             if let Some(ph) = raw.placeholder.filter(|p| p.kind != 0) {
+                if ph_type(ph.kind) == Some(PhType::Footer)
+                    && let Some(block) = self.text_block(raw, &scope)
+                {
+                    footer = String::from_utf16_lossy(&block.chars);
+                }
                 // The master's placeholders set where new slides' placeholders go.
                 if let (Some(kind), Some(x)) = (ph_type(ph.kind), raw.anchor.map(|a| xfrm(&a, TOP, 0.0, false, false)))
                     && let Some(s) = master.shapes.iter_mut().find(|s| s.ph_type().is_some_and(|t| same_family(t, kind)))
@@ -229,11 +237,11 @@ impl<'a> Ctx<'a> {
         master.other_style = self.list_style(&styles, ty::OTHER, &scheme);
         let index = self.p.masters.len();
         self.p.masters.push(Arc::new(master));
-        Some(MasterInfo { index, scheme, styles, layout: None, ids })
+        Some(MasterInfo { index, scheme, styles, layout: None, ids, footer, background: drawing.background })
     }
 
     /// A title master: a layout of its main master holding its background and shapes.
-    fn title_master(&mut self, m: &Listed<'a>, masters: &mut HashMap<u32, MasterInfo>) {
+    fn title_master(&mut self, m: &Listed<'a>, masters: &mut HashMap<u32, MasterInfo<'a>>) {
         let atom = doc::slide_atom(&m.rec);
         let Some(parent) = masters.get(&atom.master_id).cloned() else { return };
         let scheme = if atom.follow_master_scheme { parent.scheme } else { scheme_of(&m.rec).unwrap_or(parent.scheme) };
@@ -269,7 +277,8 @@ impl<'a> Ctx<'a> {
             show_master_shapes: atom.follow_master_objects,
             ..Default::default()
         });
-        masters.insert(m.slide_id, MasterInfo { layout: Some(LayoutId(id)), scheme, ids, ..parent });
+        let background = if atom.follow_master_background { parent.background } else { drawing.background };
+        masters.insert(m.slide_id, MasterInfo { layout: Some(LayoutId(id)), scheme, ids, background, footer: parent.footer, ..parent });
     }
 
     fn remember_master_props(&mut self, master: u32, shapes: &[RawShape<'a>], depth: usize) {
@@ -319,7 +328,7 @@ impl<'a> Ctx<'a> {
         ls
     }
 
-    fn slide(&mut self, d: &Doc<'a>, s: &Listed<'a>, masters: &HashMap<u32, MasterInfo>, notes_of: &HashMap<u32, usize>) -> Option<Slide> {
+    fn slide(&mut self, d: &Doc<'a>, s: &Listed<'a>, masters: &HashMap<u32, MasterInfo<'a>>, notes_of: &HashMap<u32, usize>) -> Option<Slide> {
         let atom = doc::slide_atom(&s.rec);
         // An unknown master falls back to the first main master. Title masters share their main
         // master's index, so including them would tie, and HashMap order would pick the winner.
@@ -351,10 +360,20 @@ impl<'a> Ctx<'a> {
             })
             .collect();
         let scope = Scope { scheme, styles: &styles, outline: &s.outline, numbering: &numbering, master: false, masters: ids };
-        let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
+        let background = if !atom.follow_master_background {
+            drawing.background.as_ref().and_then(|b| self.background(b, &scope))
+        } else if scheme != master_scheme {
+            // The master's, in the slide's colours.
+            info.as_ref().and_then(|m| m.background.as_ref()).and_then(|b| self.background(b, &scope))
+        } else {
+            None
+        };
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // The slide's own headers and footers, else the document's for every slide.
-        if let Some(hf) = doc::headers_footers(&s.rec).or_else(|| doc::headers_footers(&d.document)) {
+        if let Some(mut hf) = doc::headers_footers(&s.rec).or_else(|| doc::headers_footers(&d.document)) {
+            if let Some(m) = info.as_ref().filter(|m| !m.footer.is_empty()) {
+                hf.footer_text = m.footer.replace('*', &hf.footer_text).trim().to_string();
+            }
             self.footers(&mut shapes, &hf);
         }
         let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
@@ -420,14 +439,17 @@ impl<'a> Ctx<'a> {
         TextBody::default()
     }
 
+    /// The fill of a slide or master. What it leaves out is white and solid, not what new shapes of
+    /// the presentation have.
     fn background(&mut self, raw: &RawShape<'a>, scope: &Scope) -> Option<Background> {
-        let props = self.props_of(raw, scope, false);
+        let props = raw.props.clone();
         let fill = self.fill(&props, scope, true)?;
         Some(Background::Fill { fill })
     }
 
     /// The shape's properties with what it inherits: its master shape's, then (for placeholders,
-    /// text boxes and picture frames) no fill and no line, then the drawing defaults.
+    /// text boxes and picture frames) no fill and no line. The drawing group's own properties are
+    /// what new shapes are given: a shape already in the file states everything it takes from them.
     fn props_of(&self, raw: &RawShape<'a>, scope: &Scope, unfilled: bool) -> Props<'a> {
         let mut props = raw.props.clone();
         let inherited =
@@ -438,7 +460,6 @@ impl<'a> Ctx<'a> {
         if unfilled {
             props.inherit(&no_fill_no_line());
         }
-        props.inherit(&self.defaults);
         props
     }
 
@@ -449,7 +470,7 @@ impl<'a> Ctx<'a> {
         let ph = raw.placeholder.filter(|p| p.kind != 0);
         let text_box = raw.shape_type == 202;
         // A picture frame (also an OLE object's frame) shows its picture with no fill or line of
-        // its own unless it says so; the drawing defaults' fill would cover a transparent picture.
+        // its own unless it says so; a shape's usual fill would cover a transparent picture.
         let picture_frame = raw.shape_type == PICTURE_FRAME;
         let props = self.props_of(raw, scope, ph.is_some() || text_box || picture_frame);
         let rot = props.fixed(prop::ROTATION).unwrap_or(0.0);
@@ -538,7 +559,8 @@ impl<'a> Ctx<'a> {
             return scope.scheme.get(usize::from(r)).copied().unwrap_or(Rgba::BLACK);
         }
         if flags & 0x10 != 0 {
-            // A system colour index; the high ones stand for the shape's own fill and line colours.
+            // A system colour index; the high ones stand for the shape's own fill and line colours,
+            // changed as the second byte says by the third's amount.
             let other = match r {
                 0xF0 => Some(prop::FILL_COLOR),
                 0xF1 => Some(prop::LINE_COLOR),
@@ -546,7 +568,7 @@ impl<'a> Ctx<'a> {
                 _ => None,
             };
             return match other.and_then(|id| props.get(id)) {
-                Some(o) if depth < 2 => self.color(o, props, scope, depth + 1),
+                Some(o) if depth < 2 => modified(self.color(o, props, scope, depth + 1), g, b),
                 _ => Rgba::BLACK,
             };
         }
@@ -905,6 +927,21 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// A colour changed as a `sysIndex` colour says: made darker or lighter by a factor of 255, or
+/// with an amount added to it, taken from it or it taken from the amount.
+fn modified(c: Rgba, how: u8, amount: u8) -> Rgba {
+    let by = u16::from(amount);
+    let scale = |v: u8| (u16::from(v) * by / 255) as u8;
+    let f = |v: u8| match how & 0xF {
+        1 => scale(v),
+        2 => 255 - scale(255 - v),
+        3 => v.saturating_add(amount),
+        4 => v.saturating_sub(amount),
+        5 => amount.saturating_sub(v),
+        _ => v,
+    };
+    Rgba::rgb(f(c.r), f(c.g), f(c.b))
+}
 fn text_color(c: TextColor, scheme: &Scheme) -> Rgba {
     match c {
         TextColor::Rgb(r, g, b) => Rgba::rgb(r, g, b),

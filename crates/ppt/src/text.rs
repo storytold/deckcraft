@@ -386,7 +386,11 @@ impl StyleSheet {
             }
         }
         if let Some(m) = master {
-            for r in m.children_of(rt::TEXT_MASTER_STYLE) {
+            // Text in no placeholder is styled for the whole document. A master's own style for it is
+            // not what the text on its slides has.
+            let document_wide = |r: &Rec| u32::from(r.instance) == ty::OTHER && s.types.get(ty::OTHER as usize).is_some_and(Option::is_some);
+            let styles: Vec<Rec> = m.children_of(rt::TEXT_MASTER_STYLE).filter(|r| !document_wide(r)).collect();
+            for r in styles {
                 if let Some(slot) = s.types.get_mut(usize::from(r.instance)) {
                     *slot = Some(read_master_style(&r));
                 }

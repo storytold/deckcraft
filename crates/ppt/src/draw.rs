@@ -97,7 +97,7 @@ impl<'a> Props<'a> {
         }
     }
 
-    /// Fill gaps from another set (a master shape's or the drawing defaults).
+    /// Fill gaps from another set (a master shape's).
     pub fn inherit(&mut self, other: &Props<'a>) {
         for (k, v) in &other.map {
             self.fill_gap(*k, *v);
@@ -107,7 +107,7 @@ impl<'a> Props<'a> {
     /// Add `v` for `id` where this set doesn't say it already. A boolean property word ([MS-ODRAW]:
     /// the last id of each 64-id group) holds sixteen flags, each with its own `fUse` bit 16
     /// places up, so it is merged flag by flag: a shape that sets only `fNoFillHitTest` still
-    /// inherits `fFilled` from its master or the defaults.
+    /// inherits `fFilled` from its master.
     fn fill_gap(&mut self, id: u16, v: PropVal<'a>) {
         match self.map.get_mut(&id) {
             None => {
@@ -327,17 +327,6 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         s.props.add_table(t);
     }
     s
-}
-
-/// The drawing-wide default properties (`OfficeArtDggContainer`'s `FOPT`).
-pub fn default_props<'a>(dgg: Option<Rec<'a>>) -> Props<'a> {
-    let mut p = Props::default();
-    if let Some(dgg) = dgg {
-        for t in dgg.children().filter(|r| matches!(r.kind, rt::FOPT | rt::SECONDARY_FOPT | rt::TERTIARY_FOPT)) {
-            p.add_table(&t);
-        }
-    }
-    p
 }
 
 #[cfg(test)]
