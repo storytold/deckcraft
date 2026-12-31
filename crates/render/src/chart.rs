@@ -1448,6 +1448,38 @@ struct TrendlineLayout<'a> {
     to_axis: &'a dyn Fn(bool, f64) -> f64,
 }
 
+fn draw_trendline_path(ctx: &mut RenderContext, rctx: &Ctx, t: &deckcraft_model::chart::Trendline, ti: usize, path: &BezPath, plot: Rect, m: Affine) {
+    let default_ink = TREND_INK.get(ti % TREND_INK.len()).copied().unwrap_or(Rgba::rgb(0x22, 0x22, 0x22));
+    let resolved_fill = match t.line.as_ref().and_then(|l| l.fill.as_ref()) {
+        Some(Fill::None) => return,
+        Some(Fill::Solid { .. }) => None,
+        Some(Fill::Gradient(g)) if !g.stops.is_empty() => None,
+        Some(Fill::Pattern(p)) => Some(Fill::solid(p.fg.clone())),
+        _ => Some(Fill::solid(ColorRef::rgb(default_ink))),
+    };
+    ctx.set_transform(m);
+    ctx.push_clip_layer(&plot.to_path(0.1));
+    match t.line.as_ref() {
+        Some(line) => {
+            let lw = line.width.filter(|w| w.is_finite()).unwrap_or(1.6).max(0.0);
+            if let Some(fill) = resolved_fill {
+                let mut resolved = line.clone();
+                resolved.fill = Some(fill);
+                crate::stroke(ctx, rctx, &resolved, None, path, None, m, lw, 1.0);
+            } else {
+                crate::stroke(ctx, rctx, line, None, path, None, m, lw, 1.0);
+            }
+        }
+        None => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(default_ink, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(1.6).with_dashes(0.0, [6.0, 3.5]).with_caps(kurbo::Cap::Round));
+            ctx.stroke_path(path);
+        }
+    }
+    ctx.pop_layer();
+}
+
 fn draw_trendlines(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, layout: TrendlineLayout<'_>) {
     let TrendlineLayout { plot, band, slot, xscale, ncat, horiz, base, text_col, to_axis } = layout;
     let mut label_n = 0usize;
@@ -1521,11 +1553,7 @@ fn draw_trendlines(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, la
             if !any {
                 continue;
             }
-            ctx.set_transform(m);
-            let ink = TREND_INK.get(ti % TREND_INK.len()).copied().unwrap_or(Rgba::rgb(0x22, 0x22, 0x22));
-            ctx.set_paint(color(ink, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(1.6).with_dashes(0.0, [6.0, 3.5]).with_caps(kurbo::Cap::Round));
-            ctx.stroke_path(&path);
+            draw_trendline_path(ctx, rctx, t, ti, &path, plot, m);
             let caption = t.caption(&fit);
             if caption.is_empty() {
                 continue;

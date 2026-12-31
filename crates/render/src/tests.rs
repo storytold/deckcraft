@@ -3934,6 +3934,91 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
 }
 
 #[test]
+fn chart_trendline_uses_line_style_and_respects_no_fill() {
+    use deckcraft_model::style::{Line, PatternFill};
+    let base_chart = |trend: Option<Trendline>| {
+        let mut t = trend.unwrap_or_else(|| Trendline { kind: TrendlineType::Linear, ..Default::default() });
+        t.disp_eq = false;
+        t.disp_r_sqr = false;
+        let mut c = trend_chart("T", ChartType::Line, &[10.0, 20.0, 30.0, 40.0], t, 50.0);
+        c.title = None;
+        c
+    };
+    let render = |c: Chart, id: u32| {
+        let sh =
+            Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(40.0, 40.0, 300.0, 200.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+
+    let styled =
+        Trendline { kind: TrendlineType::Linear, line: Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)), 3.0)), ..Default::default() };
+    let img = render(base_chart(Some(styled)), 921);
+    let mut red = 0usize;
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let px = img.pixel(x, y);
+            if px[0] > 180 && px[1] < 100 && px[2] < 100 {
+                red += 1;
+            }
+        }
+    }
+    assert!(red > 50, "expected styled #DC4A3D trendline pixels, found {red}");
+
+    let mut plain = base_chart(None);
+    plain.series[0].trendlines.clear();
+    let img_none = render(plain, 922);
+
+    let hidden = Trendline { kind: TrendlineType::Linear, line: Some(Line::none()), ..Default::default() };
+    let img_hidden = render(base_chart(Some(hidden)), 923);
+    for y in 0..img_none.height {
+        for x in 0..img_none.width {
+            assert_eq!(img_hidden.pixel(x, y), img_none.pixel(x, y), "noFill trendline must match no trendline at ({x}, {y})");
+        }
+    }
+
+    // Wide trendline strokes must clip to the plot area (inside chart margins and axis gutters),
+    // not merely to the outer chart frame (40..340, 40..240).
+    let wide =
+        Trendline { kind: TrendlineType::Linear, line: Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)), 60.0)), ..Default::default() };
+    let img_wide = render(base_chart(Some(wide)), 924);
+    for y in 0..img_wide.height {
+        for x in 0..img_wide.width {
+            let outside_plot = !(65..328).contains(&x) || !(48..216).contains(&y);
+            if outside_plot {
+                let px = img_wide.pixel(x, y);
+                assert!(!(px[0] > 180 && px[1] < 100 && px[2] < 100), "wide trendline leaked outside plot area at ({x}, {y}): {px:?}");
+            }
+        }
+    }
+
+    // Pattern-filled trendlines draw with their foreground colour rather than falling back to black.
+    let pattern = Trendline {
+        kind: TrendlineType::Linear,
+        line: Some(Line {
+            fill: Some(Fill::Pattern(PatternFill {
+                preset: "dkDnDiag".into(),
+                fg: ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)),
+                bg: ColorRef::rgb(Rgba::WHITE),
+            })),
+            width: Some(3.0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let img_pat = render(base_chart(Some(pattern)), 925);
+    let mut pat_red = 0usize;
+    for y in 0..img_pat.height {
+        for x in 0..img_pat.width {
+            let px = img_pat.pixel(x, y);
+            if px[0] > 180 && px[1] < 100 && px[2] < 100 {
+                pat_red += 1;
+            }
+        }
+    }
+    assert!(pat_red > 50, "pattern-filled trendline should draw foreground #DC4A3D pixels, found {pat_red}");
+}
+
+#[test]
 fn chart_outer_border_strokes_inside_frame_and_respects_no_fill() {
     use deckcraft_model::style::Line;
     let mut c = Chart::sample(ChartType::Column);

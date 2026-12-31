@@ -1226,6 +1226,7 @@ fn series_from(s: cd_chart::Series) -> dm_chart::Series {
                 intercept: t.intercept,
                 disp_eq: t.disp_eq,
                 disp_r_sqr: t.disp_r_sqr,
+                line: None,
             })
             .collect(),
         error_bars: s.error_bars.map(|e| dm_chart::ErrorBars {
@@ -1388,6 +1389,42 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
+fn solid_fill_has_valid_color(solid: &craft_xml::El) -> bool {
+    solid.elements().any(|c| match c.local() {
+        "srgbClr" => c.attr_local("val").and_then(deckcraft_color::Rgba::from_hex).is_some(),
+        "schemeClr" => c.attr_local("val").and_then(deckcraft_color::SchemeSlot::from_xml).is_some(),
+        "sysClr" | "prstClr" | "scrgbClr" | "hslClr" => true,
+        _ => false,
+    })
+}
+
+fn apply_trendline_lines(raw: &str, series: &mut [dm_chart::Series]) {
+    let Ok(root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
+        return;
+    };
+    let Some(pa) = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")]) else {
+        return;
+    };
+    let sers = pa.elements().flat_map(|g| g.children(craft_xml::Local("ser")));
+    for (ser_el, dst_ser) in sers.zip(series.iter_mut()) {
+        let trends = ser_el.children(craft_xml::Local("trendline")).filter(|t| {
+            t.child(craft_xml::Local("trendlineType")).and_then(|e| e.attr_local("val")).and_then(dm_chart::TrendlineType::from_xml).is_some()
+        });
+        for (t_el, dst_t) in trends.zip(dst_ser.trendlines.iter_mut()) {
+            dst_t.line = t_el.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")]).map(|ln| {
+                let mut line = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
+                // Leave fill unset instead of defaulting to black when a solidFill color is invalid or unsupported.
+                if let Some(solid) = ln.child(craft_xml::Local("solidFill"))
+                    && !solid_fill_has_valid_color(solid)
+                {
+                    line.fill = None;
+                }
+                line
+            });
+        }
+    }
+}
+
 fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
     let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
     let ln = root.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
@@ -1448,6 +1485,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     };
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
+        apply_trendline_lines(raw, &mut out.series);
         out.chart_line = read_chart_line(raw);
     }
     out
