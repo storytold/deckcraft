@@ -1,6 +1,7 @@
 mod anchor;
 mod anim_auto_reverse;
 mod chart_embed;
+mod chart_major_gridlines;
 mod chart_series_dash;
 mod comments;
 mod corpus;

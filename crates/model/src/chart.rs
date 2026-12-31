@@ -337,6 +337,9 @@ pub struct Chart {
     pub title_size: Option<f64>,
     pub data_labels: bool,
     pub gridlines: bool,
+    /// Major gridline styling (`c:majorGridlines/c:spPr/a:ln`) on the primary value axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gridlines_line: Option<Line>,
     /// `c:minorGridlines` on the value axis: five to a major unit, between the major ones.
     pub minor_gridlines: bool,
     pub axis_titles: (Option<String>, Option<String>),
@@ -480,6 +483,7 @@ impl Default for Chart {
             title_size: None,
             data_labels: false,
             gridlines: true,
+            gridlines_line: None,
             minor_gridlines: false,
             axis_titles: (None, None),
             style: 2,
