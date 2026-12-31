@@ -1,4 +1,4 @@
-use super::{NO_ID_SPACE, Result, Session, Value, bad, bool_or, bool_param, edit_geometry, edit_shapes, f64_param, json};
+use super::{NO_ID_SPACE, Result, Session, Value, bad, bool_or, bool_param, edit_geometry, edit_shapes, f64_param, json, require_any};
 
 /// `picture.crop`. By default the box follows the crop and the image keeps its size and place
 /// ([`crate::cmd::crop::crop_keeping_scale`]), as PowerPoint crops; `keepFrame: true` keeps the
@@ -25,6 +25,7 @@ pub(super) fn crop(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn picture_adjust(s: &mut Session, p: &Value) -> Result<Value> {
+    require_any(p, "picture.adjust", &["brightness", "contrast", "saturation", "grayscale", "transparency", "reset"])?;
     edit_shapes(s, p, "picture.adjust", |sh| {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
             let a = &mut fill.adjust;
@@ -59,6 +60,8 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
             fill.alpha = None;
             if let Some(a) = fill.artistic.take() {
                 fill.media = a.original;
+                // The restored original is not the bitmap the retained vector describes.
+                fill.svg = None;
             }
         }
         sh.effects = None;
@@ -74,6 +77,7 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     edit_shapes(s, p, "picture.change", |sh| {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
             fill.media = media;
+            fill.svg = None;
             fill.crop = [0.0; 4];
             fill.artistic = None;
         }

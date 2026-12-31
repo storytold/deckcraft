@@ -14,7 +14,9 @@ use deckcraft_model::{
 };
 use serde_json::{Value, json};
 
-use super::{CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, current_shapes, has_selection, shape_of, str_param, targets, xfrm_of};
+use super::{
+    CommandSpec, NO_ID_SPACE, NOTHING_SELECTED, bad, bool_or, cmd, current_shapes, has_doc, has_selection, shape_of, str_param, targets, xfrm_of,
+};
 use crate::{EngineError, Result, Session};
 
 mod diagrams;
@@ -173,6 +175,20 @@ pub fn is_kind(k: &str) -> bool {
     LAYOUTS.iter().any(|(id, _)| *id == k)
 }
 
+// Session::execute_unguarded defers explicit ids to the handlers only for selection errors.
+fn selected_diagram(s: &Session) -> std::result::Result<Diagram, String> {
+    has_doc(s)?;
+    s.active().and_then(selected).map(|(_, diagram)| diagram).ok_or_else(|| NOTHING_SELECTED.into())
+}
+
+fn has_diagram(s: &Session) -> std::result::Result<(), String> {
+    selected_diagram(s).map(|_| ())
+}
+
+fn has_diagram_node(s: &Session) -> std::result::Result<(), String> {
+    selected_diagram(s).and_then(|diagram| if diagram.nodes.is_empty() { Err(NOTHING_SELECTED.into()) } else { Ok(()) })
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -181,7 +197,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Create Graphic"],
             None,
             "{id?} → {id, kind, nodes: [{text, level}]} (id: the Diagram group or one of its shapes; default the selection)",
-            has_selection,
+            has_diagram,
             nodes
         ),
         cmd!(
@@ -190,7 +206,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Create Graphic"],
             None,
             "{id?, nodes?: [{text, level}], lines?: [string] (leading tabs set the level), index?, text?, title?} (index + text edits one node; title: its Name and Title box)",
-            has_selection,
+            has_diagram,
             set_nodes
         ),
         cmd!(
@@ -199,7 +215,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Create Graphic"],
             None,
             "{id?, index?, position?: after|before|below|above|assistant, text?} → {index} (default: after the last node)",
-            has_selection,
+            has_diagram,
             add_node
         ),
         cmd!(
@@ -208,18 +224,18 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Create Graphic"],
             None,
             "{id?, index} (its sub-points move up one level)",
-            has_selection,
+            has_diagram,
             remove_node
         ),
-        cmd!("smartArt.promote", "Promote", ["Diagram Design", "Create Graphic"], None, "{id?, index}", has_selection, promote),
-        cmd!("smartArt.demote", "Demote", ["Diagram Design", "Create Graphic"], None, "{id?, index}", has_selection, demote),
+        cmd!("smartArt.promote", "Promote", ["Diagram Design", "Create Graphic"], None, "{id?, index}", has_diagram_node, promote),
+        cmd!("smartArt.demote", "Demote", ["Diagram Design", "Create Graphic"], None, "{id?, index}", has_diagram_node, demote),
         cmd!(
             "smartArt.layout",
             "Change Layout",
             ["Diagram Design", "Layouts"],
             None,
-            "{id?, kind: list|blockList|hBulletList|process|chevron|verticalProcess|stepUp|cycle|blockCycle|radial|hierarchy|pyramid|invertedPyramid|matrix|titledMatrix|pictureList|pictureCaption|pictureProcess|pictureHList|timeline|venn|target|textCycle|continuousCycle|horizontalHierarchy|gridMatrix|gear|funnel|segmentedCycle|multidirectionalCycle|orgChart|halfCircleOrgChart|cycleMatrix|segmentedPyramid|pie|nameTitleOrgChart|verticalBoxList|trapezoidList|tableList|accentProcess|continuousBlockProcess|bendingProcess|linearVenn|stackedVenn|nestedTarget}",
-            has_selection,
+            "{id?, kind: list|blockList|hBulletList|process|chevron|verticalProcess|stepUp|cycle|blockCycle|radial|hierarchy|pyramid|invertedPyramid|matrix|titledMatrix|pictureList|pictureCaption|pictureProcess|pictureHList|timeline|venn|target|textCycle|continuousCycle|horizontalHierarchy|gridMatrix|gear|funnel|segmentedCycle|multidirectionalCycle|orgChart|halfCircleOrgChart|cycleMatrix|segmentedPyramid|pie|nameTitleOrgChart|verticalBoxList|trapezoidList|tableList|accentProcess|continuousBlockProcess|bendingProcess|linearVenn|stackedVenn|nestedTarget} → {id, ids: the regenerated shapes}",
+            has_diagram,
             change_layout
         ),
         cmd!(
@@ -237,7 +253,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Reset"],
             None,
             "{id?} → {id} (the graphic becomes a text box of its outline, bulleted by level)",
-            has_selection,
+            has_diagram,
             to_text
         ),
         cmd!(
@@ -246,7 +262,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Reset"],
             None,
             "{id?} (the graphic becomes a plain group of its shapes; the outline is dropped)",
-            has_selection,
+            has_diagram,
             to_shapes
         ),
         cmd!(
@@ -255,7 +271,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Diagram Design", "Create Graphic"],
             None,
             "{id?, index, data?: base64 | path?: string | reset?: bool} (the node's picture placeholder in picture layouts)",
-            has_selection,
+            has_diagram,
             set_picture
         ),
         cmd!(
@@ -263,8 +279,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Diagram Styles",
             ["Diagram Design", "Diagram Styles"],
             None,
-            "{id?, style: flat|subtle|intense|outline|polished|inset|cartoon|powder|brick}",
-            has_selection,
+            "{id?, style: flat|subtle|intense|outline|polished|inset|cartoon|powder|brick} → {id, ids: the regenerated shapes}",
+            has_diagram,
             change_style
         ),
         cmd!(
@@ -272,8 +288,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Colors",
             ["Diagram Design", "Diagram Styles"],
             None,
-            "{id?, colors: colorful|range23|range34|range45|range56|accent1|…|accent6|accent1Grad|…|accent6Grad}",
-            has_selection,
+            "{id?, colors: colorful|range23|range34|range45|range56|accent1|…|accent6|accent1Grad|…|accent6Grad} → {id, ids: the regenerated shapes}",
+            has_diagram,
             change_colors
         ),
     ]
@@ -292,6 +308,74 @@ mod tests {
             .enumerate()
             .map(|(i, l)| DiagramNode { text: format!("n{i}"), level: *l, picture: None, assistant: false, title: String::new() })
             .collect()
+    }
+
+    #[test]
+    fn command_eligibility_follows_the_selected_diagram_and_its_nodes() -> Result<()> {
+        let edits = [
+            "smartArt.nodes",
+            "smartArt.setNodes",
+            "smartArt.addNode",
+            "smartArt.removeNode",
+            "smartArt.layout",
+            "smartArt.toText",
+            "smartArt.toShapes",
+            "smartArt.picture",
+            "smartArt.style",
+            "smartArt.colors",
+        ];
+        let node_edits = ["smartArt.promote", "smartArt.demote"];
+        let enabled = |s: &Session, id: &str| crate::find_command(id).is_some_and(|spec| spec.info(s).enabled);
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"}))?;
+        assert!(edits.iter().chain(&node_edits).all(|id| !enabled(&s, id)));
+        assert!(enabled(&s, "insert.smartArt"));
+
+        s.execute("insert.textBox", &json!({"text": "Plan\nBuild"}))?;
+        assert!(edits.iter().chain(&node_edits).all(|id| !enabled(&s, id)));
+        assert!(enabled(&s, "smartArt.fromText"));
+        let graphic = s.execute("smartArt.fromText", &json!({"kind": "process"}))?["id"].clone();
+        assert!(edits.iter().chain(&node_edits).all(|id| enabled(&s, id)));
+
+        let child = s
+            .doc()?
+            .selected_shapes()
+            .into_iter()
+            .find_map(|shape| match &shape.kind {
+                ShapeKind::Group { children, .. } => children.first().map(|child| child.id.0),
+                _ => None,
+            })
+            .ok_or_else(|| EngineError::Other("diagram has no child".into()))?;
+        s.execute("selection.select", &json!({"id": child}))?;
+        assert!(edits.iter().chain(&node_edits).all(|id| enabled(&s, id)));
+        assert_eq!(s.execute("smartArt.nodes", &json!({}))?["id"], graphic);
+
+        s.execute("smartArt.setNodes", &json!({"nodes": []}))?;
+        assert!(edits.iter().all(|id| enabled(&s, id)));
+        assert!(node_edits.iter().all(|id| !enabled(&s, id)));
+        assert!(s.execute("smartArt.promote", &json!({"index": 0})).is_err());
+        assert!(s.execute("smartArt.demote", &json!({"index": 0})).is_err());
+        s.execute("selection.select", &json!({"id": graphic, "toggle": true}))?;
+        assert!(edits.iter().chain(&node_edits).all(|id| !enabled(&s, id)));
+        assert_eq!(s.execute("smartArt.nodes", &json!({"id": graphic}))?["id"], graphic);
+        assert!(s.execute("smartArt.promote", &json!({"id": graphic, "index": 0})).is_err());
+        assert!(s.execute("smartArt.demote", &json!({"id": graphic, "index": 0})).is_err());
+        s.execute("smartArt.addNode", &json!({"id": graphic, "index": null, "text": "Ship"}))?;
+        assert!(node_edits.iter().all(|id| enabled(&s, id)));
+
+        let text = s.execute("insert.textBox", &json!({"text": "Notes"}))?["id"].clone();
+        assert!(edits.iter().chain(&node_edits).all(|id| !enabled(&s, id)));
+        assert!(s.execute("smartArt.style", &json!({"id": text, "style": "outline"})).is_err());
+        s.execute("smartArt.style", &json!({"id": graphic, "style": "outline"}))?;
+        assert!(selected(s.doc()?).is_some_and(|(_, diagram)| diagram.style == "outline"));
+        assert!(s.execute("smartArt.promote", &json!({"id": graphic, "index": 100})).is_err());
+        s.execute("selection.select", &json!({"id": graphic, "toggle": true}))?;
+        assert!(edits.iter().chain(&node_edits).all(|id| !enabled(&s, id)));
+        s.execute("smartArt.nodes", &json!({"id": graphic}))?;
+        assert!(enabled(&s, "insert.smartArt"));
+        s.execute("insert.smartArt", &json!({"kind": "cycle", "items": ["A", "B"]}))?;
+        assert!(edits.iter().chain(&node_edits).all(|id| enabled(&s, id)));
+        Ok(())
     }
 
     #[test]

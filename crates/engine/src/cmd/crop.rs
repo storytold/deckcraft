@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Crop",
             ["Picture Format", "Size", "Crop"],
             None,
-            "{on?: bool (default: toggle), id?} — show the crop handles on one selected picture: drag them to crop, drag the picture to move it inside, its round handles to scale it; Enter, Escape or a click elsewhere ends",
+            "{on?: bool (default: toggle), id?} — show the crop handles on one selected picture: drag them to crop, drag the picture to move it inside, its round handles to scale it (Shift on a corner crop handle keeps the box's proportions, Alt/Option crops the opposite side the same way); Enter, Escape, a double-click or a click elsewhere ends",
             has_one_picture,
             crop_mode
         ),
@@ -70,6 +70,14 @@ pub fn croppable(sh: &Shape) -> bool {
     matches!(&sh.kind, ShapeKind::Picture { fill } if stretch_inset(fill).is_some())
 }
 
+/// Whether crop mode works on `sh`: a [`croppable`] picture the renderer draws in its box's own
+/// frame. A turned or flipped one saved with `rotWithShape="0"` keeps to the slide's axes instead,
+/// so the crop handles would not sit on what is drawn.
+pub fn crops_in_place(sh: &Shape) -> bool {
+    let turned = sh.xfrm.is_some_and(|x| x.rot != 0.0 || x.flip_h || x.flip_v);
+    croppable(sh) && !matches!(&sh.kind, ShapeKind::Picture { fill } if fill.upright && turned)
+}
+
 /// Why nothing in `shapes` can be cropped, or `Ok` when one can.
 fn check_croppable(shapes: &[&Shape]) -> std::result::Result<(), String> {
     if shapes.iter().any(|sh| croppable(sh)) {
@@ -89,11 +97,16 @@ pub fn has_picture(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+const NOT_IN_PLACE: &str = "a picture that doesn't rotate with its shape can't be cropped with handles while turned or flipped";
+
 /// Crop mode works on one picture: with anything else selected too it is off.
 pub fn has_one_picture(s: &Session) -> std::result::Result<(), String> {
     has_selection(s)?;
     match s.active().map(|d| d.selected_shapes()).as_deref() {
-        Some([sh]) => check_croppable(&[*sh]),
+        Some([sh]) => {
+            check_croppable(&[*sh])?;
+            if crops_in_place(sh) { Ok(()) } else { Err(NOT_IN_PLACE.into()) }
+        }
         _ => Err("select one picture".into()),
     }
 }
@@ -198,6 +211,27 @@ pub fn drag_frame(w: f64, h: f64, handle: u8, d: deckcraft_geom::Vec2) -> Rect {
     Rect::new(x0, y0, x1, y1)
 }
 
+/// [`drag_frame`] with the modifier keys: `keep` holds the box's proportions on a corner, and
+/// `centred` moves the opposite side the other way by as much.
+pub fn drag_frame_with(w: f64, h: f64, handle: u8, d: deckcraft_geom::Vec2, keep: bool, centred: bool) -> Rect {
+    let [l, t, r, b] = sides(handle);
+    let keep = keep && (l || r) && (t || b);
+    let f = if keep { drag_image(Rect::new(0.0, 0.0, w, h), handle, d, false) } else { drag_frame(w, h, handle, d) };
+    if !centred {
+        return f;
+    }
+    // Both sides move by what the dragged one did; the centre stays.
+    let (mut nw, mut nh) = (2.0 * f.width() - w, 2.0 * f.height() - h);
+    if keep {
+        let k = (nw / w).max(MIN_SIDE / w.min(h).max(1e-9));
+        (nw, nh) = (w * k, h * k);
+    } else {
+        nw = nw.max(MIN_SIDE);
+        nh = nh.max(MIN_SIDE);
+    }
+    Rect::new((w - nw) / 2.0, (h - nh) / 2.0, (w + nw) / 2.0, (h + nh) / 2.0)
+}
+
 /// The image's own handle `handle` dragged by local `d`, the opposite side staying put. Corners
 /// keep the picture's proportions (`free` lets them go); sides stretch one way.
 pub fn drag_image(img: Rect, handle: u8, d: deckcraft_geom::Vec2, free: bool) -> Rect {
@@ -267,6 +301,9 @@ fn crop_target(s: &Session, p: &Value, cmd: &str) -> Result<ShapeId> {
     if !croppable(sh) {
         return Err(bad(cmd, "a tiled picture can't be cropped"));
     }
+    if !crops_in_place(sh) {
+        return Err(bad(cmd, NOT_IN_PLACE));
+    }
     if sh.locked {
         return Err(bad(cmd, "the object is locked"));
     }
@@ -283,6 +320,11 @@ fn crop_mode(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"cropping": Value::Null}));
     }
     let id = crop_target(s, p, "picture.cropMode")?;
+    enter_crop(s, id)?;
+    Ok(json!({"cropping": id.0}))
+}
+
+fn enter_crop(s: &mut Session, id: ShapeId) -> Result<()> {
     s.select(|_, sel| {
         sel.shapes = vec![id];
         sel.text = None;
@@ -291,7 +333,7 @@ fn crop_mode(s: &mut Session, p: &Value) -> Result<Value> {
     s.tool.edit_points = None;
     s.tool.edit_vertex = None;
     s.tool.crop = Some(id);
-    Ok(json!({"cropping": id.0}))
+    Ok(())
 }
 
 /// Each target picture's box (slide points), stretch inset (`None` when tiled) and crop, before
@@ -405,9 +447,9 @@ fn crop_aspect(s: &mut Session, p: &Value) -> Result<Value> {
     let r = store(s, "picture.cropAspect", &out)?;
     // Then straight into crop mode to adjust it, as PowerPoint does.
     if let [(id, ..)] = out.as_slice()
-        && s.doc()?.shapes().iter().any(|sh| sh.id == *id)
+        && s.doc()?.shapes().iter().any(|sh| sh.id == *id && crops_in_place(sh))
     {
-        s.tool.crop = Some(*id);
+        enter_crop(s, *id)?;
     }
     Ok(r)
 }
@@ -479,6 +521,19 @@ mod tests {
         assert!((f.width() - MIN_SIDE).abs() < 1e-9);
         let f = drag_frame(100.0, 50.0, 0, Vec2::new(10.0, 5.0));
         assert_eq!((f.x0, f.y0, f.x1, f.y1), (10.0, 5.0, 100.0, 50.0));
+    }
+
+    #[test]
+    fn frame_corners_keep_proportions_and_crop_about_the_centre() {
+        let near = |f: Rect, want: [f64; 4]| [f.x0, f.y0, f.x1, f.y1].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9);
+        let d = Vec2::new(-20.0, -10.0);
+        assert!(near(drag_frame_with(100.0, 50.0, 4, d, true, false), [0.0, 0.0, 80.0, 40.0]));
+        assert!(near(drag_frame_with(100.0, 50.0, 4, d, true, true), [20.0, 10.0, 80.0, 40.0]));
+        assert!(near(drag_frame_with(100.0, 50.0, 3, Vec2::new(-20.0, 5.0), false, true), [20.0, 0.0, 80.0, 50.0]));
+        // Shift does nothing on a side, and neither key takes the box below its minimum.
+        assert!(near(drag_frame_with(100.0, 50.0, 3, Vec2::new(-20.0, 5.0), true, false), [0.0, 0.0, 80.0, 50.0]));
+        let f = drag_frame_with(100.0, 50.0, 0, Vec2::new(500.0, 500.0), true, true);
+        assert!(f.height() >= MIN_SIDE - 1e-9 && (f.width() / f.height() - 2.0).abs() < 1e-9, "{f:?}");
     }
 
     #[test]

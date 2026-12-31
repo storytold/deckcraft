@@ -188,8 +188,16 @@ fn artistic_effect(s: &mut Session, p: &Value) -> Result<Value> {
                     (Some(m), Some(e)) => {
                         fill.media = m;
                         fill.artistic = Some(Artistic { effect: e.clone(), original });
+                        // The processed bitmap no longer matches the retained vector.
+                        fill.svg = None;
                     }
                     _ => {
+                        // Restoring the original bitmap retires any vector that
+                        // described the processed one; with no effect in place
+                        // the retained SVG still describes the current bitmap.
+                        if fill.artistic.is_some() {
+                            fill.svg = None;
+                        }
                         fill.media = original;
                         fill.artistic = None;
                     }

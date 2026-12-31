@@ -20,6 +20,11 @@ impl Session {
             self.tool.sticky = false;
             return Ok(Value::Null);
         }
+        // In crop mode a double-click on the picture ends it, as Enter and Escape do.
+        if self.doc().ok().and_then(|st| self.tool.cropping(st)).is_some() {
+            self.exit_crop();
+            return Ok(Value::Null);
+        }
         // The double-click's second press started a click (caret on release): this replaces it.
         if matches!(self.tool.drag, Some(Drag::Move { moved: false, .. })) {
             self.tool.drag = None;

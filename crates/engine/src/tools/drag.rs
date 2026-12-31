@@ -10,7 +10,6 @@ struct MoveDrag {
     origs: Vec<(ShapeId, Xfrm)>,
     moved: bool,
     duplicate: bool,
-    enter_text: Option<(ShapeId, Point)>,
 }
 
 struct CropDrag {
@@ -34,15 +33,8 @@ impl Session {
         }
         let Some(drag) = self.tool.drag.clone() else { return Ok(Value::Null) };
         match drag {
-            Drag::Guide { index } => {
-                let vertical = self.active().and_then(|d| d.doc.guides.get(index)).is_some_and(|g| g.vertical);
-                let pos = if vertical { p.x } else { p.y };
-                // Guides move in whole points unless snapping is off, as in PowerPoint.
-                let pos = if self.prefs.snap_to_grid && !mods.alt { pos.round() } else { pos };
-                self.tool.guide_drag = Some((index, pos));
-            }
-            Drag::Move { ids, start, origs, moved, duplicate, enter_text } => {
-                return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate, enter_text }, p, mods, tol);
+            Drag::Move { ids, start, origs, moved, duplicate, .. } => {
+                return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate }, p, mods, tol);
             }
             Drag::Crop { id, part, orig, inset, img, start } => {
                 return self.drag_crop(CropDrag { id, part, orig, inset, img, start }, p, mods, tol);
@@ -232,29 +224,31 @@ impl Session {
             }
         }
         let free = mods.shift;
+        // A corner that keeps its proportions after snapping, with only the guides it still meets.
+        let keep_corner = |s: &mut Session, r: Rect, snapped: Rect, h: u8| {
+            let r = cmd::crop::proportional_corner(r, snapped, h);
+            let drawn = cmd::crop::frame_xfrm(&orig, r).rect();
+            s.tool.guides.retain(|g| {
+                let edges = if g.vertical { [drawn.x0, drawn.x1] } else { [drawn.y0, drawn.y1] };
+                edges.iter().any(|edge| (edge - g.pos).abs() < 1e-6)
+            });
+            r
+        };
         // The box and crop the gesture gives when dragged by local `d`.
         let at = |s: &mut Session, d: Vec2, snap: bool| -> Option<(Xfrm, [f64; 4])> {
             match part {
                 CropPart::Frame(h) => {
-                    let f = cmd::crop::drag_frame(orig.w, orig.h, h, d);
-                    let f = s.snap_crop_rect(f, &orig, Some(h), id, tol, snap);
+                    let f = cmd::crop::drag_frame_with(orig.w, orig.h, h, d, mods.shift, mods.alt);
+                    // Cropping both sides at once is free: a snap would move one of them alone.
+                    let snapped = s.snap_crop_rect(f, &orig, Some(h), id, tol, snap && !mods.alt);
+                    let f = if mods.shift && !mods.alt && h % 2 == 0 { keep_corner(s, f, snapped, h) } else { snapped };
                     let c = cmd::crop::crop_of(f.width(), f.height(), inset, img - f.origin().to_vec2())?;
                     Some((cmd::crop::frame_xfrm(&orig, f), c))
                 }
                 CropPart::Image(h) => {
                     let image = cmd::crop::drag_image(img, h, d, free);
                     let snapped = s.snap_crop_rect(image, &orig, Some(h), id, tol, snap);
-                    let image = if !free && h % 2 == 0 {
-                        let image = cmd::crop::proportional_corner(image, snapped, h);
-                        let drawn = cmd::crop::frame_xfrm(&orig, image).rect();
-                        s.tool.guides.retain(|g| {
-                            let edges = if g.vertical { [drawn.x0, drawn.x1] } else { [drawn.y0, drawn.y1] };
-                            edges.iter().any(|edge| (edge - g.pos).abs() < 1e-6)
-                        });
-                        image
-                    } else {
-                        snapped
-                    };
+                    let image = if !free && h % 2 == 0 { keep_corner(s, image, snapped, h) } else { snapped };
                     Some((orig, cmd::crop::crop_of(orig.w, orig.h, inset, image)?))
                 }
                 CropPart::Pan => {
@@ -302,7 +296,7 @@ impl Session {
     }
 
     fn drag_move(&mut self, drag: MoveDrag, p: Point, mods: Mods, tol: f64) -> Result<Value> {
-        let MoveDrag { ids, start, origs, moved, duplicate, enter_text } = drag;
+        let MoveDrag { ids, start, origs, moved, duplicate } = drag;
         let mut d = p - start;
         if !moved && (d.hypot() < tol.max(1.0) || origs.is_empty()) {
             return Ok(Value::Null);
@@ -355,7 +349,7 @@ impl Session {
             Ok(())
         })?;
         self.tool.drag =
-            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: enter_text.filter(|_| false) });
+            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: None, deselect_on_click: None });
         Ok(Value::Null)
     }
 
