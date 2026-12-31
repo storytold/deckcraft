@@ -1,54 +1,46 @@
 # PowerPoint feature checklist
 
-> **Generated:** 2026-10-14 (bullets/numbering remain D after empty-line marker review; summary by `cargo xtask parity`; rows re-scored by the 2026-10-14 community PR wave, duplicate Thesaurus, AutoCorrect, Artistic effects and Corrections rows folded; Preview in editor re-scored 2026-10-13; earlier rows re-scored 2026-10-10 against PowerPoint for Mac 16.113.4; video/animated GIF row re-scored 2026-10-11, #171) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Generated:** 2026-12-26 (summary by `cargo xtask parity`; updated for DeckCraft `v0.21.0` and PowerPoint for Mac `16.118` offline rows) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
-> **Last updated:** 2026-11-09 · Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
->
-> **Previously (2026-11-04):** Slide-size scaling now includes default-size table text and table content on masters/layouts; slide-size row remains D. Summary scores unchanged.
->
-> **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
->
-> **Previously (2026-11-02):** Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P. Scores unchanged.
->
-> **Previously (2026-11-01):** Locked-shape and no-outline regressions added for #1621; fill row re-assessed: remains D; No Fill hit-testing now follows resolved appearance. Scores unchanged.
+> **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
 
 The summary between `<!-- SUMMARY -->
-**Weighted breadth parity: 84%** over 191 features.
+**Weighted breadth parity: 84%** over 197 features.
 
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
-| P1 | 65 | 45 | 16 | 4 | 82% |
-| P2 | 54 | 18 | 25 | 11 | 56% |
+| P1 | 66 | 45 | 18 | 3 | 82% |
+| P2 | 59 | 19 | 28 | 12 | 56% |
 
 | Area | Parity |
 |---|---|
-| Application shell | 81% |
+| Application shell | 79% |
 | Files | 78% |
 | Slides | 92% |
 | Views | 98% |
-| Masters & themes | 92% |
+| Masters & themes | 95% |
 | Shapes | 91% |
 | Format | 83% |
 | Arrange | 100% |
-| Text | 83% |
+| Text | 84% |
 | Tables | 97% |
 | Charts | 65% |
-| SmartArt | 50% |
-| Pictures | 60% |
-| Media | 67% |
+| Diagram | 50% |
+| Pictures | 59% |
+| Media | 62% |
 | Transitions | 100% |
 | Animations | 85% |
 | Slide show | 68% |
-| Review | 70% |
+| Review | 58% |
 | Draw | 50% |
 | Undo & clipboard | 100% |
 | Automation (✱) | 100% |
 | Platforms (✱) | 67% |
 
-Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layout, Chart Design), Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending), Format Shape pane, Font, size, bold, italic, underline, strikethrough (only Regular/Bold/Italic faces, #69), Edit chart data, Crop (and crop to shape, aspect ratio), Paste image from clipboard (fails on Windows, #1414, re-test after the 2026-11-01 OS-clipboard fix), Audio/video playback in the show (WMA/WMV not decodable yet), Animation pane (reorder, timing), Presenter view (notes, next slide, timer), macOS, Windows, Linux builds.
+Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layout, Chart Design), Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending), Format Shape pane, Font, size, bold, italic, underline, strikethrough (only Regular/Bold/Italic faces, #69), Edit chart data, Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232), Paste image from clipboard (Windows open, #763), Audio/video playback in the show (WMA/WMV not decodable yet), Animation pane (reorder, timing), Presenter view (notes, next slide, timer), macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 191 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 197 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -65,6 +57,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Application shell | Light and dark appearance | P1 | D |
 | Application shell | Multiple open presentations | P1 | P |
 | Application shell | Preferences (autosave, units, defaults) | P2 | P |
+| Application shell | Interface languages (EN built-in; DE, FR, ES catalogs via `craft-i18n`, #1488/#2106/#2759 — embedded only when built with `CRAFT_I18N_DIR`, otherwise English-only; 26 in PowerPoint) | P1 | P |
 | Files | New blank presentation | P0 | D |
 | Files | Native file format (open/save; chart package parts retained, `crates/engine/tests/it/chart_native.rs`) | P0 | D |
 | Files | Open PowerPoint .pptx | P0 | D |
@@ -78,7 +71,8 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Files | Export slides as PNG/JPEG | P0 | D |
 | Files | Export outline / RTF | P2 | D |
 | Files | Export video (MP4) / animated GIF (GIF: one frame per slide, no transitions; no video) | P2 | P |
-| Files | Print (slides, handouts, notes, outline) | P1 | M |
+| Files | Export video (MOV) | P2 | M |
+| Files | Print (slides, handouts, notes, outline; PDF preview/export flow exists, native OS print dialog pending) | P1 | P |
 | Files | Password protection | P2 | M |
 | Files | Reuse slides from another file | P1 | P |
 | Files | Drag and drop files onto the window | P1 | D |
@@ -104,7 +98,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Views | New window / arrange windows | P2 | P |
 | Masters & themes | Slide Master view (edit master and layouts) | P0 | D |
 | Masters & themes | Insert/rename/delete layouts, insert placeholders | P1 | D |
-| Masters & themes | Handout and Notes masters | P2 | M |
+| Masters & themes | Handout and Notes masters | P2 | D |
 | Masters & themes | Built-in themes (original designs) | P0 | D |
 | Masters & themes | Theme variants | P1 | D |
 | Masters & themes | Colour schemes (built-in and custom) | P0 | D |
@@ -126,7 +120,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Shapes | Merge shapes (union, combine, fragment, intersect, subtract) | P1 | D |
 | Shapes | Change shape | P1 | D |
 | Shapes | Text boxes | P0 | D |
-| Shapes | WordArt | P1 | P |
+| Shapes | Decorative Text | P1 | P |
 | Shapes | Text warp transforms | P2 | P |
 | Shapes | Shape quick styles | P1 | D |
 | Shapes | Set as default shape | P2 | D |
@@ -170,7 +164,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Text | AutoCorrect and smart quotes | P2 | P |
 | Text | Thesaurus | P2 | P |
 | Text | Symbols and emoji | P1 | D |
-| Text | Equations | P2 | M |
+| Text | Equations (placeholder dialog; full OMML editor pending, #192) | P2 | P |
 | Text | Hyperlinks (URL, slide, email) | P1 | D |
 | Text | Date/time and slide number fields | P1 | D |
 | Text | Right-to-left and complex scripts | P1 | P |
@@ -188,22 +182,25 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Charts | Edit chart data | P0 | P |
 | Charts | Chart elements (title, legend, labels, axes, gridlines) | P1 | P |
 | Charts | Chart styles and colours | P2 | P |
-| SmartArt | Insert SmartArt (lists, processes, cycles, hierarchy) | P1 | P |
-| SmartArt | Text pane and layout switching | P2 | P |
+| Diagram | Insert Diagram (lists, processes, cycles, hierarchy) | P1 | P |
+| Diagram | Text pane and layout switching | P2 | P |
 | Pictures | Insert picture (PNG, JPEG, GIF, WebP, BMP, TIFF) | P0 | D |
+| Pictures | Standalone EMF/WMF pictures (engine and drag-drop work; open-dialog filter omits `.emf`/`.wmf`) | P2 | P |
 | Pictures | SVG pictures | P1 | M |
-| Pictures | Crop (and crop to shape, aspect ratio) | P0 | P |
-| Pictures | Corrections, colour, transparency (recolor and Set Transparent Color done; sharpen/soften and colour temperature pending) | P1 | P |
+| Pictures | Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232) | P0 | P |
+| Pictures | Numeric crop offsets & Reset Aspect Ratio (Format Picture pane) | P2 | M |
+| Pictures | Corrections, colour, transparency (recolor, Set Transparent Color, and transparency sliders done; sharpen/soften and colour temperature pending) | P1 | P |
 | Pictures | Artistic effects | P2 | P |
-| Pictures | Remove background | P2 | M |
+| Pictures | Remove background (tolerance preset action; manual mark mode pending) | P2 | P |
 | Pictures | Picture styles and borders | P1 | D |
 | Pictures | Change / reset picture | P1 | D |
 | Pictures | Compress pictures | P2 | D |
-| Pictures | Paste image from clipboard (fails on Windows, #1414, re-test after the 2026-11-01 OS-clipboard fix) | P0 | P |
+| Pictures | Paste image from clipboard (Windows open, #763) | P0 | P |
 | Pictures | Insert screenshot | P2 | M |
 | Media | Insert audio (any common format) | P0 | D |
 | Media | Insert video | P1 | D |
 | Media | Audio/video playback in the show (WMA/WMV not decodable yet) | P0 | P |
+| Media | Offline closed captions (SRT / WebVTT) | P2 | M |
 | Media | Trim, fade in/out, volume, loop, play across slides | P2 | D |
 | Media | Record audio / screen recording | P2 | M |
 | Media | Icons, 3-D models, stock content | P2 | M |
@@ -233,6 +230,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Slide show | Multi-monitor presenting | P1 | M |
 | Review | Comments (add, reply, resolve, delete) | P1 | D |
 | Review | Accessibility checker | P2 | D |
+| Review | Reading Order Pane (accessible authoring) | P2 | M |
 | Review | Compare presentations | P2 | P |
 | Review | Track changes / version history | P2 | M |
 | Draw | Ink pens, highlighter, eraser | P1 | P |
@@ -242,7 +240,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Undo & clipboard | Paste special (keep formatting, picture, text only) | P1 | D |
 | Automation (✱) | Every command scriptable (CLI, control channel, MCP; remote reply IDs, envelopes and framing validated, #718) | P0 | D |
 | Automation (✱) | Headless rendering and conversion | P0 | D |
-| Platforms (✱) | macOS, Windows, Linux builds | P0 | P |
+| Platforms (✱) | macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0) | P0 | P |
 | Platforms (✱) | Web (WASM) build | P1 | D |
 | Platforms (✱) | BSD build | P2 | P |
 
@@ -250,6 +248,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | DeckCraft `v0.21.0` & PowerPoint `16.118` refresh: added EN/DE/FR/ES UI row, standalone EMF/WMF (`P`), MOV export (`M`), offline closed captions (`M`), Reading Order Pane (`M`), numeric crop offsets (`M`); reconciled `Handout and Notes masters` (`D`), `Print`/`Equations`/`Remove background` (`P`); renamed `SmartArt`/`WordArt` display labels to `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated transparency note |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |

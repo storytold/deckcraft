@@ -223,6 +223,8 @@ pub struct DocState {
     pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
+    /// The order of the last host confirmation applied to this document ([`Session::confirm_saved`]).
+    pub confirmed_order: u64,
     /// The themes read when this document opened, keyed by its original masters.
     opened_themes: Vec<cmd::design::OpenedTheme>,
     pub interaction: Option<Interaction>,
@@ -265,6 +267,7 @@ impl DocState {
         let doc = Arc::new(doc);
         DocState {
             saved_doc: doc.clone(),
+            confirmed_order: 0,
             opened_themes: Vec::new(),
             doc,
             selection: Selection::default(),
@@ -670,6 +673,36 @@ impl Session {
             }
         }
     }
+    /// Makes `path` the file document `uid` saves to, because the page hosting the app took its
+    /// bytes: the next Save writes there. The document is not marked saved by this; the page's
+    /// confirmation does that ([`Session::confirm_saved`]). False when the document is gone.
+    pub fn set_saved_path(&mut self, uid: u64, path: String) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        st.path = Some(path);
+        st.opened_format = None;
+        st.revision += 1;
+        true
+    }
+    /// Marks document `uid` saved as `snapshot`, which the page hosting the app confirmed it stored
+    /// for the save with request id `order`. Edits made since the snapshot keep the document dirty.
+    /// Returns false, and changes nothing, when the document is gone or `order` is not newer than
+    /// the last confirmation applied: a late answer to an older save must not replace a newer
+    /// saved state.
+    pub fn confirm_saved(&mut self, uid: u64, snapshot: Arc<Presentation>, order: u64) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        if order <= st.confirmed_order {
+            return false;
+        }
+        st.confirmed_order = order;
+        st.saved_doc = snapshot;
+        st.revision += 1;
+        if !st.is_dirty()
+            && let Some(dir) = &self.recovery_dir
+        {
+            crate::recovery::discard(dir, uid);
+        }
+        true
+    }
     pub fn next_untitled(&mut self) -> String {
         self.untitled += 1;
         format!("Presentation{}", self.untitled)
@@ -686,6 +719,14 @@ impl Session {
     fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         if self.depth == 0 {
+            // A refused Save must not settle preedit or change the text/Undo boundary.
+            if self.active().is_some() && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate") {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| if id == "file.save" { self.active().and_then(|st| st.path.as_deref()) } else { None });
+                cmd::file::validate_presentation_save(path, params.get("format").and_then(Value::as_str))?;
+            }
             let text_input = matches!(
                 id,
                 "text.edit"
@@ -935,6 +976,11 @@ fn clamp_selection(st: &mut DocState) {
             st.selection.target = Target::Slides
         }
         _ => {}
+    }
+    if let Some((id, ..)) = st.selection.cells
+        && (st.selection.shapes != [id] || !matches!(st.shape(id).map(|sh| &sh.kind), Some(deckcraft_model::ShapeKind::Table(_))))
+    {
+        st.selection.cells = None;
     }
 }
 
