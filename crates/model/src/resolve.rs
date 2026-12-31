@@ -77,6 +77,10 @@ fn find_ph<'s>(shapes: &'s [Shape], shape: &Shape, by_idx: bool) -> Option<&'s S
         .or_else(|| shapes.iter().find(|s| s.ph.as_ref().is_some_and(|p| compatible(ph.kind, p.kind))))
 }
 
+/// The `idx` of a placeholder that has none in its layout: PowerPoint gives it when the layout of a
+/// slide changes, or in slides that come from an old .ppt file.
+const LOOSE: u32 = u32::MAX;
+
 fn master_ph(master: &Master, kind: PhType) -> Option<&Shape> {
     let want = match kind {
         PhType::Title | PhType::CtrTitle => PhType::Title,
@@ -91,7 +95,8 @@ pub fn parents<'a>(ctx: &Ctx<'a>, shape: &Shape) -> (Option<&'a Shape>, Option<&
     let Some(ph) = shape.ph.as_ref() else { return (None, None) };
     match ctx.owner {
         Owner::Slide => {
-            let lp = ctx.layout.and_then(|l| find_ph(&l.shapes, shape, true));
+            // One that belongs to no placeholder of its layout takes everything from the master.
+            let lp = ctx.layout.filter(|_| ph.idx != LOOSE).and_then(|l| find_ph(&l.shapes, shape, true));
             let kind = lp.and_then(Shape::ph_type).unwrap_or(ph.kind);
             (lp, master_ph(ctx.master, kind))
         }
