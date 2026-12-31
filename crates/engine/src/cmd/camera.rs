@@ -11,7 +11,7 @@ use std::sync::Arc;
 use deckcraft_color::Rgba;
 use deckcraft_geom::Xfrm;
 use deckcraft_model::style::{Effects, PictureFill, Shadow};
-use deckcraft_model::{Cameo, ColorRef, Fill, Geom, Line, Shape, ShapeId, ShapeKind};
+use deckcraft_model::{Cameo, ColorBase, ColorRef, Fill, Geom, Line, SchemeSlot, Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
 use super::edit::walk_mut;
@@ -610,8 +610,12 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         // as the PPTX import numbers each slide afresh.
         let source = st.shape(id).filter(|sh| sh.is_cameo()).cloned().ok_or_else(|| bad("camera.applyToAll", "select a Cameo"))?;
         let ctx = st.doc.slides.get(st.selection.slide).and_then(|slide| deckcraft_model::resolve::Ctx::for_slide(&st.doc, slide));
-        let line = ctx.as_ref().map(|ctx| deckcraft_model::resolve::line(ctx, &source).0).unwrap_or_default();
-        let effects = ctx.as_ref().and_then(|ctx| deckcraft_model::resolve::effects(ctx, &source).0);
+        let (line, line_ph) = ctx.as_ref().map(|ctx| deckcraft_model::resolve::line(ctx, &source)).unwrap_or_default();
+        let (effects, effect_ph) = ctx.as_ref().map(|ctx| deckcraft_model::resolve::effects(ctx, &source)).unwrap_or_default();
+        // The copies carry no style reference of their own, so the style matrix colour (`phClr`)
+        // they still refer to has to become a plain colour here.
+        let line = substitute_line_ph(line, line_ph);
+        let effects = effects.map(|effects| substitute_effects_ph(effects, effect_ph));
         let style = source.style.clone();
         (source, line, effects, style)
     };
@@ -635,6 +639,56 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(styled)
     })?;
     Ok(json!({"styled": styled}))
+}
+
+/// The style matrix colour (`phClr`) a copied colour still refers to. The copy has no style
+/// reference of its own any more, so `phClr` would fall back to Accent 1; substituting the colour
+/// keeps the colour's own transforms (`mods`).
+fn substitute_ph(color: &ColorRef, ph: Rgba) -> ColorRef {
+    let mut color = color.clone();
+    if matches!(color.base, ColorBase::Scheme { slot: SchemeSlot::PhClr }) {
+        color.base = ColorBase::Rgb { rgb: ph };
+    }
+    color
+}
+
+/// Substitute `ph` in every colour of a fill.
+fn substitute_fill_ph(fill: &mut Fill, ph: Rgba) {
+    match fill {
+        Fill::Solid { color } => *color = substitute_ph(color, ph),
+        Fill::Gradient(gradient) => {
+            for stop in &mut gradient.stops {
+                stop.color = substitute_ph(&stop.color, ph);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Substitute `ph` in a copied line's colour.
+fn substitute_line_ph(mut line: Line, ph: Option<Rgba>) -> Line {
+    if let (Some(ph), Some(fill)) = (ph, line.fill.as_mut()) {
+        substitute_fill_ph(fill, ph);
+    }
+    line
+}
+
+/// Substitute `ph` in the colours of a copied effect.
+fn substitute_effects_ph(mut effects: Effects, ph: Option<Rgba>) -> Effects {
+    let Some(ph) = ph else { return effects };
+    if let Some(shadow) = effects.outer_shadow.as_mut() {
+        shadow.color = substitute_ph(&shadow.color, ph);
+    }
+    if let Some(shadow) = effects.inner_shadow.as_mut() {
+        shadow.color = substitute_ph(&shadow.color, ph);
+    }
+    if let Some(glow) = effects.glow.as_mut() {
+        glow.color = substitute_ph(&glow.color, ph);
+    }
+    if let Some(overlay) = effects.fill_overlay.as_mut() {
+        substitute_fill_ph(&mut overlay.fill, ph);
+    }
+    effects
 }
 
 /// Enabled state of the Camera Styles commands: a Cameo must be selected.
@@ -800,6 +854,46 @@ mod tests {
         assert_eq!(super::style_of(cameo), Some("centerShadowCircle"));
         let plain = doc.shapes().iter().find(|sh| sh.id.0 == rect).expect("rect");
         assert_ne!(super::style_of(plain), Some("centerShadowCircle"), "the ordinary shape keeps its own outline and effects");
+    }
+
+    /// The copied glow keeps the style matrix colour (`phClr`) of the source: the copy carries the
+    /// resolved effect on its own shape, so a `phClr` left in it would fall back to Accent 1.
+    #[test]
+    fn apply_to_all_keeps_the_style_matrix_colour_of_the_copied_effects() {
+        use deckcraft_model::{ColorBase, ColorRef, SchemeSlot};
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).expect("slide");
+        s.execute("insert.cameo", &json!({"all": true})).expect("insert");
+        s.execute("design.effects", &json!({"name": "Glow"})).expect("the glow scheme");
+        let doc = s.doc().expect("doc");
+        let (index, source) = doc
+            .doc
+            .slides
+            .iter()
+            .enumerate()
+            .find_map(|(index, slide)| slide.shapes.iter().find(|sh| sh.is_cameo()).map(|sh| (index, sh.id.0)))
+            .expect("a cameo");
+        s.execute("slide.go", &json!({"index": index})).expect("go");
+        s.execute("selection.select", &json!({"ids": [source]})).expect("select");
+        s.execute("shape.quickStyle", &json!({"index": 30})).expect("quick style");
+        // The source takes its glow from the theme and colours it with the style matrix colour.
+        let doc = s.doc().expect("doc");
+        let slide = &doc.doc.slides[index];
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide).expect("ctx");
+        let source_shape = slide.shape(deckcraft_model::ShapeId(source)).expect("cameo");
+        let (effects, ph) = deckcraft_model::resolve::effects(&ctx, source_shape);
+        assert!(effects.as_ref().and_then(|e| e.glow.as_ref()).is_some(), "the quick style brings the glow");
+        let ph = ph.expect("the style matrix colour");
+        assert_eq!(ph, ctx.color(&ColorRef::scheme(SchemeSlot::Accent2), None), "the glow's colour is Accent 2");
+        s.execute("camera.applyToAll", &json!({})).expect("apply");
+        let doc = s.doc().expect("doc");
+        for slide in &doc.doc.slides {
+            for sh in slide.shapes.iter().filter(|sh| sh.is_cameo()) {
+                let glow = sh.effects.as_ref().and_then(|e| e.glow.as_ref()).expect("the copied glow");
+                assert_eq!(glow.color.base, ColorBase::Rgb { rgb: ph }, "the copied glow keeps Accent 2");
+                assert_eq!(glow.color.mods.len(), 1, "the glow's own transform is kept");
+            }
+        }
     }
 
     #[test]

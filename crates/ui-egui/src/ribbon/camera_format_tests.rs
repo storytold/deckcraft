@@ -65,6 +65,26 @@ fn a_plain_picture_keeps_picture_format_and_has_no_camera_tab() {
     assert!(!tabs.contains(&"Camera Format"), "{tabs:?}");
 }
 
+/// The Camera Format captions are translated at the call site (`tl!`), like the rest of the
+/// ribbon: a raw string arrives as a `Label::Static` the UI dependency never looks up.
+#[test]
+fn the_camera_format_captions_follow_the_language() {
+    const DE: &str = "@id\tlanguage.name\tDeutsch
+\tAlt Text\tAlternativtext
+\tCamera Border\tKamerarahmen
+\tApply to All Slides\tAuf alle Folien anwenden
+\tCamera\\nEffects\tKameraeffekte
+";
+    crate::i18n::use_fixture("de", DE);
+    let (mut h, _) = cameo_app(1920.0);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(4);
+    for label in ["Alternativtext", "Kamerarahmen", "Auf alle Folien anwenden", "Kameraeffekte"] {
+        assert!(h.query_by_label(label).is_some(), "{label} missing in German");
+    }
+    assert!(h.query_by_label("Camera Border").is_none(), "the English caption must not remain");
+}
+
 #[test]
 fn the_tab_wires_the_camera_and_picture_commands() {
     for width in [1600.0, 1920.0] {

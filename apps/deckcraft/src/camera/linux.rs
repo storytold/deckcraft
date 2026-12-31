@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use cameras::{Device, Error, PixelFormat, Resolution, StreamConfig};
-use v4l::buffer::Type as BufferType;
+use v4l::buffer::{Flags, Metadata, Type as BufferType};
 use v4l::device::{Device as V4lDevice, Handle};
 use v4l::format::{Format as V4lFormat, FourCC};
 use v4l::io::mmap::stream::Stream as MmapStream;
@@ -249,7 +249,7 @@ fn start_stream(
     start_buffers(stream)?;
     stream.set_timeout(POLL_TIMEOUT);
     let first = match stream.next() {
-        Ok((buffer, _meta)) => Some(frame(buffer, pixel_format, width, height, stride)),
+        Ok((buffer, meta)) => capture_frame(buffer, meta, pixel_format, width, height, stride),
         Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
         Err(error) => return Err(map_io(error)),
     };
@@ -319,8 +319,53 @@ fn next_frame(
     if !wait_readable(handle, shutdown)? {
         return Ok(None);
     }
-    let (buffer, _meta) = stream.next().map_err(map_io)?;
-    Ok(Some(frame(buffer, pixel_format, width, height, stride)))
+    let (buffer, meta) = stream.next().map_err(map_io)?;
+    Ok(capture_frame(buffer, meta, pixel_format, width, height, stride))
+}
+
+/// One frame from a dequeued buffer, or `None` when the driver flagged it corrupt or the payload
+/// cannot hold the whole picture: such a frame is skipped, not published.
+fn capture_frame(buffer: &[u8], meta: &Metadata, pixel_format: PixelFormat, width: u32, height: u32, stride: u32) -> Option<Frame> {
+    let data = payload(buffer, meta, pixel_format, width, height, stride)?;
+    Some(frame(data, pixel_format, width, height, stride))
+}
+
+/// The bytes of a captured frame that hold the picture: the driver reports how many bytes it
+/// wrote (`Metadata::bytesused`), and `v4l` 0.14 hands over the whole mapped allocation, so the
+/// bytes past the payload are the previous frame's. `None` when the driver flagged the buffer as
+/// corrupt (`Flags::ERROR`) or the payload cannot hold the whole picture at the negotiated format:
+/// a short plane would convert stale bytes as if they were this frame's.
+fn payload<'a>(buffer: &'a [u8], meta: &Metadata, pixel_format: PixelFormat, width: u32, height: u32, stride: u32) -> Option<&'a [u8]> {
+    if meta.flags.contains(Flags::ERROR) {
+        return None;
+    }
+    let used = (meta.bytesused as usize).min(buffer.len());
+    let data = &buffer[..used];
+    complete(data, pixel_format, width, height, stride).then_some(data)
+}
+
+/// Whether `data` holds a whole picture at the negotiated format.
+fn complete(data: &[u8], pixel_format: PixelFormat, width: u32, height: u32, stride: u32) -> bool {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let stride = if stride == 0 { w } else { stride as usize };
+    let rows = |row_bytes: usize| (h - 1).saturating_mul(stride).saturating_add(row_bytes);
+    match pixel_format {
+        PixelFormat::Rgba8 | PixelFormat::Bgra8 => data.len() >= rows(w.saturating_mul(4)),
+        PixelFormat::Rgb8 => data.len() >= rows(w.saturating_mul(3)),
+        PixelFormat::Yuyv => data.len() >= rows(w.saturating_mul(2)),
+        PixelFormat::Nv12 => {
+            // The Y plane fills the frame, the interleaved UV plane half of it.
+            let y = h.saturating_mul(stride);
+            let uv = ((h - 1) / 2).saturating_mul(stride).saturating_add((w - 1) / 2 * 2 + 2);
+            data.len() >= y.saturating_add(uv)
+        }
+        // A JPEG carries its own size: the decoder rejects a truncated picture.
+        PixelFormat::Mjpeg => !data.is_empty(),
+        _ => true,
+    }
 }
 
 /// Poll `handle` in `POLL_TIMEOUT` slices until a filled buffer is ready (`true`) or shutdown is
@@ -405,6 +450,38 @@ fn map_io(error: io::Error) -> Error {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    /// The payload of a captured frame is the bytes the driver reports written: the mapped
+    /// allocation holds the previous frame's bytes past that, and a corrupt or short payload is
+    /// no frame at all.
+    #[test]
+    fn only_the_reported_payload_becomes_a_frame() {
+        let meta =
+            |bytesused: u32, flags: Flags| Metadata { bytesused, flags, field: 0, timestamp: v4l::timestamp::Timestamp::default(), sequence: 0 };
+        let (width, height, stride) = (4u32, 2u32, 4u32);
+        // A whole picture: four bytes per row, two rows (the last row carries no padding).
+        let buffer = [7u8; 32];
+        let whole = (height as usize - 1) * stride as usize + width as usize * 4;
+        assert_eq!(
+            payload(&buffer, &meta(whole as u32, Flags::DONE), PixelFormat::Rgba8, width, height, stride),
+            Some(&buffer[..whole]),
+            "the payload is the reported part"
+        );
+        // The driver flagged the buffer as corrupt: no frame.
+        assert!(
+            payload(&buffer, &meta(8, Flags::DONE | Flags::ERROR), PixelFormat::Rgba8, width, height, stride).is_none(),
+            "a corrupt buffer is skipped"
+        );
+        // A payload that cannot hold the whole picture: no frame.
+        assert!(payload(&buffer, &meta(8, Flags::DONE), PixelFormat::Rgba8, width, height, stride).is_none(), "a short payload is skipped");
+        // NV12 needs the UV plane as well.
+        let nv12 = 4 * 2 + 4;
+        assert!(payload(&buffer, &meta(nv12 as u32, Flags::DONE), PixelFormat::Nv12, width, height, stride).is_some(), "a whole NV12 frame");
+        assert!(
+            payload(&buffer, &meta(8, Flags::DONE), PixelFormat::Nv12, width, height, stride).is_none(),
+            "an NV12 frame without its UV plane is skipped"
+        );
+    }
 
     #[test]
     fn a_stalled_source_still_stops_when_shutdown_is_set() {

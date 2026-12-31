@@ -89,7 +89,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     begin_show(&mut show, &doc, now);
     show.expire_goto(now);
     // Trigger clocks precede controls and the pointer tool, including passes showing the grid.
-    show.tick_triggers(&doc, now);
+    show.tick_triggers(&doc, show.trigger_now(now));
     show.frames.initialize(&ctx, &app.host, ShowFrameOptions::default());
 
     let record_layout = (show.record && !show.recording_preview).then(|| super::record::layout(ui.max_rect(), &doc, &show.record_view));

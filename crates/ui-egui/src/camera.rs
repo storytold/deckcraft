@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use craft::behavior::kurbo;
-use deckcraft_geom::{Affine, Point, Xfrm};
+use deckcraft_geom::{Affine, Point};
 use deckcraft_media::camera::{
     CameraDesc, CameraError, CameraEvent, CameraFormat, CameraFrame, CameraId, CameraIn, CameraRequest, CameraSession, CameraState, CameraStatus,
 };
@@ -533,12 +533,12 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
                 // Shape-local animation first, then the slide mapping, then the slide-space
                 // offset: the renderer composes `translate(offset) * shape * around`, so a
                 // flipped Cameo's spin and shift both turn with it.
-                let centre = Point::new(x.w / 2.0, x.h / 2.0);
+                let centre = Point::new(x.local.0 / 2.0, x.local.1 / 2.0);
                 // `opacity` is read before the closure takes `s`, which it needs by move.
                 (
                     s.opacity,
                     Box::new(move |p: Point| {
-                        let q = x.affine() * animated(p, centre, &s) + s.offset;
+                        let q = x.affine * animated(p, centre, &s) + s.offset;
                         view.to_screen(kurbo::Point::new(q.x, q.y))
                     }),
                 )
@@ -548,7 +548,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
                 // No animation: the shape's own box (translation, rotation, flips) still maps the
                 // shape-local mesh into slide space, exactly once, then the canvas view.
                 Box::new(move |p: Point| {
-                    let q = x.affine() * p;
+                    let q = x.affine * p;
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 }),
             ),
@@ -558,7 +558,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
             _ => PictureAdjust::default(),
         };
         let Some(texture) = app.camera.texture_for(ctx, &adjust) else { continue };
-        let mut shapes = cameo_shapes(&texture, shape, x, opacity, clip, &to_screen);
+        let mut shapes = cameo_shapes(&texture, shape, x.local, opacity, clip, &to_screen);
         if let Some((tl, time)) = frame.as_ref() {
             let mut ancestors = Vec::new();
             group_ancestors(&slide.shapes, shape.id, Affine::IDENTITY, &mut ancestors);
@@ -674,9 +674,10 @@ fn overlay_texture(
                 *moving = animated;
             }
             None => {
-                // Keep only this slide, size, GIF frame and theme: obsolete slices would
-                // otherwise retain one full-slide texture each.
-                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && o.4 == gkey && o.8 == theme);
+                // Keep only this slide, size, GIF frame, theme, greyscale and text-edit target:
+                // obsolete slices would otherwise retain one full-slide texture each, and leaving
+                // and entering text edit on other shapes would keep one variant per target.
+                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && o.3 == gray && o.4 == gkey && o.5 == editing && o.8 == theme);
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
                 app.camera.over.push((ptr, size, skip.to_vec(), gray, gkey, editing, tex, animated, theme));
             }
@@ -727,16 +728,17 @@ pub(crate) fn masked_overlay(
     (!mesh.is_empty()).then(|| egui::Shape::mesh(mesh))
 }
 
-fn clip_live_mesh(mesh: &egui::Mesh, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
+fn clip_live_mesh(mesh: &egui::Mesh, local: (f64, f64), clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
     let Some([l, t, r, b]) = clip else { return mesh.clone() };
     if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
         return egui::Mesh::default();
     }
+    let (w, h) = local;
     let quad = [
-        to_screen(Point::new(l * x.w, t * x.h)),
-        to_screen(Point::new(r * x.w, t * x.h)),
-        to_screen(Point::new(r * x.w, b * x.h)),
-        to_screen(Point::new(l * x.w, b * x.h)),
+        to_screen(Point::new(l * w, t * h)),
+        to_screen(Point::new(r * w, t * h)),
+        to_screen(Point::new(r * w, b * h)),
+        to_screen(Point::new(l * w, b * h)),
     ];
     crate::media::clip_mesh_to_quad(mesh, quad)
 }
@@ -777,14 +779,54 @@ pub(crate) fn animated(p: Point, centre: Point, st: &ShapeState) -> Point {
     Point::new(centre.x + x * cos - y * sin, centre.y + x * sin + y * cos)
 }
 
-/// Cameos on a slide with their slide-space boxes, including cameos inside groups. Hidden Cameos,
-/// Cameos inside a hidden group, and recorded Cameos are skipped: the renderer draws hidden
-/// frames, and a recorded Cameo plays its recording instead of showing a live camera frame (see
-/// `placed::place`).
-pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, deckcraft_geom::Xfrm)> {
-    let mut pictures = vec![];
-    crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
-    pictures.into_iter().filter(|(shape, _)| shape.is_cameo() && crate::media::cameo_clip(shape).is_none()).collect()
+/// A live Cameo's placement: the composed shape-local (`0..w` × `0..h`) → slide-point affine
+/// through every enclosing group, and the shape's own local size in points. A flattened `Xfrm`
+/// cannot hold a turned Cameo inside a non-uniformly scaled group (which shears), so the live
+/// painter composes the group chain exactly like the slide renderer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LiveCameo {
+    /// Shape-local points → slide points.
+    pub affine: Affine,
+    /// The Cameo's own local box `(w, h)` in points.
+    pub local: (f64, f64),
+}
+
+/// Live Cameos on a slide, in stack order, with the composed affine and local size that place
+/// each one. Hidden Cameos, Cameos inside a hidden group, and recorded Cameos are skipped: the
+/// renderer draws hidden frames, and a recorded Cameo plays its recording instead of showing a
+/// live camera frame (see `placed::place`).
+pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, LiveCameo)> {
+    let mut out = vec![];
+    collect_live_cameos(shapes, Affine::IDENTITY, false, 0, &mut out);
+    out
+}
+
+fn collect_live_cameos<'a>(
+    shapes: &'a [deckcraft_model::Shape],
+    parent: Affine,
+    group_hidden: bool,
+    depth: usize,
+    out: &mut Vec<(&'a deckcraft_model::Shape, LiveCameo)>,
+) {
+    if depth > 32 {
+        return;
+    }
+    for sh in shapes {
+        let hidden = group_hidden || sh.hidden;
+        let Some(x) = sh.xfrm else { continue };
+        match &sh.kind {
+            deckcraft_model::ShapeKind::Picture { .. } if !hidden => {
+                if sh.is_cameo() && crate::media::cameo_clip(sh).is_none() {
+                    out.push((sh, LiveCameo { affine: parent * x.affine(), local: (x.w, x.h) }));
+                }
+            }
+            deckcraft_model::ShapeKind::Group { children, child } => {
+                let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                collect_live_cameos(children, parent * deckcraft_geom::group_child_affine(&x, ch), hidden, depth + 1, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Apply the shape's configured soft edge to a completed Cameo mesh.
@@ -997,12 +1039,12 @@ fn paint_cameo(
     painter: &egui::Painter,
     texture: &TextureHandle,
     shape: &Shape,
-    x: Xfrm,
+    local: (f64, f64),
     opacity: f64,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, clip, to_screen));
+    painter.extend(cameo_shapes(texture, shape, local, opacity, clip, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
@@ -1011,12 +1053,13 @@ fn paint_cameo(
 fn cameo_shapes(
     texture: &TextureHandle,
     shape: &Shape,
-    x: Xfrm,
+    local: (f64, f64),
     opacity: f64,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Vec<egui::Shape> {
-    let fills = cameo_fills(shape, x.w, x.h);
+    let (w, h) = local;
+    let fills = cameo_fills(shape, w, h);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
     }
@@ -1030,7 +1073,7 @@ fn cameo_shapes(
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mut mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
+    let mut mesh = cameo_mesh(&fills, local, crop, texture.id(), texture.size(), tint, to_screen);
     if let Some(radius) = shape.effects.as_ref().and_then(|effects| effects.soft_edge).filter(|radius| *radius > 0.0) {
         let scale = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
         if scale.is_finite() && scale > 0.0 {
@@ -1039,7 +1082,7 @@ fn cameo_shapes(
             mesh = feather_mesh(&mesh, &contours, radius as f32 * scale);
         }
     }
-    let mesh = clip_live_mesh(&mesh, x, clip, to_screen);
+    let mesh = clip_live_mesh(&mesh, local, clip, to_screen);
     if mesh.is_empty() {
         return vec![];
     }
@@ -1066,12 +1109,12 @@ pub(crate) fn paint_cameo_clipped(
     painter: &egui::Painter,
     texture: &TextureHandle,
     shape: &Shape,
-    x: Xfrm,
+    local: (f64, f64),
     opacity: f64,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    paint_cameo(painter, texture, shape, x, opacity, clip, to_screen);
+    paint_cameo(painter, texture, shape, local, opacity, clip, to_screen);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
@@ -1141,15 +1184,16 @@ fn dedup_contour(points: &[Point]) -> Vec<Point> {
 /// dropped, so the image and the backing keep the shape's transparency.
 fn cameo_mesh(
     fills: &[CameoFill],
-    x: Xfrm,
+    local: (f64, f64),
     crop: [f64; 4],
     tex: egui::TextureId,
     tex_size: [usize; 2],
     tint: Color32,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
+    let (w, h) = local;
     if crop.iter().any(|v| v.is_finite() && *v < 0.0) {
-        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h), crop);
+        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, w, h), crop);
         let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
         let uv_at = |p: Point| {
             let u = ((p.x - dest.x0) / dw) as f32;
@@ -1165,12 +1209,12 @@ fn cameo_mesh(
         ];
         return crate::media::clip_mesh_to_quad(&mesh, quad);
     }
-    let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
+    let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32)), tex_size);
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     let cropped = crop.iter().any(|v| *v > 0.0);
     let uv_at = |p: Point| {
-        let u = (p.x / x.w).clamp(0.0, 1.0) as f32;
-        let v = (p.y / x.h).clamp(0.0, 1.0) as f32;
+        let u = (p.x / w).clamp(0.0, 1.0) as f32;
+        let v = (p.y / h).clamp(0.0, 1.0) as f32;
         if cropped {
             // A crop selects a rectangle of the whole frame; it is not a zoom inside the
             // centre-cover window. This matches the rendered picture's `crop_dest`.
@@ -1493,6 +1537,7 @@ pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use deckcraft_geom::Xfrm;
     use deckcraft_media::camera::testing::FakeCamera;
 
     fn started(fake: &FakeCamera) -> CameraHost {
@@ -2152,6 +2197,36 @@ mod tests {
         assert!(app.camera_preview_on(), "a local activation can open the live preview");
     }
 
+    /// Entering and leaving text edit on different text shapes must not keep one full-slide
+    /// overlay texture per visited target: the cache evicts variants for any other text target.
+    #[test]
+    fn text_edit_targets_do_not_accumulate_overlay_textures() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let a = session
+            .execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0.0, 0.0, 120.0, 120.0], "text": "A"}))
+            .expect("first text shape");
+        let a = ShapeId(a["id"].as_u64().unwrap() as u32);
+        let b = session
+            .execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [300.0, 0.0, 120.0, 120.0], "text": "B"}))
+            .expect("second text shape");
+        let b = ShapeId(b["id"].as_u64().unwrap() as u32);
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
+        let base = h.state().camera.over.len();
+        assert_eq!(base, 1, "one overlay slice for the shapes above the live frame");
+        for target in [a, b] {
+            h.state_mut().run("text.edit", serde_json::json!({"id": target.0})).expect("enter text edit");
+            h.run_steps(3);
+            h.state_mut().run("text.exit", serde_json::json!({})).expect("leave text edit");
+            h.run_steps(3);
+        }
+        assert_eq!(h.state().camera.over.len(), base, "text edit targets must not accumulate overlay textures");
+    }
+
     /// A shape stacked above a Cameo stays visible while the editor preview is on: the canvas
     /// repaints everything above the live frame into the camera overlay (`over`). With nothing
     /// above the Cameo no overlay is needed.
@@ -2204,6 +2279,46 @@ mod tests {
         let skip = crate::show::render::overlay_skip(&doc, 0, &cameo, cameo[0]).expect("the sibling above needs an overlay");
         assert!(skip.contains(&cameo[0]), "the live child is left to the camera layer");
         assert!(!skip.contains(&buddy), "the overlapping sibling inside the group paints over the frame");
+    }
+
+    /// A turned Cameo inside a non-uniformly scaled group keeps the group chain's shear: the
+    /// live painter places it through the composed affine, not through a flattened box that
+    /// cannot hold it.
+    #[test]
+    fn a_grouped_turned_cameo_keeps_the_composed_affine() {
+        use deckcraft_model::ShapeKind;
+        let (mut shape, _) = cameo("rect");
+        let child_x = Xfrm { x: 20.0, y: 20.0, w: 100.0, h: 100.0, rot: 45.0, ..Default::default() };
+        shape.xfrm = Some(child_x);
+        let child = Xfrm::new(0.0, 0.0, 100.0, 100.0);
+        let group_x = Xfrm::new(0.0, 0.0, 200.0, 100.0);
+        let group = Shape {
+            id: ShapeId(901),
+            xfrm: Some(group_x),
+            kind: ShapeKind::Group { children: vec![shape.clone()], child },
+            geom: deckcraft_model::Geom::preset("rect"),
+            ..Shape::default()
+        };
+        let placed = cameo_boxes(std::slice::from_ref(&group));
+        assert_eq!(placed.len(), 1, "the grouped Cameo is a live layer");
+        assert_eq!(placed[0].1.local, (100.0, 100.0), "its own local box, not the group's");
+        let rect = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+        let composed = deckcraft_geom::group_child_affine(&group_x, rect) * child_x.affine();
+        let probe = Point::new(50.0, 90.0);
+        let want = composed * probe;
+        let got = placed[0].1.affine * probe;
+        assert!(
+            (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9,
+            "live placement ({}, {}) vs the renderer's ({}, {})",
+            got.x,
+            got.y,
+            want.x,
+            want.y
+        );
+        // The flattened box the live painter used before cannot hold the shear.
+        let flat = deckcraft_engine::cmd::arrange::child_to_parent(&group_x, &child, &child_x);
+        let old = flat.affine() * probe;
+        assert!((old.x - got.x).abs() > 1.0 || (old.y - got.y).abs() > 1.0, "the flattened box keeps the shear: ({}, {})", old.x, old.y);
     }
 
     /// A recorded Cameo plays its clip in the picture frame; it is not a live camera layer, so
@@ -2288,7 +2403,7 @@ mod tests {
     fn the_frame_is_masked_to_the_cameo_shape() {
         // The Cameo is an ellipse by default: no painted vertex may reach the box's corners.
         let (shape, x) = cameo("ellipse");
-        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.indices.is_empty(), "the ellipse is painted");
         let inv = x.affine().inverse();
         let (cx, cy) = (x.w / 2.0, x.h / 2.0);
@@ -2303,7 +2418,7 @@ mod tests {
     #[test]
     fn a_rectangular_camera_shape_still_fills_its_box() {
         let (shape, x) = cameo("rect");
-        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         for (dx, dy) in [(0.0, 0.0), (x.w, 0.0), (x.w, x.h), (0.0, x.h)] {
             let (px, py) = (x.x + dx, x.y + dy);
             let painted = mesh.vertices.iter().any(|v| (v.pos.x as f64 - px).abs() < 0.01 && (v.pos.y as f64 - py).abs() < 0.01);
@@ -2317,8 +2432,8 @@ mod tests {
         // the uncropped mesh (which centre-crops the 640x480 frame into the wide box).
         let (shape, x) = cameo("rect");
         let polys = cameo_fills(&shape, x.w, x.h);
-        let plain = cameo_mesh(&polys, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
-        let cropped = cameo_mesh(&polys, x, [0.5, 0.0, 0.0, 0.0], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let plain = cameo_mesh(&polys, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let cropped = cameo_mesh(&polys, (x.w, x.h), [0.5, 0.0, 0.0, 0.0], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let at_left =
             |m: &Mesh, x0: f64| m.vertices.iter().filter(|v| (v.pos.x as f64 - x0).abs() < 0.01).map(|v| v.uv.x).fold(f32::INFINITY, f32::min);
         let (u_plain, u_cropped) = (at_left(&plain, x.x), at_left(&cropped, x.x));
@@ -2335,7 +2450,7 @@ mod tests {
         let fills = cameo_fills(&shape, x.w, x.h);
         assert_eq!(fills.len(), 1, "one filled outline");
         assert_eq!(fills[0].contours.len(), 1, "one contour");
-        let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.indices.is_empty(), "the star is painted");
         let inv = x.affine().inverse();
         for t in mesh.indices.chunks(3) {
@@ -2352,7 +2467,7 @@ mod tests {
         let (shape, x) = cameo("donut");
         let fills = cameo_fills(&shape, x.w, x.h);
         assert!(fills.iter().any(|f| f.even_odd), "the donut's opening is even-odd");
-        let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.is_empty(), "the ring is painted");
         let centre = placed(x)(Point::new(x.w / 2.0, x.h / 2.0));
         let covers = |tri: [u32; 3]| {
@@ -2374,7 +2489,7 @@ mod tests {
         let (_, mut x) = cameo("rect");
         x.w = 12.0;
         x.h = 12.0;
-        let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.is_empty(), "the ring is painted");
         let centre = placed(x)(Point::new(6.0, 6.0));
         let covers = |tri: [u32; 3]| {
@@ -2412,9 +2527,10 @@ mod tests {
         let (shape, mut x) = cameo("rect");
         x.w = 200.0;
         x.h = 100.0;
-        let flat = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let flat = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         x.rot = 45.0;
-        let turned = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let turned =
+            cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let inv = x.affine().inverse();
         for v in &turned.vertices {
             let p = inv * Point::new(v.pos.x as f64, v.pos.y as f64);
@@ -2438,7 +2554,7 @@ mod tests {
         x.y = 50.0;
         x.w = 200.0;
         x.h = 100.0;
-        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.vertices.is_empty(), "the Cameo paints");
         for v in &mesh.vertices {
             // Exactly one translation: inside the slide box, and far from the doubly-applied

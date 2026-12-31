@@ -408,6 +408,9 @@ impl SlideApp {
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }
+        // `drain_control` can queue a node click for this pass: resample so the effects it triggers
+        // (and the camera preview gate it must obey) see the injected input in the same pass.
+        self.injected_active = !WindowHost::of(ctx).injected_idle();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(intake) = &self.intake {
             let dropped = std::mem::take(&mut raw.dropped_files)

@@ -30,24 +30,24 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     let ids = selected_cameo_ids(app);
     let all_cameos = all_selected_cameos(app);
-    row.group(RibbonGroup::new("camera.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| {
+    row.group(RibbonGroup::new("camera.styles", tl!("Camera Styles"), Icon::QuickStyles.id().into()), |ui| {
         let paints: Vec<_> = (0..STYLES.len()).map(|i| move |cx: &ContentPainterCx<'_>, r: Rect| paint_style(cx, r, i)).collect();
         let items: Vec<_> = STYLES
             .iter()
             .zip(&paints)
             .map(|(style, paint)| GalleryItem { key: style.id.to_owned(), label: style.label.into(), face: GalleryFace::Paint(paint) })
             .collect();
-        let out = Gallery::<String>::new("Camera Styles", &items, current.as_ref()).tiles(9, 3).aspect(ThumbAspect::new(40, 34)).show(ui);
+        let out = Gallery::<String>::new(tl!("Camera Styles"), &items, current.as_ref()).tiles(9, 3).aspect(ThumbAspect::new(40, 34)).show(ui);
         if let Some(id) = out.picked {
             let _ = app.run("camera.style", json!({"style": id}));
         }
         Button::command(CommandRef::with_params("camera.applyToAll", json!({})))
             .icon(Icon::ApplyToAll.id())
-            .label("Apply to All Slides")
-            .tooltip("Copy this Cameo's shape, frame and effects to every Cameo in the deck")
+            .label(tl!("Apply to All Slides"))
+            .tooltip(tl!("Copy this Cameo's shape, frame and effects to every Cameo in the deck"))
             .show(ui);
-        let opener = Button::new("Camera\nShape").icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-        Menu::new("Camera Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+        let opener = Button::new(tl!("Camera\nShape")).icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+        Menu::new(tl!("Camera Shape")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             if let Some(preset) = mask_gallery(ui, cx) {
                 let _ = app.run("shape.change", json!({"preset": preset, "ids": ids.clone()}));
                 cx.request_close();
@@ -58,21 +58,21 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 CommandRef::with_params("shape.line", json!({"color": "#ffffff", "width": 2.0})),
                 SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder"))),
             )
-            .label("Camera Border")
+            .label(tl!("Camera Border"))
             .arrangement(Arrangement::Stacked)
             .icon(Icon::ShapeOutline.id())
             .show(ui);
             let opener =
-                Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-            Menu::new("Camera Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+                Button::new(tl!("Camera\nEffects")).icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            Menu::new(tl!("Camera Effects")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
         } else {
-            Button::new("Camera\nBorder").icon(Icon::ShapeOutline.id()).arrangement(Arrangement::Stacked).enabled(false).show(ui);
-            Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).enabled(false).show(ui);
+            Button::new(tl!("Camera\nBorder")).icon(Icon::ShapeOutline.id()).arrangement(Arrangement::Stacked).enabled(false).show(ui);
+            Button::new(tl!("Camera\nEffects")).icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).enabled(false).show(ui);
         }
         Divider::vertical().show(ui);
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
             .icon(Icon::FormatBackground.id())
-            .label("Format\nObject…")
+            .label(tl!("Format\nObject…"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });

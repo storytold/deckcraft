@@ -211,7 +211,7 @@ impl CanvasTool for ShowTool<'_> {
                 && ink.in_take
                 && ink.id == id
             {
-                ink.points.push(point);
+                push_stroke_point(&mut ink.points, point);
             } else if self.show.keeps_recording() {
                 let now = self.time(cx);
                 self.show.ink_strokes.push(InkStroke {
@@ -503,6 +503,26 @@ fn hint(draw: &Draw<'_>, cx: &ToolContext<'_>, text: &str, place: HintPlace) {
     });
 }
 
+/// Room for every point one stroke may keep: the engine stores at most 4,096 points per stroke
+/// (`ink_points` in `crates/engine/src/cmd/shape.rs`).
+const MAX_STROKE_POINTS: usize = 4096;
+
+/// Append `point` to a live stroke. When the stroke fills the engine's point budget it is
+/// resampled in place — every other point dropped, the last kept — so the whole path still fits
+/// and the saved recording keeps the tail the presenter drew instead of a truncated prefix.
+fn push_stroke_point(points: &mut Vec<egui::Pos2>, point: egui::Pos2) {
+    if points.len() >= MAX_STROKE_POINTS {
+        let last = points.len().saturating_sub(1);
+        let mut i = 0;
+        points.retain(|_| {
+            let keep = i % 2 == 0 || i == last;
+            i += 1;
+            keep
+        });
+    }
+    points.push(point);
+}
+
 /// `01:05.0`: minutes and seconds to the tenth.
 fn tenths(seconds: f64) -> String {
     let tenths = (seconds.max(0.0) * 10.0).floor() as u64;
@@ -513,4 +533,20 @@ fn tenths(seconds: f64) -> String {
 fn seconds(seconds: f64) -> String {
     let whole = seconds.max(0.0).floor() as u64;
     format!("{:02}:{:02}", whole / 60, whole % 60)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_drag_keeps_its_tail_within_the_stroke_budget() {
+        let mut points = Vec::new();
+        let total = MAX_STROKE_POINTS * 2 + 200;
+        for i in 0..total {
+            push_stroke_point(&mut points, pos2(i as f32, 0.0));
+        }
+        assert!(points.len() <= MAX_STROKE_POINTS, "the stroke stays within the engine's cap: {}", points.len());
+        assert_eq!(points.first().map(|p| p.x), Some(0.0), "the start of the stroke is kept");
+        assert_eq!(points.last().map(|p| p.x), Some((total - 1) as f32), "the tail the presenter drew is kept");
+    }
 }

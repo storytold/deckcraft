@@ -266,7 +266,10 @@ impl crate::SlideApp {
             show.instance = self.show_instance;
             show.doc_uid = d.uid;
             show.keep_cursor = self.ui.show_keep_cursor;
-            show.agent_started = self.injected_active;
+            // A show a control client started (a queued `StartShow`, or a file it opened the
+            // way the operating system does) is the agent's: it cannot open the local camera or
+            // the microphone without a local action.
+            show.agent_started = self.injected_active || std::mem::take(&mut self.next_show_from_control);
             self.show = Some(show);
             true
         } else {

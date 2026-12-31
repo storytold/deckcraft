@@ -238,6 +238,24 @@ fn a_recorded_cameo_writes_video_links_and_a_media_timing_node() {
     assert!(q.media(poster).is_some_and(|m| m.data.starts_with(&[0x89, b'P', b'N', b'G'])), "the poster is a PNG image");
 }
 
+/// A recorded Cameo that loops and rewinds exports both: the timing node repeats the clip and
+/// does not hold its last frame.
+#[test]
+fn a_recorded_cameo_exports_its_loop_and_rewind() {
+    let mut p = recorded_deck();
+    {
+        let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|s| s.cameo.is_some()).expect("cameo");
+        let cameo = shape.cameo.as_mut().expect("cameo");
+        cameo.playback = Some(deckcraft_model::MediaClip { loop_play: true, rewind: true, ..Default::default() });
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    let node = xml.split("<p:video>").nth(1).expect("the video node");
+    assert!(node.contains("repeatCount=\"indefinite\""), "the clip repeats: {node}");
+    assert!(node.contains("fill=\"remove\""), "the clip rewinds: {node}");
+}
+
 /// `show.cameo` can accept less of a clip than it holds (a long take, or a caller asking for a
 /// shorter playback time): the accepted length is the playback limit, and it round-trips through
 /// the `p:video` node's `p:cTn/@dur` instead of being reported but never applied.

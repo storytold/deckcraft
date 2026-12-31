@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use craft::behavior::kurbo::Point;
 
 /// The RGBA the strip sets on the show from a swatch.
 fn rgba(c: egui::Color32) -> deckcraft_model::Rgba {
@@ -241,8 +242,35 @@ fn the_eraser_is_selectable_with_or_without_ink() {
         in_take: true,
         at_ms: None,
     });
+    h.state_mut().0.strokes.push(vec![Point::new(20.0, 20.0), Point::new(30.0, 20.0)]);
     h.run();
     assert!(h.state().0.has_ink(), "a stroke is available to the eraser");
+}
+
+/// A paused take stashes `ink_strokes` but keeps the visible stroke on screen; the eraser's
+/// tooltip must still count what the user sees.
+#[test]
+fn the_eraser_counts_a_visible_stroke_after_the_take_is_stashed() {
+    let mut h = harness();
+    h.state_mut().0.ink_strokes.push(InkStroke {
+        id: Some(9),
+        points: vec![pos2(0.2, 0.2), pos2(0.3, 0.2)],
+        mode: InkMode::Pen,
+        color: deckcraft_model::Rgba::BLACK,
+        width: 2.25,
+        in_take: true,
+        at_ms: None,
+    });
+    h.state_mut().0.strokes.push(vec![Point::new(20.0, 20.0), Point::new(30.0, 20.0)]);
+    h.run();
+    assert_eq!(h.state().0.stroke_count(), 1);
+    assert_eq!(eraser_hint(h.state().0.stroke_count()), "Eraser: 1 stroke");
+    let doc = deckcraft_model::Presentation::default();
+    h.state_mut().0.stash_ink(&doc, 0, true, 1.0);
+    assert!(h.state().0.ink_strokes.is_empty(), "the take moved the recording buffer out");
+    h.run();
+    assert!(h.state().0.has_ink(), "the visible stroke is still erasable");
+    assert_eq!(h.state().0.stroke_count(), 1);
 }
 
 #[test]

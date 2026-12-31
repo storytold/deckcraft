@@ -1487,7 +1487,7 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
                     insert_nv_pr_video(&mut xml, open + 1, &vf, &ext_frag);
                 }
             }
-            write_cameo_video_node(&mut nodes, &mut next_id, cam.spid, cam.autoplay, cam.dur, cam.vol);
+            write_cameo_video_node(&mut nodes, &mut next_id, cam.spid, cam.autoplay, cam.dur, cam.vol, cam.playback.as_ref());
         }
         if cam.svg_fill {
             let needle2 = r#"<a:blip r:embed="rId"#;
@@ -1638,7 +1638,15 @@ fn insert_nv_pr_video(xml: &mut String, open: usize, vf: &str, ext_frag: &str) {
 /// One `p:video` time node for a recorded Cameo. `entry` starts it with the slide (and adds the
 /// media-call step PowerPoint writes for automatic videos); otherwise it waits for a click and
 /// keeps the poster visible until it starts. `dur` limits playback; `vol` is an imported level.
-fn write_cameo_video_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, entry: bool, dur: Option<u32>, vol: Option<f64>) {
+fn write_cameo_video_node(
+    w: &mut craft_xml::Writer,
+    id: &mut u32,
+    spid: u32,
+    entry: bool,
+    dur: Option<u32>,
+    vol: Option<f64>,
+    playback: Option<&deckcraft_model::MediaClip>,
+) {
     let level = vol.map(|v| (v.clamp(0.0, 1.0) * 100_000.0).round() as u32).unwrap_or(100_000).to_string();
     let spid_s = spid.to_string();
     let delay = if entry { "0" } else { "indefinite" };
@@ -1648,7 +1656,13 @@ fn write_cameo_video_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, en
     *id = id.saturating_add(1);
     let node_id = id.to_string();
     let dur_s = dur.filter(|d| *d > 0).map(|d| d.to_string());
-    let mut ctn_attrs: Vec<(&str, &str)> = vec![("id", node_id.as_str()), ("fill", "hold"), ("display", "0")];
+    // A clip that rewinds shows its first frame again instead of holding the last one, and a
+    // looping clip repeats: both are the clip's own playback settings.
+    let (loop_play, rewind) = playback.map_or((false, false), |c| (c.loop_play, c.rewind));
+    let mut ctn_attrs: Vec<(&str, &str)> = vec![("id", node_id.as_str()), ("fill", if rewind { "remove" } else { "hold" }), ("display", "0")];
+    if loop_play {
+        ctn_attrs.push(("repeatCount", "indefinite"));
+    }
     if let Some(d) = dur_s.as_deref() {
         ctn_attrs.push(("dur", d));
     }

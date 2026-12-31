@@ -41,6 +41,24 @@ fn is_serializing_save(id: &str, params: &Value) -> bool {
     }
 }
 
+/// Whether a command (or any command of its batch) asks the user for a destination it does not
+/// have yet: a save without a path opens a picker, and a recording take settled before that
+/// picker is answered would be committed with nothing written.
+fn needs_destination(id: &str, params: &Value, doc_path: Option<&str>) -> bool {
+    match id {
+        "file.saveAs" | "file.saveTemplate" => params.get("path").and_then(Value::as_str).is_none(),
+        "file.save" => params.get("path").and_then(Value::as_str).is_none() && doc_path.is_none(),
+        "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+            commands.iter().any(|command| {
+                let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
+                let cparams = command.get("params").unwrap_or(&Value::Null);
+                needs_destination(cid, cparams, doc_path)
+            })
+        }),
+        _ => false,
+    }
+}
+
 fn settles_take(id: &str, params: &Value) -> bool {
     if is_serializing_save(id, params) {
         return true;
@@ -136,6 +154,18 @@ impl SlideApp {
         } else {
             if settles_take(id, &params) {
                 let uid = self.session.active().map(|doc| doc.uid);
+                // A save that still has to ask for its destination cannot settle the take: the
+                // picker may be cancelled, and the recording would be committed with nothing
+                // written. The refusal names the recording, as the save dialog does.
+                let doc_path = uid.and_then(|uid| self.session.documents().iter().find(|doc| doc.uid == uid)).and_then(|doc| doc.path.as_deref());
+                if needs_destination(id, &params, doc_path)
+                    && self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && (show.doc_uid == 0 || Some(show.doc_uid) == uid))
+                {
+                    let error = "Finish or discard the recording before Save As".to_string();
+                    collapse_split_undo(self, split_undo.take());
+                    self.set_status(error.clone());
+                    return Err(error);
+                }
                 if let Err(error) = check_pending_take_save(self, uid).and_then(|()| self.commit_take_before_save(uid)) {
                     collapse_split_undo(self, split_undo.take());
                     // A locally fired command discards its returned error, so the status bar is

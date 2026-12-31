@@ -840,7 +840,7 @@ fn command_write_error(
             check.page_route && app.host.files().saves_to_page(),
             params.get("path").and_then(Value::as_str),
             params.get("format").and_then(Value::as_str),
-            if id == "file.save" { doc.and_then(|d| d.path.as_deref()).or(fallback_path) } else { None },
+            if id == "file.save" { fallback_path.or_else(|| doc.and_then(|d| d.path.as_deref())) } else { None },
             title.as_deref(),
         ) else {
             if check.require_destination && uid.is_some_and(|uid| show_take_on_document(app, uid)) {
@@ -1096,6 +1096,9 @@ struct SlideSim {
     next_id: u32,
     shapes: Vec<usize>,
     masters: Vec<usize>,
+    /// Where the document is saved: a save in this batch moves it, and a later save writes
+    /// there instead of to the path the document had.
+    path: Option<String>,
     /// The document identity the simulated edits have reached.
     doc_id: DocId,
     /// Counter for `DocId::Fresh` tokens; never reset when a restored state is applied.
@@ -1131,6 +1134,7 @@ impl SlideSim {
             next_id: doc.next_id,
             shapes,
             masters,
+            path: None,
             doc_id: DocId::Fresh(0),
             fresh_docs: 0,
             undo: Vec::new(),
@@ -1246,8 +1250,17 @@ fn slide_shape_count(doc: &deckcraft_model::Presentation, index: usize) -> usize
 /// writes or closes them; `window.next` entries advance the simulated active document.
 fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<PreflightTarget> {
     let uids: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
-    let mut sims: std::collections::HashMap<u64, SlideSim> =
-        app.session.documents().iter().map(|d| (d.uid, SlideSim::from_history(&d.doc, &d.selection, &d.history))).collect();
+    let mut sims: std::collections::HashMap<u64, SlideSim> = app
+        .session
+        .documents()
+        .iter()
+        .map(|d| {
+            let mut sim = SlideSim::from_history(&d.doc, &d.selection, &d.history);
+            // The document's own path: a save in this batch may move it.
+            sim.path = d.path.clone();
+            (d.uid, sim)
+        })
+        .collect();
     let mut active = app.session.active_index().unwrap_or(0);
     let mut out = Vec::new();
     collect_serializing_targets(app, id, params, &uids, &mut sims, &mut active, &mut out, false);
@@ -1392,24 +1405,72 @@ fn collect_serializing_targets(
         }
         return;
     }
+    if id == "slide.notes"
+        && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
+    {
+        // The engine writes the notes through `s.edit`, which replaces the document: the
+        // simulation marks it, or the undo count after the batch is wrong. A coalesced write
+        // whose text the slide already carries returns before writing: the live document holds
+        // the pre-batch notes, so they are the signal for that no-op.
+        let index = params.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(sim.current);
+        let coalesce = params.get("coalesce").and_then(Value::as_bool).unwrap_or(false);
+        let text = params.get("text").and_then(Value::as_str);
+        let unchanged = coalesce
+            && params.get("body").is_none()
+            && text.is_some_and(|text| {
+                app.session
+                    .documents()
+                    .iter()
+                    .find(|d| d.uid == *uid)
+                    .and_then(|d| d.doc.slides.get(index))
+                    .is_some_and(|slide| slide.notes.text() == text)
+            });
+        if !unchanged {
+            sim.touch_doc();
+        }
+        return;
+    }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveTemplate" | "file.close") && !(in_batch && id == "file.close") {
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
-        let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
+        // The path a save in this batch already wrote: a later save writes there too.
+        let simulated = uid.and_then(|uid| sims.get(&uid)).and_then(|sim| sim.path.clone());
+        let fallback_path = simulated
+            .as_deref()
+            .or_else(|| uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref()));
         let settle_take = !(id == "file.export" && export_is_image(params));
-        out.push(PreflightTarget {
+        let write_error = command_write_error(
+            app,
+            id,
+            params,
+            slides,
             uid,
-            write_error: command_write_error(
-                app,
-                id,
-                params,
-                slides,
-                uid,
-                fallback_path,
-                WriteCheck { page_route: !in_batch && id == "file.save", require_destination: true },
-            ),
-            settle_take,
-        });
+            fallback_path,
+            WriteCheck { page_route: !in_batch && id == "file.save", require_destination: true },
+        );
+        let resolved = write_error.is_none();
+        out.push(PreflightTarget { uid, write_error, settle_take });
+        // A save that resolved a destination moves the document there.
+        if resolved
+            && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate")
+            && let Some(uid) = uid
+        {
+            let doc = app.session.documents().iter().find(|d| d.uid == uid);
+            let title = if id == "file.save" { doc.map(|d| d.title()) } else { None };
+            let target = resolved_save_target(
+                !in_batch && id == "file.save" && app.host.files().saves_to_page(),
+                params.get("path").and_then(Value::as_str),
+                params.get("format").and_then(Value::as_str),
+                if id == "file.save" { fallback_path } else { None },
+                title.as_deref(),
+            );
+            if let Some((path, _)) = target
+                && let Some(sim) = sims.get_mut(&uid)
+            {
+                sim.path = Some(path);
+            }
+        }
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
@@ -1681,7 +1742,7 @@ fn open_request(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
             .and_then(Value::as_array)
             .and_then(|paths| paths.iter().map(|path| path.as_str().map(str::to_owned)).collect())
             .ok_or("`paths` must be a list of strings")?;
-        return Ok(json!({"failed": app.open_from_system(&paths).into_iter()
+        return Ok(json!({"failed": app.open_from_control(&paths).into_iter()
             .map(|(path, error)| json!({"path": path, "error": error})).collect::<Vec<_>>()}));
     }
     let path = params.get("path").and_then(Value::as_str).ok_or("missing `path`")?;
@@ -2141,6 +2202,37 @@ mod tests {
             assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{reply}");
         }
         assert!(harness.state().show.is_none(), "an invalid start never launches a show");
+        Ok(())
+    }
+
+    /// A control client that opens a file the way the operating system does starts a show that
+    /// is the agent's: it must not open the local camera or the microphone without a local
+    /// action.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_control_open_of_a_show_starts_an_agent_show() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let doc = session.doc().map_err(|error| error.to_string())?;
+        let bytes = deckcraft_engine::cmd::file::save_bytes(&doc.doc, "pptx")?;
+        let path = "/control-show.ppsx";
+        let files = Arc::new(ScriptedFiles::new().with_file(path, bytes));
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            move |platform| {
+                platform.control = Some(channel);
+                platform.host = platform.host.with_files(files);
+            },
+        );
+        harness.run_steps(3);
+        let reply = call(&mut harness, &sender, "app.open", json!({"source": "os", "paths": [path]}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["failed"].as_array().map(Vec::len), Some(0), "the show opened: {reply}");
+        let show = harness.state().show.as_ref().ok_or("the show started")?;
+        assert!(show.agent_started, "a control client's show is the agent's, not the person's");
         Ok(())
     }
 

@@ -121,6 +121,9 @@ pub struct Show {
     take_save_failed: bool,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
+    /// Total length of the recording's finished pauses, subtracted from the trigger clock so it
+    /// stands still while held and resumes continuously instead of jumping by the pause length.
+    pause_clock_offset: f64,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
     /// A slide entry happened while the take was paused; resuming restarts the slide clocks.
@@ -239,6 +242,10 @@ struct Key {
     /// Shapes left out of the base frame because they stack above the lowest live layer; they are
     /// painted in a band texture at their own stack position instead.
     skip: Vec<ShapeId>,
+    /// Live Cameo shapes whose poster fill the base and band renders leave out: the live camera
+    /// frame paints their picture, so a fading frame must show the slide beneath it instead of
+    /// the poster left stuck behind it.
+    fill: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
@@ -366,6 +373,7 @@ impl Show {
             take_sealed: false,
             take_save_failed: false,
             record_paused_at: None,
+            pause_clock_offset: 0.0,
             pause_slide: None,
             pause_entered: false,
             last_now: 0.0,
@@ -499,7 +507,7 @@ impl Show {
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64, mic: Option<&mut (dyn MicIn + 'static)>) -> bool {
         let now = self.clock(now);
         self.last_now = self.last_now.max(now);
-        self.tick_triggers(doc, now);
+        self.tick_triggers(doc, self.trigger_now(now));
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
             self.trans = None;
@@ -811,6 +819,7 @@ impl Show {
             self.step_end += dt;
         }
         if dt.is_finite() {
+            self.pause_clock_offset += dt;
             self.show_start += dt;
             self.last_move += dt;
         }
@@ -866,12 +875,15 @@ impl Show {
         self.ink_mode.draws()
     }
 
+    /// Whether a stroke is visible on the slide (and so erasable): the recording buffer is
+    /// emptied when a take is stashed on pause, but the stroke stays on screen until the next
+    /// slide or a new take starts.
     pub(crate) fn has_ink(&self) -> bool {
-        !self.ink_strokes.is_empty()
+        !self.strokes.is_empty()
     }
 
     pub(crate) fn stroke_count(&self) -> usize {
-        self.ink_strokes.len()
+        self.strokes.len()
     }
 
     /// Remove the stroke under `at` (slide points) from the visible and recorded buffers.
@@ -1297,6 +1309,18 @@ impl Show {
             Some(t) if self.started => self.show_start + t,
             _ => now,
         }
+    }
+
+    /// The clock animation poses read at `now`: a paused recording holds the pose it paused on,
+    /// and `resume_recording` shifts `step_start` by the pause length so it picks up from there.
+    pub(crate) fn animation_now(&self, now: f64) -> f64 {
+        self.record_paused_at.unwrap_or(now)
+    }
+
+    /// The clock triggered animations advance on: held while a recording is paused, and offset by
+    /// every finished pause so triggers resume where they stopped instead of jumping ahead.
+    pub(crate) fn trigger_now(&self, now: f64) -> f64 {
+        self.animation_now(now) - self.pause_clock_offset
     }
 }
 

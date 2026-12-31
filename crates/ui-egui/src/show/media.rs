@@ -300,7 +300,7 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
     show.timeline(doc);
     let (Some((_, tl)), Some((_, links, shapes))) = (&show.timeline, &show.links) else { return None };
     let (step, plays, stamps) = (show.state.step, show.state.trigger_plays(), show.state.trigger_stamps());
-    let t = if show.state.playing { now - show.step_start } else { 0.0 };
+    let t = if show.state.playing { show.animation_now(now) - show.step_start } else { 0.0 };
     let states: Vec<AnimState> = shapes.iter().map(|s| tl.state_ordered(s.id, None, step, t, &plays, &stamps)).collect();
     let point_for = |i: usize| hit_point((x, y), shapes, &states, i);
     let hits: Vec<HitShape> = shapes

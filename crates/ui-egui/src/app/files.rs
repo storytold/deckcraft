@@ -360,6 +360,16 @@ impl SlideApp {
         Ok(())
     }
 
+    /// Files a control client hands over the way the system does: the show a `.ppsx` starts is
+    /// the agent's, not the person's, so it cannot open the local camera or the microphone
+    /// without a local action.
+    pub(crate) fn open_from_control(&mut self, paths: &[String]) -> Vec<(String, String)> {
+        let previous = std::mem::replace(&mut self.next_show_from_control, true);
+        let failed = self.open_from_system(paths);
+        self.next_show_from_control = previous;
+        failed
+    }
+
     /// Files the system hands over (the command line, a double-click through the file
     /// association), opened in order. When the last one is a PowerPoint Show (`.ppsx`, or the
     /// 97-2003 `.pps`), its slide show starts at once from where Play from Start begins, as

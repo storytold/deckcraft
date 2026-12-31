@@ -49,6 +49,7 @@ pub(super) fn render_frame(
     size: (u32, u32),
     hidden: Vec<ShapeId>,
     skip: &[ShapeId],
+    skip_fill: &[ShapeId],
     times: &[(ShapeId, f64)],
     threads: u16,
     plays: &[TriggerPlay],
@@ -68,6 +69,7 @@ pub(super) fn render_frame(
         size: Some(size),
         state: Some(&f),
         skip,
+        skip_fill,
         gif_times: times,
         threads,
         ink_until_ms,
@@ -91,6 +93,7 @@ pub(crate) fn render_overlay(
     size: (u32, u32),
     hidden: Vec<ShapeId>,
     skip: &[ShapeId],
+    skip_fill: &[ShapeId],
     times: &[(ShapeId, f64)],
     threads: u16,
     plays: &[TriggerPlay],
@@ -109,6 +112,7 @@ pub(crate) fn render_overlay(
         size: Some(size),
         state: Some(&f),
         skip,
+        skip_fill,
         gif_times: times,
         threads,
         ink_until_ms,
@@ -287,7 +291,7 @@ pub(super) fn prefetch_job(
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
         let tl = ShowState::timeline(&doc, next);
-        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], &[], threads, &[], &[], None, None)
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], &[], &[], threads, &[], &[], None, None)
     }
 }
 

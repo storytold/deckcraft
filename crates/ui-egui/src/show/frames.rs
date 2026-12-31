@@ -106,7 +106,7 @@ struct WantedPreview {
 /// state, painted over the slide texture in stack order. `None` while the camera has no frame or
 /// the show's slide has no visible Cameo.
 pub(crate) struct CameraLayer {
-    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState, egui::TextureHandle)>,
+    pub cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle)>,
 }
 
 struct PaintFrame {
@@ -378,7 +378,25 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), skip: vec![], plays: vec![], gif: 0, ink: None }
+    Key {
+        slide,
+        step: 0,
+        size,
+        doc: Arc::as_ptr(doc) as usize,
+        hidden: hidden_on_entry(doc, slide),
+        skip: vec![],
+        fill: vec![],
+        plays: vec![],
+        gif: 0,
+        ink: None,
+    }
+}
+
+/// Whether a group may be split at a live child: an opaque group that casts no outer shadow.
+/// A translucent group draws as one opacity layer and a group's outer shadow is cast by the whole
+/// group, so splitting either would apply it once in the base pass and again in the band.
+pub(crate) fn splits_around_live(shape: &deckcraft_model::Shape, state: &ShapeState) -> bool {
+    state.opacity >= 0.999 && shape.effects.as_ref().and_then(|effects| effects.outer_shadow.as_ref()).is_none()
 }
 
 fn next_ink_due(doc: &Presentation, slide: usize, cutoff: u32) -> Option<u32> {
@@ -488,7 +506,7 @@ pub(crate) fn prepare(
         .collect();
     let mut shape_hidden = hidden.clone();
     let animating = show.state.playing || show.state.trigger_playing();
-    let t = if show.state.playing { now - show.step_start } else { 0.0 };
+    let t = if show.state.playing { show.animation_now(now) - show.step_start } else { 0.0 };
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
@@ -586,7 +604,7 @@ pub(crate) fn prepare(
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the band.
     let has_camera = camera.texture().is_some();
-    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState, egui::TextureHandle)> = if full_screen || !has_camera {
+    let cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle)> = if full_screen || !has_camera {
         vec![]
     } else {
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
@@ -608,6 +626,10 @@ pub(crate) fn prepare(
             })
             .collect()
     };
+    // A fading live camera frame paints its translucent picture over the slide: the Cameo's poster
+    // (its picture fill) must not sit behind it or it shows through instead of the slide. Only a
+    // Cameo that actually has a camera texture to paint is skipped; without one the poster stays.
+    let fill_skip: Vec<ShapeId> = cameos.iter().map(|(id, _, _, _)| *id).collect();
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _)| *id)).collect();
     let mut paint: Vec<ShapeId> = Vec::new();
     if let Some(s) = doc.slides.get(slide) {
@@ -623,8 +645,11 @@ pub(crate) fn prepare(
     // base and the live frame paints over them while the group is translucent, so a sibling after
     // the live child sits behind the live frame until the group becomes opaque again. The egui
     // painter has no group opacity layer to composite the live frame inside; the alternative (a
-    // band at the group's opacity) is the visible double-fade this guard prevents.
-    let split = |shape: &deckcraft_model::Shape| anim(shape.id).opacity >= 0.999;
+    // band at the group's opacity) is the visible double-fade this guard prevents. A group with an
+    // outer shadow is drawn as one layer for the same reason: splitting its children would cast the
+    // group shadow from the lower child in the base and again from the upper child in the band,
+    // darkening the overlap.
+    let split = |shape: &deckcraft_model::Shape| splits_around_live(shape, &anim(shape.id));
     let frame_skip = if full_screen { vec![] } else { base_skip(doc, slide, &live_order, &split) };
     let key = Key {
         slide,
@@ -633,6 +658,7 @@ pub(crate) fn prepare(
         doc: Arc::as_ptr(doc) as usize,
         hidden: shape_hidden.clone(),
         skip: frame_skip.clone(),
+        fill: fill_skip.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
         ink: ink_until_ms.map(|cutoff| visible_ink_count(doc, slide, cutoff)),
@@ -659,6 +685,7 @@ pub(crate) fn prepare(
                 size,
                 shape_hidden.clone(),
                 &[],
+                &fill_skip,
                 &times,
                 render_threads(),
                 &plays,
@@ -697,6 +724,7 @@ pub(crate) fn prepare(
             size,
             shape_hidden.clone(),
             &frame_skip,
+            &fill_skip,
             &times,
             render_threads(),
             &plays,
@@ -730,6 +758,7 @@ pub(crate) fn prepare(
                 size,
                 shape_hidden.clone(),
                 &skip,
+                &fill_skip,
                 &times,
                 render_threads(),
                 &plays,
@@ -870,7 +899,7 @@ fn prepare_transition(
             key.ink = outgoing_ink.map(|cutoff| visible_ink_count(doc, from, cutoff));
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], &[], render_threads(), &[], &[], None, outgoing_ink);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], &[], &[], render_threads(), &[], &[], None, outgoing_ink);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -959,13 +988,13 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             let (id, x, st, texture) = &live.cameos[*i];
             layer_id = *id;
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
-            let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
+            let centre = deckcraft_geom::Point::new(x.local.0 / 2.0, x.local.1 / 2.0);
             let to_screen = |p: deckcraft_geom::Point| {
-                let q = x.affine() * crate::camera::animated(p, centre, st) + st.offset;
+                let q = x.affine * crate::camera::animated(p, centre, st) + st.offset;
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
             let clipped = cx.painter.with_clip_rect(slide_rect);
-            crate::camera::paint_cameo_clipped(&clipped, texture, shape, *x, st.opacity, st.clip, &to_screen);
+            crate::camera::paint_cameo_clipped(&clipped, texture, shape, x.local, st.opacity, st.clip, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.

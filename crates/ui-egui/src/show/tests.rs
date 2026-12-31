@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::frames::{ShowFrameOptions, prepare};
+use super::frames::{ShowFrameOptions, prepare, splits_around_live};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
 use super::render::{band_skip, base_skip, overlay_skip, render_frame};
@@ -134,6 +134,119 @@ fn a_translucent_group_is_not_split_around_its_live_child() {
     assert!(band.contains(&ids[2]), "the group's later child stays in the base, not in the band: {band:?}");
     assert!(band.contains(&group_id), "the group is not re-rendered in the band: {band:?}");
     assert!(!band.contains(&ShapeId(701)), "the outer shape above the group is in the band: {band:?}");
+}
+
+/// A group that casts an outer shadow is drawn as one layer too: splitting its children would
+/// cast the group shadow once in the base pass and again in the band, darkening the overlap.
+#[test]
+fn a_group_with_an_outer_shadow_is_not_split_around_its_live_child() {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..3 {
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
+    }
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 3;
+    slide.shapes.drain(..keep);
+    let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
+    let group_id = ShapeId(700);
+    let children = slide.shapes.clone();
+    let mut group = deckcraft_model::Shape {
+        id: group_id,
+        xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+        kind: deckcraft_model::ShapeKind::Group { children, child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+        ..Default::default()
+    };
+    group.effects = Some(deckcraft_model::style::Effects {
+        outer_shadow: Some(deckcraft_model::style::Shadow {
+            color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::BLACK),
+            blur: 4.0,
+            dist: 2.0,
+            dir: 45.0,
+            inner: false,
+            sx: 1.0,
+            sy: 1.0,
+            kx: 0.0,
+            ky: 0.0,
+            align: String::new(),
+            rotate_with_shape: true,
+        }),
+        ..Default::default()
+    });
+    slide.shapes =
+        vec![group, deckcraft_model::Shape { id: ShapeId(701), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() }];
+    let live = [ids[1]];
+    let split = |shape: &deckcraft_model::Shape| splits_around_live(shape, &deckcraft_render::ShapeState::default());
+    assert!(!split(&doc.slides[0].shapes[0]), "a group with an outer shadow is not split");
+    assert_eq!(base_skip(&doc, 0, &live, &split), vec![ShapeId(701)], "the shadowed group stays whole in the base frame");
+}
+
+/// A paused recording holds the animation pose: the frame drawn six seconds into the pause is
+/// the pose the recording paused on, not the one the wall clock has reached.
+#[test]
+fn a_paused_recording_holds_the_animation_pose() {
+    use deckcraft_model::anim::AnimStart;
+    let doc = deck_with_first_animation(AnimStart::OnClick);
+    let tl = ShowState::timeline(&doc, 1);
+    let shape = doc.slides[1].shapes[0].id;
+    let opacity = |t: f64| state_for(&tl, shape, 0, t, &[], &[]).opacity;
+    let mut show = Show::new(&doc, 1, false, false);
+    show.step_start = 0.0;
+    show.pause_recording(2.0);
+    let held = show.animation_now(8.0) - show.step_start;
+    assert_eq!(held, 2.0, "the pose holds while the recording is paused");
+    assert_eq!(opacity(held), opacity(2.0), "the held pose is the one the recording paused on");
+    assert_ne!(opacity(held), opacity(8.0), "the pose does not run ahead while the recording is paused");
+    // The trigger clock stands still and continues where it stopped.
+    assert_eq!(show.trigger_now(8.0), 2.0, "the trigger clock stands still");
+    show.resume_recording(8.0);
+    assert_eq!(show.step_start, 6.0, "the slide clock is shifted by the pause");
+    assert_eq!(show.trigger_now(9.0), 3.0, "the trigger clock continues where it stopped");
+}
+
+/// A translucent live Cameo paints its camera frame over the slide: its poster (the picture fill)
+/// must not sit behind it, or the poster shows through the frame instead of the slide.
+#[test]
+fn a_translucent_live_cameo_leaves_its_poster_out_of_the_base_frame() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let mut session = deckcraft_engine::Session::with_new();
+    let cameo = session.execute("insert.cameo", &json!({})).expect("cameo");
+    let cameo_id = ShapeId(cameo["id"].as_u64().expect("id") as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let pixels = (0..4).flat_map(|_| [220, 40, 40, 255]).collect();
+    let png = deckcraft_render::Image { width: 2, height: 2, pixels }.to_png();
+    let poster = doc.add_media("poster.png", "image/png", png).expect("poster");
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let shape = slide.shape_mut(cameo_id).expect("the Cameo");
+        if let deckcraft_model::ShapeKind::Picture { fill } = &mut shape.kind {
+            fill.media = poster;
+            fill.alpha = Some(0.5);
+        }
+    }
+    let xfrm = doc.slides[0].shape(cameo_id).expect("the Cameo").xfrm.expect("a box");
+    let slide_size = doc.slide_size;
+    let doc = std::sync::Arc::new(doc);
+    let fake = FakeCamera::default().sized(32, 32);
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(fake.clone())));
+    camera.set_preview(true);
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera provides a live frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(160.0, 90.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.0, &[], room);
+    show.frames.run_inline(16);
+    let base = show.frames.current_source(ctx).expect("the base frame");
+    let w = base.image.size[0] as f64;
+    let height = base.image.size[1] as f64;
+    let cx = ((xfrm.x + xfrm.w / 2.0) / slide_size.width * w) as usize;
+    let cy = ((xfrm.y + xfrm.h / 2.0) / slide_size.height * height) as usize;
+    let p = base.image.pixels[cy * base.image.size[0] + cx];
+    assert!(!(p.r() > 180 && p.g() < 80 && p.b() < 80), "the poster shows through the translucent camera frame: {p:?}");
 }
 
 /// A stacked shape above a live Cameo is not in the base frame texture, so a translucent frame
@@ -1272,7 +1385,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], &[], 0, &[], &[], None, None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], &[], &[], 0, &[], &[], None, None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -1323,8 +1436,8 @@ fn recording_preview_reveals_recorded_ink_on_the_slide_clock() {
     show.frames.run_inline(16);
     let got = show.frames.current_source(ctx).expect("frame");
     let tl = ShowState::timeline(&doc, 0);
-    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], &[], 0, &[], &[], None, Some(500));
-    let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], &[], 0, &[], &[], None, Some(5000));
+    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], &[], &[], 0, &[], &[], None, Some(500));
+    let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], &[], &[], 0, &[], &[], None, Some(5000));
     assert_ne!(early.pixels, late.pixels, "the cutoff must change ink visibility");
     assert_eq!(got.image.pixels, early.pixels, "the 5 s stroke is hidden at 0.5 s");
     let _ = prepare(&mut show, &doc, &media, &mut crate::camera::CameraHost::default(), ctx, 5.0, &[], room);
@@ -1379,8 +1492,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], &[], 0, &[], &[], Some(&back), None);
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], &[], 0, &[], &[], None, None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], &[], &[], 0, &[], &[], Some(&back), None);
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], &[], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
