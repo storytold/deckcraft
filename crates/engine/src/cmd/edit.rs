@@ -134,10 +134,19 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
     let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
     // Paste and paint in stacking order, including shapes selected inside groups.
     if shapes.len() > 1 {
-        let mut order = HashMap::new();
-        deckcraft_model::walk(st.shapes(), &mut |sh, _| {
-            let index = order.len();
-            order.entry(sh.id).or_insert(index);
+        let mut order: HashMap<_, _> = shapes.iter().map(|sh| (sh.id, 0)).collect();
+        let mut selected_depth = None;
+        let mut index = 0;
+        deckcraft_model::walk(st.shapes(), &mut |sh, depth| {
+            // Keep a selected group and its selected members tied: reid maps connectors to the last copy.
+            selected_depth = selected_depth.filter(|&d| d < depth);
+            if let Some(rank) = order.get_mut(&sh.id) {
+                if selected_depth.is_none() {
+                    selected_depth = Some(depth);
+                    index += 1;
+                }
+                *rank = index;
+            }
         });
         shapes.sort_by_key(|sh| order.get(&sh.id).copied());
     }
@@ -890,6 +899,28 @@ mod tests {
 
         let [lower, upper] = &s.doc().unwrap().shapes()[before..] else { panic!("missing pasted shapes") };
         assert!(lower.xfrm.unwrap().w < upper.xfrm.unwrap().w, "the wider rectangle should still be on top");
+    }
+
+    #[test]
+    fn copying_a_group_and_its_member_keeps_the_connector_on_the_last_copy() {
+        for member_first in [true, false] {
+            let mut s = Session::with_new();
+            let [a, b, c] =
+                [10, 100, 200].map(|x| s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 10, 50, 50]})).unwrap()["id"].clone());
+            let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].clone();
+            let line = s.execute("shape.connect", &json!({"from": c, "to": a})).unwrap()["id"].clone();
+            let pair = if member_first { [a, group] } else { [group, a] };
+            s.execute("edit.select", &json!({"ids": [pair[0], pair[1], c, line]})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            let before = s.doc().unwrap().shapes().len();
+            s.execute("edit.paste", &json!({})).unwrap();
+
+            let [first, second, _, connector] = &s.doc().unwrap().shapes()[before..] else { panic!("missing pasted shapes") };
+            let (group, member) = if first.children().is_empty() { (second, first) } else { (first, second) };
+            let target = if member_first { group.children()[0].id } else { member.id };
+            let deckcraft_model::ShapeKind::Connector { end: Some((id, _)), .. } = connector.kind else { panic!("detached connector") };
+            assert_eq!(id, target);
+        }
     }
 
     #[test]
