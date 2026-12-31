@@ -204,8 +204,28 @@ pub(crate) struct LabelStyle {
     pub(crate) bold: bool,
 }
 
-pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
-    let LabelStyle { size, align, anchor, col, bold } = style;
+/// How the category labels are drawn: the category axis' own text, else the chart's.
+#[derive(Clone, Copy)]
+pub(crate) struct CategoryText {
+    pub(crate) size: f64,
+    pub(crate) col: Rgba,
+    pub(crate) bold: bool,
+}
+
+impl CategoryText {
+    /// An axis size over a fifth of `area` is held there, so the names stay inside the chart.
+    pub(crate) fn of(rctx: &Ctx, c: &Chart, area: Rect, base: f64, text_col: Rgba) -> Self {
+        let own = c.cat_axis_text.as_ref();
+        CategoryText {
+            size: own.and_then(|t| t.size).map_or(base, |s| s.min((area.width().min(area.height()) / 5.0).max(base))),
+            col: own.and_then(|t| t.color.as_ref()).map_or(text_col, |col| rctx.color(col, None)),
+            bold: own.and_then(|t| t.bold).unwrap_or(false),
+        }
+    }
+}
+
+fn label_body(text: &str, style: &LabelStyle) -> TextBody {
+    let LabelStyle { size, align, anchor, col, bold } = *style;
     let mut body = TextBody::from_text(text);
     body.body.inset_l = Some(0.0);
     body.body.inset_r = Some(0.0);
@@ -224,6 +244,24 @@ pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, 
             run.props.fill = Some(Fill::solid(ColorRef::rgb(col)));
         }
     }
+    body
+}
+
+/// How wide the widest category name is in `text`, in ems, on two lines when `wrapped`.
+pub(crate) fn category_names_ems(rctx: &Ctx, c: &Chart, text: CategoryText, wrapped: bool) -> f64 {
+    let CategoryText { size, col, bold } = text;
+    let style = LabelStyle { size, align: Align::Left, anchor: Anchor::Top, col, bold };
+    let opts = deckcraft_text::Opts { rect: Rect::ZERO, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: true };
+    let width = |name: &String| {
+        let body = if wrapped { label_body(&split_label(name), &style) } else { label_body(name, &style) };
+        let shape = Shape { text: Some(body.clone()), ..Default::default() };
+        deckcraft_text::layout(rctx, &shape, &body, &opts).content_width
+    };
+    c.categories.iter().map(width).fold(0.0, f64::max) / size
+}
+
+pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
+    let body = label_body(text, &style);
     let tmp = Shape { text: Some(body.clone()), ..Default::default() };
     crate::draw_text(
         ctx,
@@ -425,8 +463,17 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let bar_kind = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
     let horiz = if combo { bar_kind.is_some_and(ChartType::horizontal) } else { c.kind.horizontal() };
     area = draw_axis_titles(ctx, rctx, &AxisTitleDrawing { chart: c, transform: m, base, text_color: text_col, horiz }, area);
+    let mut cat_text = CategoryText::of(rctx, c, area, base, text_col);
+    let mut cat_gutter = base * 4.5;
+    if horiz && cat_text.size > base {
+        // Names larger than the chart's text get the width they need, up to 40% of the chart. Past
+        // that they shrink to fit, down to the chart's text size.
+        let ems = category_names_ems(rctx, c, cat_text, false) + 0.4;
+        cat_gutter = (cat_text.size * ems).min(area.width() * 0.4).max(cat_gutter);
+        cat_text.size = cat_text.size.min(cat_gutter / ems).max(base);
+    }
     // As many major units as the value axis has room for labels (PowerPoint's automatic unit).
-    let axis_len = if horiz { area.width() - base * 4.5 } else { area.height() - base * 1.8 };
+    let axis_len = if horiz { area.width() - cat_gutter } else { area.height() - cat_text.size * 1.8 };
     let max_intervals = (axis_len / if horiz { base * 6.0 } else { base * 1.9 }).floor().clamp(2.0, 12.0) as usize;
     // A logarithmic axis is scaled in exponents of its base.
     let log = c.log_axis_scale(max_intervals).map(|sc| (c.y_log_base.unwrap_or(10.0), sc));
@@ -448,17 +495,33 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         vals.iter().map(|v| c.axis_label(sec, *v).chars().count()).max().unwrap_or(1) as f64 * base * 0.55 + base * 0.6
     };
     let gutter = if horiz {
-        base * 4.5
+        cat_gutter
     } else if c.y_hidden {
         base * 0.5
     } else {
         clamp_soft(label_w(false, (min, max, step)), base * 1.5, area.width() * 0.3)
     };
     let gutter_r = second.filter(|_| !c.y2_hidden).map(|sc| clamp_soft(label_w(true, sc), base * 1.5, area.width() * 0.3)).unwrap_or(0.0);
+    let ncat = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).max(1);
+    // Forecast reserves empty category slots so the line can run past the data. Charts with no
+    // forecast keep the old band.
+    let (back, fwd) = forecast_pad(c);
+    let nspan = ncat as f64 + back + fwd;
     let plot = if horiz {
         Rect::new(area.x0 + gutter, area.y0, area.x1, auto_plot_bottom(area, base, 1.6))
     } else {
-        Rect::new(area.x0 + gutter, area.y0, area.x1 - gutter_r, auto_plot_bottom(area, base, 1.8))
+        let (x0, x1) = (area.x0 + gutter, area.x1 - gutter_r);
+        let band = (x1 - x0) / nspan;
+        if cat_text.size > base {
+            // Names larger than the chart's text shrink to their band, down to that size.
+            let ems = category_names_ems(rctx, c, cat_text, category_names_wrap(c, cat_text.size, band));
+            cat_text.size = cat_text.size.min(band / ems).max(base);
+        }
+        // The names get 1.8 lines of their own size. Names larger than the chart's text that wrap
+        // get the room they need beyond its 1.8 lines on both of theirs, so they stay off the legend.
+        let wraps = category_names_wrap(c, cat_text.size, band);
+        let lines = if wraps && cat_text.size > base { 2.4 } else { 1.8 };
+        Rect::new(x0, area.y0, x1, auto_plot_bottom(area, 1.0, base * 1.8 + (cat_text.size - base) * lines))
     };
     if let Some(f) = &c.plot_fill {
         crate::paint::fill_path(ctx, rctx, f, None, &plot.to_path(0.1), plot, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
@@ -497,11 +560,6 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
             to_axis: &to_axis,
         },
     );
-    let ncat = c.categories.len().max(c.series.iter().map(|s| s.values.len()).max().unwrap_or(0)).max(1);
-    // Forecast reserves empty category slots so the line can run past the data. Charts with no
-    // forecast keep the old band.
-    let (back, fwd) = forecast_pad(c);
-    let nspan = ncat as f64 + back + fwd;
     let band = if horiz { plot.height() / nspan } else { plot.width() / nspan };
     // Where category `i`'s band starts along its axis: left to right, or bottom to top on a
     // horizontal bar chart, unless the axis is reversed. The forecast's empty slots stay on
@@ -514,7 +572,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let to_x = |v: f64| xscale.map(|(lo, hi, _)| plot.x0 + (v - lo) / positive_span(hi - lo) * plot.width());
     draw_category_labels(
         ctx,
-        &CategoryLabelDrawing { rctx, chart: c, transform: m, area, plot, horiz, band, slot: &slot, xscale, base, text_color: text_col },
+        &CategoryLabelDrawing { rctx, chart: c, transform: m, area, plot, horiz, band, slot: &slot, xscale, base, text_color: text_col, cat_text },
     );
     if let Some(b) = boxes {
         crate::chartex::draw_boxes(ctx, rctx, c, b, m, plot, band, horiz, &to_v);
@@ -848,6 +906,12 @@ struct CategoryLabelDrawing<'a, 'ctx> {
     xscale: Option<(f64, f64, f64)>,
     base: f64,
     text_color: Rgba,
+    cat_text: CategoryText,
+}
+
+/// Whether a category name at `size` is wider than its `band`, by its character count.
+fn category_names_wrap(c: &Chart, size: f64, band: f64) -> bool {
+    c.categories.iter().any(|n| n.chars().count() as f64 * size * 0.5 > band)
 }
 
 fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_, '_>) {
@@ -876,8 +940,9 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
             );
         }
     }
+    let CategoryText { size, col, bold } = draw.cat_text;
     // Category labels: wrapped onto two lines when they don't fit their band (long date ranges).
-    let wraps = !horiz && c.categories.iter().any(|n| n.chars().count() as f64 * base * 0.5 > band);
+    let wraps = !horiz && category_names_wrap(c, size, band);
     for (i, name) in c.categories.iter().enumerate().filter(|_| xscale.is_none()) {
         let mid = if horiz { plot.y0 + band * (slot(i) + 0.5) } else { plot.x0 + band * (slot(i) + 0.5) };
         if horiz {
@@ -886,8 +951,8 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
                 rctx,
                 m,
                 name,
-                Rect::new(area.x0, mid - base, plot.x0 - base * 0.4, mid + base),
-                LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
+                Rect::new(area.x0, mid - size, plot.x0 - size * 0.4, mid + size),
+                LabelStyle { size, align: Align::Right, anchor: Anchor::Middle, col, bold },
             );
         } else {
             let text = if wraps { split_label(name) } else { name.clone() };
@@ -896,8 +961,8 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
                 rctx,
                 m,
                 &text,
-                Rect::new(mid - band / 2.0, plot.y1 + 3.0, mid + band / 2.0, plot.y1 + base * if wraps { 2.8 } else { 1.6 }),
-                LabelStyle { size: base, align: Align::Center, anchor: Anchor::Top, col: text_col, bold: false },
+                Rect::new(mid - band / 2.0, plot.y1 + 3.0, mid + band / 2.0, plot.y1 + size * if wraps { 2.8 } else { 1.6 }),
+                LabelStyle { size, align: Align::Center, anchor: Anchor::Top, col, bold },
             );
         }
     }

@@ -8474,6 +8474,36 @@ fn chart_options_text_color_sets_clears_and_refuses() {
     assert_eq!(chart_of(&s, id).text_color, None);
 }
 
+/// `textColor` and Font Color colour all of a chart's text, so a colour of the category axis' own
+/// goes too, and its size stays. The original part, which still has that colour, is not written back.
+#[test]
+fn colouring_a_charts_text_covers_the_category_axis() {
+    use deckcraft_model::chart::AxisText;
+    let rgb = |r, g, b| deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(r, g, b));
+    for (command, param) in [("chart.options", "textColor"), ("format.color", "color")] {
+        let mut s = session();
+        let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|p, _| {
+            let shapes = &mut std::sync::Arc::make_mut(&mut p.slides[0]).shapes;
+            if let Some(deckcraft_model::ShapeKind::Chart(c)) =
+                deckcraft_model::find_shape_mut(shapes, deckcraft_model::ShapeId(id as u32)).map(|x| &mut x.kind)
+            {
+                c.text_color = Some(rgb(255, 0, 0));
+                c.cat_axis_text = Some(AxisText { size: Some(24.0), bold: Some(true), color: Some(rgb(0, 0, 255)) });
+                c.raw = Some("<c:chartSpace/>".into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        s.execute(command, &json!({param: "#FF0000"})).unwrap();
+        let c = chart_of(&s, id);
+        assert_eq!(c.text_color, Some(rgb(255, 0, 0)), "{command}");
+        assert_eq!(c.cat_axis_text, Some(AxisText { size: Some(24.0), bold: Some(true), color: None }), "{command}");
+        assert_eq!(c.raw, None, "{command}");
+    }
+}
+
 /// Font Color on a selected chart colours the chart's text (it used to answer and change nothing).
 #[test]
 fn format_color_on_a_selected_chart_sets_its_text_color() {

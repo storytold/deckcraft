@@ -147,6 +147,9 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
                 if let ShapeKind::Chart(ch) = &mut sh.kind {
                     ch.text_color = Some(tc.clone());
                     ch.legend_entries.iter_mut().for_each(|e| e.color = None);
+                    if let Some(axis) = &mut ch.cat_axis_text {
+                        axis.color = None;
+                    }
                     ch.raw = None;
                 }
                 Ok(())
