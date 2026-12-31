@@ -149,9 +149,11 @@ pub fn resolve_style<'a>(ctx: &'a Ctx, t: &Table) -> Option<&'a TableStyleDef> {
     own.or_else(|| deckcraft_model::table::builtin_style(&t.style))
 }
 
-/// Does the style draw a double or triple line over cell (`r`, `c`)?
+/// Is a double or triple line drawn over cell (`r`, `c`) by the style? Not when the cell has a border
+/// of its own there, or none.
 fn has_compound_top(ctx: &Ctx, def: Option<&TableStyleDef>, t: &Table, r: usize, c: usize) -> bool {
-    r < t.rows.len() && matches!(look_with_def(ctx, def, t, r, c).sides, [_, _, Some((_, w, compound)), _] if w > 0.0 && compound != Compound::Single)
+    t.cell(r, c).is_some_and(|cell| cell.borders.get(2).is_none_or(Option::is_none))
+        && matches!(look_with_def(ctx, def, t, r, c).sides, [_, _, Some((col, w, compound)), _] if col.a > 0 && w > 0.0 && compound != Compound::Single)
 }
 
 #[allow(dead_code)]

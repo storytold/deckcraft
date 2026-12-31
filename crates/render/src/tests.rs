@@ -1686,11 +1686,17 @@ fn a_built_in_style_draws_its_double_border() {
     let mut t = Table::new(3, 1, 200.0, 50.0);
     t.style = "{912C8C85-51F0-491E-9774-3900AFEF0FD7}".into();
     t.last_row = true;
-    let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
-    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
-    let column: Vec<bool> = (770..830).map(|y| img.pixel(800, y)[..3].iter().any(|v| *v < 200)).collect();
-    let lines = column.windows(2).filter(|w| !w[0] && w[1]).count();
-    assert_eq!(lines, 2, "{column:?}");
+    let lines = |t: &Table| {
+        let kind = ShapeKind::Table(t.clone());
+        let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind, ..Default::default() };
+        let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
+        let column: Vec<bool> = (770..830).map(|y| img.pixel(800, y)[..3].iter().any(|v| *v < 200)).collect();
+        column.windows(2).filter(|w| !w[0] && w[1]).count()
+    };
+    assert_eq!(lines(&t), 2);
+    // Without that line, the one under the cell above is seen.
+    t.rows[2].cells[0].borders[2] = Some(deckcraft_model::Line::none());
+    assert_eq!(lines(&t), 1);
 }
 
 #[test]
