@@ -170,6 +170,7 @@ impl SlideApp {
             insert_zoom: Default::default(),
             smooth_corners: Default::default(),
             host_answers: Vec::new(),
+            host_answers_doc: None,
             icon_sheet: None,
             canvas_view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, craft::behavior::kurbo::Point::ZERO, 1.0),
             picture: Default::default(),

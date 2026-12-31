@@ -20,11 +20,23 @@ pub(super) fn dot_color(status: RecordStatus) -> Color32 {
 
 /// Paint the status dot and the clock inside the bar. `rect` is the whole floating bar.
 pub(super) fn paint(ui: &egui::Ui, rect: Rect, rec: &RecordView, now: f64) {
+    paint_between(ui, rect, rec, now, rect.min.x, rect.max.x);
+}
+
+/// Paint the clock between `left` and `right` (bar coordinates): centred in the bar when it fits,
+/// otherwise shifted so the whole clock stays inside the gap.
+pub(super) fn paint_between(ui: &egui::Ui, rect: Rect, rec: &RecordView, now: f64, left: f32, right: f32) {
     let painter = ui.painter();
-    let center = rect.center();
-    painter.circle_filled(pos2(center.x - 66.0, center.y), 4.0, dot_color(rec.status));
     let clock = text(rec, now);
     let galley = painter.layout_no_wrap(clock.clone(), crate::theme::font(14.0), FG);
+    // The dot sits 66 points left of the centre and the text starts 54 points left of it.
+    let left_reach = 70.0;
+    let right_reach = galley.size().x - 54.0;
+    let min_center = left + left_reach;
+    let max_center = right - right_reach;
+    let center_x = if min_center <= max_center { rect.center().x.clamp(min_center, max_center) } else { (min_center + max_center) / 2.0 };
+    let center = pos2(center_x, rect.center().y);
+    painter.circle_filled(pos2(center.x - 66.0, center.y), 4.0, dot_color(rec.status));
     let text_rect = Align2::LEFT_CENTER.anchor_size(pos2(center.x - 54.0, center.y), galley.size());
     painter.galley(text_rect.min, galley, FG);
     // Screen readers must be able to read the elapsed and total time, not only see it painted.

@@ -1601,6 +1601,21 @@ fn themes_and_slide_size() {
     assert!(v["shapes"].as_array().unwrap().iter().any(|x| x["placeholder"] == "sldNum"));
 }
 
+#[test]
+fn slide_size_moves_a_recorded_laser_trace_with_the_content() {
+    let mut s = session();
+    s.execute("show.laser", &json!({"index": 0, "points": [[480.0, 270.0, 1200]]})).unwrap();
+    let before = s.doc().unwrap().doc.slides[0].laser.clone().unwrap();
+    s.execute("design.slideSize", &json!({"w": 480.0, "h": 270.0, "scale": "ensureFit"})).unwrap();
+    let after = s.doc().unwrap().doc.slides[0].laser.clone().unwrap();
+    assert_eq!((after.points[0].x, after.points[0].y), (240.0, 135.0), "the trace moves with the slide content");
+    assert_eq!(after.points[0].t_ms, before.points[0].t_ms, "its timestamp is kept");
+    assert_eq!(after.color, before.color, "its colour is kept");
+    s.execute("design.slideSize", &json!({"w": 960.0, "h": 540.0, "scale": "none"})).unwrap();
+    let same = s.doc().unwrap().doc.slides[0].laser.clone().unwrap();
+    assert_eq!((same.points[0].x, same.points[0].y), (240.0, 135.0), "scale none leaves the trace's coordinates alone");
+}
+
 fn line_ends(s: &Session, id: u64) -> (deckcraft_geom::Point, deckcraft_geom::Point) {
     let st = s.doc().unwrap();
     let sh = st.shape(deckcraft_model::ShapeId(id as u32)).unwrap();

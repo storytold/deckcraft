@@ -194,6 +194,8 @@ pub struct SlideApp {
     pub(crate) smooth_corners: HashMap<deckcraft_model::ShapeId, (f64, f64)>,
     /// Answers to colour menus' host requests.
     pub host_answers: Vec<craft::ui::runtime::requests::HostAnswer>,
+    /// The document whose eyedropper answer the queue holds: another deck must not consume it.
+    pub(crate) host_answers_doc: Option<u64>,
     /// The open icon sheet's filter.
     pub(crate) icon_sheet: Option<String>,
     /// The editor canvas's authoritative view and geometry.

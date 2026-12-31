@@ -164,6 +164,38 @@ fn the_camera_border_eyedropper_answer_reaches_the_selected_cameos() {
     assert_eq!(hex.as_deref(), Some("FF0000"), "the sampled colour is the Cameo's border");
 }
 
+/// A Camera Border eyedropper answer is scoped to the deck it was sampled in: another deck must
+/// neither consume it nor change its own Cameos.
+#[test]
+fn a_camera_border_answer_does_not_apply_to_another_deck() {
+    use craft::ui::runtime::requests::HostAnswer;
+    use deckcraft_model::style::Fill;
+    use deckcraft_model::{ColorBase, ColorRef};
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap();
+    let owner = s.active().unwrap().uid;
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let other = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [other]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Camera Format".into();
+    h.state_mut().host_answers_doc = Some(owner);
+    h.state_mut()
+        .host_answers
+        .push(HostAnswer::Eyedropper { key: "ribbon.cameraFormat.cameraBorder".into(), color: craft::theme::Srgba::rgb(1.0, 0.0, 0.0) });
+    h.run_steps(2);
+    assert!(h.state().host_answers.is_empty(), "the other deck discards the answer instead of using it");
+    let st = h.state().session.active().unwrap();
+    let sh = st.doc.slides[0].shape(ShapeId(u32::try_from(other).unwrap())).expect("cameo");
+    let red = matches!(
+        sh.line.as_ref().and_then(|l| l.fill.as_ref()),
+        Some(Fill::Solid { color: ColorRef { base: ColorBase::Rgb { rgb }, .. } }) if rgb.hex() == "FF0000"
+    );
+    assert!(!red, "another deck's Cameo must not receive the sampled colour");
+}
+
 /// A blank deck with a Cameo and an ordinary rectangle selected together (the rectangle first, so
 /// the selection's first shape differs from the selected Cameo), on the Camera Format tab.
 fn mixed_cameo_app() -> (Harness<'static, SlideApp>, ShapeId, ShapeId) {

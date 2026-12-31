@@ -142,6 +142,10 @@ pub(crate) struct ShowFrames {
     queues: Option<Queues>,
     wanted: Option<WantedPreview>,
     current: Option<(FrameKey, CachedTexture)>,
+    /// The poster-filled raster of the current slide when a live Cameo claims the face: Presenter
+    /// View and transition layers need the complete picture, the live camera layer needs the
+    /// poster-free base.
+    poster: Option<(FrameKey, CachedTexture)>,
     next: Option<(FrameKey, CachedTexture)>,
     prepared: Option<PaintFrame>,
     shown: Option<usize>,
@@ -324,9 +328,9 @@ impl ShowFrames {
         self.shown
     }
 
-    /// The prepared current presenter picture.
+    /// The prepared current presenter picture: poster-filled when a live Cameo replaces the face.
     pub(crate) fn current_texture(&self) -> Option<&CachedTexture> {
-        self.current.as_ref().map(|(_, texture)| texture)
+        self.poster.as_ref().or(self.current.as_ref()).map(|(_, texture)| texture)
     }
 
     /// The landed preview for the currently wanted identity.
@@ -336,7 +340,7 @@ impl ShowFrames {
 
     /// Retained current pixels, if their texture has not been evicted.
     pub(crate) fn current_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
-        let key = &self.current.as_ref()?.0;
+        let key = &self.poster.as_ref().or(self.current.as_ref())?.0;
         self.store.as_ref()?.source(ctx, key, key.revision())
     }
 
@@ -410,6 +414,17 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
     doc.slides.get(slide).is_some_and(|slide| shapes_have_gifs(doc, &slide.shapes, 0))
 }
 
+/// The key of the poster-filled companion raster, when one is needed: a live Cameo replaces the
+/// face in the base frame, and only presenter consumers or transition layers need the poster.
+fn poster_key(key: &Key, presenter: bool, remote: bool, transition: bool) -> Option<Key> {
+    if key.skip_picture_fill.is_empty() || !(presenter || remote || transition) {
+        return None;
+    }
+    let mut poster = key.clone();
+    poster.skip_picture_fill.clear();
+    Some(poster)
+}
+
 /// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
 #[allow(clippy::too_many_arguments)] // camera joins the backdrop/content/overlay inputs
 pub(crate) fn prepare(
@@ -432,6 +447,7 @@ pub(crate) fn prepare(
     let wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
     if slide >= doc.slides.len() {
         show.frames.current = None;
+        show.frames.poster = None;
         show.frames.shown = None;
         show.frames.prepared = None;
         return wake;
@@ -552,6 +568,34 @@ pub(crate) fn prepare(
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
+    // Presenter View and transition layers never receive the live camera layer, so when a live
+    // Cameo omits its poster from the base frame they render a complete poster-filled raster.
+    let poster = poster_key(&key, show.presenter, show.remote_opened, show.trans.is_some()).map(|poster_key| {
+        let frame = FrameKey::Frame(poster_key);
+        let cached = (!animating).then(|| store.state(ctx, &frame, frame.revision()).shown()).flatten();
+        let texture = cached.unwrap_or_else(|| {
+            let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
+            let image = render_frame(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                hidden.clone(),
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                key.ink_until_ms,
+                &[],
+                backdrop.as_deref(),
+            );
+            put_frame(&store, ctx, frame.clone(), doc.clone(), image)
+        });
+        (frame, texture)
+    });
+    show.frames.poster = poster;
     show.frames.shown = Some(slide);
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
@@ -832,11 +876,14 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         image(texture);
     } else {
         for layer in &frame.layers {
+            // Incoming transitions show the complete poster-filled raster when a live Cameo
+            // claims the face: the camera layer paints under the transition layers, not inside it.
+            let incoming = frames.poster.as_ref().or(frames.current.as_ref()).map(|(key, _)| key);
             let key = match layer.source {
                 Source::Old => frame.old.as_ref(),
-                Source::New => frames.current.as_ref().map(|(key, _)| key),
+                Source::New => incoming,
                 Source::OldBack => frame.parts[0].as_ref().or(frame.old.as_ref()),
-                Source::NewBack => frame.parts[2].as_ref().or_else(|| frames.current.as_ref().map(|(key, _)| key)),
+                Source::NewBack => frame.parts[2].as_ref().or(incoming),
                 Source::OldContent => frame.parts[1].as_ref(),
                 Source::NewContent => frame.parts[3].as_ref(),
                 Source::Black | Source::White => None,
@@ -880,6 +927,30 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn a_presenter_or_transition_gets_the_poster_filled_raster() {
+        let key = Key {
+            slide: 0,
+            step: 0,
+            size: (640, 360),
+            doc: 0,
+            master: 0,
+            ink_until_ms: None,
+            hidden: vec![],
+            skip_picture_fill: vec![ShapeId(42)],
+            plays: vec![],
+            gif: 0,
+        };
+        assert!(poster_key(&key, false, false, false).is_none(), "the audience base stays poster-free");
+        for (presenter, remote, transition) in [(true, false, false), (false, true, false), (false, false, true)] {
+            let poster = poster_key(&key, presenter, remote, transition).expect("these consumers need the poster");
+            assert!(poster.skip_picture_fill.is_empty(), "the companion raster keeps the poster");
+            assert_eq!(poster.slide, key.slide);
+        }
+        let no_cameo = Key { skip_picture_fill: vec![], ..key };
+        assert!(poster_key(&no_cameo, true, true, true).is_none(), "without a live Cameo the base already has the poster");
+    }
 
     #[test]
     fn the_live_overlay_is_clipped_to_the_slide_rect() {

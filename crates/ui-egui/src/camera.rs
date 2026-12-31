@@ -185,7 +185,9 @@ impl CameraHost {
             CameraStatus::Off if !self.available() => "Camera capture is not available".into(),
             CameraStatus::Off => "Camera preview is off".into(),
             CameraStatus::Starting => "Opening the camera…".into(),
-            CameraStatus::Live(info) => format!("Live camera {}x{} at {:.0} fps", info.width, info.height, info.fps),
+            // Some backends (macOS) echo the requested config instead of the applied rate, so the
+            // status must not claim the value is the rate the stream actually runs at.
+            CameraStatus::Live(info) => format!("Live camera {}x{} (requested {:.0} fps)", info.width, info.height, info.fps),
             CameraStatus::Failed(error) => error_text(error),
         }
     }
@@ -661,12 +663,7 @@ fn overlay_texture(
 pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], rects: &[Rect], slide_rect: Rect) -> Option<egui::Shape> {
     // The UVs stay linear across a triangle that crosses the slide's edge: clamping them per
     // vertex would bend the overlay. The texture clamps at its own edge instead.
-    let uv = |pos: Pos2| {
-        pos2(
-            (pos.x - slide_rect.min.x) / slide_rect.width().max(1e-4),
-            (pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4),
-        )
-    };
+    let uv = |pos: Pos2| pos2((pos.x - slide_rect.min.x) / slide_rect.width().max(1e-4), (pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4));
     let mut mesh = Mesh::with_texture(texture);
     for m in meshes {
         let base = mesh.vertices.len() as u32;
@@ -1125,6 +1122,59 @@ fn push_compensated(frame: [egui::epaint::Vertex; 3], s: [f32; 3], depth: u8, sh
     }
 }
 
+/// Mirror below the shape's bottom edge, fading out from `top` (nearest the shape) to `bottom`.
+/// The fade is affine in screen space, so subdividing only where the clamp crosses a triangle
+/// keeps the interpolation faithful without flattening the whole mesh.
+fn fade_reflection_mesh(mesh: &Mesh, top: Pos2, bottom: Pos2, end_pos: f32, base: f32) -> Mesh {
+    let axis = bottom - top;
+    let len2 = axis.length_sq();
+    let fade_at = |p: Pos2| -> f32 {
+        if len2 <= 1e-6 {
+            return 1.0;
+        }
+        let t = ((p - top).dot(axis) / len2).clamp(0.0, 1.0);
+        (1.0 - t / end_pos).clamp(0.0, 1.0)
+    };
+    fn emit(tri: [egui::epaint::Vertex; 3], fade_at: &dyn Fn(Pos2) -> f32, base: f32, depth: u8, out: &mut Mesh) {
+        let fade = tri.map(|v| fade_at(v.pos));
+        let max_edge = (tri[0].pos - tri[1].pos).length().max((tri[1].pos - tri[2].pos).length()).max((tri[2].pos - tri[0].pos).length());
+        let (lo, hi) = fade.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &f| (lo.min(f), hi.max(f)));
+        if depth >= 4 || max_edge <= 1.0 || hi - lo < 0.01 {
+            let start = out.vertices.len() as u32;
+            for (v, f) in tri.iter().zip(fade) {
+                let alpha = (f32::from(v.color.a()) / 255.0 * base * f).clamp(0.0, 1.0);
+                out.vertices.push(egui::epaint::Vertex {
+                    pos: v.pos,
+                    uv: v.uv,
+                    color: Color32::from_rgba_unmultiplied(v.color.r(), v.color.g(), v.color.b(), (alpha * 255.0).round() as u8),
+                });
+            }
+            out.indices.extend_from_slice(&[start, start + 1, start + 2]);
+            return;
+        }
+        let mid = |a: egui::epaint::Vertex, b: egui::epaint::Vertex| egui::epaint::Vertex {
+            pos: Pos2::new((a.pos.x + b.pos.x) / 2.0, (a.pos.y + b.pos.y) / 2.0),
+            uv: Pos2::new((a.uv.x + b.uv.x) / 2.0, (a.uv.y + b.uv.y) / 2.0),
+            color: Color32::from_rgba_unmultiplied(
+                (u16::from(a.color.r()) + u16::from(b.color.r())).div_ceil(2) as u8,
+                (u16::from(a.color.g()) + u16::from(b.color.g())).div_ceil(2) as u8,
+                (u16::from(a.color.b()) + u16::from(b.color.b())).div_ceil(2) as u8,
+                ((u16::from(a.color.a()) + u16::from(b.color.a())) / 2) as u8,
+            ),
+        };
+        let (ab, bc, ca) = (mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0]));
+        for sub in [[tri[0], ab, ca], [ab, tri[1], bc], [ca, bc, tri[2]], [ab, bc, ca]] {
+            emit(sub, fade_at, base, depth + 1, out);
+        }
+    }
+    let mut out = Mesh::with_texture(mesh.texture_id);
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let v = [mesh.vertices[tri[0] as usize], mesh.vertices[tri[1] as usize], mesh.vertices[tri[2] as usize]];
+        emit(v, &fade_at, base, 0, &mut out);
+    }
+    out
+}
+
 /// The refined inner shadow: the shadow mesh over the frame, and at a faded layer opacity the
 /// frame mesh with its vertex alphas compensated for the shadow painted over it.
 struct ShadedMesh {
@@ -1230,7 +1280,26 @@ fn cameo_shapes(
         Some(ShadedMesh { frame, shadow }) => (frame.unwrap_or(mesh), Some(shadow)),
         None => (mesh, None),
     };
+    // A live frame replaces the poster, including the poster's reflection: mirror the live mesh
+    // below the Cameo with the same fade the renderer gives the stored picture.
+    let reflection = shape.effects.as_ref().and_then(|e| e.reflection.as_ref()).and_then(|rf| {
+        let base = rf.start_alpha.clamp(0.0, 1.0) as f32 * 0.6;
+        if base <= 0.0 || !rf.dist.is_finite() || !rf.end_pos.is_finite() {
+            return None;
+        }
+        let mirror = |p: Point| to_screen(Point::new(p.x, 2.0 * x.h + rf.dist - p.y));
+        let reflected = cameo_mesh_clipped(&fills, x, crop, texture.id(), texture.size(), tint, &mirror, clip);
+        if reflected.is_empty() {
+            return None;
+        }
+        let top = mirror(Point::new(0.0, x.h));
+        let bottom = mirror(Point::new(0.0, 0.0));
+        Some(fade_reflection_mesh(&reflected, top, bottom, rf.end_pos.clamp(0.01, 1.0) as f32, base))
+    });
     let mut shapes = Vec::new();
+    if let Some(reflection) = reflection {
+        shapes.push(egui::Shape::mesh(reflection));
+    }
     if !opaque {
         // A dark backing over the same triangles, so a frame that arrives with transparency or not at
         // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`

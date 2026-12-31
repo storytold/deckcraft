@@ -2691,6 +2691,24 @@ mod tests {
         assert!(s.execute("show.resetCameo", &json!({"scope": "all", "index": 99})).is_err());
     }
 
+    /// A locked Cameo keeps its custom placement when its recording is cleared: the lock
+    /// contract forbids moving it, while the recorded clip and its media still go.
+    #[test]
+    fn reset_cameo_keeps_a_locked_cameo_placement() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let id = ShapeId(s.execute("insert.cameo", &json!({"slide": 0})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.execute("shape.setBounds", &json!({"x": 20.0, "y": 30.0, "w": 220.0, "h": 160.0, "ids": [id.0]})).unwrap();
+        s.execute("shape.lock", &json!({"ids": [id.0], "locked": true})).unwrap();
+        let placed = doc_shape(&s, id).and_then(|sh| sh.xfrm).unwrap();
+        let media = record_cameo(&mut s, id);
+        let v = s.execute("show.resetCameo", &json!({"scope": "current"})).unwrap();
+        assert_eq!((v["reset"].as_u64(), v["slides"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(doc_shape(&s, id).and_then(|sh| sh.xfrm), Some(placed), "a locked Cameo keeps its placement");
+        assert!(cameo(&s, id).live && cameo(&s, id).recorded.is_none(), "the clip clears and the live feed returns");
+        assert!(s.doc().unwrap().doc.media(media).is_none(), "the recorded clip's media goes");
+    }
+
     #[test]
     fn cleared_recording_stays_cleared_through_pptx() {
         let mut s = Session::new();

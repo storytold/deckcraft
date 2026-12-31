@@ -108,6 +108,8 @@ struct FxSource<'a> {
     fill_alpha: Option<f64>,
     outline: Option<Caster<'a>>,
     content: Option<&'a deckcraft_model::style::PictureFill>,
+    /// A live UI layer replaces the face, and paints its own reflection and inner shadow.
+    live: bool,
     m: Affine,
     w: f64,
     h: f64,
@@ -686,6 +688,7 @@ impl Renderer {
         let line_ph = d.line_ph;
         let fx_ph = d.fx_ph;
         let is_pic = d.is_pic;
+        let f = d.f;
         let s = d.s;
         let rctx = d.rctx;
         let geo = &d.geo;
@@ -715,7 +718,13 @@ impl Renderer {
                 let outside = if border_outside(is_pic, effects.as_ref()) { outside_line(line, lw) } else { None };
                 Caster { line: outside.map_or(std::borrow::Cow::Borrowed(line), std::borrow::Cow::Owned), ph: line_ph, alpha: a, base, rel }
             });
-            self.effects_below(ctx, rctx, e, fx_ph, FxSource { geo, fill, fill_alpha, outline, content: content.as_ref(), m, w, h });
+            self.effects_below(
+                ctx,
+                rctx,
+                e,
+                fx_ph,
+                FxSource { geo, fill, fill_alpha, outline, content: content.as_ref(), live: f.opts.skip_picture_fill.contains(&s.id), m, w, h },
+            );
         }
     }
 
@@ -1033,12 +1042,16 @@ impl Renderer {
         let m = d.m;
         let w = d.w;
         let h = d.h;
+        let s = d.s;
+        let f = d.f;
         let fx_ph = d.fx_ph;
         let rctx = d.rctx;
         let effects = &d.effects;
         let outline = &d.outline;
-        // Inner shadow.
-        if let Some(e) = &effects
+        // Inner shadow. A live UI layer supplies the shadow over the camera frame; the base
+        // render must not draw it too, or a faded composition darkens it twice.
+        if !f.opts.skip_picture_fill.contains(&s.id)
+            && let Some(e) = &effects
             && let Some(sh) = &e.inner_shadow
         {
             ctx.set_transform(m);
@@ -1138,7 +1151,7 @@ impl Renderer {
     }
 
     fn effects_below(&mut self, ctx: &mut RenderContext, rctx: &Ctx, e: &Effects, ph: Option<Rgba>, src: FxSource) {
-        let FxSource { geo, fill, fill_alpha, outline, content, m, w, h } = src;
+        let FxSource { geo, fill, fill_alpha, outline, content, live, m, w, h } = src;
         let silhouette = {
             let mut p = BezPath::new();
             for sp in &geo.paths {
@@ -1235,7 +1248,7 @@ impl Renderer {
             }
             ctx.pop_layer();
         }
-        if let Some(rf) = &e.reflection {
+        if !live && let Some(rf) = &e.reflection {
             // Mirror below the shape, fading out.
             let mm = m * Affine::translate((0.0, 2.0 * h + rf.dist)) * Affine::scale_non_uniform(1.0, -1.0);
             ctx.set_transform(Affine::IDENTITY);

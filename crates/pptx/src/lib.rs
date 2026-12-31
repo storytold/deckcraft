@@ -2035,6 +2035,17 @@ mod package_parts_tests {
     }
 
     #[test]
+    fn the_svg_extension_joins_an_existing_blip_extension_list() {
+        let mut xml = r#"<p:spTree xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:pic><p:nvPicPr><p:cNvPr id="7" name="x"/><p:cNvPicPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId5"><a:extLst><a:ext uri="{artistic}"/></a:extLst></a:blip></p:blipFill></p:pic></p:spTree>"#.to_string();
+        super::patch_svg_blip(&mut xml, 7);
+        assert_eq!(xml.matches("<a:extLst>").count(), 1, "no second extension list: {xml}");
+        assert!(xml.contains("{artistic}"), "the artistic-effect extension survives: {xml}");
+        assert!(xml.contains(super::SVG_BLIP_URI), "the SVG extension is present: {xml}");
+        assert!(xml.contains("r:embed=\"rId5\""), "the relationship moved into the SVG blip: {xml}");
+        assert!(!xml[..xml.find("<a:blip").unwrap()].contains("r:embed"), "the blip itself names no image");
+    }
+
+    #[test]
     fn a_retained_show_extension_is_written_even_with_the_default_settings() {
         // The fast path must not keep the extension the import left behind: the package is
         // patched, so the presentation part carries the show extension again.

@@ -608,6 +608,28 @@ fn a_microphone_failure_during_the_take_is_reported_while_recording() {
 }
 
 #[test]
+fn the_top_bar_keeps_the_clock_and_every_control_visible() {
+    for (width, height) in [(1280.0, 800.0), (1600.0, 1000.0)] {
+        let mut h = crate::test_harness::harness_app(
+            session_with(1),
+            crate::Services::default(),
+            Harness::builder().with_size(vec2(width, height)).with_step_dt(0.05),
+            |app| app.ui.presenter_view = false,
+        );
+        open_record(&mut h, 0);
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let layout = layout(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height)), &doc, &h.state().show.as_ref().unwrap().record_view);
+        let clock = h.get_by_role_and_label(egui::accesskit::Role::Label, "00:00 / 00:00").rect();
+        assert!(layout.top.contains_rect(clock), "the clock stays inside the bar at {width} px: {clock:?}");
+        for name in ["Camera", "Microphone", "Screen recording"] {
+            let control = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, name).rect();
+            assert!(layout.top.contains_rect(control), "{name} stays inside the bar at {width} px: {control:?}");
+            assert!(!control.intersects(clock), "{name} must not cover the clock at {width} px: {control:?} vs {clock:?}");
+        }
+    }
+}
+
+#[test]
 fn the_capture_clock_is_exposed_to_screen_readers() {
     let mut h = shell(1);
     open_record(&mut h, 0);

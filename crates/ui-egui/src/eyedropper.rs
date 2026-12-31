@@ -83,7 +83,11 @@ pub fn after_pass(app: &mut SlideApp, ctx: &Context, mut tool: DropperTool<'stat
         match armed.target {
             Target::Menu(key) => {
                 // The answer belongs to the presentation the pick was made in: a later view of
-                // another deck must not consume it.
+                // another deck must not consume it, so a different owner starts a fresh queue.
+                if app.host_answers_doc != Some(armed.doc) {
+                    app.host_answers.clear();
+                }
+                app.host_answers_doc = Some(armed.doc);
                 app.host_answers.push(HostAnswer::Eyedropper { key, color: color.with_alpha(1.0) });
             }
             Target::TransparentColor => {

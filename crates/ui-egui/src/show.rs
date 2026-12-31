@@ -868,6 +868,34 @@ impl Show {
         self.pause_clock = None;
     }
 
+    /// Throw away the staged take, keeping the document's own edits. This is the explicit
+    /// discard for a failed or unwanted recording, independent of closing the presentation.
+    pub(crate) fn discard_take(&mut self) {
+        self.record = false;
+        self.rehearse = false;
+        self.record_view.finish_capture();
+        self.end_recording();
+        self.take_sealed = false;
+        self.take_save_failed = false;
+        self.take_uid = None;
+        self.timings.clear();
+        self.recorded.clear();
+        self.ink_strokes.clear();
+        self.laser_saved.clear();
+        self.laser_live.clear();
+        self.narration.clear();
+        self.narration_cut = false;
+        self.narration_lead_in = None;
+        self.mic_error = None;
+        self.mic_off_at = None;
+        self.mic_tried = false;
+        self.mic_ok = false;
+        self.pending_media.clear();
+        self.strokes.clear();
+        self.stroke_styles.clear();
+        self.stroke_captured.clear();
+    }
+
     pub(crate) fn end_take_timing(&mut self, now: f64) {
         let secs = now - self.slide_start;
         if secs.is_finite() && secs >= 0.0 {
@@ -1762,9 +1790,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             } else {
                 let slides = cut.max(usize::from(show.narration_cut));
                 // The limit that truncated the narration is the smaller of the two the recorder
-               // applies: the file's own size cap and the ten minutes a slide may hold.
-               let limit = narration_byte_limit(show.narration.iter().map(|(_, rate, _)| *rate).min().unwrap_or(8_000));
-               Some(format!(
+                // applies: the file's own size cap and the ten minutes a slide may hold.
+                let limit = narration_byte_limit(show.narration.iter().map(|(_, rate, _)| *rate).min().unwrap_or(8_000));
+                Some(format!(
                     "the narration on {slides} slide{} was cut at the {:.0} MB limit",
                     if slides == 1 { "" } else { "s" },
                     limit as f64 / 1_000_000.0

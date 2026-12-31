@@ -203,9 +203,7 @@ impl Recorder {
     pub(crate) fn cancel(&mut self, mic: Option<&mut (dyn MicIn + '_)>) {
         let running = self.take.is_some();
         self.take = None;
-        if running
-            && let Some(mic) = mic
-        {
+        if running && let Some(mic) = mic {
             mic.stop();
         }
     }
@@ -354,13 +352,6 @@ impl SlideApp {
             n += 1;
         }
     }
-}
-
-/// The labels the floating record bar paints, in the interface language: the recording state,
-/// the recovery notice and the buttons under them.
-#[cfg(test)]
-pub(crate) fn bar_labels() -> [&'static str; 5] {
-    [tl!("Recording audio"), tl!("Stop"), tl!("Cancel"), tl!("Recording not saved"), tl!("Retry save")]
 }
 
 /// The floating record bar: elapsed time, Stop and Cancel.

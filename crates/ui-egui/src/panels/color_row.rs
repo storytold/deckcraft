@@ -46,8 +46,16 @@ pub(crate) fn color_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, k
     output.pick.and_then(color_ref)
 }
 
-/// Takes one answer for this opener after its popover has closed.
+/// Takes one answer for this opener after its popover has closed. An answer sampled in one deck
+/// is discarded when another deck is active: it must never reach that deck's shapes.
 pub(crate) fn take_color_answer(app: &mut SlideApp, key: &str) -> Option<Option<ColorRef>> {
+    if let Some(owner) = app.host_answers_doc
+        && app.session.active().map(|d| d.uid) != Some(owner)
+    {
+        app.host_answers.clear();
+        app.host_answers_doc = None;
+        return None;
+    }
     ThemeColorMenu::take_answer(&mut app.host_answers, key).and_then(color_ref)
 }
 

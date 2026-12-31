@@ -51,6 +51,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     },
     UiCommand { id: "show.keepCursor", label: "Keep Mouse Cursor Visible", params: "{on?: bool}" },
     UiCommand { id: "show.end", label: "End Show", params: "{}" },
+    UiCommand { id: "show.discardTake", label: "Discard Recording", params: "{}" },
     UiCommand { id: "record.audioStart", label: "Record Audio", params: "{}" },
     UiCommand { id: "record.audioStop", label: "Stop Audio Recording", params: "{}" },
     UiCommand { id: "record.audioCancel", label: "Cancel Audio Recording", params: "{}" },

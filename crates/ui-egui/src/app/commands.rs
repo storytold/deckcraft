@@ -396,6 +396,14 @@ impl SlideApp {
                 }
                 return Ok(json!({"recording": false}));
             }
+            "show.discardTake" => {
+                let Some(mut show) = self.show.take() else { return Err("no recording is open".into()) };
+                self.stop_mic();
+                show.discard_take();
+                self.show = None;
+                self.media.stop_owned(media::Owner::Show);
+                return Ok(json!({"discarded": true}));
+            }
             "show.end" => {
                 if self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
                     return Err("finish the notes edit before ending the show".into());
@@ -519,7 +527,12 @@ impl SlideApp {
                 }
             }
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
-            "app.saveAsDialog" => self.save_as_dialog("deckcraft"),
+            "app.saveAsDialog" => {
+                // A refused save (a staged take, a missing presentation) must not read as success.
+                if let SaveOutcome::Failed(reason) = self.save_as_outcome("deckcraft", None) {
+                    return Err(reason);
+                }
+            }
             "app.exportDialog" => self.open_dialog("export", p.clone()),
             "app.pasteSpecial" => self.open_dialog("pasteSpecial", p.clone()),
             "app.browseThemeDialog" => {
@@ -677,6 +690,33 @@ mod slide_guard_tests {
         assert!(
             matches!(outcome, crate::app::files::SaveOutcome::Saved | crate::app::files::SaveOutcome::Downloaded),
             "another document's save writes"
+        );
+    }
+
+    #[test]
+    fn save_as_dialog_reports_a_refused_save_and_discard_take_keeps_edits() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 50.0, 50.0]})).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
+        let owner = app.session.active().unwrap().uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.record = true;
+        show.record_view.captured = true;
+        show.bind_take_doc(owner);
+        app.show = Some(show);
+        // A refused Save As is an error, not an apparent success.
+        let err = app.run("app.saveAsDialog", json!({})).unwrap_err();
+        assert!(err.contains("finish the recorded take"), "{err}");
+        // Discarding the take alone leaves the document's own edits in place and allows saving.
+        let shapes = app.session.active().unwrap().doc.slides[0].shapes.len();
+        let reply = app.run("show.discardTake", json!({})).unwrap();
+        assert_eq!(reply["discarded"], json!(true));
+        assert!(app.show.is_none(), "the recorder view closes");
+        assert_eq!(app.session.active().unwrap().doc.slides[0].shapes.len(), shapes, "the document's edits survive the discard");
+        let outcome = app.save_document(owner);
+        assert!(
+            matches!(outcome, crate::app::files::SaveOutcome::Saved | crate::app::files::SaveOutcome::Downloaded),
+            "saving works again once the take is discarded"
         );
     }
 

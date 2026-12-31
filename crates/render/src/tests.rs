@@ -2420,6 +2420,40 @@ fn skipping_a_live_picture_fill_keeps_the_border_and_poster_fallback() {
 }
 
 #[test]
+fn skipping_a_live_picture_fill_also_omits_the_poster_reflection_and_inner_shadow() {
+    let png = {
+        let img = image::RgbaImage::from_fn(8, 4, |_, _| image::Rgba([20, 20, 160, 255]));
+        let mut out = std::io::Cursor::new(vec![]);
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut p = Presentation::default();
+    let media = p.add_media("blue.png", "image/png", png).expect("media");
+    let mut inner = shadow(0.0, 10.0, 45.0);
+    inner.inner = true;
+    let reflections =
+        deckcraft_model::style::Reflection { blur: 0.0, start_alpha: 1.0, end_alpha: 0.0, end_pos: 0.5, dist: 10.0, ..Default::default() };
+    let sh = Shape {
+        id: ShapeId(632),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 100.0)),
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+        effects: Some(deckcraft_model::Effects { inner_shadow: Some(inner), reflection: Some(reflections), ..Default::default() }),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![sh];
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let skipped = render_slide(&p, 0, &RenderOpts { scale: 1.0, skip_picture_fill: &[ShapeId(632)], ..Default::default() });
+    // Premise: the stored picture reflects below the shape and casts an inner shadow.
+    let reflected = full.pixel(200, 240);
+    assert!(reflected[2] > reflected[0] + 60, "the poster reflection is painted: {reflected:?}");
+    let shaded = full.pixel(296, 195);
+    assert!(shaded[2] < 140, "the poster's inner shadow darkens the edge: {shaded:?}");
+    // With the live frame replacing the face, the base paint supplies neither: the UI does.
+    assert_eq!(skipped.pixel(200, 240), [255, 255, 255, 255], "no poster reflection under the live face");
+    assert_eq!(skipped.pixel(296, 195), [255, 255, 255, 255], "no poster inner shadow under the live face");
+}
+
+#[test]
 fn a_picture_in_a_placeholder_shows_the_layout_placeholders_fill_behind_transparent_pixels() {
     // #2068: a slide picture with an empty `p:spPr` in a layout picture placeholder that sets a
     // fill shows that fill behind its clear pixels. Its own fill (none included) and its own

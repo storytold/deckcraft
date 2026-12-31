@@ -144,13 +144,20 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if (edit_clicked || close_requested) && close_now(show, rec, now) {
         out.close = true;
     }
+    // A failed take stays staged until it is retried or explicitly discarded: give the discard
+    // its own control so the owner document's edits stay untouched.
+    if show.take_save_failed() && button(&mut child, tl!("Discard recording"), true).clicked() {
+        app.stop_mic();
+        show.discard_take();
+        out.close = true;
+        return out;
+    }
+    let left_edge = child.min_rect().max.x() + 8.0;
 
-    // The clock sits in the middle of the bar, whatever the groups on either side.
-    timer::paint(ui, rect, rec, now);
-
-    // Right-hand group, laid out from the right edge inward.
-    let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
-    let mut right_ui = ui.new_child(UiBuilder::new().max_rect(right).layout(EguiLayout::right_to_left(Align::Center)));
+    // Right-hand group, laid out from the right edge inward. Its max_rect is the whole bar so its
+    // measured width can position the clock instead of a fixed half that long device labels
+    // overflow left past the clock.
+    let mut right_ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(EguiLayout::right_to_left(Align::Center)));
     right_ui.spacing_mut().item_spacing.x = 6.0;
     right_ui.visuals_mut().override_text_color = Some(FG);
 
@@ -175,6 +182,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     pause::ui(&mut right_ui, show, rec, now, !pause_pressed);
     record::ui(app, &mut right_ui, show, rec, now, !record_pressed && !pause_pressed, audio_active);
     reset::ui(&mut right_ui, rec, now);
+    let right_edge = right_ui.min_rect().min.x() - 8.0;
+
+    // The clock sits in the middle when the controls leave room; otherwise it moves left of them,
+    // never over the right-hand controls or the Edit button.
+    timer::paint_between(ui, rect, rec, now, left_edge, right_edge);
 
     painter.text(
         egui::pos2(inner.max.x - 2.0, inner.max.y - 8.0),
