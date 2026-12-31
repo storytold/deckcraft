@@ -215,6 +215,7 @@ consistency is open (#73, #56).
 | 2026-12-26 | minor | `v0.21.0` refresh: collapsed stacked headers, noted `craft-ui` port (#2449) and separate macOS Preferences window (#2442), updated dialog count (41 keys / 40 distinct; removed non-existent `Notes Pages`), updated PowerPoint `16.118` tab/pattern counts clean-room, replaced `#1414`→`#763`, aligned `Diagram`/`Decorative Text` naming |
 | 2026-12-22 | trivial | A retired Replace Font form refuses acceptance visibly instead of editing another presentation (#3185); same-owner repeats still work; scores unchanged |
 | 2026-11-30 | trivial | Nonblocking file pickers (#2120 / #2040): async-only host support, cancellation without retries and cross-document Reuse Slides view/selection restoration; existing blocking-picker scope documented; scores unchanged |
+| 2026-11-17 | trivial | On macOS, Font… (Format menu, Cmd+T, the shape menu and the ribbon) opens the system font panel, with its text colour, underline and strikethrough, and the system colour picker. The ribbon's Character Spacing menu takes a spacing in points and an offset in percent, and Change Case adds Small Caps and All Caps, so nothing needs the Font dialog there |
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
 | 2026-10-31 | trivial | No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged |
