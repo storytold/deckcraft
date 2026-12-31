@@ -432,6 +432,34 @@ fn ctrl_arrow_nudges_the_selected_shape_finely() {
     assert!(fine > 0.0 && fine < coarse, "Ctrl+Right moved {fine}, Right moved {coarse}");
 }
 
+/// #3051: on a Mac the Control key is its own modifier, apart from Command; with an arrow it makes the same fine nudge.
+#[test]
+fn mac_control_arrow_nudges_the_selected_shape_as_command_arrow_does() {
+    use egui::{Key, Modifiers};
+    let mut session = Session::with_new();
+    session.mac_keys = true;
+    let mut harness = crate::test_harness::harness(session, Services::default());
+    craft::ui::testing::windows::set_os(&harness.ctx, craft::host::target::Os::Mac);
+    harness.run_steps(2);
+    harness.state_mut().session.execute("insert.textBox", &json!({"rect": [60.0, 60.0, 300.0, 200.0], "text": "x"})).unwrap();
+    let id = harness.state().session.active().unwrap().selection.shapes[0];
+    harness.state_mut().session.execute("edit.select", &json!({"ids": [id.0]})).unwrap();
+    harness.run_steps(2);
+    let mut nudge = |mods: Modifiers| {
+        let x = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.active().unwrap().doc.slides[0].shape(id).unwrap().xfrm.unwrap().x;
+        let before = x(&harness);
+        harness.key_press_modifiers(mods, Key::ArrowRight);
+        harness.run_steps(2);
+        x(&harness) - before
+    };
+    let coarse = nudge(Modifiers::NONE);
+    let command = nudge(Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE });
+    // Only the physical Control bit: `command` and `mac_cmd` stay clear.
+    let control = nudge(Modifiers { ctrl: true, ..Modifiers::NONE });
+    assert!(command > 0.0 && command < coarse, "Command+Right moved {command}, Right moved {coarse}");
+    assert!((control - command).abs() < 1e-6, "Control+Right moved {control}, Command+Right moved {command}");
+}
+
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
 /// egui key events (Windows keys).
 #[test]
