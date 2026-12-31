@@ -186,7 +186,7 @@ pub(crate) fn with_ids(mut params: serde_json::Value, ids: Option<&[u32]>) -> se
 ///
 /// When `ids` names the targets (Camera Format's Cameos), the shown dimensions, the resize
 /// commands and the dialog launcher all act on those shapes instead of the whole selection.
-pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>, ids: Option<&[u32]>) {
+pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>, ids: Option<&[u32]>, dialog: &str) {
     let bx = app.session.active().and_then(|d| {
         let first = match ids {
             Some(ids) => ids.first().map(|id| deckcraft_model::ShapeId(*id)),
@@ -222,6 +222,9 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>, ids: Optio
                 }
             }
         });
-        Button::command(CommandRef::with_params("shape.sizePosition", with_ids(json!({}), ids))).show(ui);
+        // The Camera Format dialog resolves the selected Cameos when it runs, so a saved toolbar
+        // button never carries the ids of an earlier selection.
+        let params = if dialog == "camera.sizePosition" { json!({}) } else { with_ids(json!({}), ids) };
+        Button::command(CommandRef::with_params(dialog, params)).show(ui);
     });
 }

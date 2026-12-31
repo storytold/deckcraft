@@ -258,6 +258,8 @@ struct Key {
     doc: usize,
     /// Media hidden while not playing.
     hidden: Vec<ShapeId>,
+    /// Live layers (playing videos, Cameos) painted over the base frame.
+    live: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
@@ -2052,13 +2054,9 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         pending.push(commands.clone());
         show.detached_pending = Some(pending.len() - 1);
     }
-    let kept = if recovery_roots(app).is_empty() {
-        // No durable place for the take (the web build): it stays in memory, and the close is not
-        // held for a file that could never be written.
-        format!("; the take is held only in memory ({} pending)", pending.len())
-    } else {
-        format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len())
-    };
+    // No durable place for the take (the web build has none): the memory-only copy is all there
+    // is, and the callers keep the show open because of this marker.
+    let kept = format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len());
     drop(pending);
     show.detached_recovery = Some((commands, kept.clone()));
     kept
@@ -2169,9 +2167,23 @@ pub(crate) fn complete_show(app: &mut SlideApp, mut show: Show, now: f64) -> boo
     true
 }
 
+/// Run the take's commands as one undo step. Returns the commands that failed.
+fn run_take_batch(app: &mut SlideApp, show: &mut Show, commands: &[serde_json::Value]) -> Vec<String> {
+    match app.run("edit.batch", json!({"commands": commands})) {
+        Ok(v) => {
+            clear_pending_slot(&mut show.detached_pending);
+            v.get("failed").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+        }
+        Err(e) => vec![e],
+    }
+}
+
 /// Keep a take that could not be written: as a recovery file in the session or temp directory if
 /// possible, otherwise in the in-memory pending list. Returns the clause appended to the status.
 fn preserve_take(app: &mut SlideApp, show: &mut Show, commands: &[serde_json::Value], memory_note: impl FnOnce(usize) -> String) -> String {
+    // The payload is preserved, but the app cannot restore it from the file: the show keeps the
+    // take until it is saved into a deck or explicitly discarded.
+    show.save_memory_only = true;
     for dir in recovery_roots(app) {
         if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, commands) {
             clear_pending_slot(&mut show.detached_pending);
@@ -2287,16 +2299,18 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     let mut failed: Vec<String> = Vec::new();
     let mut batch_refused = false;
+    // The slides that were deleted cannot take their recording: the whole take waits for them.
+    // The show keeps it (see `preserve_take`), so undoing the deletion writes the take in full.
+    let referenced: Vec<usize> = show
+        .timings
+        .iter()
+        .map(|(i, _)| *i)
+        .chain(show.recorded.iter().map(|(i, ..)| *i))
+        .chain(show.narration.iter().map(|(i, ..)| *i))
+        .chain(show.laser_saved.iter().map(|(i, _)| *i))
+        .collect();
+    let unresolved = referenced.iter().any(|i| mapped(*i).is_none());
     if !commands.is_empty() {
-        let referenced: Vec<usize> = show
-            .timings
-            .iter()
-            .map(|(i, _)| *i)
-            .chain(show.recorded.iter().map(|(i, ..)| *i))
-            .chain(show.narration.iter().map(|(i, ..)| *i))
-            .chain(show.laser_saved.iter().map(|(i, _)| *i))
-            .collect();
-        let unresolved = referenced.iter().any(|i| mapped(*i).is_none());
         if commands.len() > 10_000 || unresolved {
             batch_refused = true;
             let kept = preserve_take(app, show, &commands, |n| {
@@ -2305,19 +2319,10 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 )
             });
             failed.push(format!("the take could not be written{kept}"));
-            let _ = unresolved;
         } else {
-            match app.run("edit.batch", json!({"commands": commands})) {
-                Ok(v) => {
-                    clear_pending_slot(&mut show.detached_pending);
-                    failed = v
-                        .get("failed")
-                        .and_then(|f| f.as_array())
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                        .unwrap_or_default()
-                }
-                Err(e) => failed.push(e),
-            }
+            // The batch's own failures join the ones already collected: a recording that could
+            // not be written keeps the take open.
+            failed.extend(run_take_batch(app, show, &commands));
         }
     }
     if !batch_refused && !failed.is_empty() {

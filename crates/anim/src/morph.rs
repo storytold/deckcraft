@@ -441,41 +441,107 @@ fn has_ink(s: &Shape) -> bool {
     }
 }
 
-/// Whether `s` paints anything: ink needs a stroke, a group a visible child, anything else paints.
-fn has_visible(s: &Shape) -> bool {
-    match &s.kind {
-        ShapeKind::Ink { strokes } => !strokes.is_empty(),
-        ShapeKind::Group { children, .. } => children.iter().any(has_visible),
-        _ => true,
+/// The fragment of a group with the given children: the group's own box and child mapping, the
+/// children of one side.
+fn group_fragment(template: &Shape, children: Vec<Shape>) -> Shape {
+    let mut fragment = template.clone();
+    if let ShapeKind::Group { children: slot, .. } = &mut fragment.kind {
+        *slot = children;
     }
+    fragment
 }
 
-/// Split the timed ink of two identical shapes (or groups) by the two recording clocks: the
-/// outgoing copy keeps only strokes its own clock shows, the incoming copy every stroke its own
-/// clock shows, so a stroke visible under both is drawn once. Ordinary children stay with the
-/// incoming copy only, so they are drawn once too. Returns whether the outgoing copy kept ink.
-fn split_ink(old: &mut Shape, new: &mut Shape, ink: InkCutoffs) -> bool {
-    match (&mut old.kind, &mut new.kind) {
-        (ShapeKind::Ink { strokes: os }, ShapeKind::Ink { strokes: ns }) => {
-            ns.retain(|k| InkCutoffs::shows(k.at_ms, ink.new_ms));
-            os.retain(|k| InkCutoffs::shows(k.at_ms, ink.old_ms) && !InkCutoffs::shows(k.at_ms, ink.new_ms));
-            !os.is_empty()
+/// An identical ink shape's strokes split between the two recording clocks, in their original
+/// paint order: consecutive strokes drawn by the same side share a fragment. A stroke visible
+/// under both clocks is carried once by the incoming copy; one only the outgoing clock shows stays
+/// with the outgoing copy.
+fn split_ink_fragments(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> {
+    let (ShapeKind::Ink { strokes: os }, ShapeKind::Ink { strokes: ns }) = (&old.kind, &new.kind) else {
+        return Vec::new();
+    };
+    let mut frags: Vec<(Shape, bool)> = Vec::new();
+    let mut run: Vec<deckcraft_model::InkStroke> = Vec::new();
+    let mut side = false;
+    let push_run = |frags: &mut Vec<(Shape, bool)>, run: &mut Vec<deckcraft_model::InkStroke>, side: bool| {
+        if run.is_empty() {
+            return;
         }
-        (ShapeKind::Group { children: oc, .. }, ShapeKind::Group { children: nc, .. }) if oc.len() == nc.len() => {
-            let mut kept = Vec::with_capacity(oc.len());
-            let mut any = false;
-            for (o, n) in oc.iter_mut().zip(nc.iter_mut()) {
-                if split_ink(o, n, ink) {
-                    any = true;
-                    kept.push(o.clone());
+        let mut shape = if side { old.clone() } else { new.clone() };
+        if let ShapeKind::Ink { strokes } = &mut shape.kind {
+            *strokes = std::mem::take(run);
+        }
+        frags.push((shape, side));
+    };
+    for (o, n) in os.iter().zip(ns.iter()) {
+        let incoming = InkCutoffs::shows(n.at_ms, ink.new_ms);
+        let outgoing = !incoming && InkCutoffs::shows(o.at_ms, ink.old_ms);
+        if !incoming && !outgoing {
+            continue;
+        }
+        if !run.is_empty() && side != outgoing {
+            push_run(&mut frags, &mut run, side);
+        }
+        side = outgoing;
+        run.push(if outgoing { o.clone() } else { n.clone() });
+    }
+    push_run(&mut frags, &mut run, side);
+    frags
+}
+
+/// The fragments of a paired group after the ink split: each fragment keeps the group's box and
+/// child mapping and holds the children of one side, and the fragments together keep the
+/// original child order, so the painter draws the group as it did. A stroke visible under both
+/// clocks stays in the incoming fragment only, so it is drawn once.
+fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> {
+    let (ShapeKind::Group { children: oc, .. }, ShapeKind::Group { children: nc, .. }) = (&old.kind, &new.kind) else {
+        return vec![(new.clone(), false)];
+    };
+    let mut frags: Vec<(Shape, bool)> = Vec::new();
+    let mut side = false;
+    let mut children: Vec<Shape> = Vec::new();
+    let mut open = false;
+    // Close the fragment being built and start one of the given side.
+    macro_rules! start_fragment {
+        ($side:expr) => {{
+            if open {
+                let template = if side { old } else { new };
+                frags.push((group_fragment(template, std::mem::take(&mut children)), side));
+            }
+            side = $side;
+            open = true;
+        }};
+    }
+    for (o, n) in oc.iter().zip(nc.iter()) {
+        match (&o.kind, &n.kind) {
+            (ShapeKind::Ink { .. }, ShapeKind::Ink { .. }) => {
+                for (child, is_old) in split_ink_fragments(o, n, ink) {
+                    if !open || side != is_old {
+                        start_fragment!(is_old);
+                    }
+                    children.push(child);
                 }
             }
-            *oc = kept;
-            nc.retain(has_visible);
-            any
+            (ShapeKind::Group { .. }, ShapeKind::Group { .. }) => {
+                for (frag, is_old) in split_group(o, n, ink) {
+                    if !open || side != is_old {
+                        start_fragment!(is_old);
+                    }
+                    children.push(frag);
+                }
+            }
+            _ => {
+                if !open || side {
+                    start_fragment!(false);
+                }
+                children.push(n.clone());
+            }
         }
-        _ => false,
     }
+    if open {
+        let template = if side { old } else { new };
+        frags.push((group_fragment(template, children), side));
+    }
+    frags
 }
 
 /// Morph frame from slide `a` to slide `b` at progress `t` (0..1, eased here). Paired shapes
@@ -539,24 +605,11 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             // once, by the outgoing copy; a stroke only the outgoing clock shows stays with it,
             // and one only the incoming clock shows stays with the incoming copy.
             if content(sa) == content(sb) {
-                let mut old_sh = sa.clone();
-                let mut new_sh = sb.clone();
-                if let (ShapeKind::Ink { strokes: os }, ShapeKind::Ink { strokes: ns }) = (&mut old_sh.kind, &mut new_sh.kind) {
-                    // The incoming copy keeps every stroke its own clock shows; the outgoing copy
-                    // only the strokes the incoming clock hides, so a stroke visible under both
-                    // clocks is drawn once and one only the outgoing clock shows stays with it.
-                    ns.retain(|k| InkCutoffs::shows(k.at_ms, ink.new_ms));
-                    os.retain(|k| InkCutoffs::shows(k.at_ms, ink.old_ms) && !InkCutoffs::shows(k.at_ms, ink.new_ms));
-                }
-                if let ShapeKind::Ink { strokes } = &old_sh.kind
-                    && !strokes.is_empty()
-                {
-                    push(old_sh, true, 1.0);
-                }
-                if let ShapeKind::Ink { strokes } = &new_sh.kind
-                    && !strokes.is_empty()
-                {
-                    push(new_sh, false, 1.0);
+                // Emit each stroke in its original paint order: a shared stroke stays with the
+                // incoming copy, an outgoing-only stroke with the outgoing copy, and consecutive
+                // strokes of one side share a fragment.
+                for (fragment, is_old) in split_ink_fragments(sa, sb, ink) {
+                    push(fragment, is_old, 1.0);
                 }
             } else {
                 push(sa.clone(), true, 1.0 - s);
@@ -575,20 +628,17 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
         // ordinary children drawn once, but its recorded ink is filtered by each slide's clock:
         // the outgoing copy carries the strokes only its clock shows, the incoming copy the rest.
         if content(sa) == content(sb) && has_ink(sa) {
-            let mut m = Shape { xfrm: x, ..sb.clone() };
-            if let (Some(fa), Some(fb)) = (solid_color(ca.as_ref(), sa), solid_color(cb.as_ref(), sb))
-                && fa != fb
-            {
-                m.fill = Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s))));
-            }
-            // The incoming copy carries the group's fill once; the outgoing copy exists only to
-            // paint the strokes the incoming clock hides.
-            let mut old_sh = Shape { xfrm: x, fill: None, ..sa.clone() };
-            if split_ink(&mut old_sh, &mut m, ink) {
-                push(old_sh, true, 1.0);
-            }
-            if has_visible(&m) {
-                push(m, false, 1.0);
+            // The group is split into fragments in its original child order, so the rectangle
+            // under the ink keeps its place: the ink is drawn where the group drew it.
+            let fill = match (solid_color(ca.as_ref(), sa), solid_color(cb.as_ref(), sb)) {
+                (Some(fa), Some(fb)) if fa != fb => Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s)))),
+                _ => sb.fill.clone(),
+            };
+            for (at, (fragment, is_old)) in split_group(sa, sb, ink).into_iter().enumerate() {
+                let mut m = Shape { xfrm: x, ..fragment };
+                // The group's fill is painted once, by the fragment that comes first.
+                m.fill = if at == 0 { fill.clone() } else { None };
+                push(m, is_old, 1.0);
             }
             continue;
         }

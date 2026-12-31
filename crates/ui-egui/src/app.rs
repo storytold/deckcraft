@@ -279,7 +279,10 @@ impl SlideApp {
         }
         self.media.stop_owned(crate::media::Owner::Show);
         if let Some(path) = kept.rsplit_once("the take was kept at ").map(|(_, path)| path.trim().to_string()) {
-            self.take_notice = Some(path);
+            // A recovery presentation is restored by the app on the next start; the command-file
+            // fallback is not, so the notice says which one it is.
+            let recovery = path.ends_with(".deckcraft");
+            self.take_notice = Some(crate::TakeNotice { path, recovery });
             self.take_close = true;
         }
         true
@@ -293,15 +296,14 @@ impl SlideApp {
             // The location of the saved take is on screen: exit only once it is acknowledged.
             return embed::CloseDecision::Hold;
         }
-        if self.dialogs.closing.is_none() {
-            // The take is finalized into its deck before the guard asks about the presentations:
-            // a Save then keeps it, and a Cancel leaves it applied.
-            if !self.stage_show_take_for_exit() {
-                return embed::CloseDecision::Hold;
-            }
-            if self.take_notice.is_some() {
-                return embed::CloseDecision::Hold;
-            }
+        // The take is finalized into its deck before the window closes. A recording can start
+        // while the quit prompt is open, so this runs on every decision, not only before the
+        // prompt: a take that cannot be staged holds the exit.
+        if !self.stage_show_take_for_exit() {
+            return embed::CloseDecision::Hold;
+        }
+        if self.take_notice.is_some() {
+            return embed::CloseDecision::Hold;
         }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {

@@ -958,7 +958,8 @@ fn identical_groups_split_timed_ink_under_both_clocks() {
         id: ShapeId(root),
         name: "Group 1".into(),
         xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
-        kind: ShapeKind::Group { children: vec![ink(ink_id, at_ms), shape(shape_id, "Box")], child: Xfrm::new(0.0, 0.0, 1.0, 1.0) },
+        // The rectangle comes first and the ink above it, as in the review's example.
+        kind: ShapeKind::Group { children: vec![shape(shape_id, "Box"), ink(ink_id, at_ms)], child: Xfrm::new(0.0, 0.0, 1.0, 1.0) },
         ..Default::default()
     };
     let children = |sh: &Shape| match &sh.kind {
@@ -992,6 +993,11 @@ fn identical_groups_split_timed_ink_under_both_clocks() {
     let new_kids = children(&new.0);
     assert_eq!(new_kids.len(), 1, "the ordinary child stays with the incoming group exactly once");
     assert_eq!(new_kids[0].name, "Box");
+    // The fragments keep the group's child order: the rectangle is painted before the ink that
+    // belongs above it.
+    let rectangle_at = f.shapes.iter().position(|(s, old)| s.name == "Group 1" && !*old).expect("the rectangle's fragment");
+    let ink_at = f.shapes.iter().position(|(s, old)| s.name == "Group 1" && *old).expect("the ink's fragment");
+    assert!(rectangle_at < ink_at, "the ink is painted above the rectangle it covers: {rectangle_at} < {ink_at}");
 
     // The incoming clock reaches the stroke and the outgoing one does not: one incoming group.
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(0), new_ms: Some(6000) });
@@ -1007,6 +1013,78 @@ fn identical_groups_split_timed_ink_under_both_clocks() {
     assert_eq!(f.shapes.len(), 1, "untimed identical group ink is drawn once");
     assert_eq!(strokes_of(&f.shapes[0].0), 1);
     assert_eq!(children(&f.shapes[0].0).len(), 2, "with the ordinary child drawn once too");
+}
+
+/// Overlapping strokes of one identical ink shape keep their paint order when the recording
+/// clocks split them between the outgoing and incoming copies.
+#[test]
+fn identical_ink_keeps_stroke_paint_order_when_split_between_clocks() {
+    use deckcraft_model::{InkStroke, ShapeKind};
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let stroke = |color: Rgba, at_ms: u32| InkStroke {
+        points: vec![(10.0, 10.0, 1.0), (90.0, 90.0, 1.0)],
+        color,
+        width: 4.0,
+        highlighter: false,
+        at_ms: Some(at_ms),
+    };
+    let ink = |id: u32| Shape {
+        id: ShapeId(id),
+        kind: ShapeKind::Ink { strokes: vec![stroke(Rgba::rgb(255, 0, 0), 1000), stroke(Rgba::rgb(0, 0, 255), 5000)] },
+        ..shape(id, "Ink")
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![ink(1)];
+    b.shapes = vec![ink(2)];
+    // The 1 s red stroke is incoming-only; the 5 s blue stroke is outgoing-only.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(2000) });
+    let colors: Vec<(Rgba, bool)> = f
+        .shapes
+        .iter()
+        .map(|(sh, old)| match &sh.kind {
+            ShapeKind::Ink { strokes } => (strokes[0].color, *old),
+            _ => panic!("an ink fragment"),
+        })
+        .collect();
+    assert_eq!(
+        colors,
+        vec![(Rgba::rgb(255, 0, 0), false), (Rgba::rgb(0, 0, 255), true)],
+        "red is painted before the blue stroke above it, as recorded"
+    );
+    // A group keeps both the stroke order inside its ink child and the child order around it.
+    let group = |root: u32, ink_id: u32, box_id: u32| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
+        kind: ShapeKind::Group { children: vec![ink(ink_id), shape(box_id, "Box")], child: Xfrm::new(0.0, 0.0, 1.0, 1.0) },
+        ..Default::default()
+    };
+    a.shapes = vec![group(1, 2, 3)];
+    b.shapes = vec![group(10, 11, 12)];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(2000) });
+    let order: Vec<(String, bool)> = f
+        .shapes
+        .iter()
+        .map(|(sh, old)| {
+            let first = match &sh.kind {
+                ShapeKind::Group { children, .. } => children
+                    .first()
+                    .map(|c| match &c.kind {
+                        ShapeKind::Ink { strokes } => format!("ink:{}", strokes[0].color.r),
+                        _ => "box".into(),
+                    })
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            (first, *old)
+        })
+        .collect();
+    assert_eq!(
+        order.iter().map(|(n, o)| (n.as_str(), *o)).collect::<Vec<_>>(),
+        vec![("ink:255", false), ("ink:0", true), ("box", false)],
+        "the red stroke, the outgoing blue stroke, then the box above them: {order:?}"
+    );
 }
 
 #[test]

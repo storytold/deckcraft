@@ -1707,12 +1707,15 @@ fn a_hidden_transition_preview_stops_its_show_media_when_it_times_out() {
     };
     let clip = deckcraft_model::MediaClip { media, volume: 0.0, ..Default::default() };
     let voice = deckcraft_model::ShapeId(1001);
-    app.media.play(uid, &doc, voice, &clip, None, Owner::Show);
     ctx.run_ui(raw_at(10.0, false), |ui| {
         app.logic(ui.ctx());
         app.ui(ui);
     })
     .drop_without_applying_deltas();
+    // The voice starts after the visible pass: the slide's first entry stops the media of the
+    // slide it leaves, so a voice started before would already be gone.
+    app.media.play(uid, &doc, voice, &clip, None, Owner::Show);
+    assert!(app.media.is_playing(voice), "the Show's voice is playing before the hidden tick");
     app.show.as_mut().expect("show started").start_transition_preview(&doc, 10.0);
     assert!(app.show.as_ref().unwrap().preview_only);
     let t0 = web_time::Instant::now();

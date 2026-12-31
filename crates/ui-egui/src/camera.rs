@@ -535,6 +535,12 @@ fn cameo_is_live(cameo: &CameoBox<'_>, frame: Option<(&deckcraft_anim::Timeline,
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
+/// The Cameos in the current selection, in selection order: the Camera Format commands resolve
+/// their targets when they run, so a saved toolbar button never carries an earlier selection.
+pub(crate) fn selected_cameo_ids(app: &SlideApp) -> Vec<u32> {
+    app.session.active().map(|st| st.selected_shapes().iter().filter(|s| s.is_cameo()).map(|s| s.id.0).collect()).unwrap_or_default()
+}
+
 /// Cameo shapes whose live camera frame is currently available for the active editor slide; the
 /// base render skips their placeholder so it cannot show through a translucent live frame.
 pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
@@ -701,7 +707,9 @@ fn overlay_texture(
                 // slices of this slide and size only.
                 // Keep other live prefixes for this slide, but replace variants of this prefix
                 // that were cached for an older GIF frame.
-                app.camera.over.retain(|o| o.0 != ptr || (o.1 == size && (o.2 != *skip || o.3 != gray || o.5 != editing || o.4 == gkey)));
+                // Only this slide's overlays are kept: an edited slide is a new allocation
+                // (copy-on-write), so the previous ones would pile up for the whole session.
+                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && (o.2 != *skip || o.3 != gray || o.5 != editing || o.4 == gkey));
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
                 app.camera.over.push((ptr, size, skip.clone(), gray, gkey, editing, tex, animated));
             }
@@ -2120,6 +2128,29 @@ mod tests {
         h.state_mut().session.active_mut().expect("document").selection.text = None;
         h.run_steps(5);
         assert!(h.state().camera.over.iter().any(|o| o.5.is_none()), "ending the edit restores the unedited overlay");
+    }
+
+    /// Editing the slide replaces its allocation (copy-on-write): the overlay cache keeps only the
+    /// current slide's textures, so edits do not accrue a full-slide texture per revision.
+    #[test]
+    fn editing_the_slide_evicts_overlays_from_the_previous_allocation() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0.0, 0.0, 200.0, 200.0]})).expect("a shape above the Cameo");
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        let before: Vec<usize> = h.state().camera.over.iter().map(|o| o.0).collect();
+        assert!(!before.is_empty(), "shapes above the Cameo get an overlay");
+        // An edit replaces the slide's Arc (copy-on-write), giving the overlay a new identity.
+        h.state_mut().session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).expect("edit");
+        h.run_steps(5);
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let current = std::sync::Arc::as_ptr(&doc.slides[0]) as usize;
+        let after: Vec<usize> = h.state().camera.over.iter().map(|o| o.0).collect();
+        assert!(!after.is_empty(), "the current slide still has its overlay");
+        assert!(after.iter().all(|p| *p == current), "previous allocations are evicted: old={before:?} after={after:?} current={current}");
     }
 
     /// A Cameo with Camera Shape `geom`, and its box, from the command that inserts one.

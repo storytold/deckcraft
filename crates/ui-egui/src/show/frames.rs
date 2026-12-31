@@ -366,7 +366,7 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0 }
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), live: vec![], plays: vec![], gif: 0 }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -381,129 +381,6 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
         })
     }
     doc.slides.get(slide).is_some_and(|slide| shapes_have_gifs(doc, &slide.shapes, 0))
-}
-
-/// Union coverage of the live layers painted so far, in the overlay image's pixel grid: 255 where
-/// any Cameo mask or video rectangle covers the pixel, 0 elsewhere. Overlapping masks are unioned
-/// once, so a band is never blended twice over the same pixel.
-pub(super) fn union_coverage(
-    doc: &Presentation,
-    slide: usize,
-    cameos: &[(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)],
-    videos: &[(ShapeId, deckcraft_geom::Xfrm)],
-    ids: &[ShapeId],
-    size: (u32, u32),
-) -> Vec<u8> {
-    let (w, h) = (size.0 as usize, size.1 as usize);
-    let mut cov = vec![0u8; w * h];
-    let Some(slide_doc) = doc.slides.get(slide) else { return cov };
-    let sx = w as f64 / doc.slide_size.width.max(1.0);
-    let sy = h as f64 / doc.slide_size.height.max(1.0);
-    fn fill_rows(cov: &mut [u8], w: usize, h: usize, edges: &[(f64, f64, f64, f64)]) {
-        for y in 0..h {
-            let yc = y as f64 + 0.5;
-            let mut xs: Vec<f64> = Vec::new();
-            for &(x0, y0, x1, y1) in edges {
-                if (y0 <= yc && y1 > yc) || (y1 <= yc && y0 > yc) {
-                    xs.push(x0 + (yc - y0) * (x1 - x0) / (y1 - y0));
-                }
-            }
-            xs.sort_by(f64::total_cmp);
-            for pair in xs.as_chunks::<2>().0 {
-                let a = pair[0].max(0.0).floor() as usize;
-                let b = pair[1].min(w as f64).ceil() as usize;
-                for x in a..b.min(w) {
-                    cov[y * w + x] = 255;
-                }
-            }
-        }
-    }
-    for id in ids {
-        if let Some((_, x, parent, st)) = cameos.iter().find(|c| c.0 == *id) {
-            let Some(shape) = slide_doc.shape(*id) else { continue };
-            let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
-            for fill_ in crate::camera::cameo_fills(shape, x.w, x.h) {
-                let mut edges = Vec::new();
-                for contour in &fill_.contours {
-                    // The reveal is shape-local: clip before the shape's translation and group
-                    // affine, or a Cameo away from the origin loses its whole reveal.
-                    let local = match st.clip {
-                        Some(clip) => clip_polygon(contour, x.w, x.h, clip),
-                        None => contour.clone(),
-                    };
-                    let points: Vec<deckcraft_geom::Point> = local
-                        .iter()
-                        .map(|p| {
-                            let q = *parent * (x.affine() * crate::camera::animated(*p, centre, st) + st.offset);
-                            deckcraft_geom::Point::new(q.x * sx, q.y * sy)
-                        })
-                        .collect();
-                    for i in 0..points.len() {
-                        let a = points[i];
-                        let b = points[(i + 1) % points.len()];
-                        edges.push((a.x, a.y, b.x, b.y));
-                    }
-                }
-                fill_rows(&mut cov, w, h, &edges);
-            }
-        } else if let Some((_, x)) = videos.iter().find(|v| v.0 == *id) {
-            let x0 = (x.x * sx).max(0.0).floor() as usize;
-            let y0 = (x.y * sy).max(0.0).floor() as usize;
-            let x1 = ((x.x + x.w) * sx).min(w as f64).ceil() as usize;
-            let y1 = ((x.y + x.h) * sy).min(h as f64).ceil() as usize;
-            for y in y0..y1.min(h) {
-                for x in x0..x1.min(w) {
-                    cov[y * w + x] = 255;
-                }
-            }
-        }
-    }
-    cov
-}
-
-fn clip_polygon(points: &[deckcraft_geom::Point], w: f64, h: f64, clip: [f64; 4]) -> Vec<deckcraft_geom::Point> {
-    let rect = (clip[0] * w, clip[1] * h, clip[2] * w, clip[3] * h);
-    let mut poly = points.to_vec();
-    let edges = [(rect.0, 0u8), (rect.2, 1u8), (rect.1, 2u8), (rect.3, 3u8)];
-    for (value, side) in edges {
-        if poly.is_empty() {
-            break;
-        }
-        let inside = |p: &deckcraft_geom::Point| match side {
-            0 => p.x >= value,
-            1 => p.x <= value,
-            2 => p.y >= value,
-            _ => p.y <= value,
-        };
-        let cross = |a: &deckcraft_geom::Point, b: &deckcraft_geom::Point| match side {
-            0 | 1 => {
-                let d = b.x - a.x;
-                let t = if d.abs() < f64::EPSILON { 0.0 } else { (value - a.x) / d };
-                deckcraft_geom::Point::new(value, a.y + (b.y - a.y) * t)
-            }
-            _ => {
-                let d = b.y - a.y;
-                let t = if d.abs() < f64::EPSILON { 0.0 } else { (value - a.y) / d };
-                deckcraft_geom::Point::new(a.x + (b.x - a.x) * t, value)
-            }
-        };
-        let mut out = Vec::new();
-        for i in 0..poly.len() {
-            let cur = poly[i];
-            let prev = poly[(i + poly.len() - 1) % poly.len()];
-            match (inside(&prev), inside(&cur)) {
-                (true, true) => out.push(cur),
-                (true, false) => out.push(cross(&prev, &cur)),
-                (false, true) => {
-                    out.push(cross(&prev, &cur));
-                    out.push(cur);
-                }
-                (false, false) => {}
-            }
-        }
-        poly = out;
-    }
-    poly
 }
 
 /// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
@@ -545,66 +422,7 @@ pub(crate) fn prepare(
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
-    let doc_ptr = Arc::as_ptr(doc) as usize;
-    let key = Key {
-        slide,
-        step: show.state.step,
-        size,
-        // Keep filtered preview frames out of the ordinary-show cache: the high bit makes them a
-        // different key, so a later ordinary show cannot reuse an image cut before an ink stamp.
-        doc: if show.recording_preview { doc_ptr | (1usize << (usize::BITS - 1)) } else { doc_ptr },
-        hidden: hidden.clone(),
-        plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
-        gif: crate::media::gif_key(gifs),
-    };
-    let back_key = BackKey { slide, size, doc: doc_ptr };
-    let frame_key = FrameKey::Frame(key.clone());
-    // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
-    // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.
-    let ink_until_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0) as u32);
-    let wake = match (wake, show.next_ink_wake(doc, now)) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let mut texture = (!animating && ink_until_ms.is_none()).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
-    if texture.is_none()
-        && !animating
-        && let Some(queues) = &show.frames.queues
-        && queues.next.contains(&key)
-    {
-        // The preview queue is independent, so this wait cannot wait for a presenter render.
-        queues.next.finish(Duration::from_secs(5));
-        show.frames.receive(ctx, doc);
-        texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
-    }
     let tl = show.timeline(doc).clone();
-    let rendered = texture.is_none();
-    let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
-    let texture = texture.unwrap_or_else(|| {
-        let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image = render_frame(
-            doc,
-            slide,
-            tl.clone(),
-            key.step,
-            t,
-            size,
-            hidden.clone(),
-            &times,
-            render_threads(),
-            &plays,
-            &stamps,
-            ink_until_ms,
-            backdrop.as_deref(),
-        );
-        put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
-    });
-    show.frames.current = Some((frame_key, texture));
-    show.frames.shown = Some(slide);
-    if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
-        show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
-    }
-    show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
     let framed: Vec<_> =
         clips.iter().filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some()).map(|clip| clip.0).collect();
     let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));
@@ -615,7 +433,7 @@ pub(crate) fn prepare(
     // A screenshot captures the window as painted: omit the live camera layer while a capture is
     // queued or read back, exactly as the editor's canvas does.
     let camera_texture = if hide_live { None } else { camera.texture().cloned() };
-    let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
+    let anim = super::live_state(&tl, show.state.step, t, &plays, &stamps);
     let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
     } else {
@@ -639,8 +457,6 @@ pub(crate) fn prepare(
             })
             .collect()
     };
-    let videos_geo: Vec<(ShapeId, deckcraft_geom::Xfrm)> =
-        crate::media::slide_media(doc, slide).into_iter().filter(|(id, _, _)| framed.contains(id)).map(|(id, x, _)| (id, x)).collect();
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _)| *id)).collect();
     let top_order = |id: ShapeId| {
         doc.slides
@@ -655,6 +471,70 @@ pub(crate) fn prepare(
             .unwrap_or(usize::MAX)
     };
     live_order.sort_by_key(|id| top_order(*id));
+    let live_ids: Vec<ShapeId> = if full_screen { Vec::new() } else { live_order.clone() };
+    let upper_skip = base_skip(doc, slide, &live_ids);
+    let doc_ptr = Arc::as_ptr(doc) as usize;
+    let key = Key {
+        slide,
+        step: show.state.step,
+        size,
+        // Keep filtered preview frames out of the ordinary-show cache: the high bit makes them a
+        // different key, so a later ordinary show cannot reuse an image cut before an ink stamp.
+        doc: if show.recording_preview { doc_ptr | (1usize << (usize::BITS - 1)) } else { doc_ptr },
+        hidden: hidden.clone(),
+        live: live_ids.clone(),
+        plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
+        gif: crate::media::gif_key(gifs),
+    };
+    let back_key = BackKey { slide, size, doc: doc_ptr };
+    let frame_key = FrameKey::Frame(key.clone());
+    // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
+    // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.
+    let ink_until_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0) as u32);
+    let wake = match (wake, show.next_ink_wake(doc, now)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let mut texture = (!animating && ink_until_ms.is_none()).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
+    if texture.is_none()
+        && !animating
+        && let Some(queues) = &show.frames.queues
+        && queues.next.contains(&key)
+    {
+        // The preview queue is independent, so this wait cannot wait for a presenter render.
+        queues.next.finish(Duration::from_secs(5));
+        show.frames.receive(ctx, doc);
+        texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
+    }
+    let rendered = texture.is_none();
+    let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
+    let texture = texture.unwrap_or_else(|| {
+        let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            ink_until_ms,
+            backdrop.as_deref(),
+            &upper_skip,
+            &live_ids,
+        );
+        put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
+    });
+    show.frames.current = Some((frame_key, texture));
+    show.frames.shown = Some(slide);
+    if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
+        show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
+    }
+    show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
     let mut overlays = Vec::with_capacity(live_order.len() + 1);
     overlays.push(None);
     // Content between two live frames is one band, rendered once and painted at that stack
@@ -672,7 +552,7 @@ pub(crate) fn prepare(
             let skip = band_skip(doc, slide, &band);
             let overlay = FrameKey::Overlay(key.clone(), skip.clone(), live_order[..k].to_vec());
             if animating || ink_until_ms.is_some() || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-                let mut image = render_overlay(
+                let image = render_overlay(
                     doc,
                     slide,
                     tl.clone(),
@@ -687,12 +567,6 @@ pub(crate) fn prepare(
                     &stamps,
                     ink_until_ms,
                 );
-                let cover = union_coverage(doc, slide, &cameos, &videos_geo, &live_order[..k], size);
-                for (px, c) in image.pixels.iter_mut().zip(cover) {
-                    if c == 0 {
-                        *px = Color32::TRANSPARENT;
-                    }
-                }
                 put_picture(&store, ctx, overlay.clone(), doc, image);
             }
             overlays.push(Some(overlay));
@@ -815,7 +689,8 @@ fn prepare_transition(
                 None => FrameKey::Frame(key),
             };
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.old_ink_until_ms, None);
+                let image =
+                    render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.old_ink_until_ms, None, &[], &[]);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -934,6 +809,21 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             cx.painter.add(egui::Shape::mesh(quad_mesh(picture.map(|texture| texture.id), rect, layer, color)));
         }
     }
+}
+
+/// The shapes the base frame leaves out when live frames are painted over it: everything from
+/// the lowest live shape upward, except the live shapes themselves (their fill is skipped with
+/// `skip_fill`). Content below the lowest live frame stays baked in; the band overlays paint the
+/// rest once over the live frames, so a translucent live layer never blends an upper shape twice.
+pub(super) fn base_skip(doc: &Presentation, slide: usize, live: &[ShapeId]) -> Vec<ShapeId> {
+    if live.is_empty() {
+        return Vec::new();
+    }
+    let Some(s) = doc.slides.get(slide) else { return Vec::new() };
+    let mut all = Vec::new();
+    deckcraft_model::walk(&s.shapes, &mut |sh, _| all.push(sh.id));
+    let low = all.iter().position(|id| live.contains(id)).unwrap_or(all.len());
+    all[low..].iter().copied().filter(|id| !live.contains(id)).collect()
 }
 
 /// The skip list for a band overlay: everything outside the band, except the ancestors of band

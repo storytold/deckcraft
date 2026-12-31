@@ -142,6 +142,15 @@ struct InputTarget {
     opening: Option<u64>,
 }
 
+/// Where a take from a closing show was saved, and what kind of copy it is.
+#[derive(Clone)]
+pub(crate) struct TakeNotice {
+    /// The file the take was kept in.
+    pub path: String,
+    /// The file is a recovery presentation, which the app restores on the next start.
+    pub recovery: bool,
+}
+
 /// Presentation sessions and the transient state of their window.
 pub struct SlideApp {
     /// Shared services also installed on the window context.
@@ -238,7 +247,7 @@ pub struct SlideApp {
     pub show: Option<show::Show>,
     /// Where a take from a closing show was saved: while set, its location notice is shown and a
     /// window close waits for the acknowledgement.
-    pub(crate) take_notice: Option<String>,
+    pub(crate) take_notice: Option<TakeNotice>,
     /// A window close was requested and is waiting for the take-location notice to be acknowledged.
     pub(crate) take_close: bool,
     anim_preview: Option<AnimPreview>,

@@ -17,9 +17,10 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let opener = Button::new("Crop").icon(Icon::Crop.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Crop").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| crop_menu(app, ui, cx));
     });
-    // The Size controls act on the Cameos of the selection, not on every selected shape.
+    // The Size controls act on the Cameos of the selection, not on every selected shape. The
+    // dialog resolves them when it runs, so a saved toolbar button carries no shape ids.
     let ids = super::cameo_ids(app);
-    size_group(app, row, Some(&ids));
+    size_group(app, row, Some(&ids), "camera.sizePosition");
 }
 
 fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {

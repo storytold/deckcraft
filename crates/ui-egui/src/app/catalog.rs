@@ -37,6 +37,10 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "view.zoomDialog", label: "Zoom…", params: "{}" },
     UiCommand { id: "view.fit", label: "Fit to Window", params: "{}" },
     UiCommand { id: "view.pane", label: "Task Pane", params: "{pane: format|animation|selection|comments|designer|background|smartart|null}" },
+    // The Camera Format commands resolve the selected Cameos when they run, so a saved toolbar
+    // button never carries the ids of an earlier selection.
+    UiCommand { id: "camera.sizePosition", label: "Size and Position…", params: "{}" },
+    UiCommand { id: "camera.border", label: "Camera Border", params: "{color?: color, width?: pt}" },
     UiCommand { id: "review.thesaurusPane", label: "Thesaurus", params: "{word?}: open the Thesaurus pane on the selected word" },
     UiCommand { id: "view.tab", label: "Ribbon Tab", params: "{tab}" },
     UiCommand { id: "view.collapseRibbon", label: "Collapse the Ribbon", params: "{}" },

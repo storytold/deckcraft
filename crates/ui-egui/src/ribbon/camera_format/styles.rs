@@ -4,7 +4,7 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{apply_line_answer_for, effects_menu_for, outline_menu_for, shapes_gallery_presets, with_ids};
+use super::super::galleries::{apply_line_answer_for, effects_menu_for, outline_menu_for, shapes_gallery_presets};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -67,7 +67,9 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         });
         let ids = cameo_ids.clone();
         SplitButton::<()>::command(
-            CommandRef::with_params("shape.line", with_ids(json!({"color": "#ffffff", "width": 2.0}), targets)),
+            // The border command resolves the selected Cameos when it runs, so a saved toolbar
+            // button never restyles the Cameo that was selected when it was saved.
+            CommandRef::with_params("camera.border", json!({"color": "#ffffff", "width": 2.0})),
             SplitMenu::Body(Box::new(|ui, cx| outline_menu_for(app, ui, cx, "ribbon.cameraFormat.cameraBorder", Some(&ids)))),
         )
         .label("Camera Border")

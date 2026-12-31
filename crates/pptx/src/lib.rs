@@ -922,6 +922,29 @@ fn set_cameo_nth_picture(shapes: &mut [deckcraft_model::Shape], counter: &mut us
     false
 }
 
+/// The chain of elements from `root` down to `target`, inclusive; empty when `target` is not a
+/// descendant of `root`.
+fn element_path<'a>(root: &'a craft_xml::El, target: &craft_xml::El) -> Vec<&'a craft_xml::El> {
+    fn walk<'a>(el: &'a craft_xml::El, target: &craft_xml::El, path: &mut Vec<&'a craft_xml::El>, depth: usize) -> bool {
+        if depth > 128 {
+            return false;
+        }
+        path.push(el);
+        if std::ptr::eq(el, target) {
+            return true;
+        }
+        for child in el.elements() {
+            if walk(child, target, path, depth + 1) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    let mut path = Vec::new();
+    if walk(root, target, &mut path, 0) { path } else { Vec::new() }
+}
+
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
     let all_shape_ids: Vec<Option<u32>> = el.find_all(craft_xml::Local("cNvPr")).take(10_000).map(|c| c.attr_u32("id")).collect();
@@ -953,15 +976,20 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
                 break;
             }
         }
-        let Some((feed_el, ext)) = matched else { continue };
+        let Some((feed_el, _)) = matched else { continue };
         let mut raw = feed_el.to_xml();
-        let nv_pic_pr = pic.child(craft_xml::Local("nvPicPr"));
-        let c_nv_pic_pr = nv_pic_pr.as_ref().and_then(|n| n.child(craft_xml::Local("cNvPicPr")));
         // The kept fragment has no ancestors: carry every in-scope namespace binding its element,
-        // descendants or attributes may use, nearest declaration first, onto liveFeedProps.
+        // descendants or attributes may use, nearest declaration first, onto liveFeedProps. The
+        // chain is the real slide-root-to-feed path, so a declaration on any enclosing element
+        // (a group, the shape tree, the common slide data) is included.
+        let path = element_path(&el, feed_el);
+        let mut scope: Vec<&craft_xml::El> = path.iter().rev().copied().collect();
+        if scope.is_empty() {
+            scope.push(&el);
+        }
         let mut extra = String::new();
         let mut overflow = false;
-        'ancestors: for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(pic), Some(&el)].into_iter().flatten() {
+        'ancestors: for &ancestor in &scope {
             for (p, u) in ancestor.ns_decls() {
                 if p == "xml" {
                     continue;
@@ -1006,23 +1034,18 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
                 }
             }
         }
-        let mut inherited: Vec<&craft_xml::El> = Vec::new();
-        inherited.extend(c_nv_pic_pr.as_ref());
-        inherited.extend(nv_pic_pr.as_ref());
-        inherited.push(pic);
-        inherited.push(&el);
         let chain_for = |nearest: &[_]| {
             let mut chain: Vec<&craft_xml::El> = nearest.to_vec();
-            chain.extend(inherited.iter().copied());
+            chain.extend(scope.iter().copied());
             chain
         };
         let background = feed_el.elements().filter(|props| props.local() == "backgroundProps").find_map(|props| {
-            if !resolves_to_livefeed(props.prefix(), &chain_for(&[props, feed_el, ext])) {
+            if !resolves_to_livefeed(props.prefix(), &chain_for(&[props])) {
                 return None;
             }
             props.elements().find_map(|child| {
                 let mode = deckcraft_model::CameraBackgroundMode::from_xml_name(child.local())?;
-                resolves_to_livefeed(child.prefix(), &chain_for(&[child, props, feed_el, ext])).then(|| deckcraft_model::CameraBackground::new(mode))
+                resolves_to_livefeed(child.prefix(), &chain_for(&[child, props])).then(|| deckcraft_model::CameraBackground::new(mode))
             })
         });
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), background, ..Default::default() };
@@ -1381,7 +1404,7 @@ fn read_laser_points(xml: &str, body_start: usize, close: usize, base: &[(String
         if name == "pt" && ns_uri(&scopes, prefix) == Some(NS_DC) {
             let pt = &body[start..=end];
             let number = |name: &str| -> Option<f64> { attr_value(pt, name).and_then(|v| v.parse::<f64>().ok()) };
-            if let (Some(x), Some(y)) = (number("x"), number("y")) {
+            if let (Some(x), Some(y)) = (number("x").filter(|v| v.is_finite()), number("y").filter(|v| v.is_finite())) {
                 let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
                 points.push(deckcraft_model::LaserSample { x, y, t_ms });
             }
@@ -1451,6 +1474,18 @@ mod laser_read_tests {
         assert_eq!((trace.points[0].x, trace.points[0].y, trace.points[0].t_ms), (1.0, 2.0, 3));
     }
 
+    /// A non-finite coordinate (NaN or an overflowing exponent) is skipped; the finite points of
+    /// the same trace still import.
+    #[test]
+    fn non_finite_laser_points_are_skipped() {
+        let xml = format!(
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"1\" g=\"2\" b=\"3\"><dc:pt x=\"NaN\" y=\"1\" t=\"1\"/><dc:pt x=\"1e400\" y=\"2\" t=\"2\"/><dc:pt x=\"3\" y=\"4\" t=\"3\"/></dc:laser></p:ext></p:extLst></p:cSld></p:sld>"
+        );
+        let trace = read_slide_laser(xml.as_bytes()).expect("the finite point imports");
+        assert_eq!(trace.points.len(), 1, "non-finite points are skipped: {:?}", trace.points);
+        assert_eq!((trace.points[0].x, trace.points[0].y, trace.points[0].t_ms), (3.0, 4.0, 3));
+    }
+
     /// A namespace declared on a wrapper inside the laser element stays in scope for every point
     /// it contains, not just the first the scanner happens to match.
     #[test]
@@ -1463,6 +1498,34 @@ mod laser_read_tests {
         assert_eq!((trace.points[0].x, trace.points[1].t_ms), (10.0, 600));
     }
 }
+#[cfg(test)]
+mod cameo_scope_tests {
+    use super::*;
+
+    /// A live-feed prefix declared on an enclosing group is in scope for the background mode and
+    /// is copied onto the retained feed element so export keeps it bound.
+    #[test]
+    fn a_background_prefix_declared_on_an_enclosing_group_resolves() {
+        let xml = format!(
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><p:cSld><p:spTree><p:grpSp xmlns:lf=\"{NS_ALF}\"><p:pic><p:nvPicPr><p:cNvPr id=\"2\" name=\"Camera 1\"/><p:cNvPicPr><a:extLst><a:ext uri=\"{LIVE_FEED_URI}\"><lf:liveFeedProps><lf:backgroundProps><lf:Blur/></lf:backgroundProps></lf:liveFeedProps></a:ext></a:extLst></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:spPr/></p:pic></p:grpSp></p:spTree></p:cSld></p:sld>"
+        );
+        let mut shapes = vec![deckcraft_model::Shape {
+            id: deckcraft_model::ShapeId(2),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            ..Default::default()
+        }];
+        apply_cameo(xml.as_bytes(), &mut shapes);
+        let cameo = shapes[0].cameo.clone().expect("the live-feed marker is read");
+        assert_eq!(
+            cameo.background.map(|b| b.mode),
+            Some(deckcraft_model::CameraBackgroundMode::Blur),
+            "the prefix declared on the group resolves the background mode"
+        );
+        let raw = cameo.raw.expect("the retained feed");
+        assert!(raw.contains("xmlns:lf="), "the inherited binding is kept on the retained feed: {raw}");
+    }
+}
+
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let need_builds = has_unfolded_paragraph_builds(pres);
     let need_media = pres.slides.iter().any(|s| has_media_shapes(&s.shapes));

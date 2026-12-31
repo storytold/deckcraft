@@ -116,3 +116,73 @@ fn apply_to_all_slides_styles_every_cameo() {
         assert!(sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some());
     }
 }
+
+/// A Camera Border button saved to the Quick Access Toolbar carries no shape ids: it styles the
+/// Cameo selected when the button runs, not the one that was selected when it was saved.
+#[test]
+fn a_saved_camera_border_targets_the_cameo_selected_when_run() {
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let a = s.execute("insert.cameo", &json!({"rect": [40, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("insert.cameo", &json!({"rect": [300, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(WIDE, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Camera Format".into();
+    h.run_steps(4);
+    // Save the ribbon button for Cameo A through its context menu.
+    h.get_by_label("Camera Border").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Add to Quick Access Toolbar").click();
+    h.run_steps(2);
+    let (index, params) = {
+        let app = h.state();
+        let index = app.ui.qat.iter().position(|q| q.id == "camera.border").expect("the button is on the toolbar");
+        (index, app.ui.qat[index].params.clone())
+    };
+    assert!(params.get("ids").is_none(), "the saved command carries no shape ids: {params}");
+    // Select Cameo B and run the saved button.
+    h.state_mut().session.execute("edit.select", &json!({"ids": [b]})).unwrap();
+    h.run_steps(2);
+    assert!(crate::ribbon::qat::run_index(h.state_mut(), index), "the saved button runs");
+    h.run_steps(2);
+    let st = h.state().session.active().unwrap();
+    let a_line = st.shape(ShapeId(a as u32)).and_then(|sh| sh.line.as_ref()).and_then(|l| l.width);
+    let b_line = st.shape(ShapeId(b as u32)).and_then(|sh| sh.line.as_ref()).and_then(|l| l.width);
+    assert_eq!(b_line, Some(2.0), "the Cameo selected when the button runs gets the border");
+    assert_eq!(a_line, None, "the Cameo selected when the button was saved is untouched");
+}
+
+/// A Size and Position button saved to the Quick Access Toolbar carries no shape ids: it opens
+/// for the Cameo selected when the button runs, not the one that was selected when it was saved.
+#[test]
+fn a_saved_camera_size_position_opens_for_the_cameo_selected_when_run() {
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let a = s.execute("insert.cameo", &json!({"rect": [40, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("insert.cameo", &json!({"rect": [300, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(WIDE, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Camera Format".into();
+    h.run_steps(4);
+    // Save the Camera Format Size and Position launcher through its context menu.
+    h.get_by_label("Size and Position…").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Add to Quick Access Toolbar").click();
+    h.run_steps(2);
+    let (index, params) = {
+        let app = h.state();
+        let index = app.ui.qat.iter().position(|q| q.id == "camera.sizePosition").expect("the launcher is on the toolbar");
+        (index, app.ui.qat[index].params.clone())
+    };
+    assert!(params.get("ids").is_none(), "the saved command carries no shape ids: {params}");
+    // Select Cameo B and run the saved button.
+    h.state_mut().session.execute("edit.select", &json!({"ids": [b]})).unwrap();
+    h.run_steps(2);
+    assert!(crate::ribbon::qat::run_index(h.state_mut(), index), "the saved button runs");
+    h.run_steps(3);
+    let dialogs = crate::dialogs::inspect(&h.ctx);
+    let dlg = dialogs.as_array().unwrap().iter().find(|d| d["key"] == "sizePosition").expect("the dialog opened");
+    let ids: serde_json::Value = serde_json::from_str(dlg["fields"]["ids"].as_str().expect("the ids field")).expect("ids json");
+    assert_eq!(ids, json!([b]), "the dialog targets the Cameo selected when the command runs");
+    assert_eq!(dlg["fields"]["x"].as_f64(), Some(300.0), "and shows that Cameo's box");
+}

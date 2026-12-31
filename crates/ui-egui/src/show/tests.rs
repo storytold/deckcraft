@@ -2,7 +2,7 @@
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
-use super::frames::{band_ids, band_skip, union_coverage};
+use super::frames::{band_ids, band_skip};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
 use super::render::{below_live, below_playing_video, render_frame};
@@ -498,7 +498,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[]);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -549,8 +549,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back), &[], &[]);
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None, &[], &[]);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -1856,46 +1856,24 @@ fn a_band_keeps_its_ancestor_groups() {
     assert!(skip.contains(&ShapeId(1)), "the live frame itself is skipped: {skip:?}");
 }
 
-/// Two overlapping non-rectangular Cameo masks contribute one union coverage: an identical second
-/// mask changes no pixel, so the band is never blended twice.
+/// The base frame bakes in nothing from the lowest live shape upward: the band overlays paint it
+/// once over the live frames, so a translucent live layer never blends an upper shape twice.
 #[test]
-fn overlapping_cameo_masks_are_covered_once() {
-    use deckcraft_model::{Cameo, Geom, Shape, ShapeId, ShapeKind, style::PictureFill};
-    fn cameo(id: u32, x: f64) -> Shape {
-        Shape {
-            id: ShapeId(id),
-            name: format!("Camera {id}"),
-            xfrm: Some(deckcraft_geom::Xfrm::new(x, 0.0, 100.0, 100.0)),
-            kind: ShapeKind::Picture { fill: PictureFill::default() },
-            geom: Geom::preset("ellipse"),
-            cameo: Some(Cameo::live()),
-            ..Shape::default()
-        }
-    }
-    let s = deckcraft_engine::Session::with_new();
-    let doc = s.active().unwrap().doc.clone();
-    let mut slide = (*doc.slides[0]).clone();
-    slide.shapes = vec![cameo(1, 0.0), cameo(2, 20.0)];
-    let mut pres = (*doc).clone();
-    pres.slides[0] = std::sync::Arc::new(slide);
-    let cameos: Vec<_> = pres.slides[0]
-        .shapes
-        .iter()
-        .map(|sh| {
-            let x = sh.xfrm.unwrap();
-            (sh.id, x, deckcraft_geom::Affine::IDENTITY, deckcraft_render::ShapeState::default())
-        })
-        .collect();
+fn the_base_frame_leaves_upper_shapes_to_the_overlays() {
+    use deckcraft_engine::Session;
+    use deckcraft_model::ShapeId;
+    let mut s = Session::with_new();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let pres = s.active().unwrap().doc.clone();
+    let skip = super::frames::base_skip(&pres, 0, &[ShapeId(a)]);
+    assert!(skip.contains(&ShapeId(b)), "the shape above the live layer is left to the overlay: {skip:?}");
+    assert!(!skip.contains(&ShapeId(a)), "the live shape stays for skip_fill, keeping its outline and effects");
     let size = (200, 200);
-    let one = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(1)], size);
-    let two = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(2)], size);
-    let both = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(1), ShapeId(2)], size);
-    let covered = |buf: &[u8]| buf.iter().filter(|c| **c > 0).count();
-    assert!(covered(&one) > 0, "the first Cameo covers pixels");
-    assert!(one.iter().zip(&two).any(|(a, b)| *a == 0 && *b > 0), "the second mask contributes exclusive pixels");
-    let union: Vec<u8> = one.iter().zip(&two).map(|(a, b)| (*a).max(*b)).collect();
-    assert_eq!(both, union, "the combined coverage is the per-pixel union of both masks");
-    assert!(both.iter().all(|c| *c == 0 || *c == 255), "binary coverage: overlaps are unioned, never summed");
+    let tl = ShowState::timeline(&pres, 0);
+    let base = render_frame(&pres, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &skip, &[ShapeId(a)]);
+    let full = render_frame(&pres, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[]);
+    assert_ne!(base.pixels, full.pixels, "the base frame omitted the upper shape and the live fill");
 }
 
 /// A shape between two live frames is not overlay content for the final overlay: it belongs to
@@ -2461,6 +2439,67 @@ fn the_show_end_command_saves_the_take_before_closing() {
     assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the 2.5 s visit was saved into the deck");
 }
 
+/// A recording that starts while the quit prompt is open is still staged before the window
+/// closes: the take reaches its deck and the exit waits for the guard.
+#[test]
+fn a_take_started_during_the_quit_prompt_is_staged_before_the_window_closes() {
+    use craft::ui::shell::embed::CloseDecision;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    // The quit prompt opens and asks about the presentation.
+    let uid = harness.state().session.active().unwrap().uid;
+    harness.state_mut().start_closing(craft::quit::CloseScope::Quit, vec![uid]);
+    harness.run_steps(2);
+    assert!(harness.state().dialogs.closing.is_some(), "the quit prompt is open");
+    // A control client starts a recording while the prompt is up.
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.timings.clear();
+        show.slide_start = 0.0;
+        show.show_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the take started during the prompt reached the deck");
+}
+
+/// A take whose captured slide was deleted is retained instead of dropped: the show keeps it, so
+/// undoing the deletion writes the whole take into the deck.
+#[test]
+fn a_take_with_a_deleted_slide_is_retained_instead_of_dropped() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.capturing = true;
+    show.timings = vec![(0, 2.0), (1, 3.0)];
+    // The first slide is deleted while the take runs.
+    let ids: Vec<deckcraft_model::SlideId> = doc.slides.iter().map(|sl| sl.id).collect();
+    s.execute("slide.delete", &json!({"ids": [ids[0]]})).unwrap();
+    let after = s.active().unwrap().doc.clone();
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    let saved = crate::show::save_take(&mut app, &mut show, &after, 5.0);
+    assert!(!saved, "the take is not written while a captured slide is gone");
+    assert!(show.save_memory_only, "the show keeps the take until the deleted slide comes back");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(
+        doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        None,
+        "the deck keeps its own recording until the take can be written"
+    );
+}
+
 /// A take that quits with its own deck is written into that deck before the save guard asks, so a
 /// Save keeps it and a Cancel leaves it applied.
 #[test]
@@ -2518,8 +2557,10 @@ fn a_take_whose_deck_is_no_longer_active_is_kept_as_a_recovery_presentation() {
     // Another presentation becomes active: the take's deck can no longer take it.
     harness.state_mut().session.execute("file.new", &json!({})).unwrap();
     assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
-    let path = harness.state().take_notice.clone().expect("the take location is held for the notice");
+    let notice = harness.state().take_notice.clone().expect("the take location is held for the notice");
+    let path = notice.path.clone();
     assert!(std::path::Path::new(&path).is_file(), "the take presentation was written: {path}");
+    assert!(notice.recovery, "the take is a recovery presentation the app restores");
     harness.run_steps(3);
     assert!(crate::dialogs::open_keys(&harness.ctx).iter().any(|key| key == "takeSaved"), "the location notice is shown");
     let dialogs = crate::dialogs::inspect(&harness.ctx);
@@ -2568,6 +2609,48 @@ fn the_show_end_command_saves_hidden_time_since_the_last_tick() {
     let after = doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).unwrap_or(0);
     assert!(after >= 5000, "the hidden interval from 2 s to the 5 s close is saved, got {after} ms");
     assert!(after < 6000, "no extra time beyond the close, got {after} ms");
+}
+
+/// A take kept as a command-file fallback is not a recovery presentation: the notice says it is
+/// not restored automatically and never promises the restart or Recover Unsaved Presentations path.
+#[test]
+fn a_take_kept_as_a_command_file_is_not_reported_as_a_recovery_presentation() {
+    use craft::ui::shell::embed::CloseDecision;
+    let dir = std::env::temp_dir().join(format!("deckcraft-command-file-take-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.recovery_dir = Some(dir.clone());
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.timings.clear();
+        show.slide_start = 0.0;
+        show.show_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    // Delete the captured slide: the take cannot be applied by identity, so only the
+    // command-file fallback can be written.
+    let first = harness.state().session.active().unwrap().doc.slides[0].id;
+    harness.state_mut().run("slide.delete", json!({"ids": [first]})).unwrap();
+    harness.run_steps(2);
+    assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
+    let notice = harness.state().take_notice.clone().expect("the take location is held for the notice");
+    assert!(notice.path.ends_with(".json"), "the command-file fallback was written: {}", notice.path);
+    assert!(!notice.recovery, "a command file is not a recovery presentation");
+    harness.run_steps(3);
+    let dialogs = crate::dialogs::inspect(&harness.ctx);
+    let shown = dialogs.as_array().unwrap().iter().find(|d| d["key"] == "takeSaved").expect("takeSaved dialog");
+    assert_eq!(shown["fields"]["recovery"].as_bool(), Some(false), "the notice is told the file is not a recovery presentation");
+    assert_eq!(shown["fields"]["path"].as_str(), Some(notice.path.as_str()), "the notice names the saved file");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Detached recovery commands aggregate timing segments per slide, matching normal saving.

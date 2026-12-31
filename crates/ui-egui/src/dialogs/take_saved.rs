@@ -12,8 +12,11 @@ use crate::SlideApp;
 /// Opens the read-only notice over `params["path"]`: one OK button and the saved location.
 pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
     let path = params.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+    // A recovery presentation is restored by the app; the command-file fallback is not.
+    let recovery = params.get("recovery").and_then(Value::as_bool).unwrap_or(false);
     let mut fields = DialogFields::new();
     fields.set("path", path.clone());
+    fields.set("recovery", recovery);
     HostedParamDialog::command(ctx, "takeSaved", fields, move |fields| {
         ParamDialog::command(
             "takeSaved",
@@ -23,7 +26,11 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                 Param::read_only_text(
                     "note",
                     "",
-                    tl!("The recording is kept as its own presentation and opens the next time DeckCraft starts, or from File › Recover Unsaved Presentations."),
+                    if recovery {
+                        tl!("The recording is kept as its own presentation and opens the next time DeckCraft starts, or from File › Recover Unsaved Presentations.")
+                    } else {
+                        tl!("The recording is kept as a command log only: it is not restored automatically, so save the presentation before closing it.")
+                    },
                 )
                 .full_width(),
             ],
