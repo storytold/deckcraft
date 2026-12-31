@@ -1070,12 +1070,23 @@ pub(crate) fn valid_batch_commands(commands: &[Value]) -> bool {
     commands.len() <= 10_000 && commands.iter().all(|command| command.get("id").and_then(Value::as_str).is_some())
 }
 
+/// The identity of the simulated document as the engine's undo history sees it: the pointer
+/// identity of the document `Arc`, or a fresh token for the new document an edit would produce.
+/// The engine compares document identity (`Arc::ptr_eq`) to decide whether a batch adds an undo
+/// entry, which a reduced slide/selection snapshot cannot answer (a notes edit leaves both equal).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocId {
+    Real(usize),
+    Fresh(u64),
+}
+
 /// One entry of the simulated document history. Pre-request entries point into the document's
 /// real undo/redo stacks and are read only if an undo or redo reaches them; entries the
-/// simulation creates (the settled take, or the state an undo/redo pushes) carry a snapshot.
+/// simulation creates (the settled take, the open drag, or the state an undo/redo pushes) carry a
+/// snapshot and the document identity it restores.
 enum SimEntry {
     Real { redo: bool, index: usize },
-    Snap(SlideSnap),
+    Snap { snap: SlideSnap, doc_id: DocId },
 }
 
 struct SlideSim {
@@ -1085,6 +1096,10 @@ struct SlideSim {
     next_id: u32,
     shapes: Vec<usize>,
     masters: Vec<usize>,
+    /// The document identity the simulated edits have reached.
+    doc_id: DocId,
+    /// Counter for `DocId::Fresh` tokens; never reset when a restored state is applied.
+    fresh_docs: u64,
     /// The document's undo stack (oldest first) as this batch's undo/redo simulation leaves it.
     undo: Vec<SimEntry>,
     /// The document's redo stack.
@@ -1109,14 +1124,32 @@ impl SlideSim {
         let selected: Vec<u32> = selection.slides.iter().map(|s| s.0).filter(|id| ids.contains(id)).collect();
         let shapes = (0..doc.slides.len()).map(|i| slide_shape_count(doc, i)).collect();
         let masters = doc.slides.iter().map(|s| doc.masters.iter().position(|m| m.layout(s.layout).is_some()).unwrap_or(0)).collect();
-        SlideSim { ids, current, selected, next_id: doc.next_id, shapes, masters, undo: Vec::new(), redo: Vec::new() }
+        SlideSim {
+            ids,
+            current,
+            selected,
+            next_id: doc.next_id,
+            shapes,
+            masters,
+            doc_id: DocId::Fresh(0),
+            fresh_docs: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
     }
 
-    fn from_history(doc: &deckcraft_model::Presentation, selection: &Selection, history: &deckcraft_engine::History) -> SlideSim {
+    fn from_history(doc: &Arc<deckcraft_model::Presentation>, selection: &Selection, history: &deckcraft_engine::History) -> SlideSim {
         let mut sim = SlideSim::from_doc(doc, selection);
+        sim.doc_id = DocId::Real(Arc::as_ptr(doc) as usize);
         sim.undo = (0..history.undo.len()).map(|index| SimEntry::Real { redo: false, index }).collect();
         sim.redo = (0..history.redo.len()).map(|index| SimEntry::Real { redo: true, index }).collect();
         sim
+    }
+
+    /// An edit replaces the document `Arc` with a new one.
+    fn touch_doc(&mut self) {
+        self.fresh_docs += 1;
+        self.doc_id = DocId::Fresh(self.fresh_docs);
     }
 
     fn snap(&self) -> SlideSnap {
@@ -1147,21 +1180,21 @@ fn sim_alloc(sim: &mut SlideSim) -> Option<u32> {
 }
 
 /// Apply an inner `edit.undo` (`redo == false`) or `edit.redo` the way the engine's `restore`
-/// does: pop the source stack, push the current slide state onto the opposite stack, then restore
-/// the popped entry. Inner batch commands do not create history entries, so only the document's
-/// existing stacks and any settled-take entry are consumed.
+/// does: pop the source stack, push the current document onto the opposite stack, then restore
+/// the popped entry's state and document identity. Inner batch commands do not create history
+/// entries, so only the document's existing stacks and any settled-take entry are consumed.
 fn sim_history_step(app: &SlideApp, uid: u64, sim: &mut SlideSim, redo: bool) {
-    let restored = match if redo { sim.redo.last() } else { sim.undo.last() } {
+    let (restored, doc_id) = match if redo { sim.redo.last() } else { sim.undo.last() } {
         None => return,
-        Some(SimEntry::Snap(snap)) => snap.clone(),
+        Some(SimEntry::Snap { snap, doc_id }) => (snap.clone(), *doc_id),
         Some(SimEntry::Real { redo: from_redo, index }) => {
             let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return };
             let stack = if *from_redo { &doc.history.redo } else { &doc.history.undo };
             let Some(entry) = stack.get(*index) else { return };
-            SlideSim::from_doc(&entry.doc, &entry.selection).snap()
+            (SlideSim::from_doc(&entry.doc, &entry.selection).snap(), DocId::Real(Arc::as_ptr(&entry.doc) as usize))
         }
     };
-    let current = SimEntry::Snap(sim.snap());
+    let current = SimEntry::Snap { snap: sim.snap(), doc_id: sim.doc_id };
     if redo {
         sim.redo.pop();
         sim.undo.push(current);
@@ -1170,20 +1203,33 @@ fn sim_history_step(app: &SlideApp, uid: u64, sim: &mut SlideSim, redo: bool) {
         sim.redo.push(current);
     }
     sim.restore(restored);
+    sim.doc_id = doc_id;
 }
 
-/// A staged take on `uid` commits before the batch commands after its settlement boundary: the
-/// take's own batch pushes one undo entry holding the pre-settlement document and clears redo.
+/// A staged take on `uid` commits before the batch commands after its settlement boundary. The
+/// take has commands for every staged rehearsal or recording. Before its batch runs,
+/// `run_take_commands` finalizes an open pointer drag that changed the document into its own undo
+/// entry; the take's own batch then pushes the pre-take document and leaves a new document live.
 fn sim_settle_take(app: &SlideApp, uid: Option<u64>, sims: &mut std::collections::HashMap<u64, SlideSim>) {
     let Some(uid) = uid else { return };
-    if staged_take_owner(app) != Some(uid) || app.show.as_ref().is_some_and(|show| show.capture_active()) {
+    let Some(show) = app.show.as_ref() else { return };
+    if staged_take_owner(app) != Some(uid) || show.capture_active() || !(show.rehearse || show.record) {
         return;
     }
-    if let Some(sim) = sims.get_mut(&uid) {
-        let snap = SimEntry::Snap(sim.snap());
-        sim.undo.push(snap);
+    let Some(sim) = sims.get_mut(&uid) else { return };
+    if let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid)
+        && let Some(interaction) = doc.interaction.as_ref()
+        && !Arc::ptr_eq(&interaction.doc, &doc.doc)
+    {
+        let pre_drag = SlideSim::from_doc(&interaction.doc, &interaction.selection);
+        let entry = SimEntry::Snap { snap: pre_drag.snap(), doc_id: DocId::Real(Arc::as_ptr(&interaction.doc) as usize) };
+        sim.undo.push(entry);
         sim.redo.clear();
     }
+    let entry = SimEntry::Snap { snap: sim.snap(), doc_id: sim.doc_id };
+    sim.undo.push(entry);
+    sim.redo.clear();
+    sim.touch_doc();
 }
 
 fn slide_shape_count(doc: &deckcraft_model::Presentation, index: usize) -> usize {
@@ -1320,6 +1366,7 @@ fn collect_serializing_targets(
             sim.masters.insert(at, slide_master);
             sim.current = at;
             sim.selected = vec![next_id];
+            sim.touch_doc();
         }
         return;
     }
@@ -1327,14 +1374,22 @@ fn collect_serializing_targets(
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
+        let before = sim.snap();
         simulate_slide_delete(sim, params);
+        if sim.snap() != before {
+            sim.touch_doc();
+        }
         return;
     }
     if id == "slide.duplicate"
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
+        let before = sim.snap();
         simulate_slide_duplicate(sim, params);
+        if sim.snap() != before {
+            sim.touch_doc();
+        }
         return;
     }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveTemplate" | "file.close") && !(in_batch && id == "file.close") {
@@ -1406,14 +1461,15 @@ fn collect_top_batch(
         .filter(|split| !split.prefix.is_empty() && split.prefix.iter().any(command_has_undo));
     if let Some(split) = split {
         let uid = uids.get(*active).copied();
-        let before = uid.and_then(|uid| sims.get(&uid)).map(SlideSim::snap);
+        let before = uid.and_then(|uid| sims.get(&uid)).map(|sim| (sim.snap(), sim.doc_id));
         collect_batch_commands(app, &split.prefix, uids, sims, active, out);
-        if let (Some(uid), Some(before)) = (uid, before)
+        if let (Some(uid), Some((before_snap, before_id))) = (uid, before)
             && let Some(sim) = sims.get_mut(&uid)
-            && sim.snap() != before
+            && sim.doc_id != before_id
         {
-            // The prefix runs as its own outer batch before the take settles.
-            let snap = SimEntry::Snap(before);
+            // The prefix runs as its own outer batch before the take settles; the engine compares
+            // document identity (`Arc::ptr_eq`), not the reduced slide state.
+            let snap = SimEntry::Snap { snap: before_snap, doc_id: before_id };
             sim.undo.push(snap);
             sim.redo.clear();
         }
@@ -2496,6 +2552,82 @@ mod tests {
         assert!(save_path.exists(), "the save ran: {reply}");
         assert!(pdf.exists(), "the export of slide 2 ran: {reply}");
         assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "the undo restored the two-slide document");
+        let _ = std::fs::remove_file(save_path);
+        let _ = std::fs::remove_file(pdf);
+    }
+
+    /// An open pointer drag that changed the document is finalized into its own undo entry before
+    /// the take settles, so two undos after the settlement still leave both slides for the export.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_open_drag_adds_its_undo_entry_before_the_take_settlement() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.new", &json!({})).expect("second slide");
+        let pre_drag = app.session.active().expect("deck").doc.clone();
+        let selection = app.session.active().expect("deck").selection.clone();
+        {
+            let state = app.session.active_mut().expect("deck");
+            state.doc = Arc::new((*pre_drag).clone());
+            state.interaction = Some(deckcraft_engine::Interaction { label: "Drag".into(), doc: pre_drag, selection, vertex_kind: None });
+        }
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-open-drag-save-{}.deckcraft", std::process::id()));
+        let pdf = std::env::temp_dir().join(format!("deckcraft-open-drag-export-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        let _ = std::fs::remove_file(&pdf);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "file.export", "params": {"path": pdf.to_string_lossy(), "format": "pdf", "slides": "2"}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "the drag's undo entry keeps both slides through the undos: {reply}");
+        assert!(save_path.exists(), "the save ran: {reply}");
+        assert!(pdf.exists(), "the export of slide 2 ran: {reply}");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "the drag entry and settlement entry were undone");
+        let _ = std::fs::remove_file(save_path);
+        let _ = std::fs::remove_file(pdf);
+    }
+
+    /// A prefix that undoes a notes edit leaves the reduced slide state unchanged but the document
+    /// identity different, so the engine still records the prefix's undo entry before the take
+    /// settles; the later undos and the export then match execution.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_undo_prefix_after_a_notes_edit_keeps_the_engines_history_boundary() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.new", &json!({})).expect("second slide");
+        app.session.execute("slide.notes", &json!({"index": 1, "text": "speaker note"})).expect("notes");
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-notes-prefix-save-{}.deckcraft", std::process::id()));
+        let pdf = std::env::temp_dir().join(format!("deckcraft-notes-prefix-export-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        let _ = std::fs::remove_file(&pdf);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.undo"},
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "file.export", "params": {"path": pdf.to_string_lossy(), "format": "pdf", "slides": "2"}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "the notes-edit prefix adds its history entry: {reply}");
+        assert!(save_path.exists(), "the save ran: {reply}");
+        assert!(pdf.exists(), "the export of slide 2 ran: {reply}");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "two undos leave the two-slide document");
         let _ = std::fs::remove_file(save_path);
         let _ = std::fs::remove_file(pdf);
     }

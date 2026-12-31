@@ -807,10 +807,10 @@ pub(crate) fn feather_cameo_mesh(mesh: &Mesh, shape: &Shape, w: f64, h: f64, to_
     feather_mesh(mesh, &contours, radius as f32 * scale)
 }
 
-/// Leaf triangles one feather may emit before subdivision stops subdividing past each source
-/// triangle's minimum depth. The falloff band is already sampled at half the radius, so this
-/// only caps an outline whose fan triangulation is so fine that the band would otherwise need
-/// more leaves than a paint can afford.
+/// Leaf triangles one feather may emit before the budget stops subdividing the falloff band. A
+/// triangle that still spans from the band into the interior keeps subdividing past the budget
+/// until it is opaque or wholly within two radii of the outline, so the budget is a soft cap and
+/// the opaque interior never dims.
 const FEATHER_LEAF_BUDGET: usize = 49_152;
 /// Feathered meshes kept for the next paint, keyed by the screen-space inputs they were built from.
 const FEATHER_CACHE_LEN: usize = 4;
@@ -894,10 +894,7 @@ fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
         let a = FeatherVertex { v: v0, dist: distance(v0.pos) };
         let b = FeatherVertex { v: v1, dist: distance(v1.pos) };
         let c = FeatherVertex { v: v2, dist: distance(v2.pos) };
-        // Past the budget, each source triangle still gets FEATHER_MIN_DEPTH levels of subdivision:
-        // emitting a fan wedge flat leaves its interior transparent, not just its falloff band.
-        let floor = depth.saturating_sub(FEATHER_MIN_DEPTH);
-        feather_triangle(&mut out, [a, b, c], depth, floor, radius, &distance, &mut budget);
+        feather_triangle(&mut out, [a, b, c], depth, radius, &distance, &mut budget);
     }
     FEATHER_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -933,27 +930,28 @@ fn contour_distance(contours: &[Vec<Pos2>], p: Pos2) -> f32 {
     best
 }
 
-fn feather_triangle(
-    out: &mut Mesh,
-    [a, b, c]: [FeatherVertex; 3],
-    depth: u8,
-    floor: u8,
-    radius: f32,
-    distance: &dyn Fn(Pos2) -> f32,
-    budget: &mut usize,
-) {
+fn feather_triangle(out: &mut Mesh, [a, b, c]: [FeatherVertex; 3], depth: u8, radius: f32, distance: &dyn Fn(Pos2) -> f32, budget: &mut usize) {
     let longest = (a.v.pos - b.v.pos).length().max((b.v.pos - c.v.pos).length()).max((c.v.pos - a.v.pos).length());
+    let nearest = a.dist.min(b.dist).min(c.dist);
     // Distance to the outline is 1-Lipschitz, so a triangle whose nearest vertex is further than
     // its own longest edge past the radius is wholly opaque: no part of it reaches the falloff
     // band and it can be emitted flat. That keeps the subdivision on the band instead of the
     // interior.
-    let opaque = a.dist.min(b.dist).min(c.dist) >= radius + longest;
-    if depth == 0 || opaque || (*budget == 0 && depth <= floor) {
+    let opaque = nearest >= radius + longest;
+    // Every point of a triangle whose nearest vertex plus longest edge stays under two radii is
+    // within two radii of the outline (1-Lipschitz again). When the budget is spent only such a
+    // triangle may be emitted flat: a larger leaf blends an outline vertex's zero alpha into the
+    // interior and dims points outside the falloff band, so it keeps subdividing instead.
+    let within_two_radii = nearest + longest < 2.0 * radius;
+    if depth == 0 || opaque || (*budget == 0 && within_two_radii) {
         *budget = budget.saturating_sub(1);
         let base = out.vertices.len() as u32;
+        // At the depth cap an unsafe leaf (spanning the band into the interior) is emitted solid
+        // rather than dimming the interior it reaches.
+        let solid = opaque || !within_two_radii;
         for fv in [a, b, c] {
             let mut v = fv.v;
-            let factor = if opaque { 1.0 } else { (fv.dist / radius).clamp(0.0, 1.0) };
+            let factor = if solid { 1.0 } else { (fv.dist / radius).clamp(0.0, 1.0) };
             if factor < 1.0 {
                 v.color = Color32::from_rgba_premultiplied(
                     (v.color.r() as f32 * factor).round() as u8,
@@ -971,10 +969,10 @@ fn feather_triangle(
     let bc = feather_mix(b, c, distance);
     let ca = feather_mix(c, a, distance);
     let next = depth - 1;
-    feather_triangle(out, [a, ab, ca], next, floor, radius, distance, budget);
-    feather_triangle(out, [ab, b, bc], next, floor, radius, distance, budget);
-    feather_triangle(out, [ca, bc, c], next, floor, radius, distance, budget);
-    feather_triangle(out, [ab, bc, ca], next, floor, radius, distance, budget);
+    feather_triangle(out, [a, ab, ca], next, radius, distance, budget);
+    feather_triangle(out, [ab, b, bc], next, radius, distance, budget);
+    feather_triangle(out, [ca, bc, c], next, radius, distance, budget);
+    feather_triangle(out, [ab, bc, ca], next, radius, distance, budget);
 }
 
 /// The midpoint feather vertex, with its own distance to the outline measured once for the three
@@ -1628,30 +1626,51 @@ mod tests {
             }
             fan.add_triangle(base, base + 1, base + 2);
         }
-        let radius = 12.0_f32;
-        let feathered = feather_mesh(&fan, std::slice::from_ref(&contour), radius);
-        let leaves = feathered.indices.len() / 3;
         let uniform = (n - 2) * 4usize.pow(FEATHER_MAX_DEPTH as u32);
-        assert!(leaves * 2 < uniform, "the opaque interior is not subdivided: {leaves} leaves vs {uniform} uniformly subdivided");
-        assert!(feathered.vertices.iter().any(|v| v.color.a() == 255), "the interior is opaque");
-        assert!(feathered.vertices.iter().any(|v| v.color.a() > 0 && v.color.a() < 255), "the falloff band is sampled");
-        // Every fan wedge keeps its interior opaque at least two radii inside the outline: once
-        // the leaf budget is spent, a wedge emitted unsplit used to come out transparent inside.
         let samples = [(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0), (0.5, 0.25, 0.25), (0.25, 0.5, 0.25), (0.25, 0.25, 0.5)];
-        let mut checked = 0;
-        for &[ia, ib, ic] in fan.indices.as_chunks::<3>().0 {
-            let corners = [fan.vertices[ia as usize].pos, fan.vertices[ib as usize].pos, fan.vertices[ic as usize].pos];
-            for (u, v, w) in samples {
-                let p = pos2(u * corners[0].x + v * corners[1].x + w * corners[2].x, u * corners[0].y + v * corners[1].y + w * corners[2].y);
-                if contour_distance(std::slice::from_ref(&contour), p) < 2.0 * radius {
+        for radius in [6.0_f32, 12.0] {
+            let feathered = feather_mesh(&fan, std::slice::from_ref(&contour), radius);
+            let leaves = feathered.indices.len() / 3;
+            assert!(
+                leaves * 2 < uniform,
+                "radius {radius}: the opaque interior is not subdivided: {leaves} leaves vs {uniform} uniformly subdivided"
+            );
+            assert!(feathered.vertices.iter().any(|v| v.color.a() == 255), "radius {radius}: the interior is opaque");
+            assert!(feathered.vertices.iter().any(|v| v.color.a() > 0 && v.color.a() < 255), "radius {radius}: the falloff band is sampled");
+            // Every fan wedge keeps its interior opaque at least two radii inside the outline: once
+            // the leaf budget is spent, a wedge emitted unsplit used to come out transparent inside.
+            let mut checked = 0;
+            for &[ia, ib, ic] in fan.indices.as_chunks::<3>().0 {
+                let corners = [fan.vertices[ia as usize].pos, fan.vertices[ib as usize].pos, fan.vertices[ic as usize].pos];
+                for (u, v, w) in samples {
+                    let p = pos2(u * corners[0].x + v * corners[1].x + w * corners[2].x, u * corners[0].y + v * corners[1].y + w * corners[2].y);
+                    if contour_distance(std::slice::from_ref(&contour), p) < 2.0 * radius {
+                        continue;
+                    }
+                    checked += 1;
+                    let alpha = mesh_alpha_at(&feathered, p).expect("the mesh covers its own wedge");
+                    assert!(
+                        (alpha - 255.0).abs() <= 0.5,
+                        "radius {radius}: wedge {ia}..{ib}..{ic} is transparent two radii inside the outline: alpha {alpha} at {p:?}"
+                    );
+                }
+            }
+            assert!(checked > 100, "radius {radius}: the wedges were sampled inside the outline: {checked} points");
+            // No emitted leaf may have a translucent centroid two radii inside the outline: a coarse
+            // leaf left when the budget was spent blended the outline's zero alpha into the interior.
+            let mut centroids = 0;
+            for &[ia, ib, ic] in feathered.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [ia, ib, ic].map(|i| feathered.vertices[i as usize]);
+                let centre = pos2((a.pos.x + b.pos.x + c.pos.x) / 3.0, (a.pos.y + b.pos.y + c.pos.y) / 3.0);
+                if contour_distance(std::slice::from_ref(&contour), centre) < 2.0 * radius {
                     continue;
                 }
-                checked += 1;
-                let alpha = mesh_alpha_at(&feathered, p).expect("the mesh covers its own wedge");
-                assert!((alpha - 255.0).abs() <= 0.5, "wedge {ia}..{ib}..{ic} is transparent two radii inside the outline: alpha {alpha} at {p:?}");
+                centroids += 1;
+                let alpha = (f32::from(a.color.a()) + f32::from(b.color.a()) + f32::from(c.color.a())) / 3.0;
+                assert!((alpha - 255.0).abs() <= 0.5, "radius {radius}: leaf centroid {centre:?} two radii inside the outline has alpha {alpha}");
             }
+            assert!(centroids > 1000, "radius {radius}: opaque leaf centroids were checked: {centroids}");
         }
-        assert!(checked > 100, "the wedges were sampled inside the outline: {checked} points");
     }
 
     /// The alpha the mesh paints at `p`, interpolated across the leaf triangle that contains it.
