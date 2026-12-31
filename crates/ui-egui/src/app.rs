@@ -495,7 +495,7 @@ impl SlideApp {
         }
         self.sync_show_displays(&ctx);
         let show_page = self.show.is_some();
-        let restoring_editor = !show_page && self.editor_restore.is_some();
+        let restoring_editor = !show_page && self.editor_restore.is_some_and(|s| s.hides_editor());
         let page_kind = match (self.show.as_ref(), self.session.active()) {
             (Some(show), Some(doc)) => show.page_kind(&doc.doc, self.services.presenter.is_some()),
             _ => PageKind::BelowTitle,
@@ -513,7 +513,7 @@ impl SlideApp {
                 |ui, cx, app| {
                     if app.show.is_some() {
                         show::ui(app, ui, cx);
-                    } else if app.editor_restore.is_some() {
+                    } else if app.editor_restore.is_some_and(|s| s.hides_editor()) {
                         // Keep the main window neutral until the editor returns to its saved display.
                         craft::ui::contract::ShowContainer::show(
                             craft::ui::layout_components::Stack::new().fill().surface(craft::ui::style::SurfaceKind::Canvas),

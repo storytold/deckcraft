@@ -44,6 +44,8 @@ pub struct Show {
     pub(crate) presenter_placement: PresenterPlacement,
     /// Passes waited while confirming Presenter View landed on its target display.
     pub(crate) presenter_place_waits: u8,
+    /// Whether the corrective move for an out-of-place Presenter View has already been sent.
+    pub(crate) presenter_move_sent: bool,
     /// Progress of moving the root window to the audience display before entering full screen.
     pub(crate) display_move: DisplayMove,
     remote_images: crate::presenter::DeltaCache,
@@ -224,6 +226,7 @@ impl Show {
             presenter_plan: None,
             presenter_placement: PresenterPlacement::Pending,
             presenter_place_waits: 0,
+            presenter_move_sent: false,
             display_move: DisplayMove::Pending,
             remote_images: Default::default(),
             hold: None,
@@ -804,6 +807,7 @@ impl Show {
         self.presenter_viewport = None;
         self.presenter_placement = PresenterPlacement::Pending;
         self.presenter_place_waits = 0;
+        self.presenter_move_sent = false;
         self.display_move = DisplayMove::ExitingFullscreen { target, wait_frames: 0 };
     }
 

@@ -106,6 +106,13 @@ pub(crate) struct SavedEditor {
     pub(crate) wait_frames: u8,
 }
 
+impl SavedEditor {
+    /// Keeps the editor hidden while restore is actively in flight (not after fullscreen-exit polling stops).
+    pub(crate) fn hides_editor(&self) -> bool {
+        self.sent || self.wait_frames < MAX_FULLSCREEN_EXIT_FRAMES
+    }
+}
+
 /// Placement verification state for the local Presenter View window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresenterPlacement {
@@ -298,8 +305,9 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                         // Fail closed without claiming placed/fullscreen or rendering notes over the audience display.
                         show.presenter_placement = PresenterPlacement::Failed("Could not move Presenter View to its separate display.");
                     } else {
-                        if show.presenter_place_waits == 0 {
+                        if !show.presenter_move_sent {
                             host.act(vp, WindowAction::SetOuterPosition(presenter_window_rect(&plan.presenter).min));
+                            show.presenter_move_sent = true;
                         }
                         show.presenter_place_waits += 1;
                         ui.ctx().request_repaint();

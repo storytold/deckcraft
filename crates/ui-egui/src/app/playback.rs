@@ -332,25 +332,26 @@ impl SlideApp {
         if facts.state == WindowState::Fullscreen {
             if saved.wait_frames < show::MAX_FULLSCREEN_EXIT_FRAMES {
                 saved.wait_frames += 1;
-                self.editor_restore = Some(saved);
                 ctx.request_repaint();
             }
+            // Retain saved geometry even after active polling stops so a later fullscreen exit still restores it.
+            self.editor_restore = Some(saved);
             return;
         }
         if !saved.sent {
             host.act(root, WindowAction::SetOuterPosition(saved.outer.min));
             host.act(root, WindowAction::SetInnerSize(saved.inner_size));
-            if saved.maximized {
-                saved.sent = true;
-                saved.wait_frames = 0;
-                self.editor_restore = Some(saved);
-                ctx.request_repaint();
-            }
+            saved.sent = true;
+            saved.wait_frames = 0;
+            self.editor_restore = Some(saved);
+            ctx.request_repaint();
             return;
         }
         let current = facts.outer.unwrap_or(facts.inner).min;
         if (current - saved.outer.min).length() <= 4.0 {
-            host.act(root, WindowAction::SetMaximized(true));
+            if saved.maximized {
+                host.act(root, WindowAction::SetMaximized(true));
+            }
         } else if saved.wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
             // Stop retrying conservatively without maximizing on the wrong display.
         } else {

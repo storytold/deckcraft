@@ -244,6 +244,7 @@ fn presenter_view_fullscreens_only_in_dual_display_mode_once_placed() {
         let show = h.state_mut().show.as_mut().unwrap();
         show.presenter_placement = crate::show::PresenterPlacement::Pending;
         show.presenter_place_waits = 0;
+        show.presenter_move_sent = false;
     }
     let vp_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
         h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect()
@@ -504,6 +505,7 @@ fn presenter_view_move_timeout_does_not_fullscreen_over_audience() {
         let show = h.state_mut().show.as_mut().unwrap();
         show.presenter_placement = crate::show::PresenterPlacement::Pending;
         show.presenter_place_waits = 0;
+        show.presenter_move_sent = false;
     }
 
     for _ in 0..=crate::show::MAX_DISPLAY_WAIT_FRAMES {
@@ -869,4 +871,153 @@ fn presenter_body_hides_notes_when_pending_or_failed() {
             assert!(h.query_by_label("End Show").is_some());
         }
     }
+}
+
+#[test]
+fn presenter_view_still_moves_after_initial_missing_facts() {
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg, retina.clone()]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let editor_rect = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(1440.0, 900.0));
+    {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.inner_rect = Some(editor_rect);
+        info.outer_rect = Some(editor_rect);
+        info.fullscreen = Some(false);
+    }
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    h.run_steps(1);
+    let vp = h.state().show.as_ref().and_then(|s| s.presenter_viewport).expect("presenter viewport opened");
+    {
+        let show = h.state_mut().show.as_mut().unwrap();
+        show.presenter_placement = crate::show::PresenterPlacement::Pending;
+        show.presenter_place_waits = 0;
+        show.presenter_move_sent = false;
+    }
+
+    // Two frames with unreadable viewport facts increment presenter_place_waits without consuming the move attempt.
+    for _ in 0..2 {
+        let info = h.input_mut().viewports.entry(vp).or_default();
+        info.outer_rect = None;
+        info.inner_rect = None;
+        h.run_steps(1);
+    }
+    {
+        let show = h.state().show.as_ref().unwrap();
+        assert!(show.presenter_place_waits >= 1, "expected missing facts to increment wait counter");
+        assert!(!show.presenter_move_sent, "missing facts must not mark corrective move as sent");
+    }
+
+    // First readable out-of-place position must still emit SetOuterPosition toward Retina.
+    let target_rect = crate::show::presenter_window_rect(&retina);
+    {
+        let info = h.input_mut().viewports.entry(vp).or_default();
+        info.outer_rect = Some(editor_rect);
+        info.inner_rect = Some(editor_rect);
+    }
+    h.run_steps(1);
+    let vp_cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
+    assert!(
+        vp_cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(p) if (*p - target_rect.min).length() < 0.5)),
+        "expected corrective move to {target_rect:?} after initial missing facts, got {vp_cmds:?}"
+    );
+    assert!(h.state().show.as_ref().is_some_and(|s| s.presenter_move_sent));
+
+    // Once Presenter View reports landing on Retina, it enters fullscreen.
+    {
+        let info = h.input_mut().viewports.entry(vp).or_default();
+        info.outer_rect = Some(target_rect);
+        info.inner_rect = Some(target_rect);
+    }
+    h.run_steps(1);
+    let vp_cmds: Vec<_> = h.output().viewport_output.get(&vp).into_iter().flat_map(|v| v.commands.clone()).collect();
+    assert!(vp_cmds.contains(&egui::ViewportCommand::Fullscreen(true)), "expected Presenter View fullscreen: {vp_cmds:?}");
+    assert!(h.state().show.as_ref().is_some_and(|s| s.presenter_placement == crate::show::PresenterPlacement::Fullscreen));
+}
+
+#[test]
+fn restore_editor_waits_for_non_maximized_move_and_retains_geometry_past_fullscreen_exit_poll_limit() {
+    use egui_kittest::kittest::Queryable;
+
+    let lg = monitor("LG FULL HD", [0, 0], [1920, 1080], 1.0);
+    let retina = monitor("Built-in Retina Display", [446, 2160], [2940, 1912], 2.0);
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![lg.clone(), retina]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    let set_root = |h: &mut egui_kittest::Harness<'static, crate::SlideApp>, pos: egui::Pos2, size: egui::Vec2, fullscreen: bool| {
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        let rect = egui::Rect::from_min_size(pos, size);
+        info.inner_rect = Some(rect);
+        info.outer_rect = Some(rect);
+        info.fullscreen = Some(fullscreen);
+        info.maximized = Some(false);
+    };
+    let root_cmds = |h: &egui_kittest::Harness<'static, crate::SlideApp>| -> Vec<egui::ViewportCommand> {
+        h.output().viewport_output.get(&egui::ViewportId::ROOT).into_iter().flat_map(|v| v.commands.clone()).collect()
+    };
+
+    let editor_pos = egui::pos2(240.0, 1100.0);
+    let editor_size = egui::vec2(1200.0, 800.0);
+    let lg_pos = crate::show::audience_target_pos(&lg);
+
+    // (a) Non-maximized editor exits on LG: stay hidden while move is still pending, reveal on arrival.
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    h.state_mut().show = None;
+    set_root(&mut h, lg_pos, editor_size, false);
+    h.run_steps(1);
+    let cmds = root_cmds(&h);
+    assert!(
+        cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(p) if (*p - editor_pos).length() < 0.5)),
+        "expected restore OuterPosition({editor_pos:?}): {cmds:?}"
+    );
+    assert!(h.state().editor_restore.is_some(), "non-maximized restore must stay pending until arrival");
+    assert!(h.query_by_label("Ribbon").is_none(), "editor must not draw on audience display before move applies");
+
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    assert!(h.state().editor_restore.is_none(), "restore must clear once editor reports arriving");
+    assert!(h.query_all_by_label("Ribbon").next().is_some(), "editor ribbon must appear once restore arrives");
+
+    // (b) Fullscreen exit stalls past MAX_FULLSCREEN_EXIT_FRAMES: stop hiding, keep geometry, restore later.
+    h.state_mut().start_show(0, false);
+    set_root(&mut h, editor_pos, editor_size, false);
+    h.run_steps(1);
+    h.state_mut().show = None;
+    for _ in 0..crate::show::MAX_FULLSCREEN_EXIT_FRAMES + 2 {
+        set_root(&mut h, lg_pos, editor_size, true);
+        h.run_steps(1);
+    }
+    let saved = h.state().editor_restore.expect("saved geometry must be retained past fullscreen-exit poll limit");
+    assert!(!saved.hides_editor(), "editor must not remain trapped blank after poll limit");
+
+    set_root(&mut h, lg_pos, editor_size, false);
+    h.run_steps(1);
+    let cmds = root_cmds(&h);
+    assert!(
+        cmds.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(p) if (*p - editor_pos).length() < 0.5)),
+        "expected late restore OuterPosition({editor_pos:?}): {cmds:?}"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(c, egui::ViewportCommand::InnerSize(s) if (*s - editor_size).length() < 0.5)),
+        "expected late restore InnerSize({editor_size:?}): {cmds:?}"
+    );
 }
