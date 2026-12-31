@@ -1388,7 +1388,7 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
-fn primary_val_ax<'a>(pa: &'a craft_xml::El) -> Option<&'a craft_xml::El> {
+fn primary_val_ax(pa: &craft_xml::El) -> Option<&craft_xml::El> {
     use std::collections::HashMap;
     fn ax_id(ax: &craft_xml::El) -> Option<&str> {
         ax.child(craft_xml::Local("axId")).and_then(|c| c.attr_local("val"))

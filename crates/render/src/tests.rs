@@ -3964,17 +3964,17 @@ fn chart_major_gridlines_use_line_style_and_respect_no_fill() {
         }
         red
     };
-    let count_black = |img: &Image| {
-        let mut dark = 0usize;
+    let count_tinted_red = |img: &Image| {
+        let mut red = 0usize;
         for y in 0..img.height {
             for x in 0..img.width {
                 let px = img.pixel(x, y);
-                if px[0] < 30 && px[1] < 30 && px[2] < 30 && px[3] > 200 {
-                    dark += 1;
+                if px[0] > 200 && px[0].saturating_sub(px[1]) > 20 && px[0].saturating_sub(px[2]) > 20 {
+                    red += 1;
                 }
             }
         }
-        dark
+        red
     };
 
     let mut thin = base_chart();
@@ -3999,12 +3999,21 @@ fn chart_major_gridlines_use_line_style_and_respect_no_fill() {
     let mut hairline = base_chart();
     hairline.gridlines = true;
     hairline.gridlines_line = Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xFF, 0x00, 0x00)), 0.0));
-    let red_hairline = count_red(&render(hairline, 915));
+    let red_hairline = count_tinted_red(&render(hairline, 915));
     assert!(red_hairline > 0, "zero-width gridline must still render as a hairline");
+
+    let mut hidden = base_chart();
+    hidden.gridlines = false;
+    let img_hidden = render(hidden, 912);
 
     let mut default_grid = base_chart();
     default_grid.gridlines = true;
     let img_default = render(default_grid, 916);
+    assert_ne!(img_default.pixels, img_hidden.pixels, "default gridlines must draw visible pixels");
+    let count_diff =
+        |a: &Image, b: &Image| a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0.iter()).filter(|(p, q)| p != q).count();
+    let default_grid_pixels = count_diff(&img_default, &img_hidden);
+    let count_black = |img: &Image| img.pixels.as_chunks::<4>().0.iter().filter(|px| px[0] < 30 && px[1] < 30 && px[2] < 30 && px[3] > 200).count();
     for (id, fill) in [
         (917, Fill::Pattern(PatternFill { preset: "dkDnDiag".into(), fg: ColorRef::rgb(Rgba::rgb(0xFF, 0, 0)), bg: ColorRef::rgb(Rgba::WHITE) })),
         (
@@ -4022,12 +4031,11 @@ fn chart_major_gridlines_use_line_style_and_respect_no_fill() {
         fallback.gridlines = true;
         fallback.gridlines_line = Some(Line { fill: Some(fill), width: Some(0.75), ..Default::default() });
         let img_fb = render(fallback, id);
+        let fb_diff = count_diff(&img_fb, &img_hidden);
+        assert!(fb_diff > 0, "unsupported fill {id} must still draw visible gridlines (got {fb_diff} vs default {default_grid_pixels})");
         assert_eq!(count_black(&img_fb), count_black(&img_default), "unsupported fill {id} must fall back to default colour, not black");
+        assert_eq!(count_tinted_red(&img_fb), 0, "unsupported fill {id} must not use pattern foreground colour");
     }
-
-    let mut hidden = base_chart();
-    hidden.gridlines = false;
-    let img_hidden = render(hidden, 912);
 
     let mut no_fill = base_chart();
     no_fill.gridlines = true;

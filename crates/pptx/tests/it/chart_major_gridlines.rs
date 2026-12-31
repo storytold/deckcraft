@@ -143,13 +143,15 @@ fn major_gridlines_preserves_color_transforms_and_line_props_on_unknown_color() 
 
 #[test]
 fn major_gridlines_uses_plot_group_ax_id_over_secondary_axis() {
-    let sec_ax = r#"<c:valAx><c:axId val="20"/><c:scaling/><c:delete val="0"/><c:axPos val="r"/><c:majorGridlines><c:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="111111"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="10"/></c:valAx>"#;
-    let pri_ax = r#"<c:valAx><c:axId val="30"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="38100"><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="10"/></c:valAx>"#;
+    // Unreferenced left axis precedes the plot group's referenced right axis so position-only
+    // selection would pick the wrong gridline style.
+    let unref_ax = r#"<c:valAx><c:axId val="20"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="111111"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="10"/></c:valAx>"#;
+    let pri_ax = r#"<c:valAx><c:axId val="30"/><c:scaling/><c:delete val="0"/><c:axPos val="r"/><c:majorGridlines><c:spPr><a:ln w="38100"><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:crossAx val="10"/></c:valAx>"#;
     let patched = patch_chart_xml(&chart_pptx(), |xml| {
         let Some(ax_start) = xml.find("<c:valAx>") else { panic!("no <c:valAx>") };
         let Some(ax_end_rel) = xml[ax_start..].find("</c:valAx>") else { panic!("no </c:valAx>") };
         let end = ax_start + ax_end_rel + "</c:valAx>".len();
-        let replaced = format!("{}{sec_ax}{pri_ax}{}", &xml[..ax_start], &xml[end..]);
+        let replaced = format!("{}{unref_ax}{pri_ax}{}", &xml[..ax_start], &xml[end..]);
         let Some(bar_end) = replaced.find("</c:barChart>") else { panic!("no </c:barChart>") };
         let before_bar = &replaced[..bar_end];
         let mut updated = before_bar.to_string();
