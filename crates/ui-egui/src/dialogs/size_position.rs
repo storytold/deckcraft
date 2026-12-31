@@ -23,6 +23,9 @@ fn selection_xfrm(app: &SlideApp) -> Option<deckcraft_geom::Xfrm> {
 /// Opens lengths in points with inch views and percentages of the opening dimensions.
 pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
     let selection = selection_xfrm(app);
+    // The ids the launcher named travel with the fields: the commit runs after the dialog
+    // closed and must reach the same shapes the dialog showed.
+    let ids: Vec<u32> = params["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
     let number = |key: &str, fallback| params[key].as_f64().filter(|value| value.is_finite()).unwrap_or(fallback);
     let x = number("x", selection.map_or(0.0, |x| x.x));
     let y = number("y", selection.map_or(0.0, |x| x.y));
@@ -31,6 +34,9 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let rot = number("rot", selection.map_or(0.0, |x| x.rot));
     let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
+    if !ids.is_empty() {
+        fields.set("ids", ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(","));
+    }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
         fields.set(key, value);
@@ -120,9 +126,14 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
-    app.run(
-        "shape.sizePosition",
-        json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false}),
-    )
-    .map(|_| ())
+    let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
+    // Without the ids the command would resize the whole selection, not the shapes the
+    // launcher named.
+    if let Some(ids) = fields.text("ids") {
+        let ids: Vec<u32> = ids.split(',').filter_map(|id| id.trim().parse::<u32>().ok()).collect();
+        if !ids.is_empty() {
+            params["ids"] = json!(ids);
+        }
+    }
+    app.run("shape.sizePosition", params).map(|_| ())
 }

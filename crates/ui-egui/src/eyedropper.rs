@@ -81,7 +81,11 @@ pub fn after_pass(app: &mut SlideApp, ctx: &Context, mut tool: DropperTool<'stat
     }
     if let Some(([x, y], color)) = tool.take_at() {
         match armed.target {
-            Target::Menu(key) => app.host_answers.push(HostAnswer::Eyedropper { key, color: color.with_alpha(1.0) }),
+            Target::Menu(key) => {
+                // The answer belongs to the presentation the pick was made in: a later view of
+                // another deck must not consume it.
+                app.host_answers.push(HostAnswer::Eyedropper { key, color: color.with_alpha(1.0) });
+            }
             Target::TransparentColor => {
                 if let Err(error) = app.session.execute("picture.transparentColor", &serde_json::json!({"at": [x, y]})) {
                     app.set_status(error.to_string());

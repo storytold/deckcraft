@@ -653,6 +653,33 @@ mod slide_guard_tests {
         }
     }
 
+    /// A take belongs to one document: another document's save still writes, and a refused save
+    /// is reported rather than swallowed.
+    #[test]
+    fn a_staged_take_blocks_only_its_own_document() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc = app.session.active().unwrap().doc.clone();
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.record = true;
+        show.record_view.captured = true;
+        // The take belongs to the first document.
+        let owner = app.session.active().unwrap().uid;
+        show.bind_take_doc(owner);
+        app.show = Some(show);
+        app.session.execute("file.new", &json!({})).unwrap();
+        let other = app.session.active().unwrap().uid;
+        assert_ne!(owner, other, "the second document is another one");
+        // The take's own document is refused.
+        let err = app.run("file.save", json!({"uid": owner})).unwrap_err();
+        assert!(err.contains("finish the recorded take before saving"), "{err}");
+        // Another document's save is not.
+        let outcome = app.save_document(other);
+        assert!(
+            matches!(outcome, crate::app::files::SaveOutcome::Saved | crate::app::files::SaveOutcome::Downloaded),
+            "another document's save writes"
+        );
+    }
+
     #[test]
     fn native_save_commands_are_guarded_by_pending_notes() {
         assert!(native_save_command("file.save", &json!({}), false), "desktop Save goes to the engine");

@@ -203,6 +203,11 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     pass.space = Some(space);
                     pass.view = Some(show.view);
                     run_tool(ui, show, p, out, &pass);
+                    // The canvas's own arrows navigate the show without going through the
+                    // command loop, so their drain belongs here.
+                    if let Some((source, entry)) = show.take_narration_drain() {
+                        super::take_narration_from(app.services.mic.as_deref_mut(), show, source, entry);
+                    }
                     advance(app, show, p.doc_uid, p.doc, p.now, out);
                     if !show.zoomed {
                         show.view.rect = pass.rect;

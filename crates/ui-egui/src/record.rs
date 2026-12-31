@@ -197,9 +197,15 @@ impl Recorder {
     }
 
     /// Stop the microphone and throw the take away.
+    ///
+    /// The microphone is stopped only when a take was running: a pending WAV alone is not a
+    /// recording, and the device may belong to a show recording that is still using it.
     pub(crate) fn cancel(&mut self, mic: Option<&mut (dyn MicIn + '_)>) {
+        let running = self.take.is_some();
         self.take = None;
-        if let Some(mic) = mic {
+        if running
+            && let Some(mic) = mic
+        {
             mic.stop();
         }
     }

@@ -200,6 +200,12 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>, ids: &[u32
                 }
             }
         });
-        Button::command("shape.sizePosition").show(ui);
+        // The Size and Position dialog edits the shapes the launcher named: without the ids it
+        // would reach the whole selection.
+        let mut params = json!({});
+        if !ids.is_empty() {
+            params["ids"] = json!(ids);
+        }
+        Button::command(CommandRef::with_params("shape.sizePosition", params)).show(ui);
     });
 }

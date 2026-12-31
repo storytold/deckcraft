@@ -122,17 +122,23 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let slide = show.state.slide;
     // The draft is bound to the presentation it was written in, not only to its slide.
     let uid = app.session.active().map(|d| d.uid).unwrap_or(0);
+    // Follow the slide and the view: a draft belongs to the slide it was written on, and a
+    // teleprompter take restarts at the top when it is shown again.
+    let slide_id = doc.slides.get(slide).map(|s| s.id);
+    // A new presentation can reuse the old slide id, so the document counts too.
+    let draft_elsewhere = rec.notes_edit.doc.is_some_and(|owner| owner != uid) && rec.notes_edit.edited();
+    // The script follows the slide even while the pane is hidden: a teleprompter take that
+    // resumes on another slide starts at the top of that slide's script.
+    if !draft_elsewhere && (rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid)) {
+        rec.notes_scroll = 0.0;
+        rec.teleprompter.rewind();
+    }
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept
         // for the next time the pane opens.
         edit::flush(app, rec, doc, slide);
         return;
     }
-    // Follow the slide and the view: a draft belongs to the slide it was written on, and a
-    // teleprompter take restarts at the top when it is shown again.
-    let slide_id = doc.slides.get(slide).map(|s| s.id);
-    // A new presentation can reuse the old slide id, so the document counts too.
-    let draft_elsewhere = rec.notes_edit.doc.is_some_and(|owner| owner != uid) && rec.notes_edit.edited();
     if draft_elsewhere {
         // Keep the draft until its owning document is active again.
     } else if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
@@ -144,8 +150,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         ui.ctx().memory_mut(|m| {
             m.data.remove::<egui::text_edit::TextEditState>(edit::editor_id());
         });
-        rec.notes_scroll = 0.0;
-        rec.teleprompter.rewind();
     }
 
     let painter = ui.painter();

@@ -16,7 +16,12 @@ pub(super) fn bubble(ui: &Ui, rec: &RecordView, layout: &Layout) {
     if rect.width() < 8.0 {
         return;
     }
-    let painter = ui.painter();
+    // Without a slide to sit on there is nothing to draw the bubble over: a short window
+    // leaves the slide area empty.
+    if layout.slide.width() < 1.0 || layout.slide.height() < 1.0 {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(layout.slide);
     painter.circle_filled(rect.center(), rect.width() * 0.5, Color32::from_rgba_unmultiplied(20, 20, 24, 210));
     painter.circle_stroke(rect.center(), rect.width() * 0.5, Stroke::new(2.0, Color32::from_gray(110)));
     let r = rect.width() * 0.22;

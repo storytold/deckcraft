@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckcraft_color::Rgba;
 use deckcraft_geom::Xfrm;
-use deckcraft_model::style::{Effects, PictureFill, Shadow};
+use deckcraft_model::style::{Compound, Effects, PictureFill, Shadow};
 use deckcraft_model::{Cameo, ColorRef, Fill, Geom, Line, Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
@@ -104,6 +104,12 @@ fn center_shadow() -> Shadow {
     }
 }
 
+/// Whether a border carries nothing but its colour and width: a custom dash, compound, head or
+/// tail changes how the frame looks, so the shape no longer matches a preset.
+fn plain_border(l: &Line) -> bool {
+    l.dash.is_none() && l.compound.is_none_or(|c| c == Compound::Single) && l.head.is_none() && l.tail.is_none()
+}
+
 /// Apply camera style `id` to `sh`. `none` clears the frame and effects but keeps the shape (the
 /// user's Camera Shape choice), exactly as the gallery's first tile reads.
 pub fn apply(sh: &mut Shape, id: &str) -> bool {
@@ -151,6 +157,9 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
                 Some(w) => sh.line.as_ref().is_some_and(|l| {
                     matches!(&l.fill, Some(Fill::Solid { color }) if color == &ColorRef::rgb(Rgba::WHITE))
                         && l.width.is_some_and(|v| (v - w).abs() < 0.01)
+                        // A dashed or double border is the user's own, not the preset's frame:
+                        // the preset no longer matches.
+                        && plain_border(l)
                 }),
                 None => no_line,
             };
@@ -668,6 +677,34 @@ mod tests {
         let sh = second.expect("cameo after second import");
         assert_eq!(sh.geom, deckcraft_model::Geom::preset("hexagon"));
         assert_eq!(super::style_of(&sh), Some("centerShadowHexagon"));
+    }
+
+    /// A custom dash or a double border is the user's own frame, not the preset's: the gallery
+    /// must not light up a tile for a Cameo that does not carry it.
+    #[test]
+    fn a_custom_border_is_not_a_camera_style_preset() {
+        let mut s = Session::with_new();
+        let r = s.execute("insert.cameo", &json!({})).expect("insert");
+        let id = r["id"].as_u64().expect("id") as u32;
+        s.execute("camera.style", &json!({"style": "simpleFrameRectangle"})).unwrap();
+        let styled = {
+            let doc = s.doc().expect("doc");
+            doc.doc.slides[0].shape(deckcraft_model::ShapeId(id)).expect("shape").clone()
+        };
+        assert_eq!(super::style_of(&styled), Some("simpleFrameRectangle"), "the preset matches its own frame");
+        s.execute("shape.line", &json!({"dash": "dash"})).unwrap();
+        let dashed = {
+            let doc = s.doc().expect("doc");
+            doc.doc.slides[0].shape(deckcraft_model::ShapeId(id)).expect("shape").clone()
+        };
+        assert_ne!(super::style_of(&dashed), Some("simpleFrameRectangle"), "a dashed border is not the preset's frame");
+        s.execute("shape.line", &json!({"reset": true})).unwrap();
+        s.execute("shape.line", &json!({"compound": "double"})).unwrap();
+        let doubled = {
+            let doc = s.doc().expect("doc");
+            doc.doc.slides[0].shape(deckcraft_model::ShapeId(id)).expect("shape").clone()
+        };
+        assert_ne!(super::style_of(&doubled), Some("simpleFrameRectangle"), "a double border is not the preset's frame");
     }
 
     /// #1836 review: the preview toggle reports an empty selection distinctly, so the UI

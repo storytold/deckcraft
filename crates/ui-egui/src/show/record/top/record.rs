@@ -34,6 +34,9 @@ pub(super) fn ui(app: &mut crate::SlideApp, ui: &mut Ui, show: &mut Show, rec: &
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if button.on_hover_text(hint(rec.status)).clicked() {
         if audio_active && rec.status == RecordStatus::Idle {
+            // The show never draws the editor's status bar, so the refusal goes to the surface
+            // the Record view draws: the bar's own message.
+            show.mic_error = Some(tl!("Stop or cancel the audio recording before starting a show recording.").to_owned());
             app.set_status("Stop or cancel the audio recording before starting a show recording.");
             return false;
         }

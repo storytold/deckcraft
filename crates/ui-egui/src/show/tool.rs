@@ -179,6 +179,8 @@ impl CanvasTool for ShowTool<'_> {
             let mode = self.show.ink_mode();
             self.show.strokes.push(vec![at]);
             self.show.stroke_styles.push((mode, self.show.ink_color(), INK_WIDTH as f64 * mode.width_scale()));
+            // Each point remembers whether the take was capturing while it was drawn.
+            self.show.stroke_captured.push(vec![self.show.capturing]);
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -201,7 +203,11 @@ impl CanvasTool for ShowTool<'_> {
             && let Some(stroke) = self.show.strokes.last_mut()
             && stroke.last() != Some(&at)
         {
+            let captured = self.show.capturing;
             stroke.push(at);
+            if let Some(flags) = self.show.stroke_captured.last_mut() {
+                flags.push(captured);
+            }
             cx.request_repaint();
         }
     }
@@ -230,6 +236,7 @@ impl CanvasTool for ShowTool<'_> {
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
                 self.show.stroke_styles.pop();
+                self.show.stroke_captured.pop();
                 return;
             }
             // Keep the stroke for live drawing and, during a take, also hand it to the recording
@@ -239,17 +246,26 @@ impl CanvasTool for ShowTool<'_> {
             {
                 let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
                 if w > 0.0 && h > 0.0 {
-                    let points = stroke.iter().map(|p| pos2((p.x / w) as f32, (p.y / h) as f32)).collect();
-                    let at_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
-                    let mode = self.show.ink_mode();
-                    self.show.ink_strokes.push(super::InkStroke {
-                        points,
-                        mode,
-                        color: self.show.ink_color(),
-                        width: INK_WIDTH as f64 * mode.width_scale(),
-                        at_ms: Some(at_ms),
-                        in_take: true,
-                    });
+                    // Only the points drawn while the take was capturing belong to it: a point
+                    // drawn while the take was paused is the presenter's, not the recording's.
+                    let points: Vec<Pos2> = stroke
+                        .iter()
+                        .zip(self.show.stroke_captured.last().map(|c| c.as_slice()).unwrap_or(&[]))
+                        .filter(|(_, captured)| *captured)
+                        .map(|(p, _)| pos2((p.x / w) as f32, (p.y / h) as f32))
+                        .collect();
+                    if points.len() >= 2 {
+                        let at_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+                        let mode = self.show.ink_mode();
+                        self.show.ink_strokes.push(super::InkStroke {
+                            points,
+                            mode,
+                            color: self.show.ink_color(),
+                            width: INK_WIDTH as f64 * mode.width_scale(),
+                            at_ms: Some(at_ms),
+                            in_take: true,
+                        });
+                    }
                 }
             }
             return;
@@ -316,6 +332,7 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
             self.show.stroke_styles.pop();
+            self.show.stroke_captured.pop();
             cx.request_repaint();
         }
     }

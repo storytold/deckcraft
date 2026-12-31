@@ -244,7 +244,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 return err("finish the notes edit before ending the show");
             }
             if let Some(mut show) = app.show.take() {
-                let now = show.clock(ctx.input(|input| input.time));
+                // The show's own clock, not the input's: a hidden pass keeps the show's last
+                // drawn clock current, and the final slide's timing must include that time.
+                let now = show.clock(show.last_now);
                 let saved = if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
                     crate::show::save_take(app, &mut show, &doc, now)
                 } else {

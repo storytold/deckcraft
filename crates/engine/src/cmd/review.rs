@@ -1738,8 +1738,12 @@ fn reset_cameo(s: &mut Session, p: &Value) -> Result<Value> {
                     media.push(m);
                 }
                 c.live = true;
-                let xfrm = sh.xfrm.unwrap_or_default();
-                sh.xfrm = Some(Xfrm { rot: xfrm.rot, flip_h: xfrm.flip_h, flip_v: xfrm.flip_v, ..default });
+                // A locked Cameo keeps its placement: the lock contract says a locked shape is
+                // not moved or resized. The recorded clip still clears and the feed returns.
+                if !sh.locked {
+                    let xfrm = sh.xfrm.unwrap_or_default();
+                    sh.xfrm = Some(Xfrm { rot: xfrm.rot, flip_h: xfrm.flip_h, flip_v: xfrm.flip_v, ..default });
+                }
                 n = n.saturating_add(1);
             }
             if n > 0 {

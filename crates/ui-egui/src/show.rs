@@ -148,6 +148,8 @@ pub struct Show {
     strokes: Vec<Vec<Point>>,
     /// Style of each live stroke, parallel to `strokes`.
     stroke_styles: Vec<(InkMode, Rgba, f64)>,
+    /// Whether the take was capturing while each point of the parallel stroke was drawn.
+    stroke_captured: Vec<Vec<bool>>,
     /// The ink tool selected for the show or the recording toolbar.
     ink_mode: InkMode,
     /// The colour the pen and highlighter draw with.
@@ -369,6 +371,7 @@ impl Show {
             pen: false,
             laser: false,
             strokes: vec![],
+            stroke_captured: vec![],
             stroke_styles: vec![],
             ink_mode: InkMode::Arrow,
             ink_color: doc.show.pen_color,
@@ -663,7 +666,9 @@ impl Show {
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
     pub(crate) fn begin_recording(&mut self, now: f64) {
-        self.step_start = now;
+        // A transition the slide entered with still has time to run: the capture clock starts
+        // with it, so the recorded timings match what the audience saw.
+        self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur));
         self.slide_start = now;
         self.step_end = now;
         self.show_start = now;
@@ -1108,6 +1113,7 @@ impl Show {
                 self.media_clock = None;
                 self.strokes.clear();
                 self.stroke_styles.clear();
+                self.stroke_captured.clear();
                 if self.preview_only {
                     return false;
                 }
@@ -1387,6 +1393,14 @@ fn narration_sample_cap() -> usize {
     (MAX_NARRATION_BYTES - 44) / 2
 }
 
+/// The bytes one slide's narration may hold at `rate`: the file's own cap and the ten minutes a
+/// slide may hold, whichever binds first.
+fn narration_byte_limit(rate: u32) -> usize {
+    let per_slide = (rate as usize).saturating_mul(600).saturating_mul(2);
+    per_slide.min(MAX_NARRATION_BYTES)
+}
+
+/// The bytes one slide's narration may hold at `rate`, keeping `kept` of them.
 fn narration_room(rate: u32, kept: usize) -> usize {
     (rate as usize).saturating_mul(600).saturating_sub(kept).min(narration_sample_cap().saturating_sub(kept))
 }
@@ -1491,8 +1505,11 @@ pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show:
         .take()
         .and_then(|requested| {
             let delay = mic.startup_delay()?;
-            let entry = entry.max(requested);
-            Some((delay - (entry - requested).max(0.0)).max(0.0))
+            // The lead-in covers the time from the visit's entry to the first sample: a
+            // pause before the device delivered anything shifts the visit's entry back, so
+            // the speech must land on the slide time it was spoken.
+            let entry = entry.min(requested);
+            Some((requested + delay - entry).max(0.0))
         })
         .unwrap_or(0.0);
     let mut lead_secs = startup;
@@ -1528,16 +1545,44 @@ pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show:
             }
             kept.extend(samples.into_iter().take(room));
         }
-        Some(entry) => {
-            if !entry.2.is_empty() {
+        Some((_, take_rate, kept)) if *take_rate != rate => {
+            // The device changed its rate mid-slide: both segments belong to the take, so
+            // the earlier one is resampled to the new rate instead of being dropped.
+            let resampled = resample(kept, *take_rate, rate);
+            let room = narration_room(rate, 0);
+            let mut merged = resampled;
+            merged.extend(samples);
+            if merged.len() > room {
                 show.narration_cut = true;
+                merged.truncate(room);
             }
+            *entry = (slide, rate, merged);
+        }
+        Some(entry) => {
             *entry = (slide, rate, samples);
         }
         None => {
             show.narration.push((slide, rate, samples));
         }
     }
+}
+
+/// Resample mono samples from one rate to another, linearly.
+fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || samples.is_empty() {
+        return samples.to_vec();
+    }
+    let n = ((samples.len() as u64 * to as u64) / from as u64) as usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let pos = i as f64 * from as f64 / to as f64;
+        let i0 = pos.floor() as usize;
+        let frac = (pos - i0 as f64) as f32;
+        let a = samples[i0.min(samples.len() - 1)];
+        let b = samples[(i0 + 1).min(samples.len() - 1)];
+        out.push(a + (b - a) * frac);
+    }
+    out
 }
 
 /// Whether the staged take still belongs to the active session (or, for a test-built show,
@@ -1716,10 +1761,13 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 None
             } else {
                 let slides = cut.max(usize::from(show.narration_cut));
-                Some(format!(
+                // The limit that truncated the narration is the smaller of the two the recorder
+               // applies: the file's own size cap and the ten minutes a slide may hold.
+               let limit = narration_byte_limit(show.narration.iter().map(|(_, rate, _)| *rate).min().unwrap_or(8_000));
+               Some(format!(
                     "the narration on {slides} slide{} was cut at the {:.0} MB limit",
                     if slides == 1 { "" } else { "s" },
-                    MAX_NARRATION_BYTES as f64 / 1_000_000.0
+                    limit as f64 / 1_000_000.0
                 ))
             };
             let status = match (&show.mic_error, &limit) {

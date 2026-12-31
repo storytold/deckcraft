@@ -9,11 +9,13 @@ use craft::ui::runtime::commands::CommandRef;
 use serde_json::json;
 
 pub(super) fn accessibility_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    let _ = app;
+    // Alt Text edits the selected Cameos only: the dialog must not reach an ordinary shape that
+    // happens to share the selection.
+    let ids = super::cameo_ids(app);
     row.group(RibbonGroup::new("camera.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
-        Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText"})))
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText", "ids": ids})))
             .icon(Icon::AltText.id())
-            .label("Alt\nText")
+            .label(tl!("Alt\nText"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });

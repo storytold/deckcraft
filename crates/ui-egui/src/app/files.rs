@@ -465,12 +465,21 @@ impl SlideApp {
         let _ = self.save_as_outcome(format, None);
     }
 
-    fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
-        // A staged Show take lives only in the Show: a snapshot save would omit it.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+    /// Save the active document under a new name. The refusal is reported to the caller: a
+    /// refused save must not read as a successful one.
+    pub(crate) fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
+        // A staged Show take lives only in the Show: a snapshot save would omit it. The take
+        // belongs to one document: another document's save still writes.
+        if self.take_blocks_save(uid) {
             return self.file_failure("finish the recorded take before saving the presentation".into());
         }
-        let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        // A focused Record notes field may hold the only copy of an edit: flush it before the
+        // snapshot, as the ordinary save does.
+        self.flush_record_notes(uid);
+        let Some(snapshot) = self.session.active().map(|d| d.doc.clone()) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         if self.document_save_pending(uid) {
@@ -874,38 +883,58 @@ impl SlideApp {
         }
     }
 
+    /// Whether a staged Show take keeps the document `uid` from being saved: the take belongs to
+    /// one document, and another document's save still writes.
+    fn take_blocks_save(&self, uid: u64) -> bool {
+        let Some(show) = self.show.as_ref() else { return false };
+        if !show.has_unsaved_take() {
+            return false;
+        }
+        // A take that is not bound to a document yet belongs to the one in view.
+        show.take_owner_uid().is_none_or(|owner| owner == uid)
+    }
+
+    /// Writes a focused Record notes draft into the document it edits. The draft lives only in
+    /// the widget until it is flushed, so a snapshot taken before the flush loses the text.
+    fn flush_record_notes(&mut self, uid: u64) {
+        if !self.show.as_ref().is_some_and(|show| show.record_view.notes_doc_uid() == Some(uid)) {
+            return;
+        }
+        let Some(mut show) = self.show.take() else { return };
+        let Some(doc) = self.session.documents().iter().find(|d| d.uid == uid).map(|d| d.doc.clone()) else {
+            self.show = Some(show);
+            return;
+        };
+        let previous = self.session.active_index();
+        if let Some(target) = self.session.documents().iter().position(|d| d.uid == uid) {
+            self.session.set_active(target);
+        }
+        let slide = self.session.active().map_or(0, |active| active.selection.slide);
+        show.record_view.flush_notes(self, &doc, slide);
+        if let Some(previous) = previous {
+            self.session.set_active(previous);
+        }
+        self.show = Some(show);
+    }
+
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
         // A staged Show take lives only in the Show: saving the document snapshot would omit it.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+        // The guard is the take's own document: another document's save still writes.
+        if self.take_blocks_save(uid) {
             return self.file_failure("finish the recorded take before saving the presentation".into());
         }
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
-        let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
+        if self.session.documents().iter().all(|d| d.uid != uid) {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());
             self.save_settled(uid, outcome.clone());
             return outcome;
-        };
+        }
         // A focused Record notes field may hold the only copy of an edit: flush it before the
         // snapshot, but only for the document whose Record view is open.
-        if self.show.as_ref().is_some_and(|show| show.record_view.notes_doc_uid() == Some(uid))
-            && let Some(mut show) = self.show.take()
-        {
-            let doc = d.doc.clone();
-            let previous = self.session.active_index();
-            let target = self.session.documents().iter().position(|d| d.uid == uid);
-            if let Some(target) = target {
-                self.session.set_active(target);
-            }
-            let slide = self.session.active().map_or(0, |active| active.selection.slide);
-            show.record_view.flush_notes(self, &doc, slide);
-            if let Some(previous) = previous {
-                self.session.set_active(previous);
-            }
-            self.show = Some(show);
-        }
+        self.flush_record_notes(uid);
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());
             self.save_settled(uid, outcome.clone());

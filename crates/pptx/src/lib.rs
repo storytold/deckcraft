@@ -592,16 +592,23 @@ fn patch_svg_blip(xml: &mut String, id: u32) {
     }) else {
         return;
     };
-    let ext = format!("<a:extLst><a:ext uri=\"{SVG_BLIP_URI}\"><asvg:svgBlip xmlns:asvg=\"{NS_ASVG}\" r:embed=\"{rid}\"/></a:ext></a:extLst>");
+    let ext = format!("<a:ext uri=\"{SVG_BLIP_URI}\"><asvg:svgBlip xmlns:asvg=\"{NS_ASVG}\" r:embed=\"{rid}\"/></a:ext>");
     if xml.as_bytes().get(gt - 1) == Some(&b'/') {
-        xml.replace_range(bl..gt + 1, &format!("<a:blip>{ext}</a:blip>"));
+        xml.replace_range(bl..gt + 1, &format!("<a:blip><a:extLst>{ext}</a:extLst></a:blip>"));
         return;
     }
     // The blip keeps its adjustments; only its own relationship moves into the extension.
     let tag = xml[bl..=gt].replace(&format!(" r:embed=\"{rid}\""), "");
     xml.replace_range(bl..gt + 1, &tag);
-    if let Some(close) = xml[bl..].find("</a:blip>").map(|o| bl + o) {
-        xml.insert_str(close, &ext);
+    let Some(close) = xml[bl..].find("</a:blip>").map(|o| bl + o) else { return };
+    // A blip that already carries an extension list (an artistic effect) keeps it: the SVG
+    // extension joins that list, so the importer still finds the relationship it needs.
+    match xml[bl..close].find("<a:extLst>") {
+        Some(at) => {
+            let at = bl + at;
+            xml.insert_str(at + "<a:extLst>".len(), &ext);
+        }
+        None => xml.insert_str(close, &format!("<a:extLst>{ext}</a:extLst>")),
     }
 }
 
@@ -941,10 +948,25 @@ fn xml_attr(value: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // Attribute-value normalization turns a literal tab, newline or carriage return into
+            // a space, so the saved name would come back changed. A character reference keeps
+            // the value: the parser resolves it before the attribute is read.
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
             _ => out.push(ch),
         }
     }
     out
+}
+
+/// Whether a name carries a character XML 1.0 forbids in an attribute value: the C0 controls
+/// other than tab, newline and carriage return, and the non-characters.
+fn xml_forbids(value: &str) -> bool {
+    value.chars().any(|ch| {
+        let code = ch as u32;
+        (code < 0x20 && code != 0x09 && code != 0x0A && code != 0x0D) || code == 0xFFFE || code == 0xFFFF
+    })
 }
 
 /// Add or replace one DeckCraft extension on `ppt/presentation.xml`.
@@ -991,7 +1013,12 @@ fn show_ext_xml(p: &Presentation, pkg: &craft_opc::Package) -> String {
         let Some(i) = found else { continue };
         used[i] = true;
         if p.media[i].name != file {
-            body.push_str(&format!("<dc:media p=\"{}\" n=\"{}\"/>", xml_attr(file), xml_attr(&p.media[i].name)));
+            // A name with a character XML forbids cannot be written at all: the package would
+            // not parse, and PowerPoint would ask to repair it. Such a name is dropped, so the
+            // part keeps the name the writer gave it.
+            if !xml_forbids(&p.media[i].name) {
+                body.push_str(&format!("<dc:media p=\"{}\" n=\"{}\"/>", xml_attr(file), xml_attr(&p.media[i].name)));
+            }
         }
     }
     format!("<p:ext uri=\"{SHOW_EXT_URI}\"><dc:show xmlns:dc=\"{NS_DC_SHOW}\">{body}</dc:show></p:ext>")
@@ -1124,15 +1151,36 @@ fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {
     xml.into_bytes()
 }
 
+/// The most samples one slide's ink extension may contribute. A deck's own ink is far below it;
+/// a document that repeats samples is not.
+const MAX_INK_SAMPLES: usize = 100_000;
+
 fn read_slide_ink_times(bytes: &[u8]) -> Option<Vec<Option<u32>>> {
     let el = craft_drawingml::xmlx::parse(bytes).ok()?;
     let mut times = Vec::new();
+    // Each sample is collected once, even when matching extensions nest: the same `<dc:s>` must
+    // not be counted again for an enclosing extension. The budget bounds the collection, so a
+    // document that repeats samples cannot allocate without limit.
+    let mut seen = std::collections::HashSet::new();
     for ext in el.descendants().filter(|e| e.local() == "ext" && attr_local(&e.attrs, "uri") == Some(INK_EXT_URI)) {
         for stroke in ext.descendants().filter(|e| e.local() == "s") {
+            if times.len() >= MAX_INK_SAMPLES {
+                break;
+            }
+            if !seen.insert(sample_identity(stroke)) {
+                continue;
+            }
             times.push(attr_local(&stroke.attrs, "t").and_then(|v| v.parse::<u32>().ok()).map(|ms| ms.min(3_600_000)));
         }
     }
     (!times.is_empty()).then_some(times)
+}
+
+/// A sample's identity in the parsed tree: the element's own address. The tree is one value, so
+/// the same element reached through two extensions is the same address and is recognised as one
+/// sample.
+fn sample_identity(stroke: &craft_xml::El) -> usize {
+    stroke as *const craft_xml::El as usize
 }
 
 fn count_ink_strokes(shapes: &[deckcraft_model::Shape]) -> usize {
@@ -1849,7 +1897,11 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             times
         })
         .collect();
-    let show_ext = p.show.laser_color != deckcraft_color::Rgba::rgb(255, 0, 0) || !p.media.is_empty();
+    // A retained show extension is patch work even when the settings are the defaults: the fast
+    // path must not keep the extension the import left behind.
+    let show_ext = p.show.laser_color != deckcraft_color::Rgba::rgb(255, 0, 0)
+        || !p.media.is_empty()
+        || p.raw_ext.as_deref().is_some_and(|x| x.contains(SHOW_EXT_URI));
     if slide_media.iter().all(Vec::is_empty)
         && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
         && slide_adjs.iter().all(Vec::is_empty)
@@ -1947,6 +1999,56 @@ pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let bytes = craft_pptx::export_as(&convert::pres_to_craft(p), &DeckDefaults, &ext)?;
     patch_exported_slides(p, bytes)
+}
+
+/// The XML writer and the ink reader behind the package's own parts.
+#[cfg(test)]
+mod package_parts_tests {
+    use deckcraft_model::Presentation;
+
+    #[test]
+    fn an_attribute_value_keeps_its_tabs_and_newlines() {
+        // Attribute-value normalization turns a literal tab or newline into a space, so the
+        // writer uses a character reference the parser resolves back.
+        assert_eq!(super::xml_attr("a\tb"), "a&#9;b");
+        assert_eq!(super::xml_attr("a\nb"), "a&#10;b");
+        assert_eq!(super::xml_attr("a\rb"), "a&#13;b");
+        assert_eq!(super::xml_attr("a & <b>"), "a &amp; &lt;b&gt;");
+    }
+
+    #[test]
+    fn a_name_with_a_forbidden_character_is_not_written() {
+        // XML 1.0 forbids the C0 controls other than tab, newline and carriage return: such a
+        // name would not parse, and PowerPoint would ask to repair the file.
+        assert!(super::xml_forbids("clip\u{1}.png"), "a control character is forbidden");
+        assert!(!super::xml_forbids("clip\tname.png"), "a tab is allowed");
+        assert!(!super::xml_forbids("clip name.png"), "a plain name is allowed");
+    }
+
+    #[test]
+    fn nested_ink_extensions_collect_each_sample_once() {
+        // The same `<dc:s>` reached through an enclosing extension must not be counted twice.
+        let slide = r#"<p:sld xmlns:p="p" xmlns:dc="dc" xmlns:a="a"><p:cSld><p:spTree><p:extLst><p:ext uri="{X}"><a:extLst><a:ext uri="{X}"><dc:s t="10"/></a:ext></a:extLst></p:ext></p:extLst></p:spTree></p:cSld></p:sld>"#;
+        let bytes = slide.replace("{X}", super::INK_EXT_URI).into_bytes();
+        let times = super::read_slide_ink_times(&bytes);
+        assert_eq!(times.as_ref().map(|t| t.len()), Some(1), "the sample is collected once, got {times:?}");
+    }
+
+    #[test]
+    fn a_retained_show_extension_is_written_even_with_the_default_settings() {
+        // The fast path must not keep the extension the import left behind: the package is
+        // patched, so the presentation part carries the show extension again.
+        let p = Presentation { raw_ext: Some(format!("<p:extLst><p:ext uri=\"{}\"/></p:extLst>", super::SHOW_EXT_URI)), ..Presentation::default() };
+        let bytes = super::export(&p).expect("export");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("package");
+        let mut xml = String::new();
+        {
+            use std::io::Read;
+            let mut part = zip.by_name("ppt/presentation.xml").expect("the presentation part");
+            part.read_to_string(&mut xml).expect("the presentation part's XML");
+        }
+        assert!(xml.contains(super::SHOW_EXT_URI), "the show extension is written, got {xml}");
+    }
 }
 
 #[cfg(test)]

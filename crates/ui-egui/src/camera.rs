@@ -659,10 +659,12 @@ fn overlay_texture(
 /// screen space, `rects` the live video frames. Outside them the base slide already draws the
 /// same shapes; redrawing them here would darken translucent fills once more.
 pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], rects: &[Rect], slide_rect: Rect) -> Option<egui::Shape> {
+    // The UVs stay linear across a triangle that crosses the slide's edge: clamping them per
+    // vertex would bend the overlay. The texture clamps at its own edge instead.
     let uv = |pos: Pos2| {
         pos2(
-            ((pos.x - slide_rect.min.x) / slide_rect.width().max(1e-4)).clamp(0.0, 1.0),
-            ((pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4)).clamp(0.0, 1.0),
+            (pos.x - slide_rect.min.x) / slide_rect.width().max(1e-4),
+            (pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4),
         )
     };
     let mut mesh = Mesh::with_texture(texture);

@@ -113,8 +113,12 @@ fn apply_size(x: &mut deckcraft_geom::Xfrm, spec: SizeSpec) {
                 nw / ar
             } else if spec.height_set() {
                 nh
-            } else {
+            } else if nw > 0.0 {
                 nw
+            } else {
+                // A percentage scale of a zero-width frame keeps the height it had: the width
+                // stays zero and the frame does not collapse.
+                nh
             };
         } else {
             nw = nh * ar;
@@ -257,6 +261,20 @@ mod size_position_tests {
         assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Size and Position…");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(geom(&mut s, id), (40.0, 50.0, 200.0, 100.0, 0.0));
+    }
+
+    /// A frame with no width has no aspect ratio to keep: scaling it must not collapse its
+    /// height along with the width.
+    #[test]
+    fn scaling_a_zero_width_frame_keeps_its_height() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 50.0, 0.0, 100.0]})).unwrap()["id"].as_u64().unwrap() as u32;
+        // A percentage scale of a frame with no width leaves the width at zero; the height it
+        // had stays, rather than following the width down to nothing.
+        s.execute("shape.sizePosition", &json!({"scaleW": 100.0, "lockAspect": true})).unwrap();
+        let (_, _, w, h, _) = geom(&mut s, id);
+        assert!(w < 1.0, "the width stays at zero, got {w}");
+        assert!((h - 100.0).abs() < 1e-6, "the height is unchanged, got {h}");
     }
 
     /// A launcher that names its own targets (Camera Format ▸ Size on a mixed selection) opens the

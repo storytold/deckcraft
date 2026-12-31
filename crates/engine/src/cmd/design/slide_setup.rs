@@ -67,7 +67,16 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         for sl in &mut doc.slides {
-            scale_shapes(&mut Arc::make_mut(sl).shapes, sx, sy, k, ox, oy);
+            let sl = Arc::make_mut(sl);
+            scale_shapes(&mut sl.shapes, sx, sy, k, ox, oy);
+            // A recorded laser trace belongs to the slide it was drawn on: its points move with
+            // the content, so the trace stays where the pointer was.
+            if let Some(trace) = sl.laser.as_mut() {
+                for p in &mut trace.points {
+                    p.x = p.x * sx + ox;
+                    p.y = p.y * sy + oy;
+                }
+            }
         }
         doc.slide_size = size;
         Ok(())

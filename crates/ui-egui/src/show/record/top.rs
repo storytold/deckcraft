@@ -30,7 +30,11 @@ pub(super) struct Out {
 
 const FG: Color32 = Color32::from_gray(226);
 const DIM: Color32 = Color32::from_gray(150);
-const RED: Color32 = Color32::from_rgb(224, 62, 62);
+/// The colour of a failure message over the bar's background. It keeps a contrast ratio of at
+/// least 4.5:1 against [`BAR`], so the message stays readable for everyone.
+const RED: Color32 = Color32::from_rgb(255, 105, 105);
+/// The bar's background, the colour the failure message is read against.
+const BAR: Color32 = Color32::from_rgb(30, 30, 34);
 
 /// What a top-bar shortcut asks for. Kept apart from the widgets so the mapping is testable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +73,7 @@ fn reads_shortcuts(rec: &RecordView, ctx: &egui::Context) -> bool {
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, layout: &Layout) -> Out {
     let rect = layout.top;
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(30, 30, 34));
+    painter.rect_filled(rect, CornerRadius::same(10), BAR);
     painter.rect_stroke(rect, CornerRadius::same(10), egui::Stroke::new(1.0, Color32::from_gray(64)), egui::StrokeKind::Inside);
 
     let mut out = Out { close: false };
@@ -101,7 +105,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                     if !record_pressed {
                         record_pressed = true;
                         if !rec.toggle_record(show, now, audio_active) && audio_active && rec.status == RecordStatus::Idle {
-                            app.set_status("Stop or cancel the audio recording before starting a show recording.");
+                            // The show never draws the editor's status bar, so the refusal goes
+                            // to the surface the Record view draws: the bar's own message.
+                            show.mic_error = Some(tl!("Stop or cancel the audio recording before starting a show recording.").to_owned());
                         }
                     }
                 }
@@ -259,6 +265,29 @@ mod tests {
         let session = deckcraft_engine::Session::with_new();
         let doc = session.active().unwrap().doc.clone();
         Show::new(&doc, 0, false, false)
+    }
+
+    /// The failure message over the bar must be readable: its contrast against the bar's
+    /// background is at least 4.5:1, as WCAG AA asks for body text.
+    #[test]
+    fn the_failure_message_is_readable_over_the_bar() {
+        assert!(contrast_ratio(RED, BAR) >= 4.5, "the failure message's contrast is {}", contrast_ratio(RED, BAR));
+    }
+
+    /// The relative luminance of a colour, as WCAG defines it.
+    fn luminance(color: egui::Color32) -> f64 {
+        let channel = |v: u8| {
+            let c = f64::from(v) / 255.0;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+
+    /// The contrast ratio between two colours, as WCAG defines it.
+    fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
     }
 
     /// A focused button does not stop the Record shortcuts; the notes editor does.
