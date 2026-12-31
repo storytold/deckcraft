@@ -21,6 +21,10 @@ pub mod prop {
     pub const CROP_LEFT: u16 = 0x0102;
     pub const CROP_RIGHT: u16 = 0x0103;
     pub const PIB: u16 = 0x0104;
+    pub const PICTURE_TRANSPARENT: u16 = 0x0107;
+    pub const PICTURE_CONTRAST: u16 = 0x0108;
+    pub const PICTURE_BRIGHTNESS: u16 = 0x0109;
+    pub const PICTURE_BOOLS: u16 = 0x013F;
     pub const GEO_LEFT: u16 = 0x0140;
     pub const GEO_TOP: u16 = 0x0141;
     pub const GEO_RIGHT: u16 = 0x0142;
