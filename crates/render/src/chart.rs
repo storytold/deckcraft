@@ -1012,7 +1012,13 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         // Whether the series has any x value, found once rather than per point.
         let any_x = s.x_values.iter().flatten().next().is_some();
         for i in 0..ncat {
-            let Some(v) = s.values.get(i).copied().flatten() else { continue };
+            let v = match s.values.get(i).copied().flatten() {
+                Some(v) => v,
+                // A stacked area without a value here comes down to the one under it, so the next
+                // one lies on what is drawn.
+                None if stacked && area_kind => 0.0,
+                None => continue,
+            };
             let own = v;
             let v = if stacked {
                 let base_v = acc.get(i).copied().unwrap_or(0.0);
