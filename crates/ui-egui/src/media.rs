@@ -930,7 +930,7 @@ fn recorded_clip_mesh(
 /// `placed::text_space` normalizes only at `depth > 0`). The scale comes from the slide-space
 /// placement, not the screen transform, so the view's zoom and a top-level animation scaling never
 /// rebuild the outline the poster keeps at its local size.
-fn effective_geometry(placement: CameoPlacement) -> (f64, f64, Affine) {
+pub(crate) fn effective_geometry(placement: CameoPlacement) -> (f64, f64, Affine) {
     let (w, h) = (placement.size.0.max(1e-6), placement.size.1.max(1e-6));
     let Some(rel) = placement.slide else { return (w, h, Affine::IDENTITY) };
     let c = rel.as_coeffs();

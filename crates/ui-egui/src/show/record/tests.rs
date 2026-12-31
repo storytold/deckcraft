@@ -297,6 +297,38 @@ fn the_views_menu_switches_layouts() {
 }
 
 #[test]
+fn a_stopped_take_is_saved_before_a_new_recording_starts() {
+    let mut h = harness(session_with(1));
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(20);
+    h.get_by_label("Stop").click();
+    h.run_steps(3);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.record_view.captured, "the stopped take is still staged");
+    let saved_before = show.record_view.status == RecordStatus::Idle;
+    assert!(saved_before);
+    let before = h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
+    assert!(before.is_none(), "the stopped take is not saved on Stop");
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    let after = h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
+    assert!(after.is_some_and(|ms| ms > 0), "the stopped take's timing was saved before the new take cleared it: {after:?}");
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.record_view.status, RecordStatus::Recording, "the new recording started");
+    assert!(show.timings.is_empty(), "the new take starts with empty timing buffers");
+}
+
+#[test]
+fn device_buttons_expose_their_visible_label_in_the_accessible_name() {
+    let mut h = harness(session_with(1));
+    open_record(&mut h, 0);
+    h.run_steps(2);
+    let mic = h.get_by_label("Microphone — unavailable");
+    assert_eq!(mic.accesskit_node().role(), egui::accesskit::Role::CheckBox);
+}
+
+#[test]
 fn devices_report_unavailable_instead_of_faking_success() {
     let mut h = harness(session_with(1));
     open_record(&mut h, 0);

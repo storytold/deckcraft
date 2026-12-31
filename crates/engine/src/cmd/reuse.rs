@@ -126,6 +126,15 @@ fn scale_shapes(shapes: &mut [deckcraft_model::Shape], sx: f64, sy: f64, depth: 
                 child.h *= sy;
                 scale_shapes(children, sx, sy, depth + 1);
             }
+            ShapeKind::Ink { strokes } => {
+                for stroke in strokes.iter_mut() {
+                    for point in &mut stroke.points {
+                        point.0 *= sx;
+                        point.1 *= sy;
+                    }
+                    stroke.width *= unit;
+                }
+            }
             _ => {}
         }
         if let Some(effects) = &mut shape.effects {
@@ -991,5 +1000,44 @@ mod tests {
         let titles: Vec<String> = s.doc().expect("doc").doc.slides.iter().map(|x| x.title()).collect();
         assert!(titles.iter().any(|t| t == "Alpha") && titles.iter().any(|t| t == "Gamma"));
         assert!(!titles.iter().any(|t| t == "Beta"), "a slide that was not picked stays out");
+    }
+}
+
+#[cfg(test)]
+mod reuse_ink_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use serde_json::json;
+
+    /// Reusing a recorded slide at half size scales its pen ink with the laser trace so the
+    /// annotations stay aligned with the recorded slide.
+    #[test]
+    fn reusing_a_slide_at_another_size_scales_its_recorded_ink() {
+        let mut source = crate::Session::with_new();
+        source
+            .edit(|doc, _| {
+                doc.slide_size = deckcraft_geom::Size::new(1920.0, 1080.0);
+                Ok(())
+            })
+            .unwrap();
+        source
+            .execute("ink.stroke", &json!({"index": 0, "points": [[800.0, 400.0], [900.0, 500.0]], "width": 4.0}))
+            .unwrap();
+        let deck = source.doc().unwrap().doc.clone();
+        let bytes = crate::cmd::file::save_bytes(&deck, "deckcraft").unwrap();
+        let data = crate::cmd::base64_encode(&bytes);
+
+        let mut dest = crate::Session::with_new();
+        dest.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0]})).unwrap();
+        let reused = dest.active().unwrap().doc.slides.iter().find(|s| !s.shapes.is_empty()).cloned().expect("reused slide");
+        let ink = reused.shapes.iter().find_map(|sh| match &sh.kind {
+            crate::deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
+            _ => None,
+        });
+        let strokes = ink.expect("reused slide keeps its ink");
+        let points = &strokes[0].points;
+        assert!((points[0].0 - 400.0).abs() < 1e-6 && (points[0].1 - 200.0).abs() < 1e-6, "ink point scales with the slide: {points:?}");
+        assert!((points[1].0 - 450.0).abs() < 1e-6 && (points[1].1 - 250.0).abs() < 1e-6, "second point scales: {points:?}");
+        assert!((strokes[0].width - 2.0).abs() < 1e-6, "stroke width scales with the geometric mean: {}", strokes[0].width);
     }
 }

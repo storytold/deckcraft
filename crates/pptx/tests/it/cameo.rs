@@ -616,3 +616,37 @@ fn a_live_cameo_gets_no_video_part_or_timing() {
     assert!(!xml.contains("<p:video>"), "{xml}");
     assert!(!xml.contains("<p:timing"), "{xml}");
 }
+
+/// Retained playback keeps the poster visibility independently of autoplay and emits fullScrn
+/// when the imported clip requested full-screen playback.
+#[test]
+fn a_recorded_cameo_keeps_retained_poster_visibility_and_full_screen() {
+    let mut p = recorded_deck();
+    {
+        let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|s| s.cameo.is_some()).expect("cameo");
+        let cameo = shape.cameo.as_mut().expect("cameo");
+        cameo.autoplay = false;
+        let clip = cameo.playback.get_or_insert_with(deckcraft_model::MediaClip::default);
+        clip.hide_while_not_playing = true;
+        clip.full_screen = true;
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<p:video fullScrn=\"1\">"), "full-screen playback is retained: {xml}");
+    assert!(xml.contains("showWhenStopped=\"0\""), "the hidden poster stays hidden: {xml}");
+    // Autoplay with the poster kept visible is the opposite combination and must round-trip too.
+    {
+        let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|s| s.cameo.is_some()).expect("cameo");
+        let cameo = shape.cameo.as_mut().expect("cameo");
+        cameo.autoplay = true;
+        let clip = cameo.playback.get_or_insert_with(deckcraft_model::MediaClip::default);
+        clip.hide_while_not_playing = false;
+        clip.full_screen = false;
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("showWhenStopped=\"1\""), "an autoplaying clip with a visible poster keeps it: {xml}");
+    assert!(!xml.contains("fullScrn="), "ordinary playback is not full-screen: {xml}");
+}

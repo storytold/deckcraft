@@ -92,10 +92,11 @@ fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allow_on: bool, bloc
     // A refused device is still clickable: the click asks it to open again. A control whose
     // integration is not wired yet stays disabled and explains the limitation.
     let usable = (state.can_toggle() || state.failed) && blocked.is_none();
-    let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(color)).frame(false));
+    let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label.clone()).size(12.0).color(color)).frame(false));
     // The enabled flag is `usable`, not the on/off state: an Off or refused device is still a
-    // working control, and the state itself rides along as `selected`.
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
+    // working control, and the state itself rides along as `selected`. The accessible name is
+    // the visible label ("Microphone on") so screen readers announce what the user sees.
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), label.clone()));
     let detail = blocked.map(|text| crate::tl!(text)).unwrap_or(match state.status {
         DeviceStatus::Unavailable if state.failed => crate::tl!("The device could not be opened"),
         DeviceStatus::Unavailable => crate::tl!("No device found"),

@@ -415,7 +415,9 @@ impl Renderer {
     }
 
     fn shape_at(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, s: &Shape, parent: Affine, depth: usize) {
-        if depth > 32 || (s.hidden && !f.opts.show_hidden) || self.skipped(f.opts.skip, s.id) {
+        // The shadow pass draws every child of the group, including children the visible pass
+        // moves to a band, so the group's silhouette is cast once from the whole group.
+        if depth > 32 || (s.hidden && !f.opts.show_hidden) || (!self.in_shadow_pass && self.skipped(f.opts.skip, s.id)) {
             return;
         }
         let work = if self.in_shadow_pass { &mut self.shadow_work } else { &mut self.render_work };
@@ -466,6 +468,7 @@ impl Renderer {
                 // children drawn once more under the shadow's offset, scale and skew, recoloured to
                 // the shadow colour and blurred, below the group.
                 if !self.in_shadow_pass
+                    && !f.opts.skip_group_shadow.contains(&s.id)
                     && let Some(sh) = s.effects.as_ref().and_then(|e| e.outer_shadow.as_ref())
                 {
                     let c = rctx.color(&sh.color, None);
@@ -646,7 +649,9 @@ impl Renderer {
         // Placeholders in the editor: dashed outline and prompt, nothing else when empty.
         let empty_ph = s.ph.is_some() && s.text.as_ref().is_none_or(TextBody::is_empty) && !is_pic && !matches!(s.kind, ShapeKind::Media(_));
         let fill = if let Some(t) = st.tint { Some(Fill::solid(deckcraft_model::ColorRef::rgb(t))) } else { fill };
-        let skip_fill = f.opts.skip_fill.contains(&s.id);
+        // A group's shadow is cast by the whole group: the shadow pass draws the children as
+        // they are, so a live Cameo's picture fill stays in the shadow.
+        let skip_fill = !self.in_shadow_pass && f.opts.skip_fill.contains(&s.id);
         let d = ShapeDraw {
             f,
             rctx,

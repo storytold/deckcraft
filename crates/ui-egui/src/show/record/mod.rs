@@ -339,6 +339,26 @@ fn views_rect(bottom: Rect) -> Rect {
     Rect::from_min_size(pos2(bottom.max.x - EDGE - 118.0, bottom.min.y + 58.0), vec2(118.0, 30.0))
 }
 
+/// Record or Stop for the shell's button and shortcut. Starting a new take over a stopped,
+/// unsaved one saves the stopped take into its deck first; if that save fails the stopped take
+/// stays staged and no new recording starts.
+pub(crate) fn toggle_take(app: &mut SlideApp, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
+    if rec.status == RecordStatus::Idle && rec.captured {
+        // `save_take` reads the take from `show.record_view`, which the shell has taken out for
+        // this pass: put the live state back for the save and take it out again afterwards.
+        show.record_view = std::mem::take(rec);
+        let outcome = crate::show::save_take(app, show, now);
+        *rec = std::mem::take(&mut show.record_view);
+        if outcome == crate::show::TakeSave::Failed {
+            return false;
+        }
+        show.take_save_failed = false;
+    }
+    let before = rec.status;
+    rec.toggle_record(show, now);
+    rec.status != before
+}
+
 /// Draw the shell. Returns false when Edit asked to leave the Record view (the show's normal
 /// finish path then saves the recording and returns to the editor).
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, now: f64, layout: &Layout) -> bool {

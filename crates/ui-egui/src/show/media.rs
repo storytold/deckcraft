@@ -80,6 +80,11 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         show.pending_media.clear();
         return;
     }
+    // A paused take holds the slide clock; pending starts keep their remaining delay and fire
+    // after Resume, not while the recording is paused.
+    if show.record_paused_at.is_some() {
+        return;
+    }
     let current = Some(show.state.slide);
     let slide = show.state.slide;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
@@ -352,8 +357,11 @@ impl Show {
     pub(super) fn click_slide(&mut self, doc: &Presentation, under: &Under, now: f64) -> Click {
         self.timeline(doc);
         let last = self.last_viewed;
+        // The trigger clock a click advances stands still while a recording is paused, so the
+        // pause's length is not added to the running animation.
+        let clock = self.trigger_now(now);
         match &self.timeline {
-            Some((_, tl)) => self.state.click(doc, tl, &under.shapes, &|id| under.visible(id), now, last),
+            Some((_, tl)) => self.state.click(doc, tl, &under.shapes, &|id| under.visible(id), clock, last),
             None => Click::None,
         }
     }
@@ -515,6 +523,28 @@ mod tests {
         run_pending_media(&mut app, &mut show, uid, &moved, 13.0);
         assert!(show.pending_media.is_empty(), "the stale entry is dropped");
         assert!(!app.media.ids_in(uid).contains(&id), "the other slide's same-id clip must not start");
+    }
+
+    /// While a recording is paused, a delayed automatic clip holds its pending start and keeps
+    /// its remaining slide-start delay across Resume instead of firing during the pause.
+    #[test]
+    fn a_delayed_clip_holds_its_start_while_a_recording_is_paused() {
+        let mut app = app_with_delayed_clip(Some(2_000));
+        let doc = app.session.active().unwrap().doc.clone();
+        let uid = app.session.active().unwrap().uid;
+        let mut show = Show::new(&doc, 0, false, false);
+        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        assert_eq!(show.pending_media.len(), 1, "the clip is scheduled for 12s");
+        show.pause_recording(11.0);
+        run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
+        assert_eq!(show.pending_media.len(), 1, "the pending start is held during the pause");
+        assert!(!app.media.is_playing_in(uid, show.pending_media[0].0), "the clip did not start while paused");
+        show.resume_recording(16.0);
+        assert!((show.pending_media[0].1 - 17.0).abs() < 1e-9, "remaining 3s delay survives the 5s pause: {:?}", show.pending_media);
+        run_pending_media(&mut app, &mut show, uid, &doc, 16.5);
+        assert_eq!(show.pending_media.len(), 1, "still before the shifted deadline");
+        run_pending_media(&mut app, &mut show, uid, &doc, 17.1);
+        assert!(show.pending_media.is_empty(), "the clip starts after the shifted deadline");
     }
 
     fn clip_of(doc: &Presentation, id: deckcraft_model::ShapeId) -> MediaClip {

@@ -136,10 +136,11 @@ fn a_translucent_group_is_not_split_around_its_live_child() {
     assert!(!band.contains(&ShapeId(701)), "the outer shape above the group is in the band: {band:?}");
 }
 
-/// A group that casts an outer shadow is drawn as one layer too: splitting its children would
-/// cast the group shadow once in the base pass and again in the band, darkening the overlap.
+/// A group that casts an outer shadow still splits around a live child so later children stay
+/// above the live frame; the base shadow pass casts the whole group once and the band suppresses
+/// the repeated group shadow.
 #[test]
-fn a_group_with_an_outer_shadow_is_not_split_around_its_live_child() {
+fn a_group_with_an_outer_shadow_still_splits_around_its_live_child() {
     let mut session = deckcraft_engine::Session::with_new();
     for _ in 0..3 {
         session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
@@ -177,8 +178,18 @@ fn a_group_with_an_outer_shadow_is_not_split_around_its_live_child() {
         vec![group, deckcraft_model::Shape { id: ShapeId(701), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() }];
     let live = [ids[1]];
     let split = |shape: &deckcraft_model::Shape| splits_around_live(shape, &deckcraft_render::ShapeState::default());
-    assert!(!split(&doc.slides[0].shapes[0]), "a group with an outer shadow is not split");
-    assert_eq!(base_skip(&doc, 0, &live, &split), vec![ShapeId(701)], "the shadowed group stays whole in the base frame");
+    assert!(split(&doc.slides[0].shapes[0]), "a group with an outer shadow splits around its live child");
+    let base = base_skip(&doc, 0, &live, &split);
+    assert!(base.contains(&ids[2]), "the later overlapping child moves above the live frame: {base:?}");
+    assert!(base.contains(&ShapeId(701)));
+    let band = band_skip(&doc, 0, &live, 0, &split).expect("the later children form a band");
+    assert!(!band.contains(&ids[2]), "the overlapping label is in its band, above the camera: {band:?}");
+    assert!(!band.contains(&group_id), "the group ancestor is kept so the band can render the label");
+    assert_eq!(
+        crate::show::frames::split_shadow_groups(&doc, 0, &base, &band),
+        vec![group_id],
+        "the band suppresses the group's outer shadow because the base pass already casts it once"
+    );
 }
 
 /// A paused recording holds the animation pose: the frame drawn six seconds into the pause is
@@ -291,6 +302,47 @@ fn stacked_content_above_a_live_cameo_is_not_composited_in_the_base() {
     let band = band_skip(&doc, 0, &[cameo_id], 0, &split).expect("the stacked rect forms a band after the cameo");
     assert!(!band.contains(&rect_id), "the band keeps the stacked rect: {band:?}");
     assert!(band.contains(&cameo_id), "the band skips the cameo itself: {band:?}");
+}
+
+/// Presenter View previews the complete current slide: the split base omits content above a live
+/// layer for audience painting, so presenter consumers get the complete image instead.
+#[test]
+fn the_presenter_gets_the_complete_current_slide_image() {
+    use deckcraft_media::camera::testing::FakeCamera;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("insert.cameo", &json!({})).expect("cameo");
+    let rect = session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 960.0, 540.0]})).expect("rect");
+    let rect_id = ShapeId(rect["id"].as_u64().expect("id") as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        slide.shape_mut(rect_id).expect("the rect").fill =
+            Some(deckcraft_model::Fill::Solid { color: deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)) });
+    }
+    let doc = std::sync::Arc::new(doc);
+    let fake = FakeCamera::default().sized(32, 32);
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(fake.clone())));
+    camera.set_preview(true);
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera provides a live frame");
+    let mut show = Show::new(&doc, 0, false, true);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(160.0, 90.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &mut camera, ctx, 0.0, &[], room);
+    show.frames.run_inline(16);
+    let base = show.frames.current_source(ctx).expect("the split base");
+    let w = base.image.size[0];
+    let p = base.image.pixels[2 * w + 2];
+    assert!(!(p.r() > 180 && p.g() < 80 && p.b() < 80), "the split base omits content above the live Cameo: {p:?}");
+    let complete = show.frames.presenter_source(ctx).expect("the complete presenter image");
+    let w = complete.image.size[0];
+    let p = complete.image.pixels[2 * w + 2];
+    assert!(p.r() > 180 && p.g() < 80 && p.b() < 80, "the presenter sees the complete slide: {p:?}");
+    assert!(show.frames.presenter_texture().is_some(), "the presenter texture is the complete image");
 }
 
 /// A recorded Cameo hidden by its entrance animation is not painted as a live layer, so it must

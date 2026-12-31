@@ -822,6 +822,10 @@ impl Show {
             self.pause_clock_offset += dt;
             self.show_start += dt;
             self.last_move += dt;
+            // Pending automatic starts keep their remaining slide-start delay across the pause.
+            for (_, due, _, _) in &mut self.pending_media {
+                *due += dt;
+            }
         }
     }
 

@@ -163,6 +163,9 @@ pub(super) fn overlay(ui: &mut Ui, rec: &mut RecordView, doc: &Presentation, sho
     rec.overlay = Some(rect);
     let slide = doc.slides.get(show.state.slide);
     let body = slide.map_or_else(deckcraft_model::text::TextBody::default, |s| s.notes.clone());
+    // An input-sensing barrier over the whole overlay rectangle (including the inset padding)
+    // keeps a press from reaching the slide's click or pen handling underneath.
+    ui.interact(rect, ui.make_persistent_id("record_teleprompter_overlay"), egui::Sense::click_and_drag());
     display::overlay(ui, rect, &body, &mut rec.teleprompter, rec.notes_px);
 }
 

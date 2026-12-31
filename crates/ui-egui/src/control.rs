@@ -1086,7 +1086,7 @@ enum DocId {
 /// snapshot and the document identity it restores.
 enum SimEntry {
     Real { redo: bool, index: usize },
-    Snap { snap: SlideSnap, doc_id: DocId },
+    Snap { snap: SlideSnap, doc_id: DocId, doc: Arc<deckcraft_model::Presentation>, cost: usize },
 }
 
 struct SlideSim {
@@ -1103,6 +1103,12 @@ struct SlideSim {
     doc_id: DocId,
     /// Counter for `DocId::Fresh` tokens; never reset when a restored state is applied.
     fresh_docs: u64,
+    /// The document as the simulation's edits leave it: a shallow copy sharing untouched slides,
+    /// so the engine's `undo_cost` and notes comparison can be evaluated exactly.
+    doc: Arc<deckcraft_model::Presentation>,
+    /// The document's undo stack limit and byte budget (0 = `UNDO_BYTE_BUDGET`).
+    limit: usize,
+    byte_limit: usize,
     /// The document's undo stack (oldest first) as this batch's undo/redo simulation leaves it.
     undo: Vec<SimEntry>,
     /// The document's redo stack.
@@ -1137,6 +1143,9 @@ impl SlideSim {
             path: None,
             doc_id: DocId::Fresh(0),
             fresh_docs: 0,
+            doc: Arc::new(doc.clone()),
+            limit: 500,
+            byte_limit: 0,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -1144,7 +1153,10 @@ impl SlideSim {
 
     fn from_history(doc: &Arc<deckcraft_model::Presentation>, selection: &Selection, history: &deckcraft_engine::History) -> SlideSim {
         let mut sim = SlideSim::from_doc(doc, selection);
+        sim.doc = Arc::clone(doc);
         sim.doc_id = DocId::Real(Arc::as_ptr(doc) as usize);
+        sim.limit = history.limit;
+        sim.byte_limit = history.byte_limit;
         sim.undo = (0..history.undo.len()).map(|index| SimEntry::Real { redo: false, index }).collect();
         sim.redo = (0..history.redo.len()).map(|index| SimEntry::Real { redo: true, index }).collect();
         sim
@@ -1154,6 +1166,21 @@ impl SlideSim {
     fn touch_doc(&mut self) {
         self.fresh_docs += 1;
         self.doc_id = DocId::Fresh(self.fresh_docs);
+    }
+
+    /// An engine `s.edit`: clones the outer presentation and marks a new document identity,
+    /// leaving the untouched slides shared.
+    fn edit_doc(&mut self) {
+        self.doc = Arc::new((*self.doc).clone());
+        self.touch_doc();
+    }
+
+    /// An engine slide edit clones the touched slide's `Arc` (shapes Arc sharing semantics).
+    fn clone_slide(&mut self, index: usize) {
+        if let Some(slide) = self.doc.slides.get(index).cloned() {
+            let copy = Arc::new((*slide).clone());
+            Arc::make_mut(&mut self.doc).slides[index] = copy;
+        }
     }
 
     fn snap(&self) -> SlideSnap {
@@ -1188,17 +1215,23 @@ fn sim_alloc(sim: &mut SlideSim) -> Option<u32> {
 /// the popped entry's state and document identity. Inner batch commands do not create history
 /// entries, so only the document's existing stacks and any settled-take entry are consumed.
 fn sim_history_step(app: &SlideApp, uid: u64, sim: &mut SlideSim, redo: bool) {
-    let (restored, doc_id) = match if redo { sim.redo.last() } else { sim.undo.last() } {
+    let (restored, doc_id, restored_doc) = match if redo { sim.redo.last() } else { sim.undo.last() } {
         None => return,
-        Some(SimEntry::Snap { snap, doc_id }) => (snap.clone(), *doc_id),
+        Some(SimEntry::Snap { snap, doc_id, doc, .. }) => (snap.clone(), *doc_id, Arc::clone(doc)),
         Some(SimEntry::Real { redo: from_redo, index }) => {
             let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return };
             let stack = if *from_redo { &doc.history.redo } else { &doc.history.undo };
             let Some(entry) = stack.get(*index) else { return };
-            (SlideSim::from_doc(&entry.doc, &entry.selection).snap(), DocId::Real(Arc::as_ptr(&entry.doc) as usize))
+            (
+                SlideSim::from_doc(&entry.doc, &entry.selection).snap(),
+                DocId::Real(Arc::as_ptr(&entry.doc) as usize),
+                Arc::clone(&entry.doc),
+            )
         }
     };
-    let current = SimEntry::Snap { snap: sim.snap(), doc_id: sim.doc_id };
+    // The engine's `restore` pushes the current state onto the opposite stack directly, without
+    // the limit or byte-budget eviction of `push_undo`.
+    let current = SimEntry::Snap { snap: sim.snap(), doc_id: sim.doc_id, doc: Arc::clone(&sim.doc), cost: 0 };
     if redo {
         sim.redo.pop();
         sim.undo.push(current);
@@ -1208,6 +1241,7 @@ fn sim_history_step(app: &SlideApp, uid: u64, sim: &mut SlideSim, redo: bool) {
     }
     sim.restore(restored);
     sim.doc_id = doc_id;
+    sim.doc = restored_doc;
 }
 
 /// A staged take on `uid` commits before the batch commands after its settlement boundary. The
@@ -1220,20 +1254,78 @@ fn sim_settle_take(app: &SlideApp, uid: Option<u64>, sims: &mut std::collections
     if staged_take_owner(app) != Some(uid) || show.capture_active() || !(show.rehearse || show.record) {
         return;
     }
+    // The slides the take's own batch replaces: every slide carrying saved timing, ink,
+    // narration or laser, plus the `show.setup` presentation edit.
+    let mut touched: Vec<usize> = show
+        .timings
+        .iter()
+        .map(|(i, _)| *i)
+        .chain(show.recorded.iter().map(|(i, ..)| *i))
+        .chain(show.narration.iter().map(|(i, ..)| *i))
+        .chain(show.laser_saved.iter().map(|(i, _)| *i))
+        .collect();
+    touched.sort_unstable();
+    touched.dedup();
+    let interaction = app.session.documents().iter().find(|d| d.uid == uid).and_then(|d| {
+        d.interaction.as_ref().filter(|i| !Arc::ptr_eq(&i.doc, &d.doc)).map(|i| (i.doc.clone(), i.selection.clone()))
+    });
     let Some(sim) = sims.get_mut(&uid) else { return };
-    if let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid)
-        && let Some(interaction) = doc.interaction.as_ref()
-        && !Arc::ptr_eq(&interaction.doc, &doc.doc)
-    {
-        let pre_drag = SlideSim::from_doc(&interaction.doc, &interaction.selection);
-        let entry = SimEntry::Snap { snap: pre_drag.snap(), doc_id: DocId::Real(Arc::as_ptr(&interaction.doc) as usize) };
-        sim.undo.push(entry);
-        sim.redo.clear();
+    if let Some((interaction_doc, interaction_selection)) = interaction {
+        let pre_drag = SlideSim::from_doc(&interaction_doc, &interaction_selection);
+        let cost = deckcraft_engine::undo_cost(&interaction_doc, &sim.doc);
+        let entry = SimEntry::Snap {
+            snap: pre_drag.snap(),
+            doc_id: DocId::Real(Arc::as_ptr(&interaction_doc) as usize),
+            doc: interaction_doc,
+            cost,
+        };
+        push_sim_undo(app, uid, sim, entry);
     }
-    let entry = SimEntry::Snap { snap: sim.snap(), doc_id: sim.doc_id };
+    let entry_doc = Arc::clone(&sim.doc);
+    let snap = sim.snap();
+    let doc_id = sim.doc_id;
+    sim.edit_doc();
+    for i in touched {
+        sim.clone_slide(i);
+    }
+    let cost = deckcraft_engine::undo_cost(&entry_doc, &sim.doc);
+    push_sim_undo(app, uid, sim, SimEntry::Snap { snap, doc_id, doc: entry_doc, cost });
+}
+
+/// The estimated engine memory cost of one simulated history entry: real entries use the engine's
+/// recorded cost map, simulated snapshots carry the `undo_cost` measured when they were pushed.
+fn sim_entry_cost(app: &SlideApp, uid: u64, sim: &SlideSim, entry: &SimEntry) -> usize {
+    match entry {
+        SimEntry::Snap { cost, .. } => *cost,
+        SimEntry::Real { redo, index } => {
+            let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return 0 };
+            let entry = if *redo { doc.history.redo.get(*index) } else { doc.history.undo.get(*index) };
+            let Some(entry) = entry else { return 0 };
+            doc.history.costs.get(&(Arc::as_ptr(&entry.doc) as usize)).copied().unwrap_or_else(|| deckcraft_engine::undo_cost(&entry.doc, &sim.doc))
+        }
+    }
+}
+
+/// Push one simulated undo entry with the engine's `push_undo` retention rules: clear redo, cap
+/// the stack at `history.limit.max(1)`, then drop the oldest steps while the engine's byte budget
+/// (`history.byte_limit`, or `UNDO_BYTE_BUDGET`) is exceeded, always keeping the newest step.
+fn push_sim_undo(app: &SlideApp, uid: u64, sim: &mut SlideSim, entry: SimEntry) {
     sim.undo.push(entry);
     sim.redo.clear();
-    sim.touch_doc();
+    if sim.undo.len() > sim.limit.max(1) {
+        sim.undo.remove(0);
+    }
+    let budget = if sim.byte_limit == 0 { deckcraft_engine::UNDO_BYTE_BUDGET } else { sim.byte_limit };
+    let costs: Vec<usize> = sim.undo.iter().map(|entry| sim_entry_cost(app, uid, sim, entry)).collect();
+    let mut total: usize = costs.iter().sum();
+    let mut drop = 0;
+    while total > budget && drop + 1 < sim.undo.len() {
+        total -= costs[drop];
+        drop += 1;
+    }
+    if drop > 0 {
+        sim.undo.drain(..drop);
+    }
 }
 
 fn slide_shape_count(doc: &deckcraft_model::Presentation, index: usize) -> usize {
@@ -1379,7 +1471,9 @@ fn collect_serializing_targets(
             sim.masters.insert(at, slide_master);
             sim.current = at;
             sim.selected = vec![next_id];
-            sim.touch_doc();
+            sim.edit_doc();
+            let slide = deckcraft_model::Slide { id: deckcraft_model::SlideId(next_id), ..Default::default() };
+            Arc::make_mut(&mut sim.doc).slides.insert(at, Arc::new(slide));
         }
         return;
     }
@@ -1390,7 +1484,7 @@ fn collect_serializing_targets(
         let before = sim.snap();
         simulate_slide_delete(sim, params);
         if sim.snap() != before {
-            sim.touch_doc();
+            sim.edit_doc();
         }
         return;
     }
@@ -1401,7 +1495,7 @@ fn collect_serializing_targets(
         let before = sim.snap();
         simulate_slide_duplicate(sim, params);
         if sim.snap() != before {
-            sim.touch_doc();
+            sim.edit_doc();
         }
         return;
     }
@@ -1409,25 +1503,36 @@ fn collect_serializing_targets(
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
-        // The engine writes the notes through `s.edit`, which replaces the document: the
-        // simulation marks it, or the undo count after the batch is wrong. A coalesced write
-        // whose text the slide already carries returns before writing: the live document holds
-        // the pre-batch notes, so they are the signal for that no-op.
+        // The engine compares the replacement against the slide's notes at this point in the
+        // batch (including formatted `body` input) and returns before `s.edit` on a coalesced
+        // no-op; an invalid body or index is rejected and changes nothing.
         let index = params.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(sim.current);
         let coalesce = params.get("coalesce").and_then(Value::as_bool).unwrap_or(false);
-        let text = params.get("text").and_then(Value::as_str);
-        let unchanged = coalesce
-            && params.get("body").is_none()
-            && text.is_some_and(|text| {
-                app.session
-                    .documents()
-                    .iter()
-                    .find(|d| d.uid == *uid)
-                    .and_then(|d| d.doc.slides.get(index))
-                    .is_some_and(|slide| slide.notes.text() == text)
-            });
-        if !unchanged {
-            sim.touch_doc();
+        let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+        let parsed = match params.get("body") {
+            Some(body) => match serde_json::from_value::<deckcraft_model::TextBody>(body.clone()) {
+                Ok(body) => Some(body),
+                Err(_) => return,
+            },
+            None => None,
+        };
+        let Some(existing) = sim.doc.slides.get(index).map(|slide| slide.notes.clone()) else { return };
+        let replacement = parsed.unwrap_or_else(|| {
+            let mut notes = existing.clone();
+            deckcraft_model::edit::replace_text(&mut notes, text);
+            notes
+        });
+        if coalesce && existing == replacement {
+            return;
+        }
+        sim.edit_doc();
+        if let Some(slide) = Arc::make_mut(&mut sim.doc).slides.get_mut(index) {
+            let mut copy = (**slide).clone();
+            copy.notes = replacement;
+            if !copy.notes.is_empty() {
+                copy.has_notes_slide = true;
+            }
+            *slide = Arc::new(copy);
         }
         return;
     }
@@ -1481,6 +1586,25 @@ fn collect_serializing_targets(
         } else {
             collect_top_batch(app, id, params, commands, uids, sims, active, out);
         }
+        return;
+    }
+    // Any other undoable engine command replaces the document (`s.edit`), even when the
+    // simulator does not model its edit: mark the document identity and the touched slide so
+    // the undo stack (and its byte cost) still matches what the run path will produce.
+    if id != "edit.batch"
+        && let Some(uid) = uids.get(*active)
+        && deckcraft_engine::cmd::command_specs().iter().any(|spec| spec.id == id && spec.undoable)
+        && let Some(sim) = sims.get_mut(uid)
+    {
+        sim.edit_doc();
+        if id == "design.slideSize" {
+            for index in 0..sim.doc.slides.len() {
+                sim.clone_slide(index);
+            }
+        } else if !sim.doc.slides.is_empty() {
+            let index = sim.current.min(sim.doc.slides.len() - 1);
+            sim.clone_slide(index);
+        }
     }
 }
 
@@ -1522,17 +1646,17 @@ fn collect_top_batch(
         .filter(|split| !split.prefix.is_empty() && split.prefix.iter().any(command_has_undo));
     if let Some(split) = split {
         let uid = uids.get(*active).copied();
-        let before = uid.and_then(|uid| sims.get(&uid)).map(|sim| (sim.snap(), sim.doc_id));
+        let before = uid.and_then(|uid| sims.get(&uid)).map(|sim| (sim.snap(), sim.doc_id, Arc::clone(&sim.doc)));
         collect_batch_commands(app, &split.prefix, uids, sims, active, out);
-        if let (Some(uid), Some((before_snap, before_id))) = (uid, before)
+        if let (Some(uid), Some((before_snap, before_id, before_doc))) = (uid, before)
             && let Some(sim) = sims.get_mut(&uid)
             && sim.doc_id != before_id
         {
             // The prefix runs as its own outer batch before the take settles; the engine compares
             // document identity (`Arc::ptr_eq`), not the reduced slide state.
-            let snap = SimEntry::Snap { snap: before_snap, doc_id: before_id };
-            sim.undo.push(snap);
-            sim.redo.clear();
+            let cost = deckcraft_engine::undo_cost(&before_doc, &sim.doc);
+            let entry = SimEntry::Snap { snap: before_snap, doc_id: before_id, doc: before_doc, cost };
+            push_sim_undo(app, uid, sim, entry);
         }
         sim_settle_take(app, uid, sims);
         collect_batch_commands(app, &split.rest, uids, sims, active, out);
@@ -1581,6 +1705,8 @@ fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
             kept_masters.push(sim.masters.get(i).copied().unwrap_or(0));
         }
     }
+    let doc = Arc::make_mut(&mut sim.doc);
+    doc.slides.retain(|slide| kept_ids.contains(&slide.id.0));
     sim.ids = kept_ids;
     sim.shapes = kept_shapes;
     sim.masters = kept_masters;
@@ -1618,6 +1744,11 @@ fn simulate_slide_duplicate(sim: &mut SlideSim, params: &Value) {
             }
         }
         let at = (last + 1 + k).min(sim.ids.len());
+        if let Some(source) = sim.doc.slides.get(*i).cloned() {
+            let mut copy = (*source).clone();
+            copy.id = deckcraft_model::SlideId(next_id);
+            Arc::make_mut(&mut sim.doc).slides.insert(at, Arc::new(copy));
+        }
         sim.ids.insert(at, next_id);
         sim.shapes.insert(at, shape_count);
         sim.masters.insert(at, master);
@@ -2553,6 +2684,157 @@ mod tests {
         assert!(pdf.exists(), "the export ran after the undo restored the second slide: {reply}");
         assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "the undo restored the slide");
         let _ = std::fs::remove_file(pdf);
+    }
+
+    /// A coalesced whole-notes write equal to the slide's existing notes is a no-op in the
+    /// engine, so the simulator must not add a prefix history entry that makes two undos restore
+    /// a one-slide deck and refuse the later two-slide export.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_coalesced_notes_body_noop_keeps_the_simulated_history_matching_execution() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.new", &json!({})).expect("second slide");
+        app.session.execute("slide.delete", &json!({"index": 1})).expect("delete");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 1);
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let notes = serde_json::to_value(&doc.slides[0].notes).expect("notes body");
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-notes-noop-save-{}.deckcraft", std::process::id()));
+        let pdf = std::env::temp_dir().join(format!("deckcraft-notes-noop-export-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        let _ = std::fs::remove_file(&pdf);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.undo"},
+            {"id": "edit.redo"},
+            {"id": "slide.notes", "params": {"index": 0, "body": notes, "coalesce": true}},
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "file.export", "params": {"path": pdf.to_string_lossy(), "format": "pdf", "slides": "2"}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "the no-op notes write adds no history entry: {reply}");
+        assert!(pdf.exists(), "the export of slide 2 ran: {reply}");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2);
+        let _ = std::fs::remove_file(save_path);
+        let _ = std::fs::remove_file(pdf);
+    }
+
+    /// An unmodeled document-replacing prefix command (`shape.insert`) still records the prefix's
+    /// undo entry, so the simulator's slide count after two undos matches execution.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unmodeled_prefix_edit_keeps_the_simulated_history_matching_execution() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.new", &json!({})).expect("second slide");
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-prefix-shape-save-{}.deckcraft", std::process::id()));
+        let pdf = std::env::temp_dir().join(format!("deckcraft-prefix-shape-export-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        let _ = std::fs::remove_file(&pdf);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.undo"},
+            {"id": "edit.redo"},
+            {"id": "shape.insert", "params": {"preset": "rect"}},
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "file.export", "params": {"path": pdf.to_string_lossy(), "format": "pdf", "slides": "2"}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "shape.insert in the prefix adds its history entry: {reply}");
+        assert!(pdf.exists(), "the export of slide 2 ran: {reply}");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2);
+        let _ = std::fs::remove_file(save_path);
+        let _ = std::fs::remove_file(pdf);
+    }
+
+    /// Settlement obeys the engine's undo step limit: the oldest step is evicted when the stack
+    /// is full, so the simulator's undos reach the same slide count execution does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn settlement_evicts_oldest_history_at_the_engine_limit_before_undos() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.new", &json!({})).expect("second slide");
+        app.session.execute("slide.rename", &json!({"index": 0, "name": "one"})).expect("rename");
+        app.session.execute("slide.rename", &json!({"index": 0, "name": "two"})).expect("rename");
+        app.session.active_mut().expect("deck").history.limit = 3;
+        assert_eq!(app.session.active().expect("deck").history.undo.len(), 3);
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-limit-save-{}.deckcraft", std::process::id()));
+        let pdf = std::env::temp_dir().join(format!("deckcraft-limit-export-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        let _ = std::fs::remove_file(&pdf);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "edit.undo"},
+            {"id": "file.export", "params": {"path": pdf.to_string_lossy(), "format": "pdf", "slides": "2"}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "the evicted oldest step is not restored by the undos: {reply}");
+        assert!(pdf.exists(), "the export of slide 2 ran: {reply}");
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2);
+        let _ = std::fs::remove_file(save_path);
+        let _ = std::fs::remove_file(pdf);
+    }
+
+    /// A batch whose saveAs path establishes the destination accepts a following pathless save
+    /// without treating it as a picker request that would refuse the staged take's settlement.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_batch_save_as_destination_carries_to_a_later_pathless_save() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-batch-saveas-{}.deckcraft", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "file.saveAs", "params": {"path": save_path.to_string_lossy()}},
+            {"id": "file.save", "params": {}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "the saveAs path is the later save's destination: {reply}");
+        assert!(save_path.exists(), "the saves ran: {reply}");
+        let _ = std::fs::remove_file(save_path);
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "file.save", "params": {}},
+            {"id": "file.saveAs", "params": {"path": save_path.to_string_lossy()}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], false, "a pathless save before any destination still refuses the take: {reply}");
     }
 
     /// A redo in the same batch as an undo returns to the earlier document before the export is

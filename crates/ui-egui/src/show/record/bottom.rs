@@ -270,7 +270,7 @@ pub(super) fn ui(
 
     // Colours.
     for (i, resp) in swatches.iter().enumerate() {
-        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered());
+        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered(), resp.has_focus());
     }
 }
 
@@ -311,6 +311,9 @@ fn paint_nav(ui: &Ui, resp: &egui::Response, glyph: &str, enabled: bool) {
     if resp.hovered() && enabled {
         ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_gray(48));
     }
+    if resp.has_focus() {
+        paint_focus(ui, rect, CornerRadius::same(6));
+    }
     let col = if enabled { Color32::from_gray(230) } else { Color32::from_gray(96) };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, theme::font(15.0), col);
 }
@@ -340,14 +343,27 @@ fn paint_tool(ui: &Ui, rect: Rect, icon: crate::icons::Icon, resp: &egui::Respon
     if bg != Color32::TRANSPARENT {
         p.rect_filled(rect, CornerRadius::same(6), bg);
     }
+    if resp.has_focus() {
+        paint_focus(ui, rect, CornerRadius::same(6));
+    }
     let ink = if on { Color32::WHITE } else { Color32::from_gray(220) };
     crate::icons::paint(ui, rect.shrink(7.0), icon, ink, !enabled);
 }
 
-fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bool) {
+/// The accent ring that marks the keyboard-focused bottom-strip control.
+const FOCUS_RING: Color32 = Color32::from_rgb(120, 170, 230);
+
+fn paint_focus(ui: &Ui, rect: Rect, radius: CornerRadius) {
+    ui.painter().rect_stroke(rect.shrink(1.0), radius, Stroke::new(1.5, FOCUS_RING), egui::StrokeKind::Inside);
+}
+
+fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bool, focused: bool) {
     let p = ui.painter();
     let c = rect.center();
     let radius = rect.width() * 0.5;
+    if focused {
+        p.circle_stroke(c, radius + 3.5, Stroke::new(1.5, FOCUS_RING));
+    }
     if selected {
         p.circle_stroke(c, radius + 2.5, Stroke::new(2.0, Color32::WHITE));
     }

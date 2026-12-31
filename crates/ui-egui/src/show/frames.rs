@@ -115,6 +115,9 @@ struct PaintFrame {
     live: Option<CameraLayer>,
     /// Animation state for recorded Cameo pictures painted as live video frames.
     clip_states: Vec<(ShapeId, ShapeState)>,
+    /// Transformed reveal windows of the animated ancestors of each live layer (live Cameos and
+    /// recorded Cameo frames), outer to inner: `(clip, group affine, group box size)`.
+    reveals: Vec<(ShapeId, Vec<AncestorReveal>)>,
     /// One band per live layer (`overlays[k]` covers the shapes stacked above layer `k` and below
     /// layer `k + 1`, or above the top layer), rendered with a transparent background and painted
     /// over the whole slide at its stack position, so translucent static content composites once.
@@ -135,6 +138,9 @@ pub(crate) struct ShowFrames {
     queues: Option<Queues>,
     wanted: Option<WantedPreview>,
     current: Option<(FrameKey, CachedTexture)>,
+    /// The complete current slide for Presenter View and remote previews: the split base plus
+    /// the bands above the live layers and the Cameo posters, so presenters see every shape.
+    complete: Option<(FrameKey, CachedTexture)>,
     next: Option<(FrameKey, CachedTexture)>,
     prepared: Option<PaintFrame>,
     shown: Option<usize>,
@@ -322,6 +328,12 @@ impl ShowFrames {
         self.current.as_ref().map(|(_, texture)| texture)
     }
 
+    /// The complete current-slide picture for Presenter View, falling back to the current frame
+    /// when the slide has no split layers.
+    pub(crate) fn presenter_texture(&self) -> Option<&CachedTexture> {
+        self.complete.as_ref().map(|(_, texture)| texture).or_else(|| self.current.as_ref().map(|(_, texture)| texture))
+    }
+
     /// The landed preview for the currently wanted identity.
     pub(crate) fn next_texture(&self) -> Option<&CachedTexture> {
         self.next.as_ref().map(|(_, texture)| texture)
@@ -330,6 +342,13 @@ impl ShowFrames {
     /// Retained current pixels, if their texture has not been evicted.
     pub(crate) fn current_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
         let key = &self.current.as_ref()?.0;
+        self.store.as_ref()?.source(ctx, key, key.revision())
+    }
+
+    /// Retained complete current-slide pixels for remote presenter previews, falling back to the
+    /// current frame when the slide has no split layers.
+    pub(crate) fn presenter_source(&self, ctx: &Context) -> Option<Arc<FrameSource>> {
+        let key = self.complete.as_ref().map(|(key, _)| key).or_else(|| self.current.as_ref().map(|(key, _)| key))?;
         self.store.as_ref()?.source(ctx, key, key.revision())
     }
 
@@ -392,11 +411,84 @@ fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
     }
 }
 
-/// Whether a group may be split at a live child: an opaque group that casts no outer shadow.
-/// A translucent group draws as one opacity layer and a group's outer shadow is cast by the whole
-/// group, so splitting either would apply it once in the base pass and again in the band.
-pub(crate) fn splits_around_live(shape: &deckcraft_model::Shape, state: &ShapeState) -> bool {
-    state.opacity >= 0.999 && shape.effects.as_ref().and_then(|effects| effects.outer_shadow.as_ref()).is_none()
+/// Whether a group may be split at a live child: an opaque group. A translucent group draws as
+/// one opacity layer, so splitting it would apply the opacity twice and let overlapping siblings
+/// show through each other. An outer shadow is cast once in the base pass (its shadow pass draws
+/// every child, including the ones a band carries) while the band suppresses the repeated group
+/// shadow, so a shadowed group still splits and later children stay above the live frame.
+pub(crate) fn splits_around_live(_shape: &deckcraft_model::Shape, state: &ShapeState) -> bool {
+    state.opacity >= 0.999
+}
+
+/// A live layer's ancestor reveal window: the ancestor's animated clip in its own normalized box,
+/// the affine mapping that box into slide space, and the box size.
+#[derive(Clone, Copy)]
+pub(crate) struct AncestorReveal {
+    pub(crate) clip: [f64; 4],
+    pub(crate) affine: deckcraft_geom::Affine,
+    pub(crate) size: (f64, f64),
+}
+
+/// The transformed reveal windows of `id`'s animated ancestors, outer to inner. An invalid clip
+/// (an empty reveal window) hides the shape completely.
+fn ancestor_reveals(
+    shapes: &[deckcraft_model::Shape],
+    id: ShapeId,
+    anim: &impl Fn(ShapeId) -> ShapeState,
+) -> Vec<AncestorReveal> {
+    let mut ancestors = Vec::new();
+    crate::camera::group_ancestors(shapes, id, deckcraft_geom::Affine::IDENTITY, &mut ancestors);
+    let mut out = Vec::new();
+    for (ancestor, affine, size) in ancestors {
+        let Some(clip) = anim(ancestor).clip else { continue };
+        let [l, t, r, b] = clip;
+        if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
+            out.clear();
+            out.push(AncestorReveal { clip: [0.0, 0.0, 0.0, 0.0], affine, size });
+            break;
+        }
+        out.push(AncestorReveal { clip, affine, size });
+    }
+    out
+}
+
+/// Clip paint shapes to the reveal windows of their ancestors, in outer-to-inner order.
+fn clip_by_ancestors(shapes: &mut Vec<egui::Shape>, reveals: Option<&Vec<AncestorReveal>>, view: &CanvasView) {
+    let Some(reveals) = reveals else { return };
+    for reveal in reveals {
+        let [l, t, r, b] = reveal.clip;
+        if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
+            shapes.clear();
+            return;
+        }
+        let corner = |px: f64, py: f64| {
+            let q = reveal.affine * deckcraft_geom::Point::new(px * reveal.size.0, py * reveal.size.1);
+            view.to_screen(kurbo::Point::new(q.x, q.y))
+        };
+        let quad = [corner(l, t), corner(r, t), corner(r, b), corner(l, b)];
+        let shapes_taken = std::mem::take(shapes);
+        *shapes = crate::camera::clip_shapes_to_quad(shapes_taken, quad);
+        if shapes.is_empty() {
+            return;
+        }
+    }
+}
+
+/// Groups whose outer shadow the base pass already casts though the band also draws them: groups
+/// kept in both the base and the band render, so the band suppresses the duplicate shadow.
+pub(crate) fn split_shadow_groups(doc: &Presentation, slide: usize, base_skip: &[ShapeId], band_skip: &[ShapeId]) -> Vec<ShapeId> {
+    let Some(slide) = doc.slides.get(slide) else { return vec![] };
+    let mut out = Vec::new();
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+        if matches!(sh.kind, deckcraft_model::ShapeKind::Group { .. })
+            && sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some()
+            && !base_skip.contains(&sh.id)
+            && !band_skip.contains(&sh.id)
+        {
+            out.push(sh.id);
+        }
+    });
+    out
 }
 
 fn next_ink_due(doc: &Presentation, slide: usize, cutoff: u32) -> Option<u32> {
@@ -491,6 +583,7 @@ pub(crate) fn prepare(
     let mut wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
     if slide >= doc.slides.len() {
         show.frames.current = None;
+        show.frames.complete = None;
         show.frames.shown = None;
         show.frames.prepared = None;
         return wake;
@@ -639,6 +732,10 @@ pub(crate) fn prepare(
     }
     let top_order = |id: ShapeId| paint.iter().position(|&x| x == id).unwrap_or(usize::MAX);
     live_order.sort_by_key(|id| top_order(*id));
+    let reveals: Vec<(ShapeId, Vec<AncestorReveal>)> = live_order
+        .iter()
+        .map(|&id| (id, doc.slides.get(slide).map_or_else(Vec::new, |s| ancestor_reveals(&s.shapes, id, &anim))))
+        .collect();
     // A group the animation makes translucent is drawn as its own opacity layer; splitting its
     // children around a live child would apply that opacity twice and let overlapping siblings
     // show through each other, so its split stops at the group. Its children therefore stay in the
@@ -674,6 +771,10 @@ pub(crate) fn prepare(
     let incoming = if transiting {
         let mut full = key.clone();
         full.skip = Vec::new();
+        // The complete incoming image keeps the Cameo's poster: the camera paints before the
+        // transition layers, so a poster-less incoming image would cover the live frame with
+        // background pixels until the transition ends.
+        full.fill = Vec::new();
         let full = FrameKey::Frame(full);
         if animating || store.state(ctx, &full, full.revision()).shown().is_none() {
             let image = render_frame(
@@ -685,7 +786,7 @@ pub(crate) fn prepare(
                 size,
                 shape_hidden.clone(),
                 &[],
-                &fill_skip,
+                &[],
                 &times,
                 render_threads(),
                 &plays,
@@ -735,9 +836,40 @@ pub(crate) fn prepare(
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
+    show.frames.complete = if !show.presenter || (key.skip.is_empty() && key.fill.is_empty()) {
+        None
+    } else {
+        let mut full_key = key.clone();
+        full_key.skip = Vec::new();
+        full_key.fill = Vec::new();
+        let full = FrameKey::Frame(full_key);
+        let cached = (!animating).then(|| store.state(ctx, &full, full.revision()).shown()).flatten();
+        let texture = cached.unwrap_or_else(|| {
+            let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
+            let image = render_frame(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                shape_hidden.clone(),
+                &[],
+                &[],
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                backdrop.as_deref(),
+                ink_until_ms,
+            );
+            put_frame(&store, ctx, full.clone(), doc.clone(), image)
+        });
+        Some((full, texture))
+    };
     show.frames.shown = Some(slide);
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
-        show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
+        show.remote_preview = show.frames.presenter_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
     show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
     let mut overlays = Vec::with_capacity(live_order.len());
@@ -749,6 +881,7 @@ pub(crate) fn prepare(
         };
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
+            let shadow_groups = split_shadow_groups(doc, slide, &frame_skip, &skip);
             let image = render_overlay(
                 doc,
                 slide,
@@ -759,6 +892,7 @@ pub(crate) fn prepare(
                 shape_hidden.clone(),
                 &skip,
                 &fill_skip,
+                &shadow_groups,
                 &times,
                 render_threads(),
                 &plays,
@@ -775,6 +909,7 @@ pub(crate) fn prepare(
         hidden,
         live,
         clip_states,
+        reveals,
         overlays,
         incoming,
         morph: None,
@@ -994,7 +1129,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
             let clipped = cx.painter.with_clip_rect(slide_rect);
-            crate::camera::paint_cameo_clipped(&clipped, texture, shape, x.local, st.opacity, st.clip, &to_screen);
+            let effective = crate::camera::live_cameo_geometry(x, st);
+            let mut shapes = crate::camera::cameo_shapes(texture, shape, x.local, st.opacity, st.clip, effective, &to_screen);
+            let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals);
+            clip_by_ancestors(&mut shapes, reveals, &view);
+            clipped.extend(shapes);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.
@@ -1003,6 +1142,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             let reveal = state.as_ref().and_then(|state| state.clip);
             let mut video_shapes = Vec::new();
             if crate::media::paint_clip_clipped(&mut video_shapes, media, doc, frame.key.slide, *id, (doc_uid, *x, *rect, *cameo), clip, reveal) {
+                let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals);
+                clip_by_ancestors(&mut video_shapes, reveals, &view);
                 let video_clip = if clip.full_screen && media.is_playing_in(doc_uid, *id) { view.rect } else { slide_rect };
                 let mut clipped = cx.painter.with_clip_rect(video_clip);
                 if *opacity < 1.0 {
@@ -1057,5 +1198,56 @@ fn swap_old_new(source: Source) -> Source {
         Source::OldContent => Source::NewContent,
         Source::NewContent => Source::OldContent,
         Source::Black | Source::White => source,
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// An ancestor's reveal clip is carried as a window in its own box plus the affine mapping
+    /// that box into slide space, so both live and recorded Cameo frames can be clipped to it.
+    #[test]
+    fn ancestor_reveals_maps_a_group_clip_to_slide_space() {
+        let child = deckcraft_model::Shape { id: ShapeId(2), ..Default::default() };
+        let group = deckcraft_model::Shape {
+            id: ShapeId(1),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 50.0, 200.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Group {
+                children: vec![child],
+                child: deckcraft_geom::Xfrm::new(0.0, 0.0, 200.0, 100.0),
+            },
+            ..Default::default()
+        };
+        let state = |id: ShapeId| {
+            if id == ShapeId(1) {
+                ShapeState { clip: Some([0.25, 0.0, 0.75, 1.0]), ..Default::default() }
+            } else {
+                ShapeState::default()
+            }
+        };
+        let reveals = ancestor_reveals(&[group], ShapeId(2), &state);
+        assert_eq!(reveals.len(), 1, "one revealing ancestor");
+        assert_eq!(reveals[0].clip, [0.25, 0.0, 0.75, 1.0]);
+        assert_eq!(reveals[0].size, (200.0, 100.0));
+        let p = reveals[0].affine * deckcraft_geom::Point::new(0.25 * 200.0, 0.0);
+        assert!((p.x - 150.0).abs() < 1e-9 && (p.y - 50.0).abs() < 1e-9, "the clip corner lands where the group draws it: {p:?}");
+    }
+
+    /// An invalid ancestor reveal window hides the shape completely.
+    #[test]
+    fn an_invalid_ancestor_reveal_clips_everything_out() {
+        let child = deckcraft_model::Shape { id: ShapeId(2), ..Default::default() };
+        let group = deckcraft_model::Shape {
+            id: ShapeId(1),
+            xfrm: Some(deckcraft_geom::Xfrm::default()),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::default() },
+            ..Default::default()
+        };
+        let reveals = ancestor_reveals(&[group], ShapeId(2), &|_| ShapeState { clip: Some([0.5, 0.0, 0.2, 1.0]), ..Default::default() });
+        assert_eq!(reveals.len(), 1);
+        assert_eq!(reveals[0].clip, [0.0, 0.0, 0.0, 0.0], "an inverted clip becomes an empty window");
     }
 }

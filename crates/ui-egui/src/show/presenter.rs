@@ -133,7 +133,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                     (size.width.is_finite() && size.width > 0.0 && size.height.is_finite() && size.height > 0.0)
                         .then(|| Rect::new(rect.x0 / size.width, rect.y0 / size.height, rect.x1 / size.width, rect.y1 / size.height))
                 }),
-                current: show.frames.current_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
+                current: show.frames.presenter_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
                 next: match next {
                     None => NextPic::End,
                     Some(_) => show.frames.next_texture().map_or(NextPic::Pending, NextPic::Shown),
@@ -242,7 +242,7 @@ fn remote_pass(
     if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
         update_remote_grid(show, doc);
         let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
-        let current = preview(show.frames.current_source(ui.ctx())).filter(|_| !show.presenter_grid);
+        let current = preview(show.frames.presenter_source(ui.ctx())).filter(|_| !show.presenter_grid);
         let next_preview = preview(show.frames.next_source(ui.ctx())).filter(|_| next.is_some() && !show.presenter_grid);
         let snapshot = Snapshot {
             aspect: slide_aspect((zoom.size.width / zoom.size.height) as f32),

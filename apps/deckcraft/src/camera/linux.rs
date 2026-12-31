@@ -248,15 +248,19 @@ fn start_stream(
 ) -> Result<Option<Frame>, Error> {
     start_buffers(stream)?;
     stream.set_timeout(POLL_TIMEOUT);
-    let first = match stream.next() {
-        Ok((buffer, meta)) => capture_frame(buffer, meta, pixel_format, width, height, stride),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
-        Err(error) => return Err(map_io(error)),
+    let first = match first_frame(stream.next(), pixel_format, width, height, stride) {
+        First::Frame(frame) => {
+            // The driver handed over a frame: it is published, or skipped when the driver flagged
+            // it corrupt or its payload is short. The stream keeps its place either way: the next
+            // read requeues this buffer, so a dropped first frame never costs the device a buffer
+            // and never sends the startup into the wait loop that dequeues another one.
+            stream.clear_timeout();
+            return Ok(frame);
+        }
+        First::Timeout => None,
+        First::Failed(error) => return Err(error),
     };
     stream.clear_timeout();
-    if let Some(first) = first {
-        return Ok(Some(first));
-    }
     loop {
         if !wait_readable(handle, shutdown)? {
             return Ok(None);
@@ -266,6 +270,33 @@ fn start_stream(
             Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
             Err(error) => return Err(map_io(error)),
         }
+    }
+}
+
+/// The outcome of the first read of a stream.
+enum First {
+    /// A frame to publish; `None` when the driver rejected it (its buffer is requeued by the
+    /// next read, so the capture continues with the frame after it).
+    Frame(Option<Frame>),
+    /// No frame arrived before the timeout: the startup wait loop takes over.
+    Timeout,
+    /// The read failed.
+    Failed(Error),
+}
+
+/// The first frame of a stream, or why there is none: a frame the driver rejected is not a
+/// timeout, and must not send the startup into the wait loop that dequeues another buffer.
+fn first_frame<'a>(
+    read: io::Result<(&'a [u8], &'a Metadata)>,
+    pixel_format: PixelFormat,
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> First {
+    match read {
+        Ok((buffer, meta)) => First::Frame(capture_frame(buffer, meta, pixel_format, width, height, stride)),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => First::Timeout,
+        Err(error) => First::Failed(map_io(error)),
     }
 }
 
@@ -481,6 +512,34 @@ mod tests {
             payload(&buffer, &meta(8, Flags::DONE), PixelFormat::Nv12, width, height, stride).is_none(),
             "an NV12 frame without its UV plane is skipped"
         );
+    }
+
+    /// A frame the driver rejected is skipped, not a timeout: the capture continues with the
+    /// next frame instead of the startup wait loop, which would dequeue a second buffer.
+    #[test]
+    fn a_rejected_first_frame_is_not_a_timeout() {
+        let meta = |bytesused: u32, flags: Flags| Metadata {
+            bytesused,
+            flags,
+            field: 0,
+            timestamp: v4l::timestamp::Timestamp::default(),
+            sequence: 0,
+        };
+        let buffer = [7u8; 32];
+        let (width, height, stride) = (4u32, 2u32, 4u32);
+        let whole = (height as usize - 1) * stride as usize + width as usize * 4;
+        let corrupt = meta(whole as u32, Flags::DONE | Flags::ERROR);
+        assert!(
+            matches!(first_frame(Ok((&buffer, &corrupt)), PixelFormat::Rgba8, width, height, stride), First::Frame(None)),
+            "a rejected frame is skipped"
+        );
+        let good = meta(whole as u32, Flags::DONE);
+        assert!(
+            matches!(first_frame(Ok((&buffer, &good)), PixelFormat::Rgba8, width, height, stride), First::Frame(Some(_))),
+            "a usable frame is published"
+        );
+        let timeout = io::Error::from(io::ErrorKind::TimedOut);
+        assert!(matches!(first_frame(Err(timeout), PixelFormat::Rgba8, width, height, stride), First::Timeout), "a timeout waits for the first frame");
     }
 
     #[test]

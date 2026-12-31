@@ -473,12 +473,27 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     Some(ColorImage::new([width, height], pixels))
 }
 
+/// Clip paint shapes to a convex screen-space quad, dropping meshes that clip away; other shape
+/// kinds pass through.
+pub(crate) fn clip_shapes_to_quad(shapes: Vec<egui::Shape>, quad: [Pos2; 4]) -> Vec<egui::Shape> {
+    shapes
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) => {
+                let clipped = crate::media::clip_mesh_to_quad(&mesh, quad);
+                (!clipped.is_empty()).then(|| egui::Shape::mesh(clipped))
+            }
+            other => Some(other),
+        })
+        .collect()
+}
+
 /// The animated ancestors of `target`, outer to inner: each ancestor's id, the affine that maps
 /// its own box into slide space, and that box's size.
 ///
 /// The full affine is carried, not the collapsed `child_to_parent` box: a rotated group inside a
 /// scaled one keeps its own turn, so the reveal window matches the one the renderer draws.
-fn group_ancestors(shapes: &[Shape], target: ShapeId, parent: Affine, out: &mut Vec<(ShapeId, Affine, (f64, f64))>) -> bool {
+pub(crate) fn group_ancestors(shapes: &[Shape], target: ShapeId, parent: Affine, out: &mut Vec<(ShapeId, Affine, (f64, f64))>) -> bool {
     for shape in shapes {
         let Some(x) = shape.xfrm else { continue };
         if shape.id == target {
@@ -558,7 +573,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
             _ => PictureAdjust::default(),
         };
         let Some(texture) = app.camera.texture_for(ctx, &adjust) else { continue };
-        let mut shapes = cameo_shapes(&texture, shape, x.local, opacity, clip, &to_screen);
+        let geometry = live_cameo_geometry(&x, st.as_ref().unwrap_or(&ShapeState::default()));
+        let mut shapes = cameo_shapes(&texture, shape, x.local, opacity, clip, geometry, &to_screen);
         if let Some((tl, time)) = frame.as_ref() {
             let mut ancestors = Vec::new();
             group_ancestors(&slide.shapes, shape.id, Affine::IDENTITY, &mut ancestors);
@@ -574,16 +590,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 };
                 let quad = [corner(l, t), corner(r, t), corner(r, b), corner(l, b)];
-                shapes = shapes
-                    .into_iter()
-                    .filter_map(|shape| match shape {
-                        egui::Shape::Mesh(mesh) => {
-                            let clipped = crate::media::clip_mesh_to_quad(&mesh, quad);
-                            (!clipped.is_empty()).then(|| egui::Shape::mesh(clipped))
-                        }
-                        other => Some(other),
-                    })
-                    .collect();
+                shapes = clip_shapes_to_quad(shapes, quad);
                 if shapes.is_empty() {
                     break;
                 }
@@ -789,6 +796,17 @@ pub(crate) struct LiveCameo {
     pub affine: Affine,
     /// The Cameo's own local box `(w, h)` in points.
     pub local: (f64, f64),
+    /// Whether the Cameo sits inside a group. A grouped Cameo's outline is rebuilt at its
+    /// effective size on the slide, like the poster renderer and recorded playback.
+    pub grouped: bool,
+}
+
+/// The geometry a live Cameo's Camera Shape outline is built at: a grouped Cameo normalizes to
+/// its effective size (matching `Renderer::scaled_geometry` and `recorded_clip_mesh`), while an
+/// ungrouped Cameo keeps its local-size geometry.
+pub(crate) fn live_cameo_geometry(placement: &LiveCameo, state: &ShapeState) -> (f64, f64, Affine) {
+    let slide = placement.grouped.then(|| crate::media::animated_affine(placement.affine, placement.local, state));
+    crate::media::effective_geometry(crate::media::CameoPlacement { screen: Affine::IDENTITY, size: placement.local, slide })
 }
 
 /// Live Cameos on a slide, in stack order, with the composed affine and local size that place
@@ -817,7 +835,7 @@ fn collect_live_cameos<'a>(
         match &sh.kind {
             deckcraft_model::ShapeKind::Picture { .. } if !hidden => {
                 if sh.is_cameo() && crate::media::cameo_clip(sh).is_none() {
-                    out.push((sh, LiveCameo { affine: parent * x.affine(), local: (x.w, x.h) }));
+                    out.push((sh, LiveCameo { affine: parent * x.affine(), local: (x.w, x.h), grouped: depth > 0 }));
                 }
             }
             deckcraft_model::ShapeKind::Group { children, child } => {
@@ -1035,6 +1053,7 @@ fn feather_mix(p: FeatherVertex, q: FeatherVertex, distance: &dyn Fn(Pos2) -> f3
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
+#[allow(clippy::too_many_arguments)]
 fn paint_cameo(
     painter: &egui::Painter,
     texture: &TextureHandle,
@@ -1042,24 +1061,28 @@ fn paint_cameo(
     local: (f64, f64),
     opacity: f64,
     clip: Option<[f64; 4]>,
+    effective: (f64, f64, Affine),
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    painter.extend(cameo_shapes(texture, shape, local, opacity, clip, to_screen));
+    painter.extend(cameo_shapes(texture, shape, local, opacity, clip, effective, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
-fn cameo_shapes(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cameo_shapes(
     texture: &TextureHandle,
     shape: &Shape,
     local: (f64, f64),
     opacity: f64,
     clip: Option<[f64; 4]>,
+    effective: (f64, f64, Affine),
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Vec<egui::Shape> {
-    let (w, h) = local;
-    let fills = cameo_fills(shape, w, h);
+    let (gw, gh, back) = effective;
+    let to_screen_geometry = |p: Point| to_screen(back * p);
+    let fills = cameo_fills(shape, gw, gh);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
     }
@@ -1073,12 +1096,14 @@ fn cameo_shapes(
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mut mesh = cameo_mesh(&fills, local, crop, texture.id(), texture.size(), tint, to_screen);
+    let mut mesh = cameo_mesh(&fills, (gw, gh), crop, texture.id(), texture.size(), tint, &to_screen_geometry);
     if let Some(radius) = shape.effects.as_ref().and_then(|effects| effects.soft_edge).filter(|radius| *radius > 0.0) {
         let scale = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
         if scale.is_finite() && scale > 0.0 {
-            let contours: Vec<Vec<Pos2>> =
-                fills.iter().flat_map(|fill| fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect::<Vec<_>>())).collect();
+            let contours: Vec<Vec<Pos2>> = fills
+                .iter()
+                .flat_map(|fill| fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen_geometry(*p)).collect::<Vec<_>>()))
+                .collect();
             mesh = feather_mesh(&mesh, &contours, radius as f32 * scale);
         }
     }
@@ -1105,6 +1130,7 @@ fn cameo_shapes(
 
 /// [`paint_cameo`], but the caller clips the painter: the caller owns clipping because a Cameo
 /// may hang over the slide's edge or out of the zoom window.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_cameo_clipped(
     painter: &egui::Painter,
     texture: &TextureHandle,
@@ -1112,9 +1138,10 @@ pub(crate) fn paint_cameo_clipped(
     local: (f64, f64),
     opacity: f64,
     clip: Option<[f64; 4]>,
+    effective: (f64, f64, Affine),
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    paint_cameo(painter, texture, shape, local, opacity, clip, to_screen);
+    paint_cameo(painter, texture, shape, local, opacity, clip, effective, to_screen);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
@@ -2319,6 +2346,48 @@ mod tests {
         let flat = deckcraft_engine::cmd::arrange::child_to_parent(&group_x, &child, &child_x);
         let old = flat.affine() * probe;
         assert!((old.x - got.x).abs() > 1.0 || (old.y - got.y).abs() > 1.0, "the flattened box keeps the shear: ({}, {})", old.x, old.y);
+    }
+
+    /// A grouped Cameo's outline is built at its effective stretched size, matching the poster
+    /// renderer and recorded playback, instead of building local-size geometry and stretching the
+    /// rounded corners into ellipses.
+    #[test]
+    fn a_grouped_cameo_outline_is_built_at_its_effective_size() {
+        use deckcraft_model::ShapeKind;
+        let (mut shape, _) = cameo("roundRect");
+        shape.xfrm = Some(Xfrm::new(0.0, 0.0, 100.0, 100.0));
+        let child = Xfrm::new(0.0, 0.0, 100.0, 100.0);
+        let group_x = Xfrm::new(0.0, 0.0, 400.0, 100.0);
+        let group = Shape {
+            id: ShapeId(902),
+            xfrm: Some(group_x),
+            kind: ShapeKind::Group { children: vec![shape.clone()], child },
+            geom: deckcraft_model::Geom::preset("rect"),
+            ..Shape::default()
+        };
+        let placed = cameo_boxes(std::slice::from_ref(&group));
+        assert_eq!(placed.len(), 1, "the grouped Cameo is a live layer");
+        assert!(placed[0].1.grouped, "the Cameo is inside a group");
+        assert_eq!(placed[0].1.local, (100.0, 100.0), "its own local box");
+        let state = ShapeState::default();
+        let (gw, gh, back) = live_cameo_geometry(&placed[0].1, &state);
+        assert!((gw - 400.0).abs() < 1e-9 && (gh - 100.0).abs() < 1e-9, "effective size is the stretched box: {gw}x{gh}");
+        let p = back * Point::new(200.0, 50.0);
+        assert!((p.x - 50.0).abs() < 1e-9 && (p.y - 50.0).abs() < 1e-9, "the back affine maps effective geometry to local space");
+        let fills = cameo_fills(&shape, gw, gh);
+        let points: Vec<Point> = fills.iter().flat_map(|f| f.contours.iter().flatten().copied()).collect();
+        assert!(
+            points.iter().any(|p| p.x > 0.0 && p.x < 12.0 && p.y > 0.0 && p.y < 12.0 && (p.x - p.y).abs() < 1.0),
+            "the effective outline keeps a round corner arc instead of an ellipse stretched 4:1"
+        );
+        // A top-level Cameo keeps its local-size geometry.
+        let (mut single, x) = cameo("roundRect");
+        single.xfrm = Some(x);
+        let placed = cameo_boxes(std::slice::from_ref(&single));
+        assert!(!placed[0].1.grouped);
+        let (gw, gh, back) = live_cameo_geometry(&placed[0].1, &state);
+        assert_eq!((gw, gh), (x.w, x.h), "an ungrouped Cameo keeps its local outline");
+        assert_eq!(back, Affine::IDENTITY);
     }
 
     /// A recorded Cameo plays its clip in the picture frame; it is not a live camera layer, so

@@ -131,3 +131,38 @@ fn apply_to_all_slides_styles_every_cameo() {
         assert!(sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some());
     }
 }
+
+/// Style comparison ignores ordinary selected shapes: a rectangle beside a styled Cameo must
+/// not clear the gallery highlight that a later re-application cannot restore.
+#[test]
+fn a_selected_rectangle_does_not_clear_the_cameo_style_highlight() {
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let cameo = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("camera.style", &json!({"style": "centerShadowCircle", "ids": [cameo]})).unwrap();
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 100, 120, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [cameo, rect]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1920.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Camera Format".into();
+    h.run_steps(4);
+    assert_eq!(
+        h.get_by_label("Center Shadow Circle").accesskit_node().is_selected(),
+        Some(true),
+        "the selected Cameo's style stays highlighted beside an ordinary rectangle"
+    );
+}
+
+/// Camera Style tile labels are translated at the call site, like the other Camera Format
+/// captions.
+#[test]
+fn the_camera_style_gallery_labels_follow_the_language() {
+    const DE: &str = "@id\tlanguage.name\tDeutsch
+\tCenter Shadow Circle\tMitten-Schatten-Kreis
+";
+    crate::i18n::use_fixture("de", DE);
+    let (mut h, _) = cameo_app(1920.0);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label("Mitten-Schatten-Kreis").is_some(), "the style tile is translated");
+    assert!(h.query_by_label("Center Shadow Circle").is_none(), "the English style label must not remain");
+}

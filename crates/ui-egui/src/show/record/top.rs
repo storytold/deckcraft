@@ -116,7 +116,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                         show.mic_ok = false;
                         show.clear_mic_start();
                     }
-                    rec.toggle_record(show, now);
+                    super::toggle_take(app, show, rec, now);
                     if !was_idle {
                         stopped_this_frame = true;
                     }
@@ -190,7 +190,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         show.bind_take_slide(doc, show.state.slide);
     }
     let was_idle = rec.status == RecordStatus::Idle;
-    let started = record::ui(&mut right_ui, show, rec, now, !injected);
+    let started = record::ui(app, &mut right_ui, show, rec, now, !injected);
     if started && was_idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc);
     }

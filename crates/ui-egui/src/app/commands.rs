@@ -45,14 +45,34 @@ fn is_serializing_save(id: &str, params: &Value) -> bool {
 /// have yet: a save without a path opens a picker, and a recording take settled before that
 /// picker is answered would be committed with nothing written.
 fn needs_destination(id: &str, params: &Value, doc_path: Option<&str>) -> bool {
+    let mut destination = doc_path.map(str::to_owned);
+    scan_needs_destination(id, params, &mut destination)
+}
+
+/// Walk a command (or batch) in execution order, carrying the save destination a `file.saveAs`
+/// or `file.save` with a path establishes so a later pathless `file.save` in the same batch no
+/// longer asks for a picker.
+fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<String>) -> bool {
     match id {
-        "file.saveAs" | "file.saveTemplate" => params.get("path").and_then(Value::as_str).is_none(),
-        "file.save" => params.get("path").and_then(Value::as_str).is_none() && doc_path.is_none(),
+        "file.saveAs" | "file.saveTemplate" => match params.get("path").and_then(Value::as_str) {
+            Some(path) => {
+                *destination = Some(path.to_owned());
+                false
+            }
+            None => true,
+        },
+        "file.save" => match params.get("path").and_then(Value::as_str) {
+            Some(path) => {
+                *destination = Some(path.to_owned());
+                false
+            }
+            None => destination.is_none(),
+        },
         "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
             commands.iter().any(|command| {
                 let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
                 let cparams = command.get("params").unwrap_or(&Value::Null);
-                needs_destination(cid, cparams, doc_path)
+                scan_needs_destination(cid, cparams, destination)
             })
         }),
         _ => false,

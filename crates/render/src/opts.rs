@@ -91,6 +91,9 @@ pub struct RenderOpts<'a> {
     pub skip: &'a [ShapeId],
     /// Don't draw these shapes' fill/content, but keep their outline and effects.
     pub skip_fill: &'a [ShapeId],
+    /// Groups whose outer shadow this pass must not cast again: the base pass already drew it
+    /// with all their children, including the ones this band render carries.
+    pub skip_group_shadow: &'a [ShapeId],
     /// Hide the text of this shape (the UI draws it while editing).
     pub skip_text: Option<ShapeId>,
     /// Text being edited: replace its prompt with gray markers on empty list paragraphs.
@@ -131,6 +134,7 @@ impl RenderOpts<'_> {
             state: self.state,
             skip: self.skip,
             skip_fill: self.skip_fill,
+            skip_group_shadow: self.skip_group_shadow,
             skip_text: self.skip_text,
             editing_text: self.editing_text,
             gif_times: self.gif_times,
@@ -156,6 +160,7 @@ impl Default for RenderOpts<'_> {
             state: None,
             skip: &[],
             skip_fill: &[],
+            skip_group_shadow: &[],
             skip_text: None,
             editing_text: None,
             gif_times: &[],

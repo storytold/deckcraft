@@ -23,7 +23,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
     let current: Option<String> = app.session.active().and_then(|d| {
-        let selected = d.selected_shapes();
+        let selected: Vec<_> = d.selected_shapes().into_iter().filter(|sh| sh.is_cameo()).collect();
         let mut styles = selected.iter().map(|sh| style_of(sh));
         let first = styles.next().flatten();
         (first.is_some() && styles.all(|style| style == first)).then(|| first.unwrap_or_default().to_owned())
@@ -35,7 +35,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let items: Vec<_> = STYLES
             .iter()
             .zip(&paints)
-            .map(|(style, paint)| GalleryItem { key: style.id.to_owned(), label: style.label.into(), face: GalleryFace::Paint(paint) })
+            .map(|(style, paint)| GalleryItem { key: style.id.to_owned(), label: tl!(style.label).into(), face: GalleryFace::Paint(paint) })
             .collect();
         let out = Gallery::<String>::new(tl!("Camera Styles"), &items, current.as_ref()).tiles(9, 3).aspect(ThumbAspect::new(40, 34)).show(ui);
         if let Some(id) = out.picked {

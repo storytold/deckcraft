@@ -1650,8 +1650,15 @@ fn write_cameo_video_node(
     let level = vol.map(|v| (v.clamp(0.0, 1.0) * 100_000.0).round() as u32).unwrap_or(100_000).to_string();
     let spid_s = spid.to_string();
     let delay = if entry { "0" } else { "indefinite" };
-    let show = if entry { "0" } else { "1" };
-    w.open("p:video", &[]);
+    // Retained playback keeps the poster's visibility it was imported with; a new recording
+    // without retained settings hides it while autoplaying and shows it while waiting for a click.
+    let show = match playback {
+        Some(clip) => if clip.hide_while_not_playing { "0" } else { "1" },
+        None => if entry { "0" } else { "1" },
+    };
+    let full_screen = playback.is_some_and(|clip| clip.full_screen);
+    let video_attrs: &[(&str, &str)] = if full_screen { &[("fullScrn", "1")] } else { &[] };
+    w.open("p:video", video_attrs);
     w.open("p:cMediaNode", &[("vol", level.as_str()), ("showWhenStopped", show)]);
     *id = id.saturating_add(1);
     let node_id = id.to_string();

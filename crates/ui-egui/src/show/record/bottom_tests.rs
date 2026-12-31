@@ -301,3 +301,36 @@ fn a_colour_keeps_the_highlighter_selected() {
     assert_eq!(h.state().1.ink.color, 5);
     assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[5]));
 }
+
+#[test]
+fn a_focused_bottom_control_paints_a_distinct_focus_ring() {
+    let ctx = egui::Context::default();
+    let mut nav_ring = false;
+    let mut swatch_ring = false;
+    for _ in 0..2 {
+        let out = ctx.run(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 120.0))), ..Default::default() },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(30.0, 34.0));
+                    let id = ui.make_persistent_id("focus_test_nav");
+                    let resp = ui.interact(rect, id, Sense::click());
+                    if !resp.has_focus() {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    paint_nav(ui, &resp, "▶", true);
+                    paint_swatch(ui, Rect::from_min_size(pos2(60.0, 14.0), vec2(16.0, 16.0)), INK_COLORS[0], false, false, true);
+                });
+            },
+        );
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(r) if r.stroke.width > 1.0 && r.stroke.color == FOCUS_RING => nav_ring = true,
+                egui::Shape::Circle(c) if c.stroke.color == FOCUS_RING => swatch_ring = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(nav_ring, "a keyboard-focused navigation control paints a visible focus ring");
+    assert!(swatch_ring, "a keyboard-focused swatch paints a visible focus ring");
+}
