@@ -3976,16 +3976,17 @@ fn chart_trendline_uses_line_style_and_respects_no_fill() {
         }
     }
 
-    // Wide trendline strokes must clip to the plot area rather than spilling outside the chart.
+    // Wide trendline strokes must clip to the plot area (inside chart margins and axis gutters),
+    // not merely to the outer chart frame (40..340, 40..240).
     let wide =
         Trendline { kind: TrendlineType::Linear, line: Some(Line::solid(ColorRef::rgb(Rgba::rgb(0xDC, 0x4A, 0x3D)), 60.0)), ..Default::default() };
     let img_wide = render(base_chart(Some(wide)), 924);
     for y in 0..img_wide.height {
         for x in 0..img_wide.width {
-            let outside_chart = !(40..340).contains(&x) || !(40..240).contains(&y);
-            if outside_chart {
+            let outside_plot = !(65..328).contains(&x) || !(48..216).contains(&y);
+            if outside_plot {
                 let px = img_wide.pixel(x, y);
-                assert!(!(px[0] > 180 && px[1] < 100 && px[2] < 100), "wide trendline leaked outside chart at ({x}, {y}): {px:?}");
+                assert!(!(px[0] > 180 && px[1] < 100 && px[2] < 100), "wide trendline leaked outside plot area at ({x}, {y}): {px:?}");
             }
         }
     }
