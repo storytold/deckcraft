@@ -60,6 +60,9 @@ pub mod prop {
     pub const NAME: u16 = 0x0380;
     pub const DESCRIPTION: u16 = 0x0381;
     pub const GROUP_BOOLS: u16 = 0x03BF;
+    /// The properties whose value is an array: a freeform's points, segments, connection sites
+    /// and their angles, adjust handles, guides and text boxes, a gradient's colours, a line's dashes.
+    pub const ARRAYS: [u16; 9] = [VERTICES, SEGMENT_INFO, 0x0151, 0x0152, 0x0155, 0x0156, 0x0157, 0x0197, 0x01CF];
 }
 
 /// One property value: the 32-bit operand and, for complex properties, the extra bytes.
@@ -75,6 +78,16 @@ pub struct Props<'a> {
     map: HashMap<u16, PropVal<'a>>,
 }
 
+/// The bytes of an array property whose elements are two 2-byte halves (`cbElem` 0xFFF0): its
+/// stated length then leaves out the array's own six-byte header.
+fn array_len(pid: u16, r: &Rec, at: usize) -> Option<usize> {
+    let halves = r.u16(at.checked_add(4)?)? == 0xFFF0;
+    if !halves || !prop::ARRAYS.contains(&pid) {
+        return None;
+    }
+    usize::from(r.u16(at)?).checked_mul(4)?.checked_add(6)
+}
+
 impl<'a> Props<'a> {
     /// Read one `FOPT` body: `count` 6-byte entries then the complex data in entry order. Entries
     /// already present are kept (the caller adds the most specific table first).
@@ -86,7 +99,7 @@ impl<'a> Props<'a> {
             let is_complex = id & 0x8000 != 0;
             let pid = id & 0x3FFF;
             let complex = if is_complex {
-                let len = op as usize;
+                let len = array_len(pid, r, complex_at).unwrap_or(op as usize);
                 let data = r.data.get(complex_at..complex_at.saturating_add(len).min(r.data.len()));
                 complex_at = complex_at.saturating_add(len);
                 data

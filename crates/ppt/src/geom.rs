@@ -1,8 +1,10 @@
 //! Shape geometry: OfficeArt shape types (`MSOSPT`, [MS-ODRAW] §2.4.24) as DrawingML preset
 //! names, and freeform paths from the vertices and segment properties (§2.3.6).
 
+use deckcraft_geom::preset::FillMode;
 use deckcraft_model::{CustomPath, Geom};
 
+use crate::adjust;
 use crate::draw::{Props, prop};
 
 /// The preset for a shape type, `None` for a freeform (`msosptNotPrimitive`) or a type with no
@@ -165,27 +167,28 @@ pub fn is_connector(shape_type: u16) -> bool {
     (32..=40).contains(&shape_type)
 }
 
-/// The geometry of a shape: its preset (checked against the presets DeckCraft draws, with a
-/// rounded rectangle's corner carried over), else its freeform path, else a rectangle.
-pub fn geometry(shape_type: u16, props: &Props) -> Geom {
-    if let Some(name) = preset_name(shape_type).filter(|n| deckcraft_geom::preset::build(n, 100.0, 100.0, &[]).is_some()) {
-        let mut adj = vec![];
-        // A rounded rectangle's corner: a 21600 coordinate in OfficeArt, a 100000 fraction of the
-        // shorter side in DrawingML.
-        if shape_type == 2
-            && let Some(v) = props.get(prop::ADJUST_VALUE)
-        {
-            adj.push(f64::from(v as i32).clamp(0.0, 10800.0) / 21600.0 * 100_000.0);
-        }
-        return Geom::Preset { name: name.into(), adj };
+/// The geometry of a shape `w` by `h`: its freeform path, else its preset (checked against the presets
+/// DeckCraft draws) with its adjustments, else a rectangle.
+pub fn geometry(shape_type: u16, props: &Props, w: f64, h: f64) -> Geom {
+    let value = |i: usize| u16::try_from(i).ok().and_then(|i| props.get(prop::ADJUST_VALUE + i)).map(|v| v as i32);
+    if let Some(paths) = adjust::outline(shape_type, value, props.get(prop::GEO_RIGHT), props.get(prop::GEO_BOTTOM)) {
+        return Geom::Custom { paths };
     }
-    custom_path(props).map(|paths| Geom::Custom { paths }).unwrap_or_default()
+    // A shape with vertices of its own is a freeform, whatever its type: newer versions save the ones
+    // that older versions had no type for as one they won't change.
+    if let Some(paths) = custom_path(props) {
+        return Geom::Custom { paths };
+    }
+    if let Some(name) = preset_name(shape_type).filter(|n| deckcraft_geom::preset::build(n, 100.0, 100.0, &[]).is_some()) {
+        return Geom::Preset { name: name.into(), adj: adjust::preset_adj(shape_type, w, h, value) };
+    }
+    Geom::default()
 }
 
 /// Segments followed at most in one path.
 const MAX_SEGMENTS: usize = 1 << 16;
 
-/// A freeform's path in its geometry box.
+/// A freeform's paths in its geometry box, each filled and outlined on its own.
 fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
     let (size, verts) = props.array(prop::VERTICES)?;
     let points: Vec<(f64, f64)> = match size {
@@ -203,7 +206,9 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
             .collect(),
         _ => return None,
     };
-    if points.is_empty() {
+    // A place that is a formula's result (`0x8000` and its number) is not worked out.
+    let formula = |v: f64| size == 8 && (v as i32) as u32 >> 16 == 0x8000;
+    if points.is_empty() || points.iter().any(|p| formula(p.0) || formula(p.1)) {
         return None;
     }
     let left = f64::from(props.get(prop::GEO_LEFT).unwrap_or(0) as i32);
@@ -212,13 +217,17 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
     let bottom = f64::from(props.get(prop::GEO_BOTTOM).unwrap_or(21600) as i32);
     let (w, h) = ((right - left).abs().max(1.0), (bottom - top).abs().max(1.0));
     let mut pts = points.iter().map(|(x, y)| (x - left, y - top));
-    let mut d = String::new();
-    let mut push = |cmd: &str, ps: &[(f64, f64)]| {
-        d.push_str(cmd);
-        for (x, y) in ps {
-            d.push_str(&format!(" {x} {y}"));
+    let mut paths = vec![];
+    let blank = || CustomPath { w, h, ..Default::default() };
+    let mut path = blank();
+    let push = |path: &mut CustomPath, cmd: &str, ps: &[(f64, f64)]| {
+        if !path.d.is_empty() {
+            path.d.push(' ');
         }
-        d.push(' ');
+        path.d.push_str(cmd);
+        for (x, y) in ps {
+            path.d.push_str(&format!(" {x} {y}"));
+        }
     };
     match props.array(prop::SEGMENT_INFO) {
         Some((2, segs)) => {
@@ -230,7 +239,7 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
                     0 => {
                         for _ in 0..count.max(1) {
                             let Some(p) = pts.next() else { break };
-                            push("L", &[p]);
+                            push(&mut path, "L", &[p]);
                         }
                     }
                     // curveTo: three points per segment
@@ -240,35 +249,65 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
                             if ps.len() < 3 {
                                 break;
                             }
-                            push("C", &ps);
+                            push(&mut path, "C", &ps);
                         }
                     }
                     2 => {
                         let Some(p) = pts.next() else { break };
-                        push("M", &[p]);
+                        push(&mut path, "M", &[p]);
                     }
-                    3 => push("Z", &[]),
-                    4 => break,
-                    // Escapes (arcs, fill/stroke switches) carry no points we draw.
+                    3 => push(&mut path, "Z", &[]),
+                    // The end of this path; another may come after it.
+                    4 => paths.push(std::mem::replace(&mut path, blank())),
+                    5 => {
+                        let count = usize::from(v & 0xFF);
+                        match v >> 8 & 0x1F {
+                            // Arcs, on from the last point or on their own, against the clock and with it.
+                            escape @ 3..=6 => {
+                                for _ in 0..count / 4 {
+                                    let ps: Vec<_> = pts.by_ref().take(4).collect();
+                                    let Ok(ps) = <[_; 4]>::try_from(ps) else { break };
+                                    let first = if escape % 2 == 0 || path.d.is_empty() { "M" } else { "L" };
+                                    for (i, p) in arc(ps, escape >= 5).into_iter().enumerate() {
+                                        push(&mut path, if i == 0 { first } else { "L" }, &[p]);
+                                    }
+                                }
+                            }
+                            1 | 2 | 7..=9 => pts.by_ref().take(count).for_each(drop),
+                            10 => path.fill = FillMode::None,
+                            11 => path.stroke = false,
+                            // How the points can be edited.
+                            _ => {}
+                        }
+                    }
                     _ => {}
                 }
             }
         }
         // No segments: a polyline through every vertex.
         _ => {
-            if let Some(p) = pts.next() {
-                push("M", &[p]);
-            }
-            for p in pts {
-                push("L", &[p]);
+            for (i, p) in pts.enumerate() {
+                push(&mut path, if i == 0 { "M" } else { "L" }, &[p]);
             }
         }
     }
-    let d = d.trim_end().to_string();
-    if !d.starts_with('M') {
-        return None;
+    paths.push(path);
+    paths.retain(|p| p.d.starts_with('M'));
+    Some(paths).filter(|p| !p.is_empty())
+}
+
+/// Points along the ellipse in the box from `a` to `b`, from where the line from its middle to `start`
+/// crosses it to where the one to `end` does.
+fn arc([a, b, start, end]: [(f64, f64); 4], clockwise: bool) -> Vec<(f64, f64)> {
+    let (cx, cy) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let (rx, ry) = (((b.0 - a.0) / 2.0).abs().max(0.5), ((b.1 - a.1) / 2.0).abs().max(0.5));
+    let angle = |p: (f64, f64)| ((p.1 - cy) / ry).atan2((p.0 - cx) / rx).to_degrees();
+    let (from, to) = if clockwise { (start, end) } else { (end, start) };
+    let mut points: Vec<_> = adjust::around((0.0, 0.0), 1.0, angle(from), angle(to)).iter().map(|(x, y)| (cx + x * rx, cy + y * ry)).collect();
+    if !clockwise {
+        points.reverse();
     }
-    Some(vec![CustomPath { w, h, d, ..Default::default() }])
+    points
 }
 
 #[cfg(test)]
@@ -303,6 +342,40 @@ mod tests {
         }
     }
 
+    fn freeform(verts: &[(i16, i16)], segs: &[u16]) -> Vec<CustomPath> {
+        let v = array(4, &verts.iter().flat_map(|(x, y)| [x.to_le_bytes(), y.to_le_bytes()].concat()).collect::<Vec<u8>>());
+        let s = array(2, &segs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        let sizes = [(0x8000 | prop::VERTICES, v.len() as u32), (0x8000 | prop::SEGMENT_INFO, s.len() as u32)];
+        let t = props(&[&[(prop::GEO_RIGHT, 100), (prop::GEO_BOTTOM, 100)][..], &sizes].concat(), &[v, s].concat());
+        let mut p = Props::default();
+        p.add_table(&Rec::at(&t, 0).unwrap());
+        let Geom::Custom { paths } = geometry(0, &p, 100.0, 100.0) else { panic!("not custom") };
+        paths
+    }
+
+    /// A shape of several paths, as a box with a line in it: the line isn't filled.
+    #[test]
+    fn reads_every_path_of_a_freeform() {
+        let verts = [(0, 0), (100, 0), (100, 100), (50, 0), (50, 100)];
+        let paths = freeform(&verts, &[0x4000, 0x0002, 0x6001, 0x8000, 0x4000, 0x0001, 0xAA00, 0x8000]);
+        let d: Vec<_> = paths.iter().map(|p| p.d.as_str()).collect();
+        assert_eq!(d, ["M 0 0 L 100 0 L 100 100 Z", "M 50 0 L 50 100"]);
+        assert_eq!((paths[0].fill == FillMode::None, paths[1].fill == FillMode::None), (false, true));
+    }
+
+    /// Half of the ellipse in the box, over or under its middle by the way round it goes.
+    #[test]
+    fn an_arc_goes_the_way_it_says() {
+        let through = |escape: u16| {
+            let paths = freeform(&[(0, 0), (100, 100), (0, 50), (100, 50)], &[0xA004 | escape << 8, 0x8000]);
+            let ys: Vec<f64> = paths[0].d.split_whitespace().filter_map(|v| v.parse().ok()).skip(1).step_by(2).collect();
+            (ys[0], ys[ys.len() / 2], ys[ys.len() - 1])
+        };
+        let ((from, over, to), (_, under, _)) = (through(6), through(4));
+        assert!((from - 50.0).abs() < 1.0 && (to - 50.0).abs() < 1.0, "{from} {to}");
+        assert!(over < 1.0 && under > 99.0, "{over} {under}");
+    }
+
     #[test]
     fn reads_a_freeform_triangle() {
         let verts: Vec<u8> = [(0i16, 100i16), (50, 0), (100, 100)].iter().flat_map(|(x, y)| [x.to_le_bytes(), y.to_le_bytes()].concat()).collect();
@@ -321,9 +394,35 @@ mod tests {
         );
         let mut p = Props::default();
         p.add_table(&Rec::at(&t, 0).unwrap());
-        let Geom::Custom { paths } = geometry(0, &p) else { panic!("not custom") };
+        let Geom::Custom { paths } = geometry(0, &p, 100.0, 100.0) else { panic!("not custom") };
         assert_eq!(paths[0].d, "M 0 100 L 50 0 L 100 100 Z");
         assert_eq!((paths[0].w, paths[0].h), (100.0, 100.0));
+    }
+
+    /// The size of an array of points stored as two halves leaves out its header, so what follows
+    /// it starts six bytes later. A freeform saved under another shape's type is still a freeform.
+    #[test]
+    fn reads_points_whose_size_leaves_out_the_header() {
+        let verts: Vec<u8> = [(0i16, 100i16), (50, 0), (100, 100)].iter().flat_map(|(x, y)| [x.to_le_bytes(), y.to_le_bytes()].concat()).collect();
+        let segs: Vec<u8> = [0x4000u16, 0x0002, 0x6001, 0x8000].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut v = array(4, &verts);
+        v[4..6].copy_from_slice(&0xFFF0u16.to_le_bytes());
+        let s = array(2, &segs);
+        let t = props(
+            &[
+                (prop::GEO_RIGHT, 100),
+                (prop::GEO_BOTTOM, 100),
+                (0x8000 | prop::VERTICES, verts.len() as u32),
+                (0x8000 | prop::SEGMENT_INFO, s.len() as u32),
+            ],
+            &[v, s].concat(),
+        );
+        let mut p = Props::default();
+        p.add_table(&Rec::at(&t, 0).unwrap());
+        for shape_type in [0, 100] {
+            let Geom::Custom { paths } = geometry(shape_type, &p, 100.0, 100.0) else { panic!("not custom") };
+            assert_eq!(paths[0].d, "M 0 100 L 50 0 L 100 100 Z");
+        }
     }
 
     #[test]
@@ -331,7 +430,7 @@ mod tests {
         let t = props(&[(prop::ADJUST_VALUE, 5400)], &[]);
         let mut p = Props::default();
         p.add_table(&Rec::at(&t, 0).unwrap());
-        assert_eq!(geometry(2, &p), Geom::Preset { name: "roundRect".into(), adj: vec![25000.0] });
-        assert_eq!(geometry(9999, &Props::default()), Geom::default());
+        assert_eq!(geometry(2, &p, 100.0, 100.0), Geom::Preset { name: "roundRect".into(), adj: vec![25000.0] });
+        assert_eq!(geometry(9999, &Props::default(), 100.0, 100.0), Geom::default());
     }
 }
