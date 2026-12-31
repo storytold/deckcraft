@@ -161,7 +161,7 @@ pub(super) fn size_position(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     edit_geometry(s, p, SIZE_POS, |sh| {
-        let framed = holds_table_or_chart(sh);
+        let framed = holds_frame(sh);
         if let Some(x) = sh.xfrm.as_mut() {
             let mut next = *x;
             apply_size(&mut next, spec);
@@ -175,16 +175,26 @@ pub(super) fn size_position(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-pub(crate) const NO_TURN: &str = "a table or chart cannot be rotated or flipped";
+pub(crate) const NO_TURN: &str = "a table, chart, diagram or embedded object cannot be rotated or flipped";
 
-/// A .pptx file keeps no rotation or flip for a table or chart. A group counts too: ungrouping
-/// would hand its rotation or flip to them.
-pub(crate) fn holds_table_or_chart(sh: &deckcraft_model::Shape) -> bool {
+/// A .pptx file keeps no rotation or flip for what it has in a graphic frame: a table, a chart, a
+/// diagram or an embedded object. A group counts too: ungrouping would hand its rotation or flip
+/// to them.
+pub(crate) fn holds_frame(sh: &deckcraft_model::Shape) -> bool {
     let mut found = false;
-    deckcraft_model::walk(std::slice::from_ref(sh), &mut |x, _| {
-        found |= matches!(x.kind, deckcraft_model::ShapeKind::Table(_) | deckcraft_model::ShapeKind::Chart(_));
-    });
+    deckcraft_model::walk(std::slice::from_ref(sh), &mut |x, _| found |= in_frame(x));
     found
+}
+
+/// Is it one of those itself?
+pub(crate) fn in_frame(sh: &deckcraft_model::Shape) -> bool {
+    use deckcraft_model::ShapeKind::{Chart, Opaque, Table};
+    match &sh.kind {
+        Table(_) | Chart(_) => true,
+        // Ink and zooms are kept in the same way, but turn as the picture they show.
+        Opaque { xml, .. } => xml.trim_start().starts_with("<p:graphicFrame"),
+        _ => sh.diagram.is_some(),
+    }
 }
 
 pub(super) fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -202,7 +212,7 @@ pub(super) fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (abs, by) = (f64_param(p, "deg"), f64_param(p, "by"));
     let out = edit_geometry(s, p, "shape.rotate", |sh| {
-        let framed = holds_table_or_chart(sh);
+        let framed = holds_frame(sh);
         if let Some(x) = sh.xfrm.as_mut() {
             let r = abs.unwrap_or(x.rot) + by.unwrap_or(0.0);
             let r = norm_turn(r);
@@ -238,7 +248,7 @@ pub(super) fn flip(s: &mut Session, p: &Value) -> Result<Value> {
         if graphic {
             return Err(bad("shape.flip", "Flip is not available for a Diagram graphic; use `smartArt.layout` to change how it is laid out"));
         }
-        if holds_table_or_chart(sh) {
+        if holds_frame(sh) {
             return Err(bad("shape.flip", NO_TURN));
         }
         if let Some(x) = sh.xfrm.as_mut() {

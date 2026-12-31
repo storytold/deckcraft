@@ -24,7 +24,7 @@ pub(super) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let body = match (&sh.kind, cell) {
         (ShapeKind::Table(t), Some((r, c))) => t.cell(r, c).map(|x| x.text.clone()).ok_or_else(|| bad("text.edit", "no such cell"))?,
         (ShapeKind::Table(_), None) => return Err(bad("text.edit", "say which `cell` of the table")),
-        (ShapeKind::Shape | ShapeKind::Connector { .. }, _) => sh.text.clone().unwrap_or_default(),
+        (ShapeKind::Shape, _) => sh.text.clone().unwrap_or_default(),
         _ => return Err(bad("text.edit", "this object doesn't hold text")),
     };
     let at = pos_param(p, "at").unwrap_or_else(|| ed::end(&body));
@@ -226,5 +226,20 @@ mod rtl_promote_tests {
         let mut p = para("Hello مرحبا");
         promote_rtl_if_needed(&mut p, &[false; 9]);
         assert_eq!((p.props.rtl, p.props.align), (None, None));
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use serde_json::json;
+
+    /// A file keeps no text on a line, so there is nowhere to type.
+    #[test]
+    fn a_line_takes_no_text() {
+        let mut s = crate::Session::with_new();
+        s.execute("shape.insert", &json!({"preset": "straightConnector1", "rect": [10, 10, 200, 100]})).unwrap();
+        assert!(s.execute("text.edit", &json!({})).is_err());
+        let st = s.doc().unwrap();
+        assert!(st.selection.text.is_none() && st.doc.slides[st.selection.slide].shapes.last().unwrap().text.is_none());
     }
 }
