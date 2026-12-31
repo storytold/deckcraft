@@ -432,6 +432,52 @@ impl InkCutoffs {
     }
 }
 
+/// Whether `s` is or contains recorded ink.
+fn has_ink(s: &Shape) -> bool {
+    match &s.kind {
+        ShapeKind::Ink { .. } => true,
+        ShapeKind::Group { children, .. } => children.iter().any(has_ink),
+        _ => false,
+    }
+}
+
+/// Whether `s` paints anything: ink needs a stroke, a group a visible child, anything else paints.
+fn has_visible(s: &Shape) -> bool {
+    match &s.kind {
+        ShapeKind::Ink { strokes } => !strokes.is_empty(),
+        ShapeKind::Group { children, .. } => children.iter().any(has_visible),
+        _ => true,
+    }
+}
+
+/// Split the timed ink of two identical shapes (or groups) by the two recording clocks: the
+/// outgoing copy keeps only strokes its own clock shows, the incoming copy every stroke its own
+/// clock shows, so a stroke visible under both is drawn once. Ordinary children stay with the
+/// incoming copy only, so they are drawn once too. Returns whether the outgoing copy kept ink.
+fn split_ink(old: &mut Shape, new: &mut Shape, ink: InkCutoffs) -> bool {
+    match (&mut old.kind, &mut new.kind) {
+        (ShapeKind::Ink { strokes: os }, ShapeKind::Ink { strokes: ns }) => {
+            ns.retain(|k| InkCutoffs::shows(k.at_ms, ink.new_ms));
+            os.retain(|k| InkCutoffs::shows(k.at_ms, ink.old_ms) && !InkCutoffs::shows(k.at_ms, ink.new_ms));
+            !os.is_empty()
+        }
+        (ShapeKind::Group { children: oc, .. }, ShapeKind::Group { children: nc, .. }) if oc.len() == nc.len() => {
+            let mut kept = Vec::with_capacity(oc.len());
+            let mut any = false;
+            for (o, n) in oc.iter_mut().zip(nc.iter_mut()) {
+                if split_ink(o, n, ink) {
+                    any = true;
+                    kept.push(o.clone());
+                }
+            }
+            *oc = kept;
+            nc.retain(has_visible);
+            any
+        }
+        _ => false,
+    }
+}
+
 /// Morph frame from slide `a` to slide `b` at progress `t` (0..1, eased here). Paired shapes
 /// ([`morph_pairs`]) move along [`morph_xfrm`]; when they differ only in solid fill colour the
 /// colour blends, when pictures differ only in crop the crop morphs ([`morph_crop`]), when only
@@ -525,6 +571,27 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
         };
         let reshape = reshaped(sa, sb);
         let recrop = recropped(sa, sb);
+        // An identical group on a duplicated slide (every descendant has a new id) keeps its
+        // ordinary children drawn once, but its recorded ink is filtered by each slide's clock:
+        // the outgoing copy carries the strokes only its clock shows, the incoming copy the rest.
+        if content(sa) == content(sb) && has_ink(sa) {
+            let mut m = Shape { xfrm: x, ..sb.clone() };
+            if let (Some(fa), Some(fb)) = (solid_color(ca.as_ref(), sa), solid_color(cb.as_ref(), sb))
+                && fa != fb
+            {
+                m.fill = Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s))));
+            }
+            // The incoming copy carries the group's fill once; the outgoing copy exists only to
+            // paint the strokes the incoming clock hides.
+            let mut old_sh = Shape { xfrm: x, fill: None, ..sa.clone() };
+            if split_ink(&mut old_sh, &mut m, ink) {
+                push(old_sh, true, 1.0);
+            }
+            if has_visible(&m) {
+                push(m, false, 1.0);
+            }
+            continue;
+        }
         if reshape || recrop || content(sa) == content(sb) {
             let mut m = Shape { xfrm: x, ..sb.clone() };
             if recrop && let ShapeKind::Picture { fill } = &mut m.kind {

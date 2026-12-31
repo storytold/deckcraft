@@ -186,6 +186,8 @@ impl SlideApp {
             squiggles,
             thesaurus_query: String::new(),
             show: None,
+            take_notice: None,
+            take_close: false,
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
@@ -234,64 +236,80 @@ impl SlideApp {
         self.print_previews.cleanup();
     }
 
-    /// Holds the close request until dirty presentations have passed the closing guard.
+    /// Stage an open show's unsaved take before the app exits. Returns `false` when recovery
+    /// storage is unavailable (the show stays open and the exit is held). When the take was kept,
+    /// records its location in `take_notice` so the presenter sees it before the window closes.
+    fn stage_show_take_for_exit(&mut self) -> bool {
+        let Some(mut show) = self.show.take() else { return true };
+        let now = show.close_time();
+        // The take belongs to its deck: write it there first, so the save guard that follows keeps
+        // it (Save) or leaves it applied (Cancel).
+        let owned = self.session.active().filter(|d| d.uid == show.doc_uid).map(|d| d.doc.clone());
+        let mut kept = String::new();
+        match owned {
+            Some(doc) if crate::show::save_take(self, &mut show, &doc, now) => {}
+            owned => {
+                // The deck cannot take it (it is no longer the active presentation, or the batch was
+                // refused): keep the take as its own recovery presentation and name its location.
+                if owned.is_some() {
+                    // `save_take` marked the take saved before it failed: let the staging rebuild it.
+                    show.take_saved = false;
+                }
+                kept = crate::show::stage_detached_take(self, &mut show, now);
+            }
+        }
+        if kept.contains("no recovery file was written") {
+            show.take_saved = false;
+            show.capturing = false;
+            if show.mic_tried {
+                self.stop_mic();
+            }
+            self.media.stop_owned(crate::media::Owner::Show);
+            show.held_media = true;
+            show.hold_after_failed_close(show.close_time());
+            let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
+            show.set_record_notice(msg);
+            self.show = Some(show);
+            self.notify(msg);
+            self.set_status(msg);
+            return false;
+        }
+        if show.mic_tried {
+            self.stop_mic();
+        }
+        self.media.stop_owned(crate::media::Owner::Show);
+        if let Some(path) = kept.rsplit_once("the take was kept at ").map(|(_, path)| path.trim().to_string()) {
+            self.take_notice = Some(path);
+            self.take_close = true;
+        }
+        true
+    }
+
+    /// Holds the close request until dirty presentations have passed the closing guard and any
+    /// saved take's location notice has been acknowledged.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         self.flush_record_notes();
+        if self.take_notice.is_some() {
+            // The location of the saved take is on screen: exit only once it is acknowledged.
+            return embed::CloseDecision::Hold;
+        }
+        if self.dialogs.closing.is_none() {
+            // The take is finalized into its deck before the guard asks about the presentations:
+            // a Save then keeps it, and a Cancel leaves it applied.
+            if !self.stage_show_take_for_exit() {
+                return embed::CloseDecision::Hold;
+            }
+            if self.take_notice.is_some() {
+                return embed::CloseDecision::Hold;
+            }
+        }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
-                if let Some(mut show) = self.show.take() {
-                    let now = show.close_time();
-                    let kept = crate::show::stage_detached_take(self, &mut show, now);
-                    if kept.contains("no recovery file was written") {
-                        show.take_saved = false;
-                        show.capturing = false;
-                        if show.mic_tried {
-                            self.stop_mic();
-                        }
-                        self.media.stop_owned(crate::media::Owner::Show);
-                        show.held_media = true;
-                        show.hold_after_failed_close(show.close_time());
-                        let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
-                        show.set_record_notice(msg);
-                        self.show = Some(show);
-                        self.notify(msg);
-                        self.set_status(msg);
-                        return embed::CloseDecision::Hold;
-                    }
-                    if show.mic_tried {
-                        self.stop_mic();
-                    }
-                    self.media.stop_owned(crate::media::Owner::Show);
-                }
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
             embed::CloseDecision::Hold
         } else {
-            if let Some(mut show) = self.show.take() {
-                let now = show.close_time();
-                let kept = crate::show::stage_detached_take(self, &mut show, now);
-                if kept.contains("no recovery file was written") {
-                    show.take_saved = false;
-                    show.capturing = false;
-                    if show.mic_tried {
-                        self.stop_mic();
-                    }
-                    self.media.stop_owned(crate::media::Owner::Show);
-                    show.held_media = true;
-                    show.hold_after_failed_close(show.close_time());
-                    let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
-                    show.set_record_notice(msg);
-                    self.show = Some(show);
-                    self.notify(msg);
-                    self.set_status(msg);
-                    return embed::CloseDecision::Hold;
-                }
-                if show.mic_tried {
-                    self.stop_mic();
-                }
-                self.media.stop_owned(crate::media::Owner::Show);
-            }
             embed::CloseDecision::Close
         }
     }

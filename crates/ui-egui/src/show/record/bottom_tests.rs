@@ -42,6 +42,23 @@ fn the_slide_count_is_one_based_and_bounded() {
     assert_eq!(slide_count_label(0, 0), "No slides");
 }
 
+/// The strip's painted count, tool names and eraser hints are looked up in the interface
+/// language; the English source is only the fallback.
+#[test]
+fn the_strip_labels_follow_the_interface_language() {
+    let lang = crate::i18n::use_fixture(
+        "de",
+        "@id\tlanguage.name\tDeutsch\n\tNo slides\tKeine Folien\n\tSlide {n} of {N}\tFolie {n} von {N}\n\tPrevious slide\tVorherige Folie\n\tPen\tStift\n\tEraser: nothing to erase yet\tRadierer: noch nichts zu radieren\n@plural\tEraser: {n} stroke|Eraser: {n} strokes\tRadierer: {n} Strich|Radierer: {n} Striche\n",
+    );
+    crate::i18n::set_current(lang);
+    assert_eq!(slide_count_label(0, 3), "Folie 1 von 3");
+    assert_eq!(slide_count_label(0, 0), "Keine Folien");
+    assert_eq!(tool_name(InkTool::Pen), "Stift");
+    assert_eq!(eraser_hint(0), "Radierer: noch nichts zu radieren");
+    assert_eq!(eraser_hint(2), "Radierer: 2 Striche");
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+}
+
 #[test]
 fn the_ink_tools_map_both_ways() {
     for tool in [InkTool::Arrow, InkTool::Pen, InkTool::Highlighter, InkTool::Eraser] {

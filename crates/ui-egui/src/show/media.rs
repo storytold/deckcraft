@@ -25,6 +25,9 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
     let held = show.take_paused();
     // A pending start belongs to the slide it was scheduled on.
     show.pending_media.clear();
+    // A deferred autoplay start belongs to the slide it was deferred on too: shape ids are only
+    // unique per slide, so a stale id would start another slide's clip on Resume.
+    show.deferred_media.clear();
     let trans = cur.and_then(|i| doc.slides.get(i)).and_then(|s| s.transition.as_ref());
     let sound = trans.and_then(|t| t.sound);
     let sound_loop = trans.is_some_and(|t| t.sound_loop);

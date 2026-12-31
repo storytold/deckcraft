@@ -96,7 +96,9 @@ impl SlideApp {
         {
             let doc = self.session.active().map(|d| d.doc.clone());
             let new_ids: Vec<_> = doc.as_ref().map(|d| d.slides.iter().map(|s| s.id).collect()).unwrap_or_default();
-            let now = show.last_now;
+            // The deletion happens between two visible passes: the show's own clock reads now, so
+            // the visits split at the deletion and not at the last tick.
+            let now = show.close_time_at(web_time::Instant::now());
             show.finalize_deleted_capture(&old_ids, &new_ids, &mut self.services.mic, now);
             if let Some(doc) = doc.as_deref() {
                 show.remap_slide_order(&old_ids, &new_ids, doc, now);

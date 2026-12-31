@@ -42,6 +42,7 @@ mod slide_size;
 mod spelling;
 mod symbol;
 mod tabs;
+mod take_saved;
 mod theme_colors;
 mod theme_fonts;
 mod trim;
@@ -171,6 +172,7 @@ pub(crate) const FORMS: &[(&str, FormSpec)] = &[
     ("photoAlbum", FormSpec { each_pass: Some(photo_album::each_pass), ..FormSpec::new(photo_album::open, photo_album::finish, true) }),
     ("chartData", FormSpec::new(chart_data::open, chart_data::finish, true)),
     ("reuseSlides", FormSpec::new(reuse_slides::open, reuse_slides::finish, true)),
+    ("takeSaved", FormSpec::new(take_saved::open, take_saved::finish, false)),
 ];
 
 fn form(key: &str) -> Option<&'static FormSpec> {
@@ -278,6 +280,10 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
         {
             app.host.files().forget(pick);
         }
+        if key.as_deref() == Some("takeSaved") && app.take_notice.is_some() {
+            // Any dismissal of the take-location notice acknowledges it: the exit may go on.
+            app.take_notice = None;
+        }
     }
     paragraph::pump(app, ctx, host);
     tabs::pump(app, ctx, host);
@@ -300,6 +306,17 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
             if let Err(error) = open_now(app, ctx, host, &request.id, &request.params) {
                 app.set_status(error);
             }
+        }
+        if let Some(path) = app.take_notice.clone()
+            && !host.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some("takeSaved"))
+            && let Err(error) = open_now(app, ctx, host, "takeSaved", &json!({"path": path}))
+        {
+            app.set_status(error);
+            app.take_notice = None;
+        }
+        if app.take_notice.is_none() && app.take_close {
+            app.take_close = false;
+            craft::ui::runtime::windows::WindowHost::of(ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::Close);
         }
         for open in host.open_dialogs() {
             let Some(spec) = open.key.as_deref().and_then(form) else { continue };

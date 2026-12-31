@@ -224,22 +224,32 @@ impl SlideApp {
                 if let Some(mut show) = self.show.take() {
                     if show.doc_uid == uid && (!show.ended || show.has_unsaved_take()) {
                         let now = show.close_time();
-                        let kept = crate::show::stage_detached_take(self, &mut show, now);
-                        if kept.contains("no recovery file was written") {
+                        // The take belongs to this deck: write it there before the guard asks, so a
+                        // Save keeps it and a Cancel leaves it applied.
+                        let doc = self.session.active().map(|d| d.doc.clone());
+                        let applied = doc.is_some_and(|doc| crate::show::save_take(self, &mut show, &doc, now));
+                        if !applied {
                             show.take_saved = false;
-                            show.capturing = false;
-                            if show.mic_tried {
-                                self.stop_mic();
+                            let kept = crate::show::stage_detached_take(self, &mut show, now);
+                            if kept.contains("no recovery file was written") {
+                                show.take_saved = false;
+                                show.capturing = false;
+                                if show.mic_tried {
+                                    self.stop_mic();
+                                }
+                                self.media.stop_owned(crate::media::Owner::Show);
+                                show.held_media = true;
+                                show.hold_after_failed_close(show.close_time());
+                                let msg = crate::show::HELD_CLOSE.to_string();
+                                show.set_record_notice(&msg);
+                                self.show = Some(show);
+                                self.notify(msg.clone());
+                                self.set_status(msg);
+                                return;
                             }
-                            self.media.stop_owned(crate::media::Owner::Show);
-                            show.held_media = true;
-                            show.hold_after_failed_close(show.close_time());
-                            let msg = crate::show::HELD_CLOSE.to_string();
-                            show.set_record_notice(&msg);
-                            self.show = Some(show);
-                            self.notify(msg.clone());
-                            self.set_status(msg);
-                            return;
+                            if !kept.is_empty() {
+                                self.set_status(format!("The closing presentation's take was kept{kept}"));
+                            }
                         }
                         if show.mic_tried {
                             self.stop_mic();
@@ -255,8 +265,8 @@ impl SlideApp {
                 }
             }
             Some(_) => {
-                // Closing the deck a running show belongs to must not discard an open take:
-                // stage it as a recovery payload before the document disappears.
+                // Closing the deck a running show belongs to must not discard an open take: write it
+                // into the deck before the document disappears.
                 let uid = self.session.active().map(|d| d.uid);
                 if let Some(mut show) = self.show.take() {
                     let same = uid.is_some_and(|uid| uid == show.doc_uid) && (!show.ended || show.has_unsaved_take());
@@ -264,31 +274,41 @@ impl SlideApp {
                         self.show = Some(show);
                     } else {
                         let now = show.close_time();
-                        let kept = crate::show::stage_detached_take(self, &mut show, now);
-                        if kept.contains("no recovery file was written") {
+                        let doc = self.session.active().map(|d| d.doc.clone());
+                        let applied = doc.is_some_and(|doc| crate::show::save_take(self, &mut show, &doc, now));
+                        if !applied {
                             show.take_saved = false;
-                            show.capturing = false;
-                            if show.mic_tried {
-                                self.stop_mic();
+                            let kept = crate::show::stage_detached_take(self, &mut show, now);
+                            if kept.contains("no recovery file was written") {
+                                show.take_saved = false;
+                                show.capturing = false;
+                                if show.mic_tried {
+                                    self.stop_mic();
+                                }
+                                self.media.stop_owned(crate::media::Owner::Show);
+                                show.held_media = true;
+                                show.hold_after_failed_close(show.close_time());
+                                let msg = crate::show::HELD_CLOSE.to_string();
+                                show.set_record_notice(&msg);
+                                self.show = Some(show);
+                                self.notify(msg.clone());
+                                self.set_status(msg);
+                                return;
                             }
-                            self.media.stop_owned(crate::media::Owner::Show);
-                            show.held_media = true;
-                            show.hold_after_failed_close(show.close_time());
-                            let msg = crate::show::HELD_CLOSE.to_string();
-                            show.set_record_notice(&msg);
-                            self.show = Some(show);
-                            self.notify(msg.clone());
-                            self.set_status(msg);
-                            return;
+                            if !kept.is_empty() {
+                                self.set_status(format!("The closing presentation's take was kept{kept}"));
+                            }
                         }
                         if show.mic_tried {
                             self.stop_mic();
                         }
                         self.media.stop_owned(crate::media::Owner::Show);
-                        if !kept.is_empty() {
-                            self.set_status(format!("The closing presentation's take was kept{kept}"));
-                        }
                     }
+                }
+                // A take written into the deck leaves unsaved changes: ask before closing it.
+                if self.session.active().is_some_and(|d| d.is_dirty()) {
+                    self.start_closing(craft::quit::CloseScope::Close, uid.into_iter().collect());
+                    return;
                 }
                 let _ = self.run("file.close", json!({}));
             }
@@ -302,7 +322,8 @@ impl SlideApp {
     }
 
     /// Exports the active presentation as `fmt` (`pdf`, `png`, `pngAll`, `jpeg`, `jpegAll`, `pptx`,
-    /// `deckcraft`, `outline`) through the installed file service. `extra` supplies export options.
+    /// `ppsx`, `deckcraft`, `outline`) through the installed file service. `extra` supplies export
+    /// options.
     /// The presentation keeps its own file; a pending ticket returns false until it settles.
     pub fn export_as(&mut self, fmt: &str, extra: Value) -> bool {
         succeeded(&self.export_copies(fmt, extra, None))
@@ -319,6 +340,7 @@ impl SlideApp {
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
             "pptx" => ("pptx", "pptx", false),
+            "ppsx" => ("ppsx", "ppsx", false),
             "outline" | "txt" => ("txt", "outline", false),
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),

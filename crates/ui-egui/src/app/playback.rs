@@ -175,13 +175,15 @@ impl SlideApp {
         show.flush_hidden_narration(&mut self.services.mic);
         let keep = show.advance_hidden(&doc, show_time);
         show.reset_narration_slide();
-        if !keep {
-            self.show = None;
-            return;
-        }
         // A delayed clip must start while hidden too; otherwise it waits for a visible frame. The
         // hold applies to media as it does on screen, so pass the held show clock, not raw time.
         let clock_time = show.clock(show_time);
+        if !keep {
+            // A preview that closes while hidden takes the visible close path: stop its media and
+            // close the presenter view instead of dropping the show with its voices still playing.
+            crate::show::complete_show(self, show, clock_time);
+            return;
+        }
         // Queue the current slide's entry media before dispatching pending/cues, matching the
         // visible path so a slide change under hidden playback starts the right slide's clips.
         crate::show::queue_entry_media(self, &mut show, doc_uid, &doc, clock_time);
@@ -226,6 +228,9 @@ impl crate::SlideApp {
 impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
+        // Replacing the idle Record view (or any open show) must not lose a notes edit that has not
+        // blurred yet: flush the draft into the presentation before the old show is dropped.
+        self.flush_record_notes();
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
         if let Some(d) = self.session.active() {

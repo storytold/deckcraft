@@ -110,8 +110,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
                     export::request(rec);
-                    app.set_status("Export is waiting for the recording pipeline.");
-                    rec.notice = Some("Export is waiting for the recording pipeline.".into());
+                    app.set_status(tl!("Export is waiting for the recording pipeline."));
+                    rec.notice = Some(tl!("Export is waiting for the recording pipeline.").into());
                 }
             }
         }
@@ -143,15 +143,15 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     right_ui.visuals_mut().override_text_color = Some(FG);
 
     if export::ui(&mut right_ui, rec) {
-        app.set_status("Export is waiting for the recording pipeline.");
-        rec.notice = Some("Export is waiting for the recording pipeline.".into());
+        app.set_status(tl!("Export is waiting for the recording pipeline."));
+        rec.notice = Some(tl!("Export is waiting for the recording pipeline.").into());
     }
     more::ui(&mut right_ui, rec, now);
     if devices::screen_button(&mut right_ui, rec, now) {
         // Screen capture is a device hook with no backend yet: say so instead of queueing the
         // video-export request, which belongs to the export section.
-        app.set_status("Screen recording is not available yet.");
-        rec.notice = Some("Screen recording is not available yet.".into());
+        app.set_status(tl!("Screen recording is not available yet."));
+        rec.notice = Some(tl!("Screen recording is not available yet.").into());
     }
     // A refused microphone that the user asks for again gets a new start attempt. Read the
     // failure first: the click clears it.
@@ -242,11 +242,11 @@ fn end_and_close(show: &mut Show, rec: &mut RecordView, now: f64) {
     show.record = rec.captured;
 }
 
-fn status_label(status: RecordStatus) -> &'static str {
+fn status_label(status: RecordStatus) -> String {
     match status {
-        RecordStatus::Idle => "Ready",
-        RecordStatus::Recording => "Recording",
-        RecordStatus::Paused => "Paused",
+        RecordStatus::Idle => tl!("Ready").to_owned(),
+        RecordStatus::Recording => tl!("Recording").to_owned(),
+        RecordStatus::Paused => tl!("Paused").to_owned(),
     }
 }
 

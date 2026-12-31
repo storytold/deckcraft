@@ -17,7 +17,9 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let opener = Button::new("Crop").icon(Icon::Crop.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Crop").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| crop_menu(app, ui, cx));
     });
-    size_group(app, row);
+    // The Size controls act on the Cameos of the selection, not on every selected shape.
+    let ids = super::cameo_ids(app);
+    size_group(app, row, Some(&ids));
 }
 
 fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {

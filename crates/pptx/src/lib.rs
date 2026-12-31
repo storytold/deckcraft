@@ -748,7 +748,10 @@ fn merge_background(feed: String, background: Option<&deckcraft_model::CameraBac
     let Some(bp_pos) = bp_pos else {
         let close = format!("</{root_name}>");
         let Some(end) = feed.rfind(&close) else { return feed };
-        return format!("{}<{bp_name}><{mode_name}/></{bp_name}>{}", &feed[..end], &feed[end..]);
+        // `CT_LiveFeedProperties` orders `backgroundProps` before the root's direct `extLst`
+        // child; inserting after `extLst` would break the schema order.
+        let insert = direct_livefeed_child(&feed, "extLst").unwrap_or(end);
+        return format!("{}<{bp_name}><{mode_name}/></{bp_name}>{}", &feed[..insert], &feed[insert..]);
     };
     let start = feed[..bp_pos].rfind('<').unwrap_or(0);
     let Some(tag_end) = feed[start..].find('>') else { return feed };
@@ -768,6 +771,53 @@ fn merge_background(feed: String, background: Option<&deckcraft_model::CameraBac
     let inner_end = inner_start + end.saturating_sub(close_len);
     let inner = replace_mode_child(&feed, inner_start, inner_end, bp_prefix, mode);
     format!("{}{}{}", &feed[..inner_start], inner, &feed[inner_end..])
+}
+
+/// The start of the root's direct child named `local` in the livefeed namespace, if any.
+fn direct_livefeed_child(feed: &str, local: &str) -> Option<usize> {
+    for (i, _) in feed.match_indices(local) {
+        let prev = feed[..i].chars().next_back();
+        if prev != Some(':') && prev != Some('<') {
+            continue;
+        }
+        let start = feed[..i].rfind('<')?;
+        if feed[start..].starts_with("</") {
+            continue;
+        }
+        let gt_rel = feed[start..].find('>')?;
+        let (prefix, name) = open_tag_qname(&feed[start + 1..start + gt_rel]);
+        if name == local && feed_ancestors(feed, start).len() == 1 && element_prefix_is_livefeed(feed, start, prefix) {
+            return Some(start);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod background_merge_tests {
+    use super::*;
+
+    /// `CT_LiveFeedProperties` orders `backgroundProps` before the root's direct `extLst` child:
+    /// a generated background must not be appended after it.
+    #[test]
+    fn generated_background_props_precedes_a_direct_ext_lst() {
+        let feed = format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"><alf:extLst><alf:ext uri=\"urn:x\"/></alf:extLst></alf:liveFeedProps>");
+        let bg = deckcraft_model::CameraBackground::new(deckcraft_model::CameraBackgroundMode::Blur);
+        let merged = merge_background(feed, Some(&bg));
+        let bp = merged.find("backgroundProps>").expect("backgroundProps was written");
+        let ext = merged.find("<alf:extLst>").expect("extLst stayed");
+        assert!(bp < ext, "backgroundProps must precede extLst: {merged}");
+        assert!(merged.contains("<alf:Blur/>"), "{merged}");
+    }
+
+    /// Without an `extLst` the generated background goes just before the root close.
+    #[test]
+    fn generated_background_props_lands_before_the_root_close() {
+        let feed = format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"><alf:foo/></alf:liveFeedProps>");
+        let bg = deckcraft_model::CameraBackground::new(deckcraft_model::CameraBackgroundMode::Blur);
+        let merged = merge_background(feed, Some(&bg));
+        assert!(merged.ends_with("<alf:backgroundProps><alf:Blur/></alf:backgroundProps></alf:liveFeedProps>"), "{merged}");
+    }
 }
 
 /// Replace the first direct `Normal`/`Removed`/`Blur`/`Custom` child of `backgroundProps` whose
@@ -1234,24 +1284,58 @@ fn find_ns_tag(xml: &str, base: &[(String, String)], local: &str, ns: &str) -> O
     None
 }
 
-/// The start of the end tag for `local` in `ns` at or after `from`.
+/// The start of the end tag that closes `local` in `ns` at or after `from`, tracking element depth
+/// and namespace scope: a nested element that rebinds the prefix (or nests another element with
+/// the same local name) cannot be mistaken for the outer close.
 fn find_ns_close(xml: &str, from: usize, base: &[(String, String)], local: &str, ns: &str) -> Option<usize> {
+    let mut scopes: Vec<(String, String)> = base.to_vec();
+    let mut frames: Vec<usize> = Vec::new();
+    let mut depth = 0usize;
     let mut at = from;
-    while let Some(i) = xml[at..].find("</") {
+    while let Some(i) = xml[at..].find('<') {
         let start = at + i;
-        if let Some(comment) = xml[at..start].rfind("<!--")
-            && xml[at + comment..start].find("-->").is_none()
-        {
-            at = xml[at + comment..].find("-->").map_or(xml.len(), |i| at + comment + i + 3);
+        let rest = &xml[start + 1..];
+        if rest.starts_with("!--") {
+            at = xml[start..].find("-->").map_or(xml.len(), |i| start + i + 3);
+            continue;
+        }
+        if rest.starts_with("![CDATA[") {
+            at = xml[start..].find("]]>").map_or(xml.len(), |i| start + i + 3);
+            continue;
+        }
+        if rest.starts_with('/') {
+            let end = xml_tag_end(xml, start)?;
+            let qname = xml[start + 2..end].split_whitespace().next().unwrap_or("").trim_end_matches('/');
+            let (prefix, name) = split_qname(qname);
+            if depth == 0 {
+                if name == local && ns_uri(&scopes, prefix) == Some(ns) {
+                    return Some(start);
+                }
+                at = start + 2;
+                continue;
+            }
+            depth -= 1;
+            if let Some(n) = frames.pop() {
+                scopes.truncate(scopes.len() - n);
+            }
+            at = end + 1;
+            continue;
+        }
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            at = start + 1;
             continue;
         }
         let end = xml_tag_end(xml, start)?;
-        let qname = xml[start + 2..end].split_whitespace().next().unwrap_or("").trim_end_matches('/');
-        let (prefix, name) = split_qname(qname);
-        if name == local && ns_uri(base, prefix) == Some(ns) {
-            return Some(start);
+        let inner = &xml[start + 1..end];
+        let self_closing = inner.trim_end().ends_with('/');
+        let added = take_ns_decls(inner, &mut scopes);
+        if self_closing {
+            scopes.truncate(scopes.len() - added);
+        } else {
+            frames.push(added);
+            depth += 1;
         }
-        at = start + 2;
+        at = end + 1;
     }
     None
 }
@@ -1353,6 +1437,18 @@ mod laser_read_tests {
             "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:dc=\"{NS_DC}\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser r=\"1\" g=\"2\" b=\"3\"/><dc:laser><dc:pt x=\"1\" y=\"2\" t=\"3\"/></dc:laser></p:ext></p:extLst></p:cSld></p:sld>"
         );
         assert!(read_slide_laser(xml.as_bytes()).is_none());
+    }
+
+    /// A nested element that rebinds the laser prefix cannot end the outer laser early: the point
+    /// after the wrapper still belongs to the recorded trace.
+    #[test]
+    fn a_nested_prefix_rebinding_does_not_end_the_laser() {
+        let xml = format!(
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"1\" g=\"2\" b=\"3\"><wrap xmlns:dc=\"urn:vendor\"><dc:laser></dc:laser></wrap><dc:pt x=\"1\" y=\"2\" t=\"3\"/></dc:laser></p:ext></p:extLst></p:cSld></p:sld>"
+        );
+        let trace = read_slide_laser(xml.as_bytes()).expect("the genuine point still imports");
+        assert_eq!(trace.points.len(), 1, "the outer laser kept its point");
+        assert_eq!((trace.points[0].x, trace.points[0].y, trace.points[0].t_ms), (1.0, 2.0, 3));
     }
 
     /// A namespace declared on a wrapper inside the laser element stays in scope for every point

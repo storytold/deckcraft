@@ -20,11 +20,12 @@ pub(crate) enum ViewKind {
 }
 
 impl ViewKind {
-    pub(super) fn label(self) -> &'static str {
+    /// The layout's name in the interface language.
+    pub(super) fn label(self) -> String {
         match self {
-            ViewKind::Teleprompter => "Teleprompter",
-            ViewKind::Presenter => "Presenter View",
-            ViewKind::Slide => "Slide",
+            ViewKind::Teleprompter => tl!("Teleprompter").to_owned(),
+            ViewKind::Presenter => tl!("Presenter View").to_owned(),
+            ViewKind::Slide => tl!("Slide").to_owned(),
         }
     }
 }
@@ -78,8 +79,8 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
         CornerRadius::ZERO,
         if rec.camera_preview { Color32::from_rgb(90, 170, 230) } else { Color32::from_gray(190) },
     );
-    cp_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, false, "Camera preview"));
-    cp_resp.on_hover_text("The Record view's camera preview arrives with the camera section");
+    cp_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, false, tl!("Camera preview")));
+    cp_resp.on_hover_text(tl!("The Record view's camera preview arrives with the camera section"));
 
     let r = layout.views;
     let resp = ui.interact(r, ui.scope_id().with("record_views"), Sense::click());
@@ -89,7 +90,7 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
     }
     let font = theme::font(12.0);
     let label_color = Color32::from_gray(220);
-    let full = format!("Views: {}", rec.view.label());
+    let full = crate::i18n::fmt(tl!("Views: {view}"), &[("view", &rec.view.label())]);
     let measure = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), label_color).size().x;
     let arrow_w = measure(ARROW);
     let label = fit_label(&full, label_max_width(r, arrow_w), measure);
@@ -98,7 +99,7 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
     // The accessible name keeps the whole label; only the painted text is cut to fit.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &full));
     let popup = egui::Popup::menu(&resp).width(190.0);
-    popup.show(|ui| {
+    let shown = popup.show(|ui| {
         for view in [ViewKind::Teleprompter, ViewKind::Presenter, ViewKind::Slide] {
             let picked = ui.selectable_label(rec.view == view, view.label()).clicked();
             if picked {
@@ -111,16 +112,19 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
         ui.separator();
         // The shell has no camera surface yet: the switch is offered, but reads as unavailable
         // rather than toggling a preview nothing draws.
-        let camera = ui.add_enabled(false, egui::Checkbox::new(&mut rec.camera_preview, "Camera preview"));
-        let _ = camera.on_hover_text("The Record view's camera preview arrives with the camera section");
+        let camera = ui.add_enabled(false, egui::Checkbox::new(&mut rec.camera_preview, tl!("Camera preview")));
+        let _ = camera.on_hover_text(tl!("The Record view's camera preview arrives with the camera section"));
         // Slide view hides the pane, so its switch has nothing to show.
-        let notes = ui.add_enabled(rec.view != ViewKind::Slide, egui::Checkbox::new(&mut rec.notes_open, "Notes pane"));
+        let notes = ui.add_enabled(rec.view != ViewKind::Slide, egui::Checkbox::new(&mut rec.notes_open, tl!("Notes pane")));
         let changed_notes = notes.changed();
-        let _ = notes.on_hover_text("Slide view hides the script");
+        let _ = notes.on_hover_text(tl!("Slide view hides the script"));
         if changed_notes {
             changed = true;
         }
     });
+    // The popup is another layer: its rectangle is stored so a wheel over the menu is not the
+    // slide's.
+    rec.views_menu_rect = shown.as_ref().map(|shown| shown.response.rect);
     let _ = (MENU_BG, changed);
 }
 

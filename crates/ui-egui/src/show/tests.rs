@@ -2461,6 +2461,89 @@ fn the_show_end_command_saves_the_take_before_closing() {
     assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the 2.5 s visit was saved into the deck");
 }
 
+/// A take that quits with its own deck is written into that deck before the save guard asks, so a
+/// Save keeps it and a Cancel leaves it applied.
+#[test]
+fn quitting_during_a_take_writes_it_into_the_deck_before_the_save_guard() {
+    use craft::ui::shell::embed::CloseDecision;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.timings.clear();
+        show.slide_start = 0.0;
+        show.show_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the take was written into its deck");
+    assert!(harness.state().session.active().unwrap().is_dirty(), "so the deck has unsaved changes");
+    assert!(harness.state().dialogs.closing.is_some(), "the save guard asks about the presentation");
+    assert!(harness.state().take_notice.is_none(), "the take needed no recovery file");
+}
+
+/// A take whose deck is no longer the active presentation cannot be written into it: the take is
+/// kept as its own recovery presentation, its location is shown before the exit, and the next
+/// start opens it with the take applied.
+#[test]
+fn a_take_whose_deck_is_no_longer_active_is_kept_as_a_recovery_presentation() {
+    use craft::ui::shell::embed::CloseDecision;
+    let dir = std::env::temp_dir().join(format!("deckcraft-quit-take-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.recovery_dir = Some(dir.clone());
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.timings.clear();
+        show.slide_start = 0.0;
+        show.show_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    // Another presentation becomes active: the take's deck can no longer take it.
+    harness.state_mut().session.execute("file.new", &json!({})).unwrap();
+    assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
+    let path = harness.state().take_notice.clone().expect("the take location is held for the notice");
+    assert!(std::path::Path::new(&path).is_file(), "the take presentation was written: {path}");
+    harness.run_steps(3);
+    assert!(crate::dialogs::open_keys(&harness.ctx).iter().any(|key| key == "takeSaved"), "the location notice is shown");
+    let dialogs = crate::dialogs::inspect(&harness.ctx);
+    let shown = dialogs.as_array().unwrap().iter().find(|d| d["key"] == "takeSaved").expect("takeSaved dialog");
+    assert_eq!(shown["fields"]["path"].as_str(), Some(path.as_str()), "the notice names the saved take");
+    // Acknowledge the notice: the held close completes on the next decision.
+    let ctx = harness.ctx.clone();
+    crate::dialogs::control(harness.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+    harness.run_steps(3);
+    assert!(harness.state().take_notice.is_none(), "the notice was acknowledged");
+    // The saved take is a recovery presentation the next start opens with the take applied.
+    let entries = deckcraft_engine::recovery::list(&dir);
+    assert_eq!(entries.len(), 1, "one recovery entry was written: {entries:?}");
+    assert!(entries[0].1["title"].as_str().is_some_and(|t| t.ends_with("(Recorded Take)")), "{:?}", entries[0].1);
+    let mut next = deckcraft_engine::Session::new();
+    next.recovery_dir = Some(dir.clone());
+    let opened = next.execute("file.recovery.open", &json!({})).unwrap();
+    let index = opened["opened"][0].as_u64().expect("the take presentation opened") as usize;
+    next.set_active(index);
+    let doc = next.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2500), "the take's 2.5 s slide timing was applied");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A generic `show.end` while the window is hidden includes the quiet interval since the last
 /// visible tick, instead of holding the stale `last_now` as the close time.
 #[test]
@@ -2585,6 +2668,38 @@ fn a_recording_preview_schedules_a_repaint_at_the_next_ink_stamp() {
     assert_eq!(show.next_wake(&doc, 7.0), Some(8.0), "the next stroke schedules a repaint before the slide advances");
     assert_eq!(show.next_wake(&doc, 9.0), Some(12.0), "and later strokes are scheduled in order");
     assert_eq!(show.next_wake(&doc, 12.5), Some(30.0), "with every stroke shown only the slide's after timing remains");
+}
+
+/// Display ink stays with its slide's identity across a deletion: deleting A moves A's display
+/// ink out of the survivor's way (hidden while the deck has one slide), and Undo restores it to A.
+#[test]
+fn deleted_slides_display_ink_stays_with_its_identity_until_undo() {
+    let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
+    let mut show = Show::new(&Presentation::default(), 0, false, false);
+    show.record = true;
+    show.take_slide_ids = vec![a, b];
+    let stroke = |slide: usize| super::InkStroke {
+        slide,
+        points: vec![pos2(0.1, 0.1), pos2(0.5, 0.5)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(255, 0, 0),
+        width: 2.25,
+        at_ms: None,
+        in_take: true,
+    };
+    show.ink_display.push(stroke(0));
+    show.ink_strokes.push(stroke(0));
+    // Delete A from [A, B]: the survivor B is at index 0, and A's ink is kept in its own slot.
+    show.remap_slide_order(&[a, b], &[b], &Presentation::default(), 0.0);
+    assert_eq!(show.state.slide, 0, "the show points at the survivor");
+    assert_eq!(show.ink_display[0].slide, 1, "A's display ink is not handed to B");
+    assert_ne!(show.ink_display[0].slide, show.state.slide, "so B does not paint it");
+    assert_eq!(show.ink_strokes[0].slide, 1, "the recorded buffer matches");
+    // Undo restores A before B: the display ink returns to A's index, not to whatever is shown.
+    show.remap_slide_order(&[b], &[a, b], &Presentation::default(), 0.0);
+    assert_eq!(show.state.slide, 1, "B stays on screen");
+    assert_eq!(show.ink_display[0].slide, 0, "A's display ink follows A's identity");
+    assert_eq!(show.ink_strokes[0].slide, 0);
 }
 
 /// A slide deleted while it is on screen keeps its visit: after Undo restores the slide, ink
@@ -2731,6 +2846,23 @@ fn ending_the_show_drops_media_deferred_while_paused() {
     assert!(!show.held_media, "no deferred Resume start survives the end screen");
     assert!(show.held_transition_sound.is_none(), "no deferred transition sound survives the end screen");
     assert!(show.deferred_media.is_empty(), "the end screen has no autoplay clips to start");
+}
+
+/// A deferred autoplay start belongs to the slide it was deferred on: shape ids are only unique
+/// per slide, so a stale id must not start another slide's clip when the show moves on.
+#[test]
+fn a_deferred_start_does_not_carry_over_to_the_next_slide() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.deferred_media.push(ShapeId(7));
+    show.media_slide = Some(0);
+    show.state.slide = 1;
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::new(), Services::default());
+    super::media::show_media(&mut app, &mut show, 0, &doc, 1.0);
+    assert!(show.deferred_media.is_empty(), "the deferred start does not survive the slide change");
+    assert!(show.pending_media.is_empty(), "and no pending start is left either");
 }
 
 /// A manual media click takes the clip over: its deferred Resume start and any automatic cue

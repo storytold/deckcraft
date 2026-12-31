@@ -79,7 +79,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
 
     let look = Look { size: rec.notes_px, color: Some(Color32::from_gray(224)) };
     let output = notes_editor(ui, &mut rec.notes_edit.draft, &look, |e| {
-        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text("Click to add notes")
+        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text(tl!("Click to add notes"))
     });
 
     if rec.notes_edit.draft.edited {
@@ -196,6 +196,25 @@ mod tests {
         assert!(app.session.documents().len() > 1, "the host file is adopted");
         let original = app.session.documents().iter().find(|d| d.uid == uid).expect("the original presentation");
         assert_eq!(original.doc.slides[0].notes_text(), "edited", "the draft is saved in the presentation it was written in");
+    }
+
+    /// Starting a show replaces the idle Record view without another pass for the notes editor:
+    /// the shared start path must save the focused draft first.
+    #[test]
+    fn starting_a_show_flushes_the_notes_draft() {
+        let (mut app, doc) = app_with("original");
+        let uid = app.session.active().unwrap().uid;
+        let id = doc.slides[0].id;
+        app.show = Some(crate::show::Show::new(&doc, 0, false, false));
+        if let Some(show) = app.show.as_mut() {
+            show.record = true;
+            show.record_view.notes_edit.reset_in(uid, Some(id));
+            show.record_view.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
+            show.record_view.notes_edit.draft.edited = true;
+        }
+        app.start_show(0, false);
+        assert_eq!(notes_text(&app), "edited", "the presentation retains the edited notes");
+        assert!(app.show.is_some(), "the new show runs");
     }
 
     #[test]

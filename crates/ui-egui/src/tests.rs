@@ -1661,6 +1661,68 @@ fn overdue_visible_logic_does_not_reanchor_a_later_hidden_show() {
     assert_eq!(app.show.as_ref().unwrap().state.slide, 1, "time from the full visible frame is preserved through the logic-only pass");
 }
 
+/// A transition preview that times out while the window is hidden takes the normal close path:
+/// its Show-owned media stops instead of playing on with no show to own it.
+#[test]
+fn a_hidden_transition_preview_stops_its_show_media_when_it_times_out() {
+    use crate::media::Owner;
+    /// A short mono PCM WAV for the Show-owned voice.
+    fn tone_wav() -> Vec<u8> {
+        let rate = 8_000u32;
+        let data: Vec<u8> = (0..rate).flat_map(|_| 8_192i16.to_le_bytes()).collect();
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&(rate * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        b.extend_from_slice(&data);
+        b
+    }
+    fn raw_at(time: f64, minimized: bool) -> egui::RawInput {
+        let mut raw = egui::RawInput { time: Some(time), ..Default::default() };
+        raw.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo { minimized: Some(minimized), occluded: Some(minimized), native_pixels_per_point: Some(1.0), ..Default::default() },
+        );
+        raw
+    }
+
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.session.execute("slide.new", &json!({})).unwrap();
+    app.start_show(0, false);
+    let (doc, uid, media) = {
+        let st = app.session.active_mut().unwrap();
+        let media = Arc::make_mut(&mut st.doc).add_media("tone.wav", "audio/wav", tone_wav()).unwrap();
+        (st.doc.clone(), st.uid, media)
+    };
+    let clip = deckcraft_model::MediaClip { media, volume: 0.0, ..Default::default() };
+    let voice = deckcraft_model::ShapeId(1001);
+    app.media.play(uid, &doc, voice, &clip, None, Owner::Show);
+    ctx.run_ui(raw_at(10.0, false), |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .drop_without_applying_deltas();
+    app.show.as_mut().expect("show started").start_transition_preview(&doc, 10.0);
+    assert!(app.show.as_ref().unwrap().preview_only);
+    let t0 = web_time::Instant::now();
+    app.show.as_mut().unwrap().observe_visible_frame(10.0, t0);
+    // Hidden, the preview has no steps left and times out 0.8 s after the slide appeared.
+    let _ = ctx.run_logic(&raw_at(12.0, true), |ctx| app.tick_hidden_show(ctx, t0 + std::time::Duration::from_secs(2)));
+    assert!(app.show.is_none(), "the preview closed");
+    assert!(!app.media.is_playing(voice), "closing the hidden preview stops its Show-owned media");
+}
+
 /// #1431: a comment card's reply row was wider than the pane, so the Comments pane grew every
 /// frame until it stuck at its widest and dragging its edge did nothing.
 #[test]

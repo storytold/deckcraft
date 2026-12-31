@@ -934,6 +934,81 @@ fn identical_timed_ink_is_drawn_once_under_both_slide_clocks() {
     assert_eq!(f.opacity_of(f.shapes[0].0.id), 1.0);
 }
 
+/// An identical group on a duplicated slide splits its timed ink by each slide's recording clock:
+/// the outgoing copy keeps the stroke only its clock shows, the incoming copy keeps the ordinary
+/// child and the rest, and the ordinary child is drawn once.
+#[test]
+fn identical_groups_split_timed_ink_under_both_clocks() {
+    use deckcraft_model::{InkStroke, ShapeKind};
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let ink = |id: u32, at_ms: Option<u32>| Shape {
+        id: ShapeId(id),
+        kind: ShapeKind::Ink {
+            strokes: vec![InkStroke {
+                points: vec![(10.0, 10.0, 1.0), (90.0, 90.0, 1.0)],
+                color: Rgba::BLACK,
+                width: 4.0,
+                highlighter: false,
+                at_ms,
+            }],
+        },
+        ..shape(id, "Ink")
+    };
+    let group = |root: u32, ink_id: u32, shape_id: u32, at_ms: Option<u32>| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
+        kind: ShapeKind::Group { children: vec![ink(ink_id, at_ms), shape(shape_id, "Box")], child: Xfrm::new(0.0, 0.0, 1.0, 1.0) },
+        ..Default::default()
+    };
+    let children = |sh: &Shape| match &sh.kind {
+        ShapeKind::Group { children, .. } => children.clone(),
+        _ => Vec::new(),
+    };
+    let strokes_of = |sh: &Shape| match &sh.kind {
+        ShapeKind::Ink { strokes } => strokes.len(),
+        ShapeKind::Group { children, .. } => children
+            .iter()
+            .map(|c| match &c.kind {
+                ShapeKind::Ink { strokes } => strokes.len(),
+                _ => 0,
+            })
+            .sum(),
+        _ => 0,
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![group(1, 2, 3, Some(5000))];
+    b.shapes = vec![group(10, 11, 12, Some(5000))];
+
+    // The outgoing clock shows the 5 s stroke; the incoming one has not reached it yet.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(0) });
+    assert_eq!(f.shapes.len(), 2, "the outgoing group carries the stroke, the incoming one the ordinary child");
+    let old = f.shapes.iter().find(|(_, old)| *old).expect("an outgoing copy");
+    let new = f.shapes.iter().find(|(_, old)| !*old).expect("an incoming copy");
+    assert_eq!(strokes_of(&old.0), 1, "the outgoing copy keeps the stroke the incoming clock hides");
+    assert_eq!(children(&old.0).len(), 1, "and drops the ordinary child the incoming copy draws");
+    assert_eq!(strokes_of(&new.0), 0, "the incoming copy drops the stroke it has not reached");
+    let new_kids = children(&new.0);
+    assert_eq!(new_kids.len(), 1, "the ordinary child stays with the incoming group exactly once");
+    assert_eq!(new_kids[0].name, "Box");
+
+    // The incoming clock reaches the stroke and the outgoing one does not: one incoming group.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(0), new_ms: Some(6000) });
+    assert_eq!(f.shapes.len(), 1, "only the incoming group draws");
+    assert!(!f.shapes[0].1);
+    assert_eq!(strokes_of(&f.shapes[0].0), 1);
+    assert_eq!(children(&f.shapes[0].0).len(), 2, "the ink and the ordinary child stay together");
+
+    // Untimed identical ink is drawn once, with the ordinary child.
+    a.shapes = vec![group(1, 2, 3, None)];
+    b.shapes = vec![group(10, 11, 12, None)];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
+    assert_eq!(f.shapes.len(), 1, "untimed identical group ink is drawn once");
+    assert_eq!(strokes_of(&f.shapes[0].0), 1);
+    assert_eq!(children(&f.shapes[0].0).len(), 2, "with the ordinary child drawn once too");
+}
+
 #[test]
 fn morph_frame_lists_texts_for_words_and_characters() {
     let p = deckcraft_model::defaults::new_presentation(None);

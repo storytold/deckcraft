@@ -35,7 +35,7 @@ pub(super) fn intent(rec: &RecordView) -> Closing {
 
 /// Draw the Edit button. Returns true when it was clicked; the view is left untouched.
 pub(super) fn ui(ui: &mut Ui, _rec: &RecordView) -> bool {
-    button(ui, "‹ Edit", true).on_hover_text("Leave the Record view").clicked()
+    button(ui, &format!("‹ {}", tl!("Edit")), true).on_hover_text(tl!("Leave the Record view")).clicked()
 }
 
 /// Draw the close confirmation while `rec.close_confirm` is set.
@@ -61,13 +61,13 @@ pub(super) fn confirm(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> Option<Ve
     // Anchored to the screen rather than laid out in the top bar: the question must be drawn
     // at full size even when the bar has no room left for it.
     let _modal = egui::Modal::new(ui.scope_id().with("record_close_confirm")).show(&ctx, |ui| {
-        ui.heading("End recording?");
-        ui.label("The recording so far will be kept.");
+        ui.heading(tl!("End recording?"));
+        ui.label(tl!("The recording so far will be kept."));
         ui.horizontal(|ui| {
-            if button(ui, "Keep recording", true).clicked() {
+            if button(ui, tl!("Keep recording"), true).clicked() {
                 verdict = Some(Verdict::Keep);
             }
-            if button(ui, "End recording", true).clicked() {
+            if button(ui, tl!("End recording"), true).clicked() {
                 verdict = Some(Verdict::End);
             }
         });

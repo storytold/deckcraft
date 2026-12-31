@@ -474,28 +474,46 @@ fn cameo_state_at(cameo: &CameoBox<'_>, tl: &deckcraft_anim::Timeline, t: f64) -
     (state.visible && state.opacity > 0.0).then_some(state)
 }
 
+/// One Cameo's animation state and shape-local→slide affine at the preview time, or `None` when
+/// the preview hides it or clips it empty. The live skip list and the painted layer both start
+/// from this one result, so a Cameo is skipped only when its layer is painted.
+fn cameo_layer(cameo: &CameoBox<'_>, frame: Option<(&deckcraft_anim::Timeline, f64)>) -> Option<(Option<ShapeState>, deckcraft_geom::Affine)> {
+    let (x, parent) = (cameo.xfrm, cameo.parent);
+    let st = match frame {
+        Some((tl, t)) => Some(cameo_state_at(cameo, tl, t).filter(|st| !st.clip.is_some_and(clip_is_empty))?),
+        None => None,
+    };
+    let m = match st.as_ref() {
+        Some(s) => {
+            // Shape-local animation first, then the shape's own box, then the slide-space offset:
+            // the renderer composes `translate(offset) * shape * around`.
+            let centre = Point::new(x.w / 2.0, x.h / 2.0);
+            let around = deckcraft_geom::Affine::translate(centre.to_vec2())
+                * deckcraft_geom::Affine::rotate(s.rotate.to_radians())
+                * deckcraft_geom::Affine::scale_non_uniform(s.scale.0, s.scale.1)
+                * deckcraft_geom::Affine::translate(-centre.to_vec2());
+            parent * deckcraft_geom::Affine::translate(s.offset) * x.affine() * around
+        }
+        // No animation: the shape's own box (translation, rotation, flips) still maps the
+        // shape-local mesh into slide space, exactly once.
+        None => parent * x.affine(),
+    };
+    Some((st, m))
+}
+
 /// Whether a Cameo is drawn as a live camera frame: its box must have a drawable area, and it
 /// must not be hidden, faded away or clipped empty by the animation preview. The live layer list
 /// and the painting must agree: a shape the base render skips must also be painted, or it
 /// disappears from the canvas.
 fn cameo_is_live(cameo: &CameoBox<'_>, frame: Option<(&deckcraft_anim::Timeline, f64)>) -> bool {
-    if live_alpha(cameo.shape) <= 0.0 {
+    if live_alpha(cameo.shape) <= 0.0 || !drawable_size(cameo.xfrm.w, cameo.xfrm.h) {
         return false;
     }
-    if !drawable_size(cameo.xfrm.w, cameo.xfrm.h) {
-        return false;
-    }
-    let mut reveal = None;
-    if let Some((tl, t)) = frame {
-        let Some(st) = cameo_state_at(cameo, tl, t) else { return false };
-        if st.clip.is_some_and(clip_is_empty) {
-            return false;
-        }
-        reveal = st.clip;
-    }
-    // Painting must agree with eligibility: a crop that leaves the Camera Shape with no picture
-    // produces an empty mesh, so the Cameo is not a live layer and must not suppress shapes
-    // above it. Compute the same mesh geometry the painter would.
+    let Some((st, m)) = cameo_layer(cameo, frame) else { return false };
+    // Painting must agree with eligibility: a crop that leaves the Camera Shape with no picture,
+    // or an animation whose scale collapses the outline to a line, produces an empty mesh, so the
+    // Cameo is not a live layer and must not suppress shapes above it. Compute the mesh the
+    // painter would, with the same animated affine.
     let fills = cameo_fills(cameo.shape, cameo.xfrm.w, cameo.xfrm.h);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return false;
@@ -504,7 +522,13 @@ fn cameo_is_live(cameo: &CameoBox<'_>, frame: Option<(&deckcraft_anim::Timeline,
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mesh = cameo_mesh(&fills, cameo.xfrm, crop, egui::TextureId::User(0), [1, 1], Color32::WHITE, reveal, &|p| pos2(p.x as f32, p.y as f32));
+    let opacity = st.as_ref().map_or(1.0, |s| s.opacity) * live_alpha(cameo.shape);
+    let tint = Color32::from_white_alpha((opacity * 255.0).round().clamp(0.0, 255.0) as u8);
+    let reveal = st.as_ref().and_then(|s| s.clip);
+    let mesh = cameo_mesh(&fills, cameo.xfrm, crop, egui::TextureId::User(0), [1, 1], tint, reveal, &|p| {
+        let q = m * p;
+        pos2(q.x as f32, q.y as f32)
+    });
     !mesh.is_empty()
 }
 
@@ -557,45 +581,15 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     let mut layers = Vec::new();
     for cameo in cameo_boxes(&slide.shapes) {
         let shape = cameo.shape;
-        let (x, parent) = (cameo.xfrm, cameo.parent);
-        let st = match frame.as_ref() {
-            // A preview that hides or fades the Cameo out paints nothing: the unanimated
-            // fallback belongs to a slide without a preview, not to a Cameo the preview hides.
-            Some((tl, t)) => match cameo_state_at(&cameo, tl, *t) {
-                Some(s) => Some(s),
-                None => continue,
-            },
-            None => None,
+        // A preview that hides or fades the Cameo out paints nothing: the unanimated fallback
+        // belongs to a slide without a preview, not to a Cameo the preview hides.
+        let Some((st, m)) = cameo_layer(&cameo, frame.as_ref().map(|(tl, t)| (tl, *t))) else { continue };
+        let opacity = st.as_ref().map_or(1.0, |s| s.opacity);
+        let to_screen = |p: Point| {
+            let q = m * p;
+            view.to_screen(kurbo::Point::new(q.x, q.y))
         };
-        if st.as_ref().is_some_and(|s| s.clip.is_some_and(clip_is_empty)) {
-            continue;
-        }
-        let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
-            Some(s) => {
-                // Shape-local animation first, then the slide mapping, then the slide-space
-                // offset: the renderer composes `translate(offset) * shape * around`, so a
-                // flipped Cameo's spin and shift both turn with it.
-                let centre = Point::new(x.w / 2.0, x.h / 2.0);
-                // `opacity` is read before the closure takes `s`, which it needs by move.
-                (
-                    s.opacity,
-                    Box::new(move |p: Point| {
-                        let q = parent * (x.affine() * animated(p, centre, &s) + s.offset);
-                        view.to_screen(kurbo::Point::new(q.x, q.y))
-                    }),
-                )
-            }
-            None => (
-                1.0,
-                // No animation: the shape's own box (translation, rotation, flips) still maps the
-                // shape-local mesh into slide space, exactly once, then the canvas view.
-                Box::new(move |p: Point| {
-                    let q = parent * (x.affine() * p);
-                    view.to_screen(kurbo::Point::new(q.x, q.y))
-                }),
-            ),
-        };
-        let shapes = cameo_shapes(&texture, shape, x, opacity, st.as_ref().and_then(|s| s.clip), &to_screen);
+        let shapes = cameo_shapes(&texture, shape, cameo.xfrm, opacity, st.as_ref().and_then(|s| s.clip), &to_screen);
         if !shapes.is_empty() {
             layers.push((shape.id, shapes));
         }
@@ -2367,5 +2361,41 @@ mod tests {
         let view = craft::behavior::CanvasView::new(h.ctx.content_rect(), Point::ZERO, 1.0);
         assert!(live_cameo_ids(h.state_mut()).is_empty(), "an empty camera mesh is not eligible to suppress shapes");
         assert!(preview_layers(h.state_mut(), &view).is_empty(), "and it paints no live frame");
+    }
+
+    /// A Swivel entrance at its zero crossing collapses the live mesh to a line: the skip list and
+    /// the painted layers must agree, so the base render keeps the shapes above the Cameo.
+    #[test]
+    fn a_swivel_zero_crossing_keeps_the_shapes_above_the_cameo_visible() {
+        let mut session = deckcraft_engine::Session::with_new();
+        let cameo = session.execute("insert.cameo", &serde_json::json!({})).expect("cameo")["id"].as_u64().expect("id");
+        session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0.0, 0.0, 200.0, 200.0]})).expect("a shape above");
+        session
+            .execute(
+                "animation.add",
+                &serde_json::json!({"effect": "swivel", "class": "entrance", "ids": [cameo], "start": "onClick", "duration": 1000}),
+            )
+            .expect("swivel entrance");
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.run_steps(2);
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
+        h.state_mut().run("animation.preview", serde_json::json!({})).expect("preview");
+        let view = craft::behavior::CanvasView::new(h.ctx.content_rect(), Point::ZERO, 1.0);
+        // At 390 ms the swivel outline still has width: the Cameo is live and paints a layer.
+        h.state_mut().hold_anim_preview(Some(0.39)).expect("hold");
+        h.run_steps(2);
+        assert!(!live_cameo_ids(h.state_mut()).is_empty(), "the Cameo is live before the zero crossing");
+        assert!(!preview_layers(h.state_mut(), &view).is_empty(), "and paints a layer");
+        // At 400 ms and 800 ms the outline collapses to a line: no layer is painted, so the Cameo
+        // must not suppress the shapes above it either.
+        for t in [0.4, 0.8] {
+            h.state_mut().hold_anim_preview(Some(t)).expect("hold");
+            h.run_steps(2);
+            assert!(live_cameo_ids(h.state_mut()).is_empty(), "no live layer at {t} s: the base render keeps every shape");
+            assert!(preview_layers(h.state_mut(), &view).is_empty(), "and no camera layer is painted at {t} s");
+        }
     }
 }

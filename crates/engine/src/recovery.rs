@@ -164,6 +164,26 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
     Ok(n)
 }
 
+/// Save a recovery presentation entry under `uid`: the document bytes and the metadata that
+/// remembers where it came from, so [`list`] and [`open`] restore it on the next start. The
+/// folder is created owner-only like [`save`]'s.
+pub fn stage_presentation(dir: &Path, uid: u64, bytes: &[u8], path: Option<&str>, title: &str) -> Result<PathBuf> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    claim_dir(dir);
+    let (doc, meta) = files(dir, uid);
+    write_atomic(&doc, bytes)?;
+    let m = json!({"path": path, "title": title, "saved": now_secs(), "owner": instance_id()});
+    if let Err(e) = write_atomic(&meta, m.to_string().as_bytes()) {
+        let _ = std::fs::remove_file(&doc);
+        return Err(e);
+    }
+    Ok(doc)
+}
+
 /// Entries in `dir`: (uid, metadata).
 pub fn list(dir: &Path) -> Vec<(u64, Value)> {
     let mut out = Vec::new();
@@ -422,6 +442,31 @@ mod tests {
         // Every entry stays on disk (main keeps snapshots until a newer save); the 32 opened plus
         // the rest that wait for the next start.
         assert_eq!(list(&dir).len(), MAX_REOPEN + 5, "the rest wait for the next start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A staged take presentation is listed and reopened like any other recovery entry, with its
+    /// source path and title kept.
+    #[test]
+    fn a_staged_presentation_is_listed_and_reopened() {
+        let dir = temp("recovery-take");
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let doc = (*s.doc().unwrap().doc).clone();
+        let bytes = crate::cmd::file::save_bytes(&doc, "deckcraft").unwrap();
+        let uid = crate::next_document_uid();
+        let path = stage_presentation(&dir, uid, &bytes, Some("/tmp/Lecture.pptx"), "Lecture (Recorded Take)").unwrap();
+        assert!(path.is_file());
+        let entries = list(&dir);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, uid);
+        assert_eq!(entries[0].1["title"], "Lecture (Recorded Take)");
+        let mut s2 = Session::new();
+        let opened = open(&mut s2, &dir).unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(s2.doc().unwrap().doc.slides.len(), doc.slides.len());
+        assert_eq!(s2.doc().unwrap().path.as_deref(), Some("/tmp/Lecture.pptx"));
+        assert_eq!(s2.doc().unwrap().title(), "Lecture", "a recovered file keeps its source name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -236,6 +236,11 @@ pub struct SlideApp {
     pub thesaurus_query: String,
     /// The running slide show.
     pub show: Option<show::Show>,
+    /// Where a take from a closing show was saved: while set, its location notice is shown and a
+    /// window close waits for the acknowledgement.
+    pub(crate) take_notice: Option<String>,
+    /// A window close was requested and is waiting for the take-location notice to be acknowledged.
+    pub(crate) take_close: bool,
     anim_preview: Option<AnimPreview>,
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.

@@ -4,7 +4,7 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{apply_line_answer, effects_menu, outline_menu, shapes_gallery_presets};
+use super::super::galleries::{apply_line_answer_for, effects_menu_for, outline_menu_for, shapes_gallery_presets, with_ids};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -19,8 +19,12 @@ use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use serde_json::json;
 
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    // Camera Border and Camera Effects act on the Cameos of the selection: a rectangle selected
+    // beside a Cameo must not be restyled with it.
+    let cameo_ids = super::cameo_ids(app);
+    let targets = (!cameo_ids.is_empty()).then_some(cameo_ids.as_slice());
     // Consume the Camera Border eyedropper's answer outside the menu body, as Picture Border does.
-    apply_line_answer(app, "ribbon.cameraFormat.cameraBorder");
+    apply_line_answer_for(app, "ribbon.cameraFormat.cameraBorder", targets);
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
     let current: Option<String> = app
@@ -61,16 +65,17 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         });
+        let ids = cameo_ids.clone();
         SplitButton::<()>::command(
-            CommandRef::with_params("shape.line", json!({"color": "#ffffff", "width": 2.0})),
-            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder"))),
+            CommandRef::with_params("shape.line", with_ids(json!({"color": "#ffffff", "width": 2.0}), targets)),
+            SplitMenu::Body(Box::new(|ui, cx| outline_menu_for(app, ui, cx, "ribbon.cameraFormat.cameraBorder", Some(&ids)))),
         )
         .label("Camera Border")
         .arrangement(Arrangement::Stacked)
         .icon(Icon::ShapeOutline.id())
         .show(ui);
         let opener = Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-        Menu::new("Camera Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+        Menu::new("Camera Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu_for(app, ui, cx, targets));
         Divider::vertical().show(ui);
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
             .icon(Icon::FormatBackground.id())

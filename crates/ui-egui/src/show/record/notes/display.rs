@@ -20,7 +20,7 @@ const EMPTY: Color32 = Color32::from_gray(140);
 
 /// The label shown when the slide has no notes.
 pub(super) fn empty(ui: &mut Ui, px: f32) -> Response {
-    ui.label(RichText::new("No notes for this slide").size(clamp_px(px)).color(EMPTY))
+    ui.label(RichText::new(tl!("No notes for this slide")).size(clamp_px(px)).color(EMPTY))
 }
 
 /// The formatted notes drawn read-only, wrapped to the available width.
@@ -52,7 +52,7 @@ pub(super) fn overlay(ui: &mut Ui, rect: Rect, body: &TextBody, tele: &mut Telep
     }
     let mut panel = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::LEFT)));
     panel.set_clip_rect(panel.clip_rect().intersect(rect));
-    panel.label(RichText::new("Teleprompter").size((px * 0.6).clamp(10.0, 14.0)).color(Color32::from_gray(160)));
+    panel.label(RichText::new(tl!("Teleprompter")).size((px * 0.6).clamp(10.0, 14.0)).color(Color32::from_gray(160)));
 
     let area = Rect::from_min_max(panel.available_rect_before_wrap().min, inner.max);
     if area.height() < 1.0 {
@@ -160,6 +160,51 @@ mod tests {
         assert!(!out.shapes.is_empty(), "the script paints");
         let empty_rect = empty_rect.unwrap();
         assert!(empty_rect.height() > 0.0, "the empty state draws a label: {empty_rect:?}");
+    }
+
+    /// Every text shape the pass painted (including inside containers), joined by lines.
+    fn drawn_text(out: &egui::FullOutput) -> String {
+        fn walk(shape: &egui::Shape, text: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    text.push_str(&t.galley.job.text);
+                    text.push('\n');
+                }
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut text);
+        }
+        text
+    }
+
+    /// The empty-state label and the Teleprompter title are translated; the notes themselves are
+    /// presentation content and stay as written.
+    #[test]
+    fn the_empty_state_and_overlay_labels_follow_the_interface_language() {
+        let lang = crate::i18n::use_fixture(
+            "de",
+            "@id\tlanguage.name\tDeutsch\n\tNo notes for this slide\tKeine Notizen für diese Folie\n\tTeleprompter\tAnzeigefenster\n",
+        );
+        crate::i18n::set_current(lang);
+        let ctx = Context::default();
+        let mut tele = TeleprompterState::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            empty(ui, 24.0);
+            overlay(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 180.0)), &long_notes(), &mut tele, 18.0);
+        });
+        out.textures_delta.clear();
+        let text = drawn_text(&out);
+        assert!(text.contains("Keine Notizen für diese Folie"), "the empty state is translated: {text}");
+        assert!(text.contains("Anzeigefenster"), "the teleprompter title is translated: {text}");
+        crate::i18n::set_current(crate::i18n::Lang::EN);
     }
 
     #[test]

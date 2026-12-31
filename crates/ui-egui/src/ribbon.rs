@@ -282,6 +282,9 @@ mod inktoshape_tests;
 mod picture_styles_tests;
 
 #[cfg(test)]
+mod save_show_tests;
+
+#[cfg(test)]
 mod popup_tests;
 
 #[cfg(test)]

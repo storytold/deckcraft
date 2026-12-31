@@ -107,11 +107,12 @@ fn apply_size(x: &mut deckcraft_geom::Xfrm, spec: SizeSpec) {
     }
     if spec.lock && (spec.width_set() || spec.height_set()) {
         if spec.width_set() {
-            // A zero-width frame has no ratio to divide by: the dialog showed the new width as the
-            // height, so that is what the command must apply unless a height came with it.
+            // A zero-width frame has no ratio to divide by. An explicit width squares it, as the
+            // dialog showed the new width as the height; a percentage-only resize leaves the
+            // height as it was, and an explicit height wins.
             nh = if ar > 0.0 {
                 nw / ar
-            } else if spec.height_set() {
+            } else if spec.height_set() || spec.w.is_none() {
                 nh
             } else {
                 nw
@@ -139,18 +140,21 @@ pub(super) fn size_position(s: &mut Session, p: &Value) -> Result<Value> {
         // The dialog edits the same objects this call would: a launcher that names its own ids
         // (Camera Format ▸ Size on a mixed selection) must not fall back to every selected shape.
         let ids = targets(s, p)?;
-        let (x, y, w, h, rot) = {
+        let (x, y, w, h, rot, doc_uid, slide_id) = {
             let st = s.doc()?;
             let id = ids.first().copied().ok_or_else(|| bad(SIZE_POS, "nothing selected"))?;
             let sh = st.shape(id).ok_or_else(|| bad(SIZE_POS, "no such shape"))?;
             let x = xfrm_of(&st.doc, &st.selection, sh);
-            (x.x, x.y, x.w, x.h, x.rot)
+            let slide_id = st.doc.slides.get(st.selection.slide).map(|slide| slide.id.0).unwrap_or(0);
+            (x.x, x.y, x.w, x.h, x.rot, st.uid, slide_id)
         };
         s.ui_requests.push(crate::UiRequest::Dialog {
             id: "sizePosition".into(),
             // A caller such as the Camera Format launcher may open the dialog with the aspect
             // already locked (a Cameo is written with `noChangeAspect`), so pass its choice on.
-            params: json!({"x": x, "y": y, "w": w, "h": h, "rot": rot, "scaleW": 100.0, "scaleH": 100.0, "lockAspect": spec.lock, "ids": ids}),
+            // The document and slide that resolved `ids` travel with them: the dialog's pump can
+            // run after the active document changed, and those ids belong to this deck alone.
+            params: json!({"x": x, "y": y, "w": w, "h": h, "rot": rot, "scaleW": 100.0, "scaleH": 100.0, "lockAspect": spec.lock, "ids": ids, "docUid": doc_uid, "slideId": slide_id}),
         });
         return Ok(Value::Null);
     }
@@ -283,6 +287,24 @@ mod size_position_tests {
             Some(crate::UiRequest::Dialog { params, .. }) => assert_eq!(params["ids"], json!([other, id])),
             other => panic!("expected a dialog, got {other:?}"),
         }
+    }
+
+    /// A percentage-only resize of a zero-width shape keeps its height: the square fallback is
+    /// for an explicit width only.
+    #[test]
+    fn percentage_resize_of_a_zero_width_shape_keeps_its_height() {
+        let (mut s, id) = deck();
+        s.execute("shape.setBounds", &json!({"ids": [id], "w": 0.0, "h": 100.0})).unwrap();
+        assert_eq!(geom(&mut s, id).2, 0.0);
+        s.execute("shape.sizePosition", &json!({"scaleW": 100.0, "lockAspect": true})).unwrap();
+        let after = geom(&mut s, id);
+        assert_eq!(after.2, 0.01, "the zero width stays at the dialog's minimum");
+        assert_eq!(after.3, 100.0, "a percentage-only resize leaves the height as it was");
+        // An explicit width on a zero-width shape still squares it, as the dialog shows.
+        s.execute("shape.setBounds", &json!({"ids": [id], "w": 0.0, "h": 100.0})).unwrap();
+        s.execute("shape.sizePosition", &json!({"w": 40.0, "lockAspect": true})).unwrap();
+        let squared = geom(&mut s, id);
+        assert_eq!((squared.2, squared.3), (40.0, 40.0));
     }
 
     #[test]
@@ -429,6 +451,27 @@ mod size_position_tests {
             crate::UiRequest::Dialog { id, params } => {
                 assert_eq!(id, "sizePosition");
                 assert_eq!(params["lockAspect"], true);
+            }
+            other => panic!("expected a dialog, got {other:?}"),
+        }
+    }
+
+    /// The dialog's hidden ids belong to the document and slide that resolved them: the pump can
+    /// run after another deck became active, and confirmation must not apply deck A's ids to it.
+    #[test]
+    fn the_dialog_records_the_document_and_slide_that_resolved_its_ids() {
+        let (mut s, id) = deck();
+        let (uid, slide_id) = {
+            let st = s.doc().unwrap();
+            (st.uid, st.doc.slides[st.selection.slide].id.0)
+        };
+        s.execute("shape.sizePosition", &json!({"ids": [id], "lockAspect": true})).unwrap();
+        match s.ui_requests.last().unwrap() {
+            crate::UiRequest::Dialog { id: name, params } => {
+                assert_eq!(name, "sizePosition");
+                assert_eq!(params["docUid"].as_u64(), Some(uid), "the resolving document travels with the ids");
+                assert_eq!(params["slideId"].as_u64(), Some(u64::from(slide_id)), "and the slide that holds them");
+                assert_eq!(params["ids"], json!([id]));
             }
             other => panic!("expected a dialog, got {other:?}"),
         }

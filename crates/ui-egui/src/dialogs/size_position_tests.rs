@@ -81,6 +81,32 @@ fn lock_aspect_from_the_dialog_scales_height() {
     assert!(after.3 > before.3, "typing the width scales the height through the linked gesture");
 }
 
+/// A queued Size and Position request belongs to the deck that resolved its ids: if another deck
+/// becomes active before the pump opens it, confirming must not resize that deck's shape.
+#[test]
+fn a_queued_dialog_keeps_the_deck_that_resolved_its_ids() {
+    let mut h = harness();
+    let id = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 50.0, 200.0, 100.0]})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let deck_a = h.state().session.active().unwrap().uid;
+    // The request is queued for deck A, and deck B becomes active before the pump opens it.
+    h.state_mut().run("shape.sizePosition", json!({"ids": [id], "lockAspect": true})).unwrap();
+    h.state_mut().session.execute("file.new", &json!({})).unwrap();
+    let other = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 50.0, 200.0, 100.0]})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": []})).unwrap();
+    h.run_steps(2);
+    assert_ne!(h.state().session.active().unwrap().uid, deck_a, "deck B is active when the dialog opens");
+    let dialogs = super::inspect(&h.ctx);
+    let dlg = dialogs.as_array().unwrap().iter().find(|dialog| dialog["key"] == "sizePosition").expect("the queued dialog opened");
+    assert_eq!(dlg["fields"]["docUid"].as_i64(), Some(deck_a as i64), "the dialog keeps the deck that resolved its ids");
+    let before = box_of(h.state(), other);
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert_eq!(box_of(h.state(), other), before, "confirming does not resize the other deck's shape");
+}
+
 fn dialog(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json::Value) {
     let ctx = h.ctx.clone();
     super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();

@@ -302,8 +302,17 @@ pub(super) fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::Color
     let _ = app.run("shape.fill", params);
 }
 
-fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
-    let params = match pick {
+/// The command params with the target shapes, when the caller named them.
+pub(crate) fn with_ids(mut params: serde_json::Value, ids: Option<&[u32]>) -> serde_json::Value {
+    if let Some(ids) = ids {
+        params["ids"] = json!(ids);
+    }
+    params
+}
+
+/// Applies a line pick to the named shapes (Camera Format's Cameos) or to the whole selection.
+fn apply_line_pick_for(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>, ids: Option<&[u32]>) {
+    let mut params = match pick {
         Some(color) => {
             let color = cref_param(&color);
             app.last_outline = color.clone();
@@ -311,19 +320,28 @@ fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) 
         }
         None => json!({"none": true}),
     };
+    if let Some(ids) = ids {
+        params["ids"] = json!(ids);
+    }
     let _ = app.run("shape.line", params);
 }
 
 /// Shows outline colours, weights and dashes for the opener's colour-answer key.
 pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str) {
+    line_menu_for(app, ui, cx, key, None);
+}
+
+/// Shows outline colours, weights and dashes for the opener's colour-answer key, acting on the
+/// named shapes when the caller gives them.
+pub(crate) fn line_menu_for(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str, ids: Option<&[u32]>) {
     if let Some(pick) = crate::panels::color_row::color_menu(app, ui, cx, key, Some(tl!("No Outline"))) {
-        apply_line_pick(app, pick);
+        apply_line_pick_for(app, pick, ids);
         cx.request_close();
     }
     Menu::submenu_row(ui, tl!("Weight"), |ui, cx| {
         for w in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
             if MenuItem::new(format!("{w} pt")).show(ui).ran {
-                let _ = app.run("shape.line", json!({"width": w}));
+                let _ = app.run("shape.line", with_ids(json!({"width": w}), ids));
                 cx.request_close();
             }
         }
@@ -339,7 +357,7 @@ pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, ke
             ("Long Dash Dot", "lgDashDot"),
         ] {
             if MenuItem::new(tl!(l)).show(ui).ran {
-                let _ = app.run("shape.line", json!({"dash": d}));
+                let _ = app.run("shape.line", with_ids(json!({"dash": d}), ids));
                 cx.request_close();
             }
         }
@@ -348,7 +366,12 @@ pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, ke
 
 /// Shows the shape outline menu, including endpoint arrow styles.
 pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str) {
-    line_menu(app, ui, cx, key);
+    outline_menu_for(app, ui, cx, key, None);
+}
+
+/// The outline menu, acting on the named shapes when the caller gives them.
+pub fn outline_menu_for(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &str, ids: Option<&[u32]>) {
+    line_menu_for(app, ui, cx, key, ids);
     Menu::submenu_row(ui, tl!("Arrows"), |ui, cx| {
         for (l, h, tl) in [
             ("None", "none", "none"),
@@ -359,7 +382,7 @@ pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &
             ("Oval ends", "oval", "oval"),
         ] {
             if MenuItem::new(tl!(l)).show(ui).ran {
-                let _ = app.run("shape.line", json!({"head": h, "tail": tl}));
+                let _ = app.run("shape.line", with_ids(json!({"head": h, "tail": tl}), ids));
                 cx.request_close();
             }
         }
@@ -368,6 +391,11 @@ pub fn outline_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, key: &
 
 /// Shows effects whose picks leave the menu open for further adjustments.
 pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+    effects_menu_for(app, ui, _cx, None);
+}
+
+/// The effects menu, acting on the named shapes when the caller gives them.
+pub fn effects_menu_for(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, ids: Option<&[u32]>) {
     Menu::submenu_row(ui, tl!("Shadow"), |ui, _| {
         for (l, v) in [
             ("No Shadow", "none"),
@@ -378,31 +406,31 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             ("Perspective", "perspective"),
         ] {
             if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"shadow": v}));
+                let _ = app.run("shape.effects", with_ids(json!({"shadow": v}), ids));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Reflection"), |ui, _| {
         for (l, v) in [("No Reflection", "none"), ("Tight", "tight"), ("Half", "half"), ("Full", "full")] {
             if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"reflection": v}));
+                let _ = app.run("shape.effects", with_ids(json!({"reflection": v}), ids));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Glow"), |ui, _| {
         if MenuItem::new(tl!("No Glow")).keep_open(true).show(ui).ran {
-            let _ = app.run("shape.effects", json!({"glow": null}));
+            let _ = app.run("shape.effects", with_ids(json!({"glow": null}), ids));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
             if MenuItem::new(format!("{r} pt glow")).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"glow": r}));
+                let _ = app.run("shape.effects", with_ids(json!({"glow": r}), ids));
             }
         }
     });
     Menu::submenu_row(ui, tl!("Soft Edges"), |ui, _| {
         for r in [0.0, 1.0, 2.5, 5.0, 10.0, 25.0] {
             if MenuItem::new(if r == 0.0 { tl!("No Soft Edges").to_string() } else { format!("{r} pt") }).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"softEdges": r}));
+                let _ = app.run("shape.effects", with_ids(json!({"softEdges": r}), ids));
             }
         }
     });
@@ -423,7 +451,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             "artDeco",
         ] {
             if MenuItem::new(b).keep_open(true).show(ui).ran {
-                let _ = app.run("shape.effects", json!({"bevel": b}));
+                let _ = app.run("shape.effects", with_ids(json!({"bevel": b}), ids));
             }
         }
     });
@@ -543,9 +571,15 @@ pub fn preset_outline(r: Rect, name: &str) -> Vec<Vec<egui::Pos2>> {
 
 /// Applies a delayed outline colour answer using the opener key and shared line-pick path.
 pub(crate) fn apply_line_answer(app: &mut SlideApp, key: &str) {
+    apply_line_answer_for(app, key, None);
+}
+
+/// Applies the opener's delayed colour answer to the named shapes (Camera Format's Cameos) or to
+/// the whole selection.
+pub(crate) fn apply_line_answer_for(app: &mut SlideApp, key: &str, ids: Option<&[u32]>) {
     // Taking the keyed answer consumes it, so a repeated pass without another answer applies nothing.
     if let Some(pick) = crate::panels::color_row::take_color_answer(app, key) {
-        apply_line_pick(app, pick);
+        apply_line_pick_for(app, pick, ids);
     }
 }
 

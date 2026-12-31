@@ -1,7 +1,7 @@
 use craft::behavior::Mixed;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::DialogHost;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{LinkMode, LinkedFields, LinkedLayout, follow_ratio};
 use egui::Context;
@@ -31,8 +31,16 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let rot = number("rot", selection.map_or(0.0, |x| x.rot));
     let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
-    let (doc_uid, slide_id) =
-        app.session.active().map(|d| (d.uid, d.doc.slides.get(d.selection.slide).map(|s| s.id.0).unwrap_or(0))).unwrap_or((0, 0));
+    // The engine records the document and slide that resolved `ids` with the request: the pump can
+    // open this dialog after another deck became active, and the identity must stay the one the
+    // ids belong to. A direct `ui.dialog.open` request without them binds to the active deck.
+    let active = app.session.active();
+    let doc_uid = params.get("docUid").and_then(Value::as_u64).or_else(|| active.map(|d| d.uid)).unwrap_or(0);
+    let slide_id = params
+        .get("slideId")
+        .and_then(Value::as_u64)
+        .or_else(|| active.and_then(|d| d.doc.slides.get(d.selection.slide).map(|s| u64::from(s.id.0))))
+        .unwrap_or(0);
     fields.set("docUid", doc_uid as i64);
     fields.set("slideId", slide_id as i64);
     let ids = params
@@ -131,16 +139,20 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
-    let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
     let same_doc = match (fields.get("docUid"), fields.get("slideId")) {
-        (Some(craft::ui::patterns::form_dialogs::FieldValue::Int(uid)), Some(craft::ui::patterns::form_dialogs::FieldValue::Int(slide))) => {
+        (Some(FieldValue::Int(uid)), Some(FieldValue::Int(slide))) => {
             app.session.active().is_some_and(|d| d.uid == *uid as u64 && d.doc.slides.get(d.selection.slide).is_some_and(|s| s.id.0 == *slide as u32))
         }
-        (Some(craft::ui::patterns::form_dialogs::FieldValue::Int(uid)), _) => app.session.active().is_some_and(|d| d.uid == *uid as u64),
+        (Some(FieldValue::Int(uid)), _) => app.session.active().is_some_and(|d| d.uid == *uid as u64),
         _ => true,
     };
-    if same_doc
-        && let Some(craft::ui::patterns::form_dialogs::FieldValue::Text(raw)) = fields.get("ids")
+    if !same_doc {
+        // The values and hidden ids belong to the presentation and slide this dialog was opened
+        // for. Applying them to whatever is active now would resize unrelated shapes.
+        return Err("The presentation or slide changed; nothing was applied.".into());
+    }
+    let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
+    if let Some(FieldValue::Text(raw)) = fields.get("ids")
         && let Ok(ids) = serde_json::from_str::<Value>(raw)
         && ids.is_array()
     {

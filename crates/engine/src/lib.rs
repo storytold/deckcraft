@@ -254,6 +254,12 @@ fn next_uid() -> u64 {
     recovery::instance_id().wrapping_add(NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) & recovery::UID_MASK
 }
 
+/// A fresh numeric identity for a recovery entry (a take saved as its own presentation), from the
+/// same counter as new documents so it cannot collide with a live presentation's entry.
+pub fn next_document_uid() -> u64 {
+    next_uid()
+}
+
 impl DocState {
     pub fn new(doc: Presentation, path: Option<String>, title: String) -> Self {
         let doc = Arc::new(doc);

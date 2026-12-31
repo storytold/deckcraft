@@ -97,6 +97,17 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+    row.group(RibbonGroup::new("record.export", "Export", Icon::SaveAs.id().into()), |ui| {
+        if Button::new(crate::i18n::t_flat("Save as Show"))
+            .icon(Icon::SaveAs.id())
+            .tooltip(TooltipSpec::new(crate::i18n::t_flat("Save a copy as a PowerPoint Show (.ppsx) that starts the slide show when opened")))
+            .arrangement(Arrangement::Stacked)
+            .show(ui)
+            .clicked()
+        {
+            app.export_as("ppsx", json!({}));
+        }
+    });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
         if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
             app.open_url(deckcraft_engine::links::APP_PAGE);

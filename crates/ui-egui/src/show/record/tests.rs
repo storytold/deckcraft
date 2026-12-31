@@ -350,6 +350,26 @@ fn wheel_over_the_open_more_menu_does_not_change_slides() {
     assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0, "the open menu owns the wheel");
 }
 
+/// A wheel notch over the open Views menu is chrome, not the slide behind it.
+#[test]
+fn wheel_over_the_open_views_menu_does_not_change_slides() {
+    let mut h = harness(app_with(3));
+    open_record(&mut h, 0);
+    h.get_by_label("Views: Teleprompter").click();
+    h.run_steps(2);
+    let rect = h.state().show.as_ref().unwrap().record_view.views_menu_rect.expect("the open menu's rectangle");
+    h.input_mut().events.push(egui::Event::PointerMoved(rect.center()));
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0, "the open menu owns the wheel");
+}
+
 /// Every view's label is cut to fit between the left inset and the caret, never over the arrow.
 #[test]
 fn every_view_label_fits_clear_of_the_views_arrow() {

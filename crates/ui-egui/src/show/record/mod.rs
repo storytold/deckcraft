@@ -92,6 +92,8 @@ pub(crate) struct RecordView {
     pub(super) more_open: bool,
     /// The open More menu's rectangle last frame, so a wheel over it is not the slide's.
     pub(super) more_rect: Option<Rect>,
+    /// The open Views menu's rectangle last frame, so a wheel over it is not the slide's.
+    pub(super) views_menu_rect: Option<Rect>,
     /// Show-owned media voices Pause stopped with their playback generations, so Resume
     /// restarts exactly those neither the presenter nor automatic playback changed since.
     pub(super) paused_media: Vec<(deckcraft_model::ShapeId, u64)>,
@@ -131,6 +133,7 @@ impl Default for RecordView {
             view: views::ViewKind::default(),
             more_open: false,
             more_rect: None,
+            views_menu_rect: None,
             paused_media: Vec::new(),
             ink: InkState::default(),
             devices: devices::Devices::default(),
@@ -290,6 +293,7 @@ impl RecordView {
             || bottom_rect(full, top).contains(pos)
             || self.overlay.is_some_and(|r| r.contains(pos))
             || self.more_rect.is_some_and(|r| r.contains(pos))
+            || self.views_menu_rect.is_some_and(|r| r.contains(pos))
     }
 }
 

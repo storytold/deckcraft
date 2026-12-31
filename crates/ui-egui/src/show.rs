@@ -1001,8 +1001,11 @@ impl Show {
         for stroke in &mut self.ink_strokes {
             stroke.slide = cm(stroke.slide);
         }
+        // Display ink follows the same identity-preserving mapping as the recorded buffer: a
+        // deleted slide's ink stays with its own slot (hidden until an Undo restores it) instead
+        // of being handed to whichever slide shifts into its index.
         for stroke in &mut self.ink_display {
-            stroke.slide = dm(stroke.slide);
+            stroke.slide = cm(stroke.slide);
         }
         // The slide on screen follows its identity: a deleted slide hands the show to the
         // surviving one, whose own animation state applies, not the deleted slide's.
@@ -1892,8 +1895,60 @@ pub(crate) fn flush_record_notes(app: &mut SlideApp, show: &mut Show, slide: usi
 fn recovery_roots(app: &SlideApp) -> Vec<std::path::PathBuf> {
     match app.session.recovery_dir.clone() {
         Some(dir) => vec![dir],
+        // `std::env::temp_dir` panics on the web build: there is no durable place for the take
+        // there, and the in-memory copy keeps it.
+        #[cfg(target_arch = "wasm32")]
+        None => Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
         None => vec![std::env::temp_dir()],
     }
+}
+
+/// Write the take into a copy of its deck as its own recovery presentation, so the next start (or
+/// File › Recover Unsaved Presentations) restores it with the take applied by slide identity.
+/// Returns the written document path; `None` when the deck is not open or the batch cannot apply.
+fn stage_take_presentation(app: &mut SlideApp, show: &mut Show, commands: &[serde_json::Value], dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let (doc, path, title) = {
+        let st = app.session.documents().iter().find(|d| d.uid == show.doc_uid)?;
+        (st.doc.clone(), st.path.clone(), st.title())
+    };
+    let remap = resolve_take_slides(&show.take_slide_ids, &doc);
+    let mut mapped: Vec<serde_json::Value> = Vec::with_capacity(commands.len() + 4);
+    let mut touched: Vec<usize> = Vec::new();
+    for command in commands {
+        let mut command = command.clone();
+        if let Some(orig) =
+            command.get("params").and_then(|p| p.get("index")).and_then(serde_json::Value::as_u64).and_then(|i| usize::try_from(i).ok())
+        {
+            let index = remap.get(orig).copied().flatten()?;
+            if let Some(params) = command.get_mut("params").and_then(serde_json::Value::as_object_mut) {
+                params.insert("index".into(), json!(index));
+            }
+            if !touched.contains(&index) {
+                touched.push(index);
+            }
+        }
+        mapped.push(command);
+    }
+    // A take replaces the recording on the slides it touched, as `save_take` clears them first.
+    if show.record {
+        let mut all = Vec::with_capacity(touched.len() + mapped.len());
+        for index in touched {
+            all.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": index, "cameo": false}}));
+        }
+        all.extend(mapped);
+        mapped = all;
+    }
+    let mut scratch = deckcraft_engine::Session::new();
+    scratch.add_document(deckcraft_engine::DocState::new((*doc).clone(), None, "take".into()));
+    let result = scratch.execute("edit.batch", &json!({"commands": mapped})).ok()?;
+    if result.get("failed").and_then(serde_json::Value::as_array).is_some_and(|failed| !failed.is_empty()) {
+        return None;
+    }
+    let taken = scratch.doc().ok()?.doc.clone();
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&taken, "deckcraft").ok()?;
+    let uid = deckcraft_engine::next_document_uid();
+    deckcraft_engine::recovery::stage_presentation(dir, uid, &bytes, path.as_deref(), &format!("{title} (Recorded Take)")).ok()
 }
 
 pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64) -> String {
@@ -1905,6 +1960,11 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         // Retry only the durable write of the already-built payload; never rebuild or append a
         // second in-memory copy.
         for dir in recovery_roots(app) {
+            if let Some(path) = stage_take_presentation(app, show, &commands, &dir) {
+                let msg = format!("; the take was kept at {}", path.display());
+                clear_pending_slot(&mut show.detached_pending);
+                return msg;
+            }
             if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
                 let msg = format!("; the take was kept at {}", path.display());
                 clear_pending_slot(&mut show.detached_pending);
@@ -1976,6 +2036,10 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         return String::new();
     }
     for dir in recovery_roots(app) {
+        if let Some(path) = stage_take_presentation(app, show, &commands, &dir) {
+            clear_pending_slot(&mut show.detached_pending);
+            return format!("; the take was kept at {}", path.display());
+        }
         if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
             clear_pending_slot(&mut show.detached_pending);
             return format!("; the take was kept at {}", path.display());
@@ -1988,7 +2052,13 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         pending.push(commands.clone());
         show.detached_pending = Some(pending.len() - 1);
     }
-    let kept = format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len());
+    let kept = if recovery_roots(app).is_empty() {
+        // No durable place for the take (the web build): it stays in memory, and the close is not
+        // held for a file that could never be written.
+        format!("; the take is held only in memory ({} pending)", pending.len())
+    } else {
+        format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len())
+    };
     drop(pending);
     show.detached_recovery = Some((commands, kept.clone()));
     kept

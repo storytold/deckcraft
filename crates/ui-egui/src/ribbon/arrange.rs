@@ -174,12 +174,27 @@ pub(crate) fn arrange_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
 }
 
+/// The command params with the target shapes, when the caller named them.
+pub(crate) fn with_ids(mut params: serde_json::Value, ids: Option<&[u32]>) -> serde_json::Value {
+    if let Some(ids) = ids {
+        params["ids"] = serde_json::json!(ids);
+    }
+    params
+}
+
 /// Shows point-bound dimensions in the user's units and the size-position command.
-pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    let bx = app
-        .session
-        .active()
-        .and_then(|d| d.selection.shapes.first().and_then(|id| d.shape(*id).map(|s| deckcraft_engine::cmd::xfrm_of(&d.doc, &d.selection, s))));
+///
+/// When `ids` names the targets (Camera Format's Cameos), the shown dimensions, the resize
+/// commands and the dialog launcher all act on those shapes instead of the whole selection.
+pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>, ids: Option<&[u32]>) {
+    let bx = app.session.active().and_then(|d| {
+        let first = match ids {
+            Some(ids) => ids.first().map(|id| deckcraft_model::ShapeId(*id)),
+            None => d.selection.shapes.first().copied(),
+        };
+        first.and_then(|id| d.shape(id).map(|s| deckcraft_engine::cmd::xfrm_of(&d.doc, &d.selection, s)))
+    });
+    let enabled = bx.is_some() && ids.is_none_or(|ids| !ids.is_empty());
     let shown = match app.session.prefs.units {
         deckcraft_geom::Unit::Inches => UnitKind::Inches,
         deckcraft_geom::Unit::Centimeters => UnitKind::Centimetres,
@@ -195,7 +210,7 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 let mut field = Field::new(label).id_salt(param).show(ui, |ui, _| {
                     NumberField::length(label, Bind::given(initial), lengths)
                         .step_arrows(StepArrows::Trailing)
-                        .enabled(bx.is_some())
+                        .enabled(enabled)
                         .show(ui)
                         .events
                         .committed()
@@ -203,10 +218,10 @@ pub(crate) fn size_group(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         .flatten()
                 });
                 if let Some(value) = field.settle(|_, value| value.take()).flatten() {
-                    let _ = app.run("shape.resize", json!({(param): value.max(0.0)}));
+                    let _ = app.run("shape.resize", with_ids(json!({(param): value.max(0.0)}), ids));
                 }
             }
         });
-        Button::command("shape.sizePosition").show(ui);
+        Button::command(CommandRef::with_params("shape.sizePosition", with_ids(json!({}), ids))).show(ui);
     });
 }
