@@ -206,6 +206,8 @@ pub struct Backstage {
     pub print_landscape: bool,
     /// Zero-based page displayed by the print preview.
     pub preview_page: usize,
+    /// Uses 150 DPI for this File view's PDF export.
+    pub(crate) smaller_pdf: bool,
     /// The selected export task.
     pub export: ExportTask,
     /// Export › Change File Type / Save As: the chosen type (an [`SAVE_TYPES`] id).
@@ -237,6 +239,7 @@ impl Backstage {
             print_paper: "letter",
             print_landscape: false,
             preview_page: 0,
+            smaller_pdf: false,
             export: ExportTask::Pdf,
             file_type: "pptx",
             handouts_per_page: 3,
@@ -290,12 +293,13 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
     }
 }
 
+/// The side menu's entries, captioned in the interface language each pass (the [`Nav`] keys stay English).
 fn view_entries(group: Vec<Nav>) -> Vec<BackstageEntry<'static, Nav>> {
     group
         .into_iter()
         .map(|nav| match nav {
-            Nav::Page(_) => BackstageEntry::page(nav, nav.label(), nav.icon().id()),
-            _ => BackstageEntry::action(nav, nav.label(), nav.icon().id()),
+            Nav::Page(_) => BackstageEntry::page(nav, tl!(nav.label()), nav.icon().id()),
+            _ => BackstageEntry::action(nav, tl!(nav.label()), nav.icon().id()),
         })
         .collect()
 }
@@ -323,18 +327,21 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .bottom(&bottom)
         .focus_shown(focus_shown);
     if bs.page != Page::Home {
-        view = view.heading(bs.page.label());
+        view = view.heading(tl!(bs.page.label()));
     }
     let mut out = Outcome::default();
     let shown = view.show(ui, cx, |ui, cx| {
-        if let Some(message) = app.fresh_status() {
-            let _ = Text::new(message.to_owned()).tone(craft::theme::variant::Tone::Accent).show(ui);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        let expiring = app.fresh_status().is_some();
+        if let Some(message) = app.shown_status() {
+            let _ = Text::new(tl!(&message).to_owned()).tone(craft::theme::variant::Tone::Accent).show(ui);
+            if expiring {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
         }
         match bs.page {
             Page::Home => home(app, ui, cx, &mut bs, &mut out),
             Page::New => new_page(app, ui, cx, &mut bs),
-            Page::Open => open_page(app, ui, cx, &mut bs),
+            Page::Open => open_page(app, ui, cx, &mut bs, &mut out),
             // PLAN: assumed info(app, ui, cx, bs) (shell-w8)
             Page::Info => info(app, ui, cx, &mut bs),
             // PLAN: assumed save_as(app, ui, cx, bs, out) (shell-w8)

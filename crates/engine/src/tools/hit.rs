@@ -48,8 +48,8 @@ pub(super) struct EditedBox {
 
 /// Whether a visible shape drawn in front of `target` is under `p`: the shapes above it in its
 /// list, topmost first, and inside a group that holds it, the members above it.
-pub(super) fn shape_in_front(st: &crate::DocState, shapes: &[Shape], target: ShapeId, p: Point, tol: f64, depth: usize) -> bool {
-    front_at(st, shapes, target, p, tol, Affine::IDENTITY, depth)
+pub fn shape_in_front(st: &crate::DocState, target: ShapeId, p: Point, tol: f64) -> bool {
+    front_at(st, st.shapes(), target, p, tol, Affine::IDENTITY, 0)
 }
 
 /// Keep the pointer and tolerance in slide space; opposing nested scales can cancel out.
@@ -91,7 +91,7 @@ fn covers_point(st: &crate::DocState, sh: &Shape, p: Point, tol: f64, parent: Af
         return hit_shape(st, sh, p, tol).is_some();
     }
     if let ShapeKind::Ink { strokes } = &sh.kind {
-        return strokes.iter().any(|s| s.points.iter().any(|(x, y, _)| (parent * Point::new(*x, *y) - p).hypot() <= tol + s.width));
+        return ink_at(strokes, parent, p, tol);
     }
     let transform = parent * x.affine();
     let has_box = sh.text.as_ref().is_some_and(|t| !t.is_empty())
@@ -114,6 +114,19 @@ fn covers_point(st: &crate::DocState, sh: &Shape, p: Point, tol: f64, parent: Af
     let fill = cmd::text::ctx_for(&st.doc, &st.selection).map(|ctx| deckcraft_model::resolve::fill(&ctx, sh).0).unwrap_or_else(|| sh.fill.clone());
     let filled = has_box || !matches!(fill, None | Some(deckcraft_model::Fill::None));
     (filled && !sh.is_line() && outline.winding(p) != 0) || deckcraft_geom::near_path(&outline, p, tol)
+}
+
+/// Ink samples are joined when drawn; measure those segments after the parent mapping.
+fn ink_at(strokes: &[deckcraft_model::InkStroke], parent: Affine, p: Point, tol: f64) -> bool {
+    strokes.iter().any(|stroke| {
+        let mut previous = None;
+        stroke.points.iter().filter(|(x, y, _)| x.is_finite() && y.is_finite()).any(|(x, y, _)| {
+            let q = parent * Point::new(*x, *y);
+            let distance = previous.map_or_else(|| (q - p).hypot(), |a| deckcraft_geom::dist_to_segment(p, a, q));
+            previous = Some(q);
+            distance <= tol + stroke.width
+        })
+    })
 }
 
 /// The edited shape's frame and containing-group transform, excluding notes and table cells.
@@ -320,14 +333,7 @@ pub(super) fn hit_shape(st: &crate::DocState, sh: &Shape, p: Point, tol: f64) ->
             }
             None
         }
-        ShapeKind::Ink { strokes } => {
-            for s in strokes {
-                if s.points.iter().any(|(px, py, _)| (Point::new(*px, *py) - p).hypot() <= tol + s.width) {
-                    return Some(Hit::Shape { id: sh.id, text: false });
-                }
-            }
-            None
-        }
+        ShapeKind::Ink { strokes } => ink_at(strokes, Affine::IDENTITY, p, tol).then_some(Hit::Shape { id: sh.id, text: false }),
         _ => {
             if sh.is_line() {
                 let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);

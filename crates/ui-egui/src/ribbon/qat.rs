@@ -27,18 +27,32 @@ pub struct QatItem {
     pub label: String,
     /// An [`Icon::name`].
     pub icon: String,
+    /// Whether `label` is a caller's own text (`app.qat`'s `label`), shown as given, or an English
+    /// interface string (a built-in or ribbon caption) shown in the interface language. `None` in
+    /// a toolbar saved before this was recorded: see [`QatItem::shown_label`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub literal: Option<bool>,
 }
 
 impl Default for QatItem {
     fn default() -> Self {
-        QatItem { id: String::new(), params: Value::Null, label: String::new(), icon: Icon::More.name().into() }
+        QatItem { id: String::new(), params: Value::Null, label: String::new(), icon: Icon::More.name().into(), literal: None }
     }
 }
 
 impl QatItem {
     /// A toolbar item without command parameters.
     pub fn new(id: &str, label: &str, icon: Icon) -> Self {
-        QatItem { id: id.into(), params: Value::Null, label: label.into(), icon: icon.name().into() }
+        QatItem { id: id.into(), params: Value::Null, label: label.into(), icon: icon.name().into(), literal: Some(false) }
+    }
+    /// The label as drawn: a caller's own text as given, an interface string in the current language.
+    /// A legacy item translates only when its command, label, icon and parameters all match a
+    /// built-in item. Otherwise the caption may be a caller's own text and stays as saved.
+    pub(crate) fn shown_label(&self) -> String {
+        let literal = self
+            .literal
+            .unwrap_or_else(|| !common().iter().any(|c| c.id == self.id && c.label == self.label && c.icon == self.icon && c.params == self.params));
+        if literal { self.label.clone() } else { crate::i18n::t_flat(&self.label) }
     }
     fn icon(&self) -> Icon {
         Icon::from_name(&self.icon).unwrap_or(Icon::More)
@@ -83,21 +97,34 @@ pub fn command(app: &mut SlideApp, p: &Value) -> Result<Value, String> {
         app.ui.qat = defaults();
     }
     if let Some(id) = p.get("add").and_then(Value::as_str) {
-        if !known(id) {
-            return Err(format!("unknown command `{id}`"));
-        }
-        if !app.ui.qat.iter().any(|q| q.same(id, &params)) {
-            let base = common().into_iter().find(|q| q.id == id);
-            let label = p.get("label").and_then(Value::as_str).map(String::from).or_else(|| base.as_ref().map(|b| b.label.clone()));
-            let label = label.or_else(|| deckcraft_engine::find_command(id).map(|c| c.label.to_string())).unwrap_or_else(|| id.to_string());
-            let icon = p.get("icon").and_then(Value::as_str).and_then(Icon::from_name).or_else(|| base.map(|b| b.icon())).unwrap_or(Icon::More);
-            app.ui.qat.push(QatItem { id: id.into(), params: params.clone(), label, icon: icon.name().into() });
-        }
+        // A caller's `label` is its own text, not an interface string: it is never translated.
+        let label = p.get("label").and_then(Value::as_str).map(|l| (l.to_string(), true));
+        add(app, id, &params, label, p.get("icon").and_then(Value::as_str).and_then(Icon::from_name))?;
     }
     if let Some(id) = p.get("remove").and_then(Value::as_str) {
         app.ui.qat.retain(|q| !q.same(id, &params));
     }
     serde_json::to_value(&app.ui.qat).map_err(|e| e.to_string())
+}
+
+/// Adds `id` with `params` unless the toolbar has it. `label` is the text and whether it is literal
+/// (a caller's own) rather than an English interface string; without one, the built-in or command
+/// label is used, which follows the interface language.
+pub(crate) fn add(app: &mut SlideApp, id: &str, params: &Value, label: Option<(String, bool)>, icon: Option<Icon>) -> Result<(), String> {
+    if !known(id) {
+        return Err(format!("unknown command `{id}`"));
+    }
+    if app.ui.qat.iter().any(|q| q.same(id, params)) {
+        return Ok(());
+    }
+    let base = common().into_iter().find(|q| q.id == id);
+    let (label, literal) = label
+        .or_else(|| base.as_ref().map(|b| (b.label.clone(), false)))
+        .or_else(|| deckcraft_engine::find_command(id).map(|c| (c.label.to_string(), false)))
+        .unwrap_or_else(|| (id.to_string(), true));
+    let icon = icon.or_else(|| base.map(|b| b.icon())).unwrap_or(Icon::More);
+    app.ui.qat.push(QatItem { id: id.into(), params: params.clone(), label, icon: icon.name().into(), literal: Some(literal) });
+    Ok(())
 }
 
 fn known(id: &str) -> bool {
@@ -108,8 +135,14 @@ fn enabled(app: &SlideApp, id: &str) -> bool {
     deckcraft_engine::find_command(id).map_or_else(|| crate::app::catalog::is_ui_command(id), |command| (command.enabled)(&app.session).is_ok())
 }
 
+/// Commands that remain available in the Quick Access Toolbar while Backstage (the File view) is open.
+const BACKSTAGE_ALLOWED: &[&str] = &["app.home", "file.new", "app.openDialog", "app.palette", "app.preferences", "app.backstage"];
+
 /// Whether a Quick Access Toolbar item can be run right now.
 pub fn is_enabled(app: &SlideApp, id: &str) -> bool {
+    if app.backstage_open() && !BACKSTAGE_ALLOWED.contains(&id) {
+        return false;
+    }
     match id {
         "app.home" => true,
         "file.save" | "show.fromStart" | "review.spelling" | "app.find" => app.session.active().is_some(),
@@ -131,11 +164,13 @@ pub fn run_index(app: &mut SlideApp, index: usize) -> bool {
 /// Shows the saved command buttons and their customization menus.
 pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
     let saved = app.ui.qat.clone();
+    let in_backstage = app.backstage_open();
     let items = saved
         .iter()
+        .filter(|q| !in_backstage || is_enabled(app, &q.id))
         .map(|q| {
             BarItem::new(CommandRef::with_params(q.id.clone(), q.params.clone()))
-                .label(q.label.clone())
+                .label(q.shown_label())
                 .icon(Icon::from_name(&q.icon).unwrap_or(Icon::More).id())
         })
         .collect();
@@ -143,20 +178,20 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
     if let Some(request) = &output.menu
         && let Some(q) = saved.iter().find(|q| q.same(&request.key.id, &request.key.params))
     {
-        Menu::context("Quick Access Toolbar", &output.response).show(ui, |ui, _| {
-            if MenuItem::new("Remove from Quick Access Toolbar").show(ui).ran {
+        Menu::context(tl!("Quick Access Toolbar"), &output.response).show(ui, |ui, _| {
+            if MenuItem::new(tl!("Remove from Quick Access Toolbar")).show(ui).ran {
                 let _ = command(app, &json!({"remove": q.id, "params": q.params}));
             }
         });
     }
 
-    let button = IconButton::new(Icon::ChevronDown.id()).label("Customize Quick Access Toolbar").popup(PopupKind::Menu).show(ui);
-    Menu::new("Customize Quick Access Toolbar").opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
-        MenuItem::heading("Customize Quick Access Toolbar").show(ui);
+    let button = IconButton::new(Icon::ChevronDown.id()).label(tl!("Customize Quick Access Toolbar")).popup(PopupKind::Menu).show(ui);
+    Menu::new(tl!("Customize Quick Access Toolbar")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+        MenuItem::heading(tl!("Customize Quick Access Toolbar")).show(ui);
         let common = common();
         for c in &common {
             let on = app.ui.qat.iter().any(|q| q.same(&c.id, &Value::Null));
-            if MenuItem::new(c.label.clone()).check(on).keep_open(true).show(ui).ran {
+            if MenuItem::new(crate::i18n::t_flat(&c.label)).check(on).keep_open(true).show(ui).ran {
                 let action = if on { "remove" } else { "add" };
                 let _ = command(app, &json!({action: c.id}));
             }
@@ -165,14 +200,14 @@ pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
         if !extras.is_empty() {
             Divider::horizontal().show(ui);
             for q in extras {
-                if MenuItem::new(q.label.clone()).check(true).keep_open(true).show(ui).ran {
+                if MenuItem::new(q.shown_label()).check(true).keep_open(true).show(ui).ran {
                     let _ = command(app, &json!({"remove": q.id, "params": q.params}));
                 }
             }
         }
         Divider::horizontal().show(ui);
-        MenuItem::heading("Right-click any ribbon button to add it.").show(ui);
-        if MenuItem::new("Reset to Defaults").show(ui).ran {
+        MenuItem::heading(tl!("Right-click any ribbon button to add it.")).show(ui);
+        if MenuItem::new(tl!("Reset to Defaults")).show(ui).ran {
             let _ = command(app, &json!({"reset": true}));
         }
     });

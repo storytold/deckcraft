@@ -12,7 +12,6 @@ struct MoveDrag {
     origs: Vec<(ShapeId, Xfrm)>,
     moved: bool,
     duplicate: bool,
-    enter_text: Option<(ShapeId, Point)>,
 }
 
 /// Samples one ink or freeform gesture keeps; later pointer moves extend it no further.
@@ -63,8 +62,8 @@ impl Session {
         }
         let Some(drag) = self.tool.drag.clone() else { return Ok(Value::Null) };
         match drag {
-            Drag::Move { ids, start, origs, moved, duplicate, enter_text } => {
-                return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate, enter_text }, p, mods, tol);
+            Drag::Move { ids, start, origs, moved, duplicate, .. } => {
+                return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate }, p, mods, tol);
             }
             Drag::Resize { id, orig, ids, handle, origs, start } => {
                 let st = self.doc()?;
@@ -329,7 +328,7 @@ impl Session {
 
     /// Move each selected shape by the slide displacement expressed in its containing group.
     fn drag_move(&mut self, drag: MoveDrag, p: Point, mods: Mods, tol: f64) -> Result<Value> {
-        let MoveDrag { ids, start, origs, moved, duplicate, enter_text } = drag;
+        let MoveDrag { mut ids, start, mut origs, moved, duplicate } = drag;
         let mut d = p - start;
         if !moved && (d.hypot() < tol.max(1.0) || origs.is_empty()) {
             return Ok(Value::Null);
@@ -348,7 +347,9 @@ impl Session {
             self.begin(if duplicate { "Duplicate" } else { "Move" });
             if duplicate {
                 // Alt-drag: drag a copy, leave the original.
-                self.execute_dup_in_place(&ids)?;
+                ids = self.execute_dup_in_place(&ids)?;
+                // Keep the copies paired with their selected roots, in selection order.
+                origs.retain(|(id, _)| ids.contains(id));
             }
         }
         let ids_now = if duplicate { self.doc()?.selection.shapes.clone() } else { ids.clone() };
@@ -394,7 +395,7 @@ impl Session {
             Ok(())
         })?;
         self.tool.drag =
-            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: enter_text.filter(|_| false) });
+            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: None, deselect_on_click: None });
         Ok(Value::Null)
     }
 

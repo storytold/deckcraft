@@ -11,19 +11,17 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
     let count = params.get("count").and_then(Value::as_i64).unwrap_or(1);
     let spacing = params.get("spacing").and_then(Value::as_f64).unwrap_or(0.0);
     let count_kind = ParamKind::int(Some(i64::from(*COLUMN_COUNT_RANGE.start())), Some(i64::from(*COLUMN_COUNT_RANGE.end())), count);
-    let rows = vec![
-        Param::new("count", Word::plain("Number:"), count_kind.clone()),
-        Param::number("spacing", Word::plain("Spacing (in):"), spacing, 0.01, 2)
-            .length(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
-            .bounds(Some(*PARAGRAPH_PT_RANGE.start()), Some(*PARAGRAPH_PT_RANGE.end())),
-        Param::new("shownCount", "", count_kind).shown(false),
-        Param::number("shownSpacing", "", spacing, 0.01, 2).shown(false),
-    ];
+    // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "columns", DialogFields::new(), move |fields| {
-        ParamDialog::new("columns", Word::plain("Columns"), rows.clone())
-            .layout(ParamLayout::Document)
-            .caption_column(true)
-            .values(Bind::bound(fields))
+        let rows = vec![
+            Param::new("count", Word::plain(tl!("Number:")), count_kind.clone()),
+            Param::number("spacing", Word::plain(tl!("Spacing (in):")), spacing, 0.01, 2)
+                .length(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
+                .bounds(Some(*PARAGRAPH_PT_RANGE.start()), Some(*PARAGRAPH_PT_RANGE.end())),
+            Param::new("shownCount", "", count_kind.clone()).shown(false),
+            Param::number("shownSpacing", "", spacing, 0.01, 2).shown(false),
+        ];
+        ParamDialog::new("columns", Word::plain(tl!("Columns")), rows).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
     })
     .held_ok()
 }

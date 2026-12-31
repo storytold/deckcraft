@@ -2,11 +2,14 @@
 
 use craft::behavior::geometry::quad::BoxPart;
 use craft::behavior::kurbo::Rect as DocRect;
-use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
+use craft::behavior::{
+    CancelReason, Cursor, CursorIcon, PassInput, PointerButton, PressCancel, PressMachine, PressPhase, PressPick, PressState, Sense,
+};
 use craft::keymap::{Chord, Key, Mods as KeyMods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer, TurnAxis, wheel_turn};
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::pointer;
 use craft::ui::style::StyleCx;
 use deckcraft_engine::tools::Hit;
 use deckcraft_engine::{Mods, PointerEvent, PointerKind, Session, Target, ToolKind};
@@ -377,6 +380,77 @@ impl CanvasTool for EngineTool<'_> {
 
 fn engine_mods(mods: KeyMods) -> Mods {
     Mods { shift: mods.shift, alt: mods.alt, cmd: mods.cmd || mods.ctrl }
+}
+
+/// Feed a press declined by the slide text editor to the normal canvas tool until its real release.
+pub(super) fn foreground_text_press(ui: &egui::Ui, from_editor: bool) -> Option<PressState> {
+    let key = foreground_press_id(ui.ctx());
+    let mut machine = ui.data(|data| data.get_temp::<PressMachine<()>>(key)).unwrap_or_default();
+    if !from_editor && machine.start().is_none() {
+        return None;
+    }
+    let escape = !machine.release_held()
+        && (ui.data(|data| data.get_temp::<bool>(key.with("escape"))).unwrap_or(false)
+            || ui.input(|input| escape_before_release(&input.raw.events).is_some()));
+    let press = pointer::with_pass_pointer(ui.ctx(), |pass| {
+        let frame = pass.frame.as_ref()?;
+        let cancel = if escape {
+            Some(PressCancel::Escape)
+        } else if pass.focus_lost {
+            Some(PressCancel::FocusLost)
+        } else if pass.gesture {
+            Some(PressCancel::Gesture)
+        } else if machine.start().is_some() && !machine.release_held() && !pass.primary_down && frame.release.is_none() {
+            Some(PressCancel::Removed)
+        } else {
+            None
+        };
+        let input =
+            PassInput::new(&pass.events, frame.slop, frame.pos.unwrap_or(egui::Pos2::ZERO), pass.primary_down).delta(frame.delta).cancel(cancel);
+        let step = machine
+            .step(input, |_, button| (from_editor && button == PointerButton::Primary).then_some(PressPick::new((), Sense::CLICK | Sense::DRAG)));
+        let phase = step.phase?;
+        let mods = match phase {
+            PressPhase::Down { .. } => frame.press_mods.unwrap_or(frame.mods),
+            PressPhase::Release { .. } => frame.pick_mods,
+            _ => frame.mods,
+        };
+        Some(PressState::new(phase).mods(mods).sample(frame.sample).captured(step.dragging))
+    });
+    if machine.release_held() {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|data| {
+        if machine.start().is_some() {
+            data.insert_temp(key, machine);
+        } else {
+            data.remove::<PressMachine<()>>(key);
+        }
+    });
+    press
+}
+
+fn foreground_press_id(ctx: &Context) -> egui::Id {
+    egui::Id::unique("foreground-text-press").with(ctx.viewport_id())
+}
+
+/// An Escape that cancels this captured press must not also fire the window's Deselect command.
+pub(crate) fn take_foreground_escape(ctx: &Context, input: &mut egui::RawInput) -> bool {
+    let key = foreground_press_id(ctx);
+    let active = ctx.data(|data| data.get_temp::<PressMachine<()>>(key)).is_some_and(|machine| machine.start().is_some() && !machine.release_held());
+    let escape = if active { escape_before_release(&input.events) } else { None };
+    if let Some(index) = escape {
+        input.events.remove(index);
+    }
+    ctx.data_mut(|data| data.insert_temp(key.with("escape"), escape.is_some()));
+    escape.is_some()
+}
+
+fn escape_before_release(events: &[egui::Event]) -> Option<usize> {
+    events
+        .iter()
+        .take_while(|event| !matches!(event, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }))
+        .position(|event| matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
 }
 
 /// Returns the resize cursor along a handle's axis after the shape's rotation and flips.

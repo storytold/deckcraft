@@ -54,7 +54,7 @@ impl Session {
         let has_shapes = self.active().is_some_and(|d| !d.selection.shapes.is_empty());
         let k = key_token(key);
         let k = k.as_str();
-        if matches!(k, "escape" | "esc") && self.cancel_point_drag() {
+        if matches!(k, "escape" | "esc") && (self.cancel_point_drag() || self.cancel_shape_drag()) {
             return Ok(json!({"handled": true}));
         }
         if self.tool.drawing_freeform() && matches!(k, "enter" | "return" | "escape") {
@@ -168,6 +168,8 @@ impl Session {
             "end" => "End",
             "tab" => "Tab",
             "space" | " " => "Space",
+            // Ctrl+Shift+= reaches us as the shifted character, `+`; shortcuts are written with `=`.
+            "+" if mods.shift => "=",
             _ => k,
         };
         let found = crate::command_specs().iter().find(|c| c.shortcut.is_some_and(|s| shortcut_matches(s, key_name, mods))).map(|c| c.id);

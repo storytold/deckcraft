@@ -11,8 +11,8 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, par
 }
 
 /// Restores an unapplied paragraph draft after the Tabs dialog finishes.
-pub(crate) fn reopen(_app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, draft: ParagraphFormat) -> DialogId {
-    host.open(ParagraphDialog::new(draft).key("paragraph".to_owned()).held_ok())
+pub(crate) fn reopen(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, draft: ParagraphFormat) -> DialogId {
+    host.open(ParagraphDialog::new(draft).unit(crate::canvas::doc_unit(app.session.prefs.units)).key("paragraph".to_owned()).held_ok())
 }
 
 /// Applies paragraph formatting or opens Tabs with the unapplied draft.

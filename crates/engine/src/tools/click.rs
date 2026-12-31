@@ -78,7 +78,7 @@ impl Session {
             && !t.notes
             && t.cell.is_none()
             && edited_box(st).is_some_and(|e| e.zone(p, tol) != EditZone::Outside)
-            && !shape_in_front(st, st.shapes(), t.shape, p, tol, 0)
+            && !shape_in_front(st, t.shape, p, tol)
         {
             return Ok(json!({"hit": {"kind": "text", "id": t.shape}, "selected": [t.shape], "editing": true}));
         }
@@ -143,7 +143,7 @@ impl Session {
             Some(_) => in_table_cell(st, t.shape, p),
         };
         // A shape in front of the edited text takes the click, as in PowerPoint (#931).
-        let in_front = shape_in_front(st, st.shapes(), t.shape, p, tol, 0);
+        let in_front = shape_in_front(st, t.shape, p, tol);
         if !inside
             || in_front
             || matches!(

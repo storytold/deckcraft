@@ -53,7 +53,13 @@ impl Session {
         self.edit(|doc, sel| {
             let list = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("tool", "no slide"))?;
             if let Some(sh) = deckcraft_model::find_shape_mut(list, id) {
-                sh.xfrm = Some(x);
+                // A resize past the opposite edge does not flip a table or chart: a .pptx file keeps no flip for them.
+                let (flip_h, flip_v) = if cmd::shape::holds_table_or_chart(sh) {
+                    sh.xfrm.map_or((false, false), |old| (old.flip_h, old.flip_v))
+                } else {
+                    (x.flip_h, x.flip_v)
+                };
+                sh.xfrm = Some(Xfrm { flip_h, flip_v, ..x });
                 if let ShapeKind::Table(t) = &mut sh.kind {
                     // Tables resize their columns and rows proportionally.
                     let heights: Vec<f64> = match &drawn {
@@ -98,16 +104,26 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn execute_dup_in_place(&mut self, ids: &[ShapeId]) -> Result<()> {
+    pub(super) fn execute_dup_in_place(&mut self, ids: &[ShapeId]) -> Result<Vec<ShapeId>> {
+        fn collect(shapes: &[Shape], ids: &[ShapeId], out: &mut Vec<Shape>, depth: usize) {
+            if depth > 64 {
+                return;
+            }
+            for sh in shapes {
+                if ids.contains(&sh.id) {
+                    out.push(sh.clone());
+                } else {
+                    collect(sh.children(), ids, out, depth + 1);
+                }
+            }
+        }
         self.edit(|doc, sel| {
             let list = cmd::current_shapes(doc, sel).cloned().unwrap_or_default();
             // Insert in sibling draw order even when the selection was made in reverse.
+            // A selected ancestor already carries its descendants; never copy those twice.
             let mut originals = Vec::new();
-            deckcraft_model::walk(&list, &mut |sh, _| {
-                if ids.contains(&sh.id) {
-                    originals.push(sh.clone());
-                }
-            });
+            collect(&list, ids, &mut originals, 0);
+            let sources: Vec<ShapeId> = ids.iter().copied().filter(|id| originals.iter().any(|sh| sh.id == *id)).collect();
             let mut copies = originals.clone();
             let boxes: Vec<Xfrm> = copies.iter().map(|c| xfrm_of(doc, sel, c)).collect();
             cmd::edit::detach_on_slide(doc, sel, &mut copies);
@@ -117,7 +133,7 @@ impl Session {
                 c.ph = None;
             }
             // Return ids in selection order: drag_move pairs these with the original boxes.
-            let new_ids: Vec<ShapeId> = ids.iter().filter_map(|id| remap.get(id).copied()).collect();
+            let new_ids: Vec<ShapeId> = sources.iter().filter_map(|id| remap.get(id).copied()).collect();
             let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("duplicate", "no slide"))?;
             for (original, copy) in originals.iter().zip(copies) {
                 if let Some(siblings) = deckcraft_model::sibling_list_mut(shapes, original.id) {
@@ -125,7 +141,7 @@ impl Session {
                 }
             }
             sel.shapes = new_ids;
-            Ok(())
+            Ok(sources)
         })
     }
 

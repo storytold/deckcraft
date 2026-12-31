@@ -8,7 +8,7 @@ use deckcraft_model::text::{Align, Anchor};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::RenderContext;
 
-use crate::chart::{label, series_fill, series_line};
+use crate::chart::{draw_major_gridline, label, series_fill, series_line};
 use crate::color;
 
 /// The point at `frac` of the radius along spoke `i` of `n` (the first spoke points up).
@@ -30,9 +30,6 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
     let (min, max, step) = c.axis_scale(false, 5).unwrap_or((0.0, 1.0, 0.2));
     let span = crate::chart::positive_span(max - min);
     let ticks = if step > 0.0 { (((max - min) / step).round() as i64).clamp(1, 20) } else { 1 };
-    ctx.set_transform(m);
-    ctx.set_stroke(kurbo::Stroke::new(0.75));
-    ctx.set_paint(color(grid_col, 1.0));
     if c.gridlines {
         for k in 1..=ticks {
             let frac = k as f64 / ticks as f64;
@@ -42,7 +39,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 if i == 0 { p.move_to(q) } else { p.line_to(q) }
             }
             p.close_path();
-            ctx.stroke_path(&p);
+            draw_major_gridline(ctx, rctx, c, &p, grid_col, m);
         }
     }
     for i in 0..n {
@@ -50,6 +47,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
         p.move_to(cen);
         p.line_to(spoke(cen, r, i, n, 1.0));
         ctx.set_transform(m);
+        ctx.set_stroke(kurbo::Stroke::new(0.75));
         ctx.set_paint(color(grid_col, 1.0));
         ctx.stroke_path(&p);
         if let Some(name) = c.categories.get(i) {

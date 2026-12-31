@@ -99,12 +99,12 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
                 let mut picked = ticked(fields);
                 let mut changed = false;
                 Row::new().show(ui, |ui, _| {
-                    if clicked(&Button::new(Word::plain("Select All")).size(ControlSize::Sm).show(ui)) {
+                    if clicked(&Button::new(Word::plain(tl!("Select All"))).size(ControlSize::Sm).show(ui)) {
                         let all = slides.iter().map(|(index, _)| *index).collect();
                         changed |= picked != all;
                         picked = all;
                     }
-                    if clicked(&Button::new(Word::plain("Select None")).size(ControlSize::Sm).show(ui)) {
+                    if clicked(&Button::new(Word::plain(tl!("Select None"))).size(ControlSize::Sm).show(ui)) {
                         changed |= !picked.is_empty();
                         picked.clear();
                     }
@@ -146,18 +146,19 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
             .output
     })
     .full_width();
-    let rows = vec![
-        Param::read_only_text("heading", "", heading).full_width(),
-        checklist,
-        Param::custom("source", "", |ui, _, _| ui.response()).opens_with(FieldValue::Json(source)).shown(false),
-        Param::new("keep", Word::plain("Keep source formatting"), ParamKind::bool(keep)),
-    ];
+    // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "reuseSlides", fields, move |fields| {
-        ParamDialog::new("reuseSlides", Word::plain("Reuse Slides"), rows.clone())
+        let rows = vec![
+            Param::read_only_text("heading", "", heading.clone()).full_width(),
+            checklist.clone(),
+            Param::custom("source", "", |ui, _, _| ui.response()).opens_with(FieldValue::Json(source.clone())).shown(false),
+            Param::new("keep", Word::plain(tl!("Keep source formatting")), ParamKind::bool(keep)),
+        ];
+        ParamDialog::new("reuseSlides", Word::plain(tl!("Reuse Slides")), rows)
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)
-            .ok_label(Word::plain("Insert").into())
+            .ok_label(Word::plain(tl!("Insert")).into())
     })
 }
 
