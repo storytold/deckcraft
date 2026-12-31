@@ -46,6 +46,7 @@ pub fn to_notes(body: &TextBody) -> NotesText {
                     .runs
                     .iter()
                     .map(|run| {
+                        #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
                         let color = match &run.props.fill {
                             Some(deckcraft_model::Fill::Solid { color }) => {
                                 // PLAN: plan error: to_notes has no document colour scheme for theme-relative run fills

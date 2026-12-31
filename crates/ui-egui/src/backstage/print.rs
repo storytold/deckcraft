@@ -194,6 +194,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
             if let Some(slide) = doc.slides.get(i) {
                 paint(cx, rect, ThumbKey::Slide(slide.id), &thumbs, &source);
                 if frame {
+                    #[expect(clippy::disallowed_methods, reason = "the preview depicts the printed page, the same in every theme")]
                     cx.data_shapes([Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(120)), StrokeKind::Outside)]);
                 }
             }
@@ -215,6 +216,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
                         pos2(page.left() + page.width() * 0.12, rect.bottom() + 20.0 * scale),
                         page.max - vec2(page.width() * 0.12, 30.0 * scale),
                     );
+                    #[expect(clippy::disallowed_methods, reason = "the preview depicts the printed page, the same in every theme")]
                     let runs = [DocRun::new(notes, FontRef::proportional(), (11.0 * scale).clamp(5.0, 13.0), DataColor::new(Color32::from_gray(30)))];
                     let mut text = DocText::new(&runs);
                     text.wrap = Some(text_rect.width());
@@ -243,6 +245,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
                     if per == 3 {
                         for line in 1..=5 {
                             let y = slide_rect.top() + slide_rect.height() * line as f32 / 6.0;
+                            #[expect(clippy::disallowed_methods, reason = "the preview depicts the printed page, the same in every theme")]
                             cx.data_shapes([Shape::line_segment(
                                 [pos2(inner.center().x + 10.0, y), pos2(inner.right(), y)],
                                 Stroke::new(0.8, Color32::from_gray(150)),

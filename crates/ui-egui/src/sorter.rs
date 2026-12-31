@@ -313,6 +313,7 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
             for piece in deckcraft_engine::pdf::master_text_pieces(&doc, master, paper, index + 1) {
                 let size = piece.size as f32 * k;
                 let at = page.min + vec2(piece.at.0 as f32 * k, piece.at.1 as f32 * k - size * 0.8);
+                #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
                 let color = DataColor::new(Color32::from_rgba_unmultiplied(piece.color.r, piece.color.g, piece.color.b, piece.color.a));
                 let runs = [DocRun::new(piece.text.as_str(), craft::ui::fonts::FontRef::proportional(), size, color)];
                 draw.doc(Rect::from_min_max(at, page.max), &DocText::new(&runs));
