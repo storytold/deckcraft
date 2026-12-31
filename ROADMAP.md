@@ -93,7 +93,7 @@ English, German, French, Spanish and Russian. Interface text comes from the shar
 | English | en | 100% | full | 0 |
 | Simplified Chinese | zh-Hans | 0% | none | 6–10 |
 | Spanish | es | ~75% | partial (DeckCraft rows native-reviewed, shared rows not) | 1–3 |
-| Russian | ru | ~75% | partial (native-reviewed) | 1–3 |
+| Russian | ru | ~75% | partial (DeckCraft rows native-reviewed, shared rows not) | 1–3 |
 | Hindi | hi | 0% | none | 4–7 |
 | Arabic | ar | 0% (slide text: bidi and shaping done) | none | 10–16 |
 | French | fr | ~75% | partial (not yet native-reviewed) | 1–3 |

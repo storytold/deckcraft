@@ -56,7 +56,7 @@ support partly there), **40–71 h** to parity (the sum of the twelve rows below
 | Korean | ko | 0 (0%) | no | system Hangul fonts, in the interface too; IME composition (#101) | no | none | yes | 4–7 |
 | Vietnamese | vi | 0 (0%) | no | stacked diacritics through HarfRust | no | none | **no** (Windows only) | 3–5 |
 
-Other languages shipped: **German**, **French** (`fr`, ~650 DeckCraft rows in craft-i18n plus the shared ones), **Spanish** (`es`, ~660 DeckCraft rows, native-reviewed; the shared rows are not) and **Russian** (`ru`, ~1,250 DeckCraft rows, native-reviewed); Ukrainian is in review as PR #34. PowerPoint for Mac ships 15 more
+Other languages shipped: **German**, **French** (`fr`, ~650 DeckCraft rows in craft-i18n plus the shared ones), **Spanish** (`es`, ~660 DeckCraft rows, native-reviewed; the shared rows are not) and **Russian** (`ru`, ~1,250 DeckCraft rows, native-reviewed; the shared rows are not); Ukrainian is in review as PR #34. PowerPoint for Mac ships 15 more
 than the twelve above: Czech, Danish, Greek, Finnish, Hebrew, Hungarian, Italian, Dutch, Norwegian,
 Polish, Slovak, Swedish, Thai, Turkish and Traditional Chinese.
 
@@ -87,7 +87,7 @@ A dictionary of the other script would flag every word, so it is never used.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-31 | minor | Russian interface (`ru`, #1571): ~1,250 DeckCraft rows in craft-i18n (already in the pinned commit) plus the shared ones, native-reviewed |
+| 2026-12-31 | minor | Russian interface (`ru`, #1571): ~1,250 DeckCraft rows in craft-i18n (already in the pinned commit), native-reviewed, plus the shared ones, which no native speaker has reviewed in full |
 | 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones, which no native speaker has reviewed; one catalog for Spain and Latin America |
 | 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
 | 2026-11-13 | minor | Status bar messages follow the interface language (#2110), also a failed save's; engine messages with variable parts stay English |
