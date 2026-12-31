@@ -1566,10 +1566,33 @@ fn p14_media_children(clip: Option<&deckcraft_model::MediaClip>) -> String {
     if !clip.bookmarks.is_empty() {
         out.push_str("<p14:bmkLst>");
         for (name, time) in clip.bookmarks.iter().take(1000) {
-            let name = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+            let name = xml_attribute_text(name);
             let _ = write!(out, "<p14:bmk name=\"{name}\" time=\"{time}\"/>");
         }
         out.push_str("</p14:bmkLst>");
+    }
+    out
+}
+
+/// An attribute value in well-formed XML: the characters XML 1.0 forbids are dropped, and the
+/// markup characters plus TAB, LF and CR become character references (a raw TAB, LF or CR in an
+/// attribute is normalized to a space when the file is read back).
+fn xml_attribute_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}') {
+            continue;
+        }
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(c),
+        }
     }
     out
 }

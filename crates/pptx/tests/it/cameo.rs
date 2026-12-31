@@ -276,16 +276,21 @@ fn a_recorded_cameos_trim_fade_and_bookmarks_round_trip() {
         clip.trim_end_ms = 2000;
         clip.fade_in_ms = 250;
         clip.fade_out_ms = 350;
-        clip.bookmarks = vec![("cue & 1".into(), 1200)];
+        clip.bookmarks = vec![("cue & 1".into(), 1200), ("a\nb".into(), 1300), ("x\u{1}y".into(), 1400)];
     }
     let bytes = deckcraft_pptx::export(&p).expect("export");
     let xml = part(&bytes, "ppt/slides/slide1.xml");
     assert!(
         xml.contains(
-            "<p14:trim st=\"1000\" end=\"2000\"/><p14:fade in=\"250\" out=\"350\"/><p14:bmkLst><p14:bmk name=\"cue &amp; 1\" time=\"1200\"/></p14:bmkLst></p14:media>"
+            "<p14:trim st=\"1000\" end=\"2000\"/><p14:fade in=\"250\" out=\"350\"/><p14:bmkLst><p14:bmk name=\"cue &amp; 1\" time=\"1200\"/>"
         ),
         "trim, fade and bookmarks sit inside p14:media: {xml}"
     );
+    assert!(xml.contains("</p14:bmkLst></p14:media>"), "the media element closes after its bookmarks: {xml}");
+    // A line break in a name is a character reference (a raw one is normalized to a space), and a
+    // character XML forbids is dropped so the slide part stays well-formed.
+    assert!(xml.contains("<p14:bmk name=\"a&#10;b\" time=\"1300\"/>"), "the line break is a character reference: {xml}");
+    assert!(xml.contains("<p14:bmk name=\"xy\" time=\"1400\"/>"), "the forbidden character is dropped: {xml}");
     let q = deckcraft_pptx::import(&bytes).expect("import");
     let mut playback = None;
     deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
@@ -297,7 +302,7 @@ fn a_recorded_cameos_trim_fade_and_bookmarks_round_trip() {
     });
     let clip = playback.expect("the retained clip comes back with the recording");
     assert_eq!((clip.trim_start_ms, clip.trim_end_ms, clip.fade_in_ms, clip.fade_out_ms), (1000, 2000, 250, 350));
-    assert_eq!(clip.bookmarks, vec![("cue & 1".to_string(), 1200)]);
+    assert_eq!(clip.bookmarks, vec![("cue & 1".to_string(), 1200), ("a\nb".to_string(), 1300), ("xy".to_string(), 1400)]);
 }
 
 /// An imported recording can carry sound: its timing node volume/mute survives an edit and a
