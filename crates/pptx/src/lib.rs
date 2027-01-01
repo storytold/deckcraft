@@ -115,7 +115,11 @@ fn preflight_slides(bytes: &[u8]) -> Result<Vec<String>, PptxError> {
 }
 
 fn has_unfolded_paragraph_builds(p: &Presentation) -> bool {
-    p.slides.iter().any(|s| s.animations.windows(2).any(|w| w[0].paragraph.is_some() && w[1].paragraph.is_some() && w[0].shape == w[1].shape))
+    p.slides.iter().any(|s| has_unfolded_builds(s))
+}
+
+fn has_unfolded_builds(s: &deckcraft_model::Slide) -> bool {
+    s.animations.windows(2).any(|w| w[0].paragraph.is_some() && w[1].paragraph.is_some() && w[0].shape == w[1].shape)
 }
 
 #[derive(Default)]
@@ -556,6 +560,12 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         return;
     };
     for (i, s) in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES).enumerate() {
+        let Some(slide) = pres.slides.get(i) else { break };
+        // Reading a large slide again takes as long as the first time.
+        let builds = need_builds && has_unfolded_builds(slide);
+        if !builds && !has_media_shapes(&slide.shapes) && !has_unpreviewed_ole_shapes(&slide.shapes) {
+            continue;
+        }
         let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)).map(str::to_string) else { continue };
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
         let Ok(se) = craft_drawingml::xmlx::parse(&sb) else { continue };

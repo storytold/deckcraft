@@ -381,6 +381,11 @@ fn sane_shapes(shapes: &mut [deckcraft_model::Shape], depth: usize) {
 /// [`sane_shapes`] over every slide, layout and master; slides are only copied when they change.
 pub fn sane_numbers(p: &mut Presentation) {
     for slide in &mut p.slides {
+        // Nobody else has the slides of a file that was just read: no copy is needed.
+        if let Some(own) = Arc::get_mut(slide) {
+            sane_shapes(&mut own.shapes, 0);
+            continue;
+        }
         let mut fixed = (**slide).clone();
         sane_shapes(&mut fixed.shapes, 0);
         if fixed != **slide {

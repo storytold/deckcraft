@@ -2312,7 +2312,7 @@ fn infer_date_format(slides: &[Arc<deckcraft_model::Slide>]) -> String {
 }
 
 pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::Presentation {
-    let slides: Vec<Arc<deckcraft_model::Slide>> = p.slides.into_iter().map(|s| Arc::new(slide_from((*s).clone()))).collect();
+    let slides: Vec<Arc<deckcraft_model::Slide>> = p.slides.into_iter().map(|s| Arc::new(slide_from(Arc::unwrap_or_clone(s)))).collect();
     let mut header_footer = deckcraft_model::HeaderFooter {
         date: p.header_footer.date,
         slide_number: p.header_footer.slide_number,
@@ -2330,9 +2330,9 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
         slide_size: p.slide_size,
         notes_size: p.notes_size,
         slides,
-        masters: p.masters.into_iter().map(|m| Arc::new(master_from((*m).clone()))).collect(),
-        notes_master: p.notes_master.map(|m| Arc::new(master_from((*m).clone()))),
-        handout_master: p.handout_master.map(|m| Arc::new(master_from((*m).clone()))),
+        masters: p.masters.into_iter().map(|m| Arc::new(master_from(Arc::unwrap_or_clone(m)))).collect(),
+        notes_master: p.notes_master.map(|m| Arc::new(master_from(Arc::unwrap_or_clone(m)))),
+        handout_master: p.handout_master.map(|m| Arc::new(master_from(Arc::unwrap_or_clone(m)))),
         sections: p
             .sections
             .into_iter()
