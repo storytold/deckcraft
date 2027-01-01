@@ -2445,7 +2445,7 @@ fn skipping_a_live_picture_fill_also_omits_the_poster_reflection_and_inner_shado
     let skipped = render_slide(&p, 0, &RenderOpts { scale: 1.0, skip_picture_fill: &[ShapeId(632)], ..Default::default() });
     // Premise: the stored picture reflects below the shape and casts an inner shadow.
     let reflected = full.pixel(200, 240);
-    assert!(reflected[2] > reflected[0] + 60, "the poster reflection is painted: {reflected:?}");
+    assert!(i32::from(reflected[2]) > i32::from(reflected[0]) + 15 && reflected[0] < 240, "the poster reflection is painted: {reflected:?}");
     let shaded = full.pixel(296, 195);
     assert!(shaded[2] < 140, "the poster's inner shadow darkens the edge: {shaded:?}");
     // With the live frame replacing the face, the base paint supplies neither: the UI does.

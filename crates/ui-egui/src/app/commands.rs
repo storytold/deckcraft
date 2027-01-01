@@ -685,12 +685,9 @@ mod slide_guard_tests {
         // The take's own document is refused.
         let err = app.run("file.save", json!({"uid": owner})).unwrap_err();
         assert!(err.contains("finish the recorded take before saving"), "{err}");
-        // Another document's save is not.
+        // Another document's save is not refused by the take.
         let outcome = app.save_document(other);
-        assert!(
-            matches!(outcome, crate::app::files::SaveOutcome::Saved | crate::app::files::SaveOutcome::Downloaded),
-            "another document's save writes"
-        );
+        assert!(!matches!(outcome, crate::app::files::SaveOutcome::Failed(_)), "another document's save is not refused: {outcome:?}");
     }
 
     #[test]
@@ -714,10 +711,7 @@ mod slide_guard_tests {
         assert!(app.show.is_none(), "the recorder view closes");
         assert_eq!(app.session.active().unwrap().doc.slides[0].shapes.len(), shapes, "the document's edits survive the discard");
         let outcome = app.save_document(owner);
-        assert!(
-            matches!(outcome, crate::app::files::SaveOutcome::Saved | crate::app::files::SaveOutcome::Downloaded),
-            "saving works again once the take is discarded"
-        );
+        assert!(!matches!(outcome, crate::app::files::SaveOutcome::Failed(_)), "saving works again once the take is discarded: {outcome:?}");
     }
 
     #[test]

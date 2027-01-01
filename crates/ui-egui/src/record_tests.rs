@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 use deckcraft_engine::Session;
 use deckcraft_media::MicIn;
 use deckcraft_model::ShapeKind;
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use crate::Services;
@@ -215,25 +216,6 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     assert_eq!(app.toast.as_ref().map(|t| t.text.clone()), Some("Saved".to_string()));
 }
 
-fn painted_texts(out: &egui::FullOutput) -> Vec<String> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            egui::Shape::Vec(v) => {
-                for s in v {
-                    walk(s, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for clipped in &out.shapes {
-        walk(&clipped.shape, &mut texts);
-    }
-    texts
-}
-
 #[test]
 fn the_recording_bar_labels_follow_the_interface_language() {
     let lang = crate::i18n::use_fixture(
@@ -247,30 +229,29 @@ fn the_recording_bar_labels_follow_the_interface_language() {
 ",
     );
     crate::i18n::set_current(lang);
-    let raw =
-        || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
-    // The recording state paints its translated labels.
-    let mut app = crate::test_harness::test_app(
+    // The real bar is rendered: the recording state and the pending-WAV recovery notice.
+    let mut h = crate::test_harness::harness_app(
         Session::with_new(),
         Services { mic: Some(Box::new(FakeMic::ok(8_000, vec![0.0; 8_000]))), ..Default::default() },
+        egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_step_dt(0.05),
+        |app| {
+            app.start_audio_recording().expect("start");
+            app.tick_audio_recording();
+        },
     );
-    app.start_audio_recording().expect("start");
-    app.tick_audio_recording();
-    let ctx = egui::Context::default();
-    let out = ctx.run_ui(raw(), |ui| crate::record::bar(&mut app, ui.ctx()));
-    let texts = painted_texts(&out);
-    assert!(texts.iter().any(|t| t == "Aufnahme läuft"), "the recording state is translated: {texts:?}");
-    assert!(texts.iter().any(|t| t == "Stopp"), "the Stop button is translated: {texts:?}");
-    assert!(texts.iter().any(|t| t == "Abbrechen"), "the Cancel button is translated: {texts:?}");
+    h.run_steps(3);
+    for label in ["Aufnahme läuft", "Stopp", "Abbrechen"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "the recording bar shows `{label}`");
+    }
     // A pending WAV paints its recovery notice and retry button in the same language.
-    app.session.execute("file.close", &json!({})).unwrap();
-    let _ = app.stop_audio_recording();
-    assert!(app.record.has_pending(), "the take stayed pending with no presentation to receive it");
-    let out = ctx.run_ui(raw(), |ui| crate::record::bar(&mut app, ui.ctx()));
-    let texts = painted_texts(&out);
+    h.state_mut().session.execute("file.close", &json!({})).unwrap();
+    let _ = h.state_mut().stop_audio_recording();
+    assert!(h.state().record.has_pending(), "the take stayed pending with no presentation to receive it");
+    h.run_steps(3);
+    for label in ["Aufnahme nicht gespeichert", "Erneut speichern"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "the pending bar shows `{label}`");
+    }
     crate::i18n::set_current(crate::i18n::Lang::EN);
-    assert!(texts.iter().any(|t| t == "Aufnahme nicht gespeichert"), "the pending notice is translated: {texts:?}");
-    assert!(texts.iter().any(|t| t == "Erneut speichern"), "the retry button is translated: {texts:?}");
 }
 
 /// The take outlives the slide it started on: closing that presentation while recording stops the
