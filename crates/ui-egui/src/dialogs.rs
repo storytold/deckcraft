@@ -309,13 +309,8 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
         }
         if let Some(notice) = app.take_notice.clone()
             && !host.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some("takeSaved"))
-            && let Err(error) = open_now(
-                app,
-                ctx,
-                host,
-                "takeSaved",
-                &json!({"path": notice.path, "recovery": notice.recovery, "presentation": notice.presentation}),
-            )
+            && let Err(error) =
+                open_now(app, ctx, host, "takeSaved", &json!({"path": notice.path, "recovery": notice.recovery, "presentation": notice.presentation}))
         {
             app.set_status(error);
             app.take_notice = None;

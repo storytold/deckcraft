@@ -164,8 +164,9 @@ fn a_saved_camera_size_position_opens_for_the_cameo_selected_when_run() {
     let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(WIDE, 900.0)), |_| {});
     h.state_mut().ui.tab = "Camera Format".into();
     h.run_steps(4);
-    // Save the Camera Format Size and Position launcher through its context menu.
-    h.get_by_label("Size and Position…").click_secondary();
+    // Save the Camera Format Size and Position launcher through its context menu. Its label is
+    // the camera-specific one, so it does not replace the generic Size and Position action.
+    h.get_by_label("Camera Size and Position…").click_secondary();
     h.run_steps(2);
     h.get_by_label("Add to Quick Access Toolbar").click();
     h.run_steps(2);

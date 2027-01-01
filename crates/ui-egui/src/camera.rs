@@ -647,7 +647,9 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     for cameo in cameo_boxes(&slide.shapes) {
         // A Cameo inside a fading group is drawn by the slide render with the camera frame, so
         // the group's children composite before its opacity applies.
-        if let Some((tl, t)) = frame.as_ref() && cameo_in_fading_group(&cameo, tl, *t) {
+        if let Some((tl, t)) = frame.as_ref()
+            && cameo_in_fading_group(&cameo, tl, *t)
+        {
             continue;
         }
         let shape = cameo.shape;
@@ -749,8 +751,10 @@ fn overlay_texture(
         let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> = Some(&state_of);
         let baked = baked_cameo_ids(app);
         let camera_image = if baked.is_empty() { None } else { frame_image(&app.camera) };
-        let camera_frames: Vec<(ShapeId, &deckcraft_render::Image)> =
-            match &camera_image { Some(img) => baked.iter().map(|id| (*id, img)).collect(), None => Vec::new() };
+        let camera_frames: Vec<(ShapeId, &deckcraft_render::Image)> = match &camera_image {
+            Some(img) => baked.iter().map(|id| (*id, img)).collect(),
+            None => Vec::new(),
+        };
         let opts = deckcraft_render::RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),
             edit: true,
@@ -2450,9 +2454,10 @@ mod tests {
     fn a_cameo_in_a_fading_group_is_baked_into_the_editor_render() {
         let mut session = deckcraft_engine::Session::with_new();
         session.execute("slide.layout", &serde_json::json!({"layout": "blank"})).unwrap();
-        let rect = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [10.0, 10.0, 200.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
-        let cameo =
-            session.execute("insert.cameo", &serde_json::json!({"rect": [10.0, 10.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+        let rect = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [10.0, 10.0, 200.0, 100.0]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let cameo = session.execute("insert.cameo", &serde_json::json!({"rect": [10.0, 10.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
         session.execute("edit.select", &serde_json::json!({"ids": [rect, cameo]})).unwrap();
         let group = session.execute("arrange.group", &serde_json::json!({})).unwrap()["id"].as_u64().unwrap();
         session

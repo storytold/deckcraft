@@ -1041,10 +1041,7 @@ fn every_morph_group_fragment_keeps_the_blended_group_fill() {
         xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
         fill: Some(Fill::solid(ColorRef::rgb(color))),
         kind: ShapeKind::Group {
-            children: vec![
-                ink(ink_id, 5500),
-                Shape { fill: Some(Fill::Group), ..shape(box_id, "Box") },
-            ],
+            children: vec![ink(ink_id, 5500), Shape { fill: Some(Fill::Group), ..shape(box_id, "Box") }],
             child: Xfrm::new(0.0, 0.0, 1.0, 1.0),
         },
         ..Default::default()

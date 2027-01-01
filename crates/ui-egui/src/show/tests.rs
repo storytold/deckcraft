@@ -1895,11 +1895,7 @@ fn a_cameo_in_a_fading_group_is_baked_into_the_show_frame() {
     let cameo = s.execute("insert.cameo", &json!({"rect": [40.0, 100.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [rect, cameo]})).unwrap();
     let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
-    s.execute(
-        "animation.add",
-        &json!({"effect": "fade", "class": "entrance", "ids": [group], "start": "withPrevious", "duration": 1000}),
-    )
-    .unwrap();
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [group], "start": "withPrevious", "duration": 1000})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let h = harness(s, Services::default());
     let ctx = &h.ctx;

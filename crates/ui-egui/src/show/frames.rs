@@ -372,17 +372,7 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key {
-        slide,
-        step: 0,
-        size,
-        doc: Arc::as_ptr(doc) as usize,
-        hidden: hidden_on_entry(doc, slide),
-        live: vec![],
-        plays: vec![],
-        gif: 0,
-        camera: 0,
-    }
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), live: vec![], plays: vec![], gif: 0, camera: 0 }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -574,9 +564,8 @@ pub(crate) fn prepare(
     let complete_texture = if complete_key == key {
         texture
     } else {
-        let cached = (!animating && ink_until_ms.is_none())
-            .then(|| store.state(ctx, &complete_frame_key, complete_frame_key.revision()).shown())
-            .flatten();
+        let cached =
+            (!animating && ink_until_ms.is_none()).then(|| store.state(ctx, &complete_frame_key, complete_frame_key.revision()).shown()).flatten();
         cached.unwrap_or_else(|| {
             let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
             let image = render_frame(
