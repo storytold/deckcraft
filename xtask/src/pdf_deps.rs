@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::Value;
 
 const SHARED_REPO: &str = "https://github.com/storytold/craft-libs";
-const SHARED_REV: &str = "c7f3ca30aba60683533097983e3a3a18eace6348";
+const SHARED_REV: &str = "c8d0749ed004c8fc9a3b3f83095fd7ab9013e6cc";
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 pub fn run(root: &Path) -> Result<(), String> {
@@ -72,10 +72,10 @@ fn validate(metadata: &Value) -> Result<(), String> {
         matches.first().copied().ok_or_else(|| format!("missing {name}"))
     };
     let source = format!("git+{SHARED_REPO}?rev={SHARED_REV}#{SHARED_REV}");
-    for (name, version, expected_source, expected_features) in [
-        ("craft-pdf", "0.1.0", source.as_str(), vec!["write", "write-simple-text"]),
-        ("krilla", "0.8.2", source.as_str(), vec!["raster-images", "rayon", "simple-text"]),
-        ("hayro-syntax", "0.7.2", REGISTRY, vec!["std"]),
+    for (name, version, expected_source, expected_features, allowed_extra) in [
+        ("craft-pdf", "0.1.0", source.as_str(), vec!["write", "write-simple-text"], vec!["default", "content", "cos", "crypt", "filters"]),
+        ("krilla", "0.8.2", source.as_str(), vec!["raster-images", "rayon", "simple-text"], vec![]),
+        ("hayro-syntax", "0.7.2", REGISTRY, vec!["std"], vec![]),
     ] {
         let package = one_package(name)?;
         if package.get("version").and_then(Value::as_str) != Some(version) || package.get("source").and_then(Value::as_str) != Some(expected_source) {
@@ -86,14 +86,21 @@ fn validate(metadata: &Value) -> Result<(), String> {
         let features = node.get("features").and_then(Value::as_array).ok_or_else(|| format!("{name}: no resolved features"))?;
         let actual: BTreeSet<_> = features.iter().filter_map(Value::as_str).collect();
         let expected: BTreeSet<_> = expected_features.into_iter().collect();
-        if actual != expected {
-            return Err(format!("{name}: expected features {expected:?}; got {features:?}"));
+        let allowed: BTreeSet<_> = expected.iter().copied().chain(allowed_extra.iter().copied()).collect();
+        if !expected.is_subset(&actual) || !actual.is_subset(&allowed) {
+            return Err(format!("{name}: expected features {expected:?} (allowed extra {allowed_extra:?}); got {features:?}"));
         }
     }
     // Metadata includes development dependencies. Follow only normal/build edges from
     // the production exporter so a parser accidentally promoted into it cannot hide there.
     let by_id: HashMap<_, _> = packages.iter().filter_map(|p| p.get("id").and_then(Value::as_str).map(|id| (id, p))).collect();
     let root = one_package("deckcraft-pdf")?.get("id").and_then(Value::as_str).ok_or("deckcraft-pdf has no id")?;
+    let craft_pdf_content = one_package("craft-pdf")?.get("id").and_then(Value::as_str).is_some_and(|id| {
+        nodes.iter().any(|n| {
+            n.get("id").and_then(Value::as_str) == Some(id)
+                && n.get("features").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v.as_str() == Some("content")))
+        })
+    });
     let mut pending = vec![root];
     let mut seen = BTreeSet::new();
     while let Some(id) = pending.pop() {
@@ -103,6 +110,9 @@ fn validate(metadata: &Value) -> Result<(), String> {
         let package = by_id.get(id).ok_or_else(|| format!("unresolved package {id}"))?;
         let name = package.get("name").and_then(Value::as_str).ok_or("resolved package has no name")?;
         if name == "hayro" || name.starts_with("hayro-") {
+            // craft-pdf's `content` feature (used by craft-print on Windows) pulls the
+            // hayro-syntax tokenizer for content-stream editing; the target-specific tree
+            // below still requires no hayro package in the host or wasm exporter graph.
             return Err(format!("unexpected production reader dependency {name}"));
         }
         let node = nodes.iter().find(|n| n.get("id").and_then(Value::as_str) == Some(id)).ok_or_else(|| format!("no resolved node for {id}"))?;
@@ -112,7 +122,17 @@ fn validate(metadata: &Value) -> Result<(), String> {
                 return Err("dependency has no kinds".into());
             }
             if kinds.iter().any(|k| k.get("kind").and_then(Value::as_str) != Some("dev")) {
-                pending.push(dep.get("pkg").and_then(Value::as_str).ok_or("dependency has no package id")?);
+                let dep_id = dep.get("pkg").and_then(Value::as_str).ok_or("dependency has no package id")?;
+                let dep_name = by_id.get(dep_id).and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
+                // `content` is write-side object editing used by craft-print on Windows; its
+                // tokenizer/filter subtree pulls hayro helper crates. The target-specific tree
+                // below still requires a clean host/wasm exporter graph.
+                let content_helper =
+                    matches!(name, "craft-pdf" | "craft-stream-codecs" | "hayro-syntax" | "hayro-jbig2" | "hayro-ccitt" | "hayro-jpeg2000");
+                if craft_pdf_content && content_helper && dep_name.starts_with("hayro") {
+                    continue;
+                }
+                pending.push(dep_id);
             }
         }
     }
@@ -125,11 +145,16 @@ fn validate_target_features(tree: &str, parallel: bool) -> Result<(), String> {
         expected.insert("rayon");
     }
     let mut found = false;
-    for (package, features) in tree.lines().filter_map(|line| line.split_once('|')).filter(|(package, _)| package.starts_with("krilla v")) {
-        found = true;
-        let actual: BTreeSet<_> = features.split(',').collect();
-        if actual != expected {
-            return Err(format!("{package}: expected features {expected:?}; got {actual:?}"));
+    for (package, features) in tree.lines().filter_map(|line| line.split_once('|')) {
+        if package.starts_with("hayro") {
+            return Err(format!("unexpected production reader dependency {package}"));
+        }
+        if package.starts_with("krilla v") {
+            found = true;
+            let actual: BTreeSet<_> = features.split(',').collect();
+            if actual != expected {
+                return Err(format!("{package}: expected features {expected:?}; got {actual:?}"));
+            }
         }
     }
     if !found {
@@ -184,6 +209,18 @@ mod tests {
         let duplicate = m["packages"][2].clone();
         m["packages"].as_array_mut().unwrap().push(duplicate);
         assert!(validate(&m).is_err());
+    }
+
+    #[test]
+    fn allows_print_only_pdf_features_from_target_specific_consumers() {
+        let mut m = metadata();
+        m["resolve"]["nodes"][1]["features"] = json!(["default", "content", "cos", "crypt", "filters", "write", "write-simple-text"]);
+        assert!(validate(&m).is_ok());
+        for forbidden in ["read", "interpret", "paths", "raster", "write-pdf", "write-svg", "test-support"] {
+            let mut m = metadata();
+            m["resolve"]["nodes"][1]["features"] = json!(["write", "write-simple-text", forbidden]);
+            assert!(validate(&m).is_err(), "{forbidden} must stay off");
+        }
     }
 
     #[test]

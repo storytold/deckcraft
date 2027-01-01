@@ -49,7 +49,7 @@ fn options_cancel_undoes_auto_preview_transitions() {
     let was = h.state().ui.auto_preview_transitions;
     open_options(&mut h);
 
-    h.query_by_label("Automatically preview transitions when selecting them").expect("checkbox exists").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Automatically preview transitions when selecting them").click();
     h.run_steps(2);
     assert_eq!(h.state().ui.auto_preview_transitions, !was);
 

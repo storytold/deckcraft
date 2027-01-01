@@ -119,8 +119,18 @@ fn the_media_bar_never_paints_or_clicks_into_the_notes_pane() {
     assert!(bar_y > notes.min.y, "the bar's row ({bar_y}) would fall inside the notes pane (top {})", notes.min.y);
 
     let bar = h.get_by_role_and_label(Role::Toolbar, name.as_str()).rect();
+    // The clipped toolbar node has no rect; probe its painted row above the notes pane.
+    let probe = egui::Rect::from_center_size(bar.center(), vec2(240.0, 48.0));
     // PLAN: plan error: the sheet's intersection filter also selects notes and window paint; FullOutput.shapes lacks component ownership for selecting the media bar's shapes (canvas-w5).
-    let shapes: Vec<_> = h.output().shapes.iter().filter(|cs| bar.expand(1.0).contains_rect(cs.shape.visual_bounding_rect())).collect();
+    let shapes: Vec<_> = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|cs| {
+            let rect = cs.shape.visual_bounding_rect();
+            probe.intersects(rect) && rect.width() <= probe.width() * 1.5 && rect.height() <= probe.height() * 1.5
+        })
+        .collect();
     assert!(!shapes.is_empty(), "the bar is still laid out for the selected clip");
     assert!(shapes.iter().all(|cs| cs.clip_rect.max.y <= canvas.max.y + 0.5), "the bar is painted into the notes pane: {shapes:?}");
 

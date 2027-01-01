@@ -74,6 +74,13 @@ impl Agents {
         self
     }
 
+    /// Runs the link's file work inline so a test can read the started port at once.
+    #[cfg(test)]
+    pub(crate) fn with_inline_jobs(mut self) -> Self {
+        self.link = self.link.take().map(|link| link.jobs(Arc::new(craft::host::InlineJobs)));
+        self
+    }
+
     /// The saved agent settings.
     pub fn settings(&self) -> &AgentSettings {
         &self.settings

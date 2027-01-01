@@ -54,7 +54,8 @@ fn window_with_agents(base: &Path, switch: AgentSwitch) -> (Harness, Arc<Mutex<V
         into.lock().unwrap().push(settings.clone());
         Ok(())
     });
-    let agents = Agents::new(Some(base.join("settings")), "DeckCraft test".into(), switch, settings, save).with_default_folder(None);
+    let agents =
+        Agents::new(Some(base.join("settings")), "DeckCraft test".into(), switch, settings, save).with_default_folder(None).with_inline_jobs();
     harness.state_mut().with_agents(agents);
     harness.run_steps(2);
     (harness, saved)
