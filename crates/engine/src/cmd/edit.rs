@@ -1,6 +1,6 @@
 //! Edit menu: undo/redo, clipboard, duplicate, delete, select all.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use deckcraft_model::text::TextBody;
@@ -387,8 +387,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             let mut new_ids = vec![];
             // Source layout → the layout its slides take here (found or brought along).
             let mut brought: HashMap<deckcraft_model::LayoutId, deckcraft_model::LayoutId> = HashMap::new();
-            // The media of a layout come in with the first one brought along, not before.
-            let mut layout_media: Option<HashMap<MediaId, MediaId>> = None;
+            // The media of a layout come in when it is brought along, not before: id there → id here.
+            let mut layout_media: HashMap<MediaId, MediaId> = HashMap::new();
+            let mut layout_media_done: HashSet<MediaId> = HashSet::new();
             // The layouts added, and each copied slide → its copy, for the links on those layouts.
             let mut added: Vec<deckcraft_model::LayoutId> = vec![];
             let mut slide_map: HashMap<SlideId, SlideId> = HashMap::new();
@@ -412,11 +413,18 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                             let id = match doc.masters.get(mi).and_then(|m| super::reuse::find_layout(m, from)) {
                                 Some(id) => id,
                                 None => {
-                                    if layout_media.is_none() {
-                                        layout_media = Some(bring_media("edit.paste", doc, &clip.layout_media)?);
-                                    }
-                                    let map = layout_media.as_ref().unwrap_or(&media);
-                                    let id = super::reuse::import_layout("edit.paste", doc, mi, from, (1.0, 1.0), remap_media(map))?;
+                                    let mut used = HashSet::new();
+                                    crate::media_refs::visit::layout(from, &mut |id: &MediaId| {
+                                        used.insert(*id);
+                                    });
+                                    let new: Vec<_> = clip
+                                        .layout_media
+                                        .iter()
+                                        .filter(|m| used.contains(&m.id) && layout_media_done.insert(m.id))
+                                        .cloned()
+                                        .collect();
+                                    layout_media.extend(bring_media("edit.paste", doc, &new)?);
+                                    let id = super::reuse::import_layout("edit.paste", doc, mi, from, (1.0, 1.0), remap_media(&layout_media))?;
                                     added.push(id);
                                     id
                                 }

@@ -457,11 +457,16 @@ fn shapes_lose_text_links(shapes: &[Shape], map: &HashMap<SlideId, SlideId>) -> 
 /// text style, and that stay after relinking, into each body's own list style. Ids are left as
 /// they are, for relinking to follow.
 fn keep_inherited_links(ctx: &resolve::Ctx, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, depth: usize) {
+    keep_links(&|sh| shared_styles(ctx, sh), shapes, map, depth);
+}
+
+/// [`keep_inherited_links`] for the list styles `from` gives for a shape, nearest first.
+fn keep_links<'a>(from: &dyn Fn(&Shape) -> Vec<&'a ListStyle>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, depth: usize) {
     if depth > 64 {
         return;
     }
     for sh in shapes {
-        let inherited = shared_styles(ctx, sh);
+        let inherited = from(sh);
         let cells = match &mut sh.kind {
             ShapeKind::Table(t) => Some(t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).map(|c| &mut c.text)),
             _ => None,
@@ -481,7 +486,7 @@ fn keep_inherited_links(ctx: &resolve::Ctx, shapes: &mut [Shape], map: &HashMap<
             }
         }
         if let Some(ch) = sh.children_mut() {
-            keep_inherited_links(ctx, ch, map, depth + 1);
+            keep_links(from, ch, map, depth + 1);
         }
     }
 }
@@ -570,6 +575,41 @@ fn localize_master_links(doc: &mut Presentation, index: usize, slides: &mut [Sli
     }
     if let Some(m) = doc.masters.get_mut(index) {
         *m = Arc::new(master);
+    }
+}
+
+/// [`localize_master_links`] for the layouts `ids`, brought on their own: only their placeholders'
+/// list styles are the source's, the master they joined keeps its links. Call before relinking.
+fn localize_layout_links(doc: &mut Presentation, ids: &[LayoutId], slides: &mut [Slide], map: &HashMap<SlideId, SlideId>) {
+    for &id in ids {
+        let Some((master, layout)) = doc.layout(id) else { continue };
+        let lists = || layout.shapes.iter().filter(|s| s.ph.is_some()).filter_map(|s| s.text.as_ref()).map(|t| &t.list_style);
+        let shows = lists().flat_map(|l| l.levels.iter().flatten()).any(|l| keeps_link(&l.run, map));
+        let loses = || {
+            shapes_lose_text_links(&layout.shapes, map)
+                || slides.iter().filter(|sl| sl.layout == id).any(|sl| shapes_lose_text_links(&sl.shapes, map))
+        };
+        if !shows || !loses() {
+            continue;
+        }
+        let master_id = master.id;
+        let ctx = resolve::Ctx::for_layout(doc, master, layout);
+        let from = |sh: &Shape| resolve::parents(&ctx, sh).0.and_then(|s| s.text.as_ref()).map(|t| &t.list_style).into_iter().collect();
+        for sl in slides.iter_mut().filter(|sl| sl.layout == id) {
+            keep_links(&from, &mut sl.shapes, map, 0);
+        }
+        let mut shapes = layout.shapes.clone();
+        for sh in shapes.iter_mut().filter(|sh| sh.ph.is_some()) {
+            if let Some(t) = &mut sh.text {
+                keep_own_links(t, map);
+                drop_kept_links(&mut t.list_style, map);
+            }
+        }
+        if let Some(m) = doc.masters.iter_mut().find(|m| m.id == master_id)
+            && let Some(l) = Arc::make_mut(m).layouts.iter_mut().find(|l| l.id == id)
+        {
+            l.shapes = shapes;
+        }
     }
 }
 
@@ -767,7 +807,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
                 collect_table_styles(&slide.shapes, &mut used_table_styles, &mut seen_table_styles, 0);
             }
         }
-        let table_style_map = import_table_styles("slide.reuse", doc, &src, &used_table_styles)?;
+        let mut table_style_map = import_table_styles("slide.reuse", doc, &src, &used_table_styles)?;
         let scale = |source: f64, destination: f64| {
             let ratio = destination / source;
             if source > 0.0 && destination > 0.0 && ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 }
@@ -825,7 +865,14 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
                                 let mut used = vec![];
                                 media_refs::visit::layout(src_layout, &mut |id: &MediaId| used.push(*id));
                                 copy_media("slide.reuse", doc, &src, &used, &mut media_map)?;
-                                let id = import_layout("slide.reuse", doc, mi, src_layout, (sx, sy), remap(&media_map))?;
+                                let mut layout = src_layout.clone();
+                                // The styles of the layout's own tables; those the slides brought keep their ids.
+                                let mut used_styles = Vec::new();
+                                collect_table_styles(&layout.shapes, &mut used_styles, &mut HashSet::new(), 0);
+                                used_styles.retain(|id| !table_style_map.contains_key(&id.to_ascii_lowercase()));
+                                table_style_map.extend(import_table_styles("slide.reuse", doc, &src, &used_styles)?);
+                                remap_table_styles(&mut layout.shapes, &table_style_map, 0);
+                                let id = import_layout("slide.reuse", doc, mi, &layout, (sx, sy), remap(&media_map))?;
                                 added.push(id);
                                 id
                             }
@@ -844,6 +891,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
         for index in first_imported_master..doc.masters.len() {
             localize_master_links(doc, index, &mut copies, &slide_map);
         }
+        localize_layout_links(doc, &added, &mut copies, &slide_map);
         for sl in &mut copies {
             // Only an imported master's links have the source's slide ids.
             let imported = doc.masters.iter().skip(first_imported_master).any(|m| m.layouts.iter().any(|l| l.id == sl.layout));
@@ -2034,6 +2082,69 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_link_stays_removed_under_a_layout_that_comes_along() {
+        // The title of L2 links to the second slide by default; "A" on it links to the third instead.
+        let mut src = source_with_l2();
+        let mut more = || {
+            let mut sl = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+            sl.id = SlideId(src.alloc_id().expect("slide id"));
+            sl.shapes.clear();
+            let id = sl.id;
+            src.slides.push(Arc::new(sl));
+            id
+        };
+        let (second, third) = (more(), more());
+        if let Some(m) = src.masters.first_mut().map(Arc::make_mut)
+            && let Some(l) = m.layouts.iter_mut().find(|l| l.name == "L2")
+            && let Some(sh) = l.shapes.first_mut()
+        {
+            let mut text = TextBody::from_text("prompt");
+            let mut level = sh.text.as_ref().and_then(|t| t.list_style.level(0)).cloned().unwrap_or_default();
+            level.run.link = Some(link_to(second));
+            text.list_style.set(0, level);
+            sh.text = Some(text);
+        }
+        if let Some(r) = src
+            .slides
+            .first_mut()
+            .map(Arc::make_mut)
+            .and_then(|s| s.shapes.first_mut())
+            .and_then(|sh| sh.text.as_mut())
+            .and_then(|t| t.paragraphs.first_mut())
+            .and_then(|p| p.runs.first_mut())
+        {
+            r.props.link = Some(link_to(third));
+        }
+        let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save source"));
+        let mut s = Session::with_new();
+        s.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0, 1]})).expect("reuse");
+        let doc = &s.doc().expect("doc").doc;
+        let slide = doc.slides.get(1).expect("reused slide");
+        let sh = slide.shapes.first().expect("title");
+        let para = sh.text.as_ref().and_then(|t| t.paragraphs.first()).expect("paragraph");
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).expect("ctx");
+        let shown = deckcraft_model::resolve::run(&ctx, sh, para, &para.runs.first().expect("run").props).link;
+        assert_eq!(shown, None);
+    }
+
+    #[test]
+    fn a_table_on_a_layout_that_comes_along_keeps_its_style() {
+        let mut src = source_with_l2();
+        src.table_styles.push(TableStyleDef { id: CUSTOM_STYLE.into(), name: "Owned".into(), ..Default::default() });
+        let table = deckcraft_model::Table { style: CUSTOM_STYLE.into(), ..Default::default() };
+        let id = ShapeId(src.alloc_id().expect("table id"));
+        if let Some(m) = src.masters.first_mut().map(Arc::make_mut)
+            && let Some(l) = m.layouts.iter_mut().find(|l| l.name == "L2")
+        {
+            l.shapes.push(Shape { id, kind: ShapeKind::Table(table), ..Default::default() });
+        }
+        let mut s = Session::with_new();
+        reuse_into(&mut s, &src);
+        let doc = &s.doc().expect("doc").doc;
+        assert!(doc.table_styles.iter().any(|style| style.id == CUSTOM_STYLE));
+    }
+
+    #[test]
     fn every_built_in_layout_goes_to_the_layout_of_its_own_name_vertical_text_ones_included() {
         // Observed in PowerPoint: a slide on each of the eleven built-in layouts, inserted or pasted into
         // a new presentation, went to the layout of the same name and nothing was added.
@@ -2131,6 +2242,33 @@ mod tests {
         lacks.clipboard = a.clipboard.clone();
         lacks.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
         assert_eq!(lacks.doc().expect("doc").doc.media.len(), before + 1);
+        // One layout matched and one brought along: only the latter's picture comes.
+        let other = src.add_media("other.png", "image/png", vec![5, 6, 7, 8]).expect("media id");
+        let l3 = add_layout(&mut src, "L3", &[(20, frame(60.0))]);
+        if let Some(m) = src.masters.first_mut().map(Arc::make_mut)
+            && let Some(sh) = m.layouts.iter_mut().find(|l| l.id == l3).and_then(|l| l.shapes.first_mut())
+        {
+            sh.fill = Some(Fill::Picture(PictureFill { media: other, ..Default::default() }));
+        }
+        let mut second = src.slides.first().map(|s| s.as_ref().clone()).expect("slide");
+        second.id = SlideId(src.alloc_id().expect("slide id"));
+        second.layout = l3;
+        second.shapes.clear();
+        src.slides.push(Arc::new(second));
+        let mut a = Session::with_new();
+        a.edit(|doc, _| {
+            *doc = src.clone();
+            Ok(())
+        })
+        .expect("source deck");
+        a.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        a.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        has.clipboard = a.clipboard.clone();
+        let before = has.doc().expect("doc").doc.media.len();
+        has.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        let doc = &has.doc().expect("doc").doc;
+        assert_eq!(doc.media.len(), before + 1);
+        assert!(doc.media.iter().any(|m| m.data.as_slice() == [5, 6, 7, 8]), "the picture of L3");
     }
 
     /// Reused slides join the section of the slide they follow (the first section at the start),
