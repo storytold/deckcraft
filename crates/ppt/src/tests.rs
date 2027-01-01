@@ -959,3 +959,53 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// The only slide of the test document, holding `shapes`.
+fn slide_of(shapes: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[])).slides[0].as_ref().clone()
+}
+
+/// A table is a group of rectangles and lines in the file, and one table in the presentation.
+#[test]
+fn tables_are_read() {
+    let inside = |id: u32, kind: u16, at: [u32; 4], more: Vec<u8>| {
+        container(rt::SP_CONTAINER, 0, &[fsp(kind, id, 0x2), fopt(&[(prop::TEXT_LEFT, 12700)]), atom(rt::CHILD_ANCHOR, 0, &le32(&at)), more])
+    };
+    let cell = |id, at, text| inside(id, 1, at, text_box(4, text, &[]));
+    let line = |id, at| inside(id, 20, at, vec![]);
+    // Three columns and two rows; the first cell of the second row goes over two columns.
+    let cells = [
+        cell(2061, [0, 0, 100, 50], "A"),
+        cell(2062, [100, 0, 300, 50], "B"),
+        cell(2063, [300, 0, 400, 50], "C"),
+        cell(2064, [0, 50, 300, 150], "D"),
+    ];
+    let last = cell(2065, [300, 50, 400, 150], "E");
+    // Under the first row, and after the cell of two columns.
+    let lines = [line(2066, [0, 50, 400, 50]), line(2067, [300, 50, 300, 150])];
+    let group = |is_table: u32, parts: &[Vec<u8>]| {
+        let leader = container(
+            rt::SP_CONTAINER,
+            0,
+            &[atom(rt::FSPGR, 1, &le32(&[0, 0, 400, 150])), fsp(0, 2060, 0x201), fopt(&[(prop::TABLE_BOOLS, is_table)]), anchor(400, 500, 900, 550)],
+        );
+        let art = [&[leader], parts].concat();
+        slide_of(&[container(rt::SPGR_CONTAINER, 0, &art)]).shapes[0].clone()
+    };
+    let all = [&cells[..], &[last], &lines[..]].concat();
+    let ShapeKind::Table(t) = group(0x0001_0001, &all).kind else { panic!("no table") };
+    let text: Vec<Vec<String>> = t.rows.iter().map(|r| r.cells.iter().map(|c| c.text.text()).collect()).collect();
+    assert_eq!(text, [["A", "B", "C"], ["D", "", "E"]]);
+    assert!((t.cols[1] - 2.0 * t.cols[0]).abs() < 1e-6 && (t.rows[1].height - 2.0 * t.rows[0].height).abs() < 1e-6, "{t:?}");
+    let (wide, covered) = (&t.rows[1].cells[0], &t.rows[1].cells[1]);
+    assert_eq!((wide.grid_span, wide.row_span, covered.h_merge, covered.v_merge), (2, 1, true, false));
+    assert_eq!(wide.margins.map(|m| m[0]), Some(1.0));
+    let drawn = |c: &deckcraft_model::Cell| [0, 1, 2, 3].map(|side: usize| c.borders[side].is_some());
+    assert_eq!((drawn(wide), drawn(&t.rows[0].cells[0])), ([false, true, true, false], [false, false, false, true]));
+    assert!(t.rows[1].cells[2].borders[0].is_some());
+    // A group that isn't marked as one, or with a cell missing, stays as it is.
+    for (marked, parts) in [(0, &all[..]), (0x0001_0001, &cells[..])] {
+        assert!(matches!(group(marked, parts).kind, ShapeKind::Group { .. }));
+    }
+}

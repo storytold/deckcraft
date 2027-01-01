@@ -284,6 +284,7 @@ pub fn cell_body_with_def(rctx: &Ctx, def: Option<&TableStyleDef>, t: &Table, r:
     body.body.inset_t = Some(mt);
     body.body.inset_b = Some(mb);
     body.body.anchor = Some(cell.anchor.unwrap_or(Anchor::Top));
+    body.body.anchor_ctr = cell.anchor_ctr;
     if cell.vertical.is_some() {
         body.body.vert = cell.vertical;
     }

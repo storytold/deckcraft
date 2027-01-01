@@ -466,7 +466,13 @@ impl<'a> Ctx<'a> {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
-            let children = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
+            if raw.props.get(prop::TABLE_BOOLS).is_some_and(|v| v & 1 != 0)
+                && let Some(table) = crate::table::table(&children)
+            {
+                s.kind = ShapeKind::Table(table);
+                return Some(s);
+            }
             let child = Xfrm::new(at.x, at.y, at.w, at.h);
             s.kind = ShapeKind::Group { children, child };
             return Some(s);
@@ -837,7 +843,8 @@ impl<'a> Ctx<'a> {
             bold: Some(cf.bold.unwrap_or(false)),
             italic: Some(cf.italic.unwrap_or(false)),
             underline: Some(if cf.underline.unwrap_or(false) { "sng" } else { "none" }.into()),
-            baseline: cf.position.filter(|p| *p != 0).map(|p| f64::from(p) / 100.0),
+            // Said even when there is none: a table takes what its text does not say from elsewhere.
+            baseline: Some(f64::from(cf.position.unwrap_or(0)) / 100.0),
             fill: cf.color.map(|c| Fill::solid(ColorRef::rgb(text_color(c, scheme)))),
             shadow: cf.shadow.filter(|&on| on).map(|_| text_shadow(scheme)),
             ..Default::default()
