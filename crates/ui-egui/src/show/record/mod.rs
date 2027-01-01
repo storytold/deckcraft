@@ -83,6 +83,9 @@ pub(crate) struct RecordView {
     pub(super) notes_scroll: f32,
     /// The notes editor's per-slide draft, focus and saving state.
     pub(super) notes_edit: notes::EditState,
+    /// The document and slide whose script the pane last showed, independent of the editable
+    /// draft so a hidden pane rewinds on a slide change only once.
+    pub(super) notes_script: Option<(u64, Option<deckcraft_model::SlideId>)>,
     /// The Teleprompter overlay's scroll, speed and visibility.
     pub(super) teleprompter: notes::TeleprompterState,
     /// The notes pane is part of the view.
@@ -121,6 +124,7 @@ impl Default for RecordView {
             notes_px: notes::NOTES_DEFAULT,
             notes_scroll: 0.0,
             notes_edit: notes::EditState::default(),
+            notes_script: None,
             teleprompter: notes::TeleprompterState::default(),
             notes_open: true,
             view: views::ViewKind::default(),

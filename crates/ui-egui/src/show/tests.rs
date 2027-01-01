@@ -4,7 +4,7 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{overlay_skip, render_frame};
+use super::render::{live_masks, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -35,13 +35,19 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     slide.shapes.drain(..keep);
     let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
     slide.shapes[1].kind = deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() });
-    // Video in the middle: the shape above it is drawn over it.
-    assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ids[1]), Some(vec![ids[0], ids[1]]));
-    // Video on top: nothing above it, the frame is painted last as before.
+    // Video in the middle: the base omits the shape above it and the video's bucket overlay draws it.
+    let masks = live_masks(&doc, 0, &[ids[1]]);
+    assert_eq!(masks.base_skip, vec![ids[2]]);
+    assert_eq!(masks.overlays[0].as_deref(), Some([ids[0], ids[1]].as_slice()));
+    // Video on top: nothing above it, no overlay and nothing omitted from the base.
     std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.swap(1, 2);
-    assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ids[1]), None);
-    // A target that is not on the slide has no overlay either.
-    assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ShapeId(99_999)), None);
+    let masks = live_masks(&doc, 0, &[ids[1]]);
+    assert!(masks.base_skip.is_empty());
+    assert_eq!(masks.overlays[0], None);
+    // A target that is not on the slide needs no overlay either.
+    let masks = live_masks(&doc, 0, &[ShapeId(99_999)]);
+    assert!(masks.base_skip.is_empty());
+    assert_eq!(masks.overlays[0], None);
 }
 
 /// A delayed automatic clip's deadline is a show wake: without it a static slide with no other
@@ -68,9 +74,8 @@ fn arrow_turns_off_the_laser() {
     assert!(!show.laser && !show.pen, "Arrow leaves neither the laser nor the pen active");
 }
 
-/// Two overlapping live frames: the overlay for the top frame only carries the content above it,
-/// while the shape between the frames stays in the bottom frame's overlay and is not painted over
-/// the top frame.
+/// Two overlapping live frames: the shape between them belongs to the lower frame's bucket
+/// overlay, while the shape above both belongs to the upper frame's overlay and paints once.
 #[test]
 fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
     let mut session = deckcraft_engine::Session::with_new();
@@ -83,11 +88,12 @@ fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
     slide.shapes.drain(..keep);
     let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
     let live = [ids[1], ids[3]];
-    let lower = overlay_skip(&doc, 0, &live, ids[1]).expect("content above the lower frame");
-    assert!(lower.contains(&ids[0]) && lower.contains(&ids[1]) && lower.contains(&ids[3]), "{lower:?}");
+    let masks = live_masks(&doc, 0, &live);
+    assert_eq!(masks.base_skip, vec![ids[2], ids[4]], "the base omits every static shape above a live layer");
+    let lower = masks.overlays[0].as_ref().expect("content above the lower frame");
+    assert!(lower.contains(&ids[0]) && lower.contains(&ids[1]) && lower.contains(&ids[3]) && lower.contains(&ids[4]), "{lower:?}");
     assert!(!lower.contains(&ids[2]), "the shape between the frames is in the lower overlay: {lower:?}");
-    assert!(!lower.contains(&ids[4]), "the shape above both frames is in the lower overlay: {lower:?}");
-    let upper = overlay_skip(&doc, 0, &live, ids[3]).expect("content above the upper frame");
+    let upper = masks.overlays[1].as_ref().expect("content above the upper frame");
     assert!(upper.contains(&ids[0]) && upper.contains(&ids[1]) && upper.contains(&ids[2]) && upper.contains(&ids[3]), "{upper:?}");
     assert!(!upper.contains(&ids[4]), "the shape above the top frame stays in its overlay: {upper:?}");
 }
@@ -753,7 +759,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, &[], None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, &[], &[], None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -804,8 +810,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, &[], Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, &[], None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, &[], &[], Some(&back));
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, &[], &[], None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -2075,14 +2081,6 @@ fn a_click_during_a_transition_only_finishes_it() {
     });
     harness.run_steps(1);
     assert_eq!(fade_state(&harness), (1, 0, false, false), "the wheel finishes the fade, the animation waits");
-}
-
-/// #2084: with Use Timings and an After timing shorter than the time the fade has run, the
-/// input that cuts the fade short draws the revealed slide before the timing moves on.
-#[test]
-fn a_fading_cameo_skips_the_foreground_overlay() {
-    assert!(!crate::show::frames::overlay_during_cameo_fade(0.5));
-    assert!(crate::show::frames::overlay_during_cameo_fade(1.0));
 }
 
 #[test]

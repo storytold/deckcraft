@@ -2041,24 +2041,28 @@ mod package_parts_tests {
         assert_eq!(xml.matches("<a:extLst>").count(), 1, "no second extension list: {xml}");
         assert!(xml.contains("{artistic}"), "the artistic-effect extension survives: {xml}");
         assert!(xml.contains(super::SVG_BLIP_URI), "the SVG extension is present: {xml}");
-        assert!(xml.contains("r:embed=\"rId5\""), "the relationship moved into the SVG blip: {xml}");
-        assert!(!xml[..xml.find("<a:blip").unwrap()].contains("r:embed"), "the blip itself names no image");
+        let blip_tag = &xml[xml.find("<a:blip").unwrap()..];
+        let blip_tag = &blip_tag[..blip_tag.find('>').unwrap()];
+        assert!(!blip_tag.contains("r:embed"), "the blip itself names no image: {blip_tag}");
+        let svg_blip = &xml[xml.find("<asvg:svgBlip").unwrap()..];
+        let svg_blip = &svg_blip[..svg_blip.find("/>").unwrap()];
+        assert!(svg_blip.contains("r:embed=\"rId5\""), "the relationship moved into the SVG blip: {svg_blip}");
     }
 
     #[test]
     fn a_retained_show_extension_is_written_even_with_the_default_settings() {
         // The fast path must not keep the extension the import left behind: the package is
         // patched, so the presentation part carries the show extension again.
-        let p = Presentation { raw_ext: Some(format!("<p:extLst><p:ext uri=\"{}\"/></p:extLst>", super::SHOW_EXT_URI)), ..Presentation::default() };
+        let retained = format!(
+            "<p:extLst><p:ext uri=\"{}\"><dc:show xmlns:dc=\"{}\"><dc:laser r=\"0\" g=\"255\" b=\"0\" a=\"255\"/></dc:show></p:ext></p:extLst>",
+            super::SHOW_EXT_URI,
+            super::NS_DC_SHOW
+        );
+        let p = Presentation { raw_ext: Some(retained), ..Presentation::default() };
+        assert_eq!(p.show.laser_color, deckcraft_color::Rgba::rgb(255, 0, 0), "the model keeps the current red laser");
         let bytes = super::export(&p).expect("export");
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("package");
-        let mut xml = String::new();
-        {
-            use std::io::Read;
-            let mut part = zip.by_name("ppt/presentation.xml").expect("the presentation part");
-            part.read_to_string(&mut xml).expect("the presentation part's XML");
-        }
-        assert!(xml.contains(super::SHOW_EXT_URI), "the show extension is written, got {xml}");
+        let reopened = super::import(&bytes).expect("reopen");
+        assert_eq!(reopened.show.laser_color, deckcraft_color::Rgba::rgb(255, 0, 0), "the current setting replaces the retained green laser");
     }
 }
 

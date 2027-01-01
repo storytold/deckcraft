@@ -686,21 +686,6 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
     (!mesh.is_empty()).then(|| egui::Shape::mesh(mesh))
 }
 
-/// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
-pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
-    let fills = cameo_fills(shape, x.w, x.h);
-    let mesh = cameo_mesh_clipped(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen, clip);
-    (!mesh.is_empty()).then_some(mesh)
-}
-
-/// The first mesh among paint shapes (a Cameo's backing), used as overlay mask geometry.
-pub(crate) fn mask_of(shapes: &[egui::Shape]) -> Option<egui::Mesh> {
-    shapes.iter().find_map(|s| match s {
-        egui::Shape::Mesh(m) => Some((**m).clone()),
-        _ => None,
-    })
-}
-
 /// The opacity a live frame is painted at, or `None` when the show does not show the Cameo: media
 /// hidden until it plays (`hidden`), or the animation's own visibility and fade.
 pub(crate) fn live_opacity(hidden: &[ShapeId], id: ShapeId, st: &ShapeState) -> Option<f64> {
@@ -1122,31 +1107,30 @@ fn push_compensated(frame: [egui::epaint::Vertex; 3], s: [f32; 3], depth: u8, sh
     }
 }
 
-/// Mirror below the shape's bottom edge, fading out from `top` (nearest the shape) to `bottom`.
-/// The fade is affine in screen space, so subdividing only where the clamp crosses a triangle
-/// keeps the interpolation faithful without flattening the whole mesh.
-fn fade_reflection_mesh(mesh: &Mesh, top: Pos2, bottom: Pos2, end_pos: f32, base: f32) -> Mesh {
-    let axis = bottom - top;
-    let len2 = axis.length_sq();
-    let fade_at = |p: Pos2| -> f32 {
-        if len2 <= 1e-6 {
-            return 1.0;
-        }
-        let t = ((p - top).dot(axis) / len2).clamp(0.0, 1.0);
-        (1.0 - t / end_pos).clamp(0.0, 1.0)
-    };
+/// Mirror below the shape's bottom edge, fading by `fade_at` (1 nearest the shape, 0 at the end).
+/// The fade is affine in shape-local coordinates, so subdividing only where the clamp crosses a
+/// triangle keeps the interpolation faithful without flattening the whole mesh.
+fn fade_reflection_mesh(mesh: &Mesh, fade_at: &dyn Fn(Pos2) -> f32, base: f32) -> Mesh {
     fn emit(tri: [egui::epaint::Vertex; 3], fade_at: &dyn Fn(Pos2) -> f32, base: f32, depth: u8, out: &mut Mesh) {
         let fade = tri.map(|v| fade_at(v.pos));
         let max_edge = (tri[0].pos - tri[1].pos).length().max((tri[1].pos - tri[2].pos).length()).max((tri[2].pos - tri[0].pos).length());
         let (lo, hi) = fade.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &f| (lo.min(f), hi.max(f)));
+        let scale = |c: u8, factor: f32| (f32::from(c) * factor).round().clamp(0.0, 255.0) as u8;
         if depth >= 4 || max_edge <= 1.0 || hi - lo < 0.01 {
             let start = out.vertices.len() as u32;
             for (v, f) in tri.iter().zip(fade) {
-                let alpha = (f32::from(v.color.a()) / 255.0 * base * f).clamp(0.0, 1.0);
+                let factor = (base * f).clamp(0.0, 1.0);
+                // `Color32` stores premultiplied channels: scaling each channel once keeps the
+                // tint's colour and applies the fade alpha only once.
                 out.vertices.push(egui::epaint::Vertex {
                     pos: v.pos,
                     uv: v.uv,
-                    color: Color32::from_rgba_unmultiplied(v.color.r(), v.color.g(), v.color.b(), (alpha * 255.0).round() as u8),
+                    color: Color32::from_rgba_premultiplied(
+                        scale(v.color.r(), factor),
+                        scale(v.color.g(), factor),
+                        scale(v.color.b(), factor),
+                        scale(v.color.a(), factor),
+                    ),
                 });
             }
             out.indices.extend_from_slice(&[start, start + 1, start + 2]);
@@ -1155,11 +1139,13 @@ fn fade_reflection_mesh(mesh: &Mesh, top: Pos2, bottom: Pos2, end_pos: f32, base
         let mid = |a: egui::epaint::Vertex, b: egui::epaint::Vertex| egui::epaint::Vertex {
             pos: Pos2::new((a.pos.x + b.pos.x) / 2.0, (a.pos.y + b.pos.y) / 2.0),
             uv: Pos2::new((a.uv.x + b.uv.x) / 2.0, (a.uv.y + b.uv.y) / 2.0),
-            color: Color32::from_rgba_unmultiplied(
+            // Interpolate the premultiplied channels directly; unmultiplying them here would
+            // scale the colour a second time at the leaf.
+            color: Color32::from_rgba_premultiplied(
                 (u16::from(a.color.r()) + u16::from(b.color.r())).div_ceil(2) as u8,
                 (u16::from(a.color.g()) + u16::from(b.color.g())).div_ceil(2) as u8,
                 (u16::from(a.color.b()) + u16::from(b.color.b())).div_ceil(2) as u8,
-                ((u16::from(a.color.a()) + u16::from(b.color.a())) / 2) as u8,
+                (u16::from(a.color.a()) + u16::from(b.color.a())).div_ceil(2) as u8,
             ),
         };
         let (ab, bc, ca) = (mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0]));
@@ -1292,9 +1278,34 @@ fn cameo_shapes(
         if reflected.is_empty() {
             return None;
         }
+        let end_pos = rf.end_pos.clamp(0.01, 1.0) as f32;
         let top = mirror(Point::new(0.0, x.h));
         let bottom = mirror(Point::new(0.0, 0.0));
-        Some(fade_reflection_mesh(&reflected, top, bottom, rf.end_pos.clamp(0.01, 1.0) as f32, base))
+        // Depth is measured in the mirror's local space: screen projection shears with a rotated
+        // Cameo inside a non-uniformly scaled group and would fade across the reflection's width.
+        let origin = to_screen(Point::new(0.0, 0.0));
+        let ux = to_screen(Point::new(1.0, 0.0)) - origin;
+        let uy = to_screen(Point::new(0.0, 1.0)) - origin;
+        let det = f64::from(ux.x) * f64::from(uy.y) - f64::from(ux.y) * f64::from(uy.x);
+        let local_y = |p: Pos2| -> Option<f64> {
+            if det.abs() <= 1e-12 {
+                return None;
+            }
+            let dx = f64::from(p.x) - f64::from(origin.x);
+            let dy = f64::from(p.y) - f64::from(origin.y);
+            Some((f64::from(ux.x) * dy - f64::from(ux.y) * dx) / det)
+        };
+        let axis = bottom - top;
+        let len2 = axis.length_sq();
+        let fade_at = move |p: Pos2| -> f32 {
+            let t = match local_y(p) {
+                Some(y) => ((y - (x.h + rf.dist)) / x.h).clamp(0.0, 1.0) as f32,
+                None if len2 > 1e-6 => ((p - top).dot(axis) / len2).clamp(0.0, 1.0),
+                None => return 1.0,
+            };
+            (1.0 - t / end_pos).clamp(0.0, 1.0)
+        };
+        Some(fade_reflection_mesh(&reflected, &fade_at, base))
     });
     let mut shapes = Vec::new();
     if let Some(reflection) = reflection {
@@ -2403,9 +2414,18 @@ mod tests {
         let ctx = h.ctx.clone();
         let layers = preview_layers(h.state_mut(), &view, &ctx);
         assert_eq!(layers.len(), 1, "one live layer for the Cameo");
-        let mesh = mask_of(&layers[0].1).expect("the preview layer has a mask mesh");
+        let vertices: Vec<Pos2> = layers[0]
+            .1
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) => Some(m.vertices.iter().map(|v| v.pos)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!vertices.is_empty(), "the preview layer paints a mesh");
         let (got_min, got_max) =
-            mesh.vertices.iter().map(|v| v.pos).fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(mn, mx), p| (mn.min(p), mx.max(p)));
+            vertices.iter().copied().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(mn, mx), p| (mn.min(p), mx.max(p)));
         assert!(
             (got_min - want_min).length() < 0.5 && (got_max - want_max).length() < 0.5,
             "box {got_min:?}-{got_max:?} vs {want_min:?}-{want_max:?}"
@@ -2461,7 +2481,8 @@ mod tests {
         assert!(!h.state().camera.over.is_empty(), "shapes above the grouped Cameo get an overlay");
         let doc = h.state().session.active().unwrap().doc.clone();
         let cameo = cameo_ids(&doc, 0);
-        let skip = crate::show::render::overlay_skip(&doc, 0, &cameo, cameo[0]).expect("the sibling above needs an overlay");
+        let masks = crate::show::render::live_masks(&doc, 0, &cameo);
+        let skip = masks.overlays[0].as_ref().expect("the sibling above needs an overlay");
         assert!(skip.contains(&cameo[0]), "the live child is left to the camera layer");
         assert!(!skip.contains(&buddy), "the overlapping sibling inside the group paints over the frame");
     }

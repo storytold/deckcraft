@@ -236,6 +236,9 @@ struct Key {
     /// Live Cameos whose poster fill is omitted from the base frame while the UI paints the
     /// camera frame over them.
     skip_picture_fill: Vec<ShapeId>,
+    /// Static shapes stacked above the lowest live layer: the base frame leaves them out and
+    /// each live layer's bucket overlay paints them once at its own stack position.
+    skip_above_live: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
@@ -1527,25 +1530,26 @@ pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show:
     }
     // A device that opened asynchronously started delivering after the slide clock moved on:
     // pad the silence before its first samples so speech lands at the slide time it was
-    // spoken. A slide change while it opened moves the segment origin to the new slide's entry.
-    let startup = show
-        .mic_startup_at
-        .take()
-        .and_then(|requested| {
-            let delay = mic.startup_delay()?;
-            // The lead-in covers the time from the visit's entry to the first sample: a
-            // pause before the device delivered anything shifts the visit's entry back, so
-            // the speech must land on the slide time it was spoken.
-            let entry = entry.min(requested);
-            Some((requested + delay - entry).max(0.0))
-        })
-        .unwrap_or(0.0);
-    let mut lead_secs = startup;
-    match show.narration_lead_in.take() {
-        Some((index, secs)) if index == slide => lead_secs += secs.max(0.0),
-        Some(pending) => show.narration_lead_in = Some(pending),
-        None => {}
-    }
+    // spoken. A pause shifts the visit's entry forward, so the retained narration and mute
+    // padding already occupy the start of the visit's timeline.
+    let first_pos = show.mic_startup_at.take().and_then(|requested| {
+        let delay = mic.startup_delay()?;
+        Some((requested + delay - entry).max(0.0))
+    });
+    let retained_secs =
+        show.narration.iter().find(|(index, ..)| *index == slide).map_or(0.0, |(_, take_rate, kept)| kept.len() as f64 / f64::from(*take_rate));
+    let pending_lead = match show.narration_lead_in.take() {
+        Some((index, secs)) if index == slide => secs.max(0.0),
+        Some(pending) => {
+            show.narration_lead_in = Some(pending);
+            0.0
+        }
+        None => 0.0,
+    };
+    let lead_secs = match first_pos {
+        Some(pos) => (pos - retained_secs).max(0.0).max(pending_lead),
+        None => pending_lead,
+    };
     if lead_secs > 0.0 && lead_secs.is_finite() {
         let requested = (rate as f64 * lead_secs).round() as usize;
         let allowance = narration_room(rate, 0);
@@ -1575,15 +1579,19 @@ pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show:
         }
         Some((_, take_rate, kept)) if *take_rate != rate => {
             // The device changed its rate mid-slide: both segments belong to the take, so
-            // the earlier one is resampled to the new rate instead of being dropped.
-            let resampled = resample(kept, *take_rate, rate);
+            // the earlier one is resampled to the new rate instead of being dropped. Cap the
+            // resampler's output before allocating so a fresh 192 kHz buffer cannot dwarf the
+            // slide's narration limit.
             let room = narration_room(rate, 0);
-            let mut merged = resampled;
-            merged.extend(samples);
-            if merged.len() > room {
+            let (mut merged, capped) = resample_limited(kept, *take_rate, rate, room);
+            if capped {
                 show.narration_cut = true;
-                merged.truncate(room);
             }
+            let fit = room.saturating_sub(merged.len());
+            if samples.len() > fit {
+                show.narration_cut = true;
+            }
+            merged.extend(samples.into_iter().take(fit));
             *take_rate = rate;
             *kept = merged;
         }
@@ -1596,12 +1604,16 @@ pub(crate) fn take_narration_from(mic: Option<&mut (dyn MicIn + 'static)>, show:
     }
 }
 
-/// Resample mono samples from one rate to another, linearly.
-fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+/// Resample mono samples from one rate to another, linearly, keeping at most `limit` outputs.
+/// Returns the kept samples and whether the output was cut short.
+fn resample_limited(samples: &[f32], from: u32, to: u32, limit: usize) -> (Vec<f32>, bool) {
     if from == to || samples.is_empty() {
-        return samples.to_vec();
+        let capped = samples.len() > limit;
+        return (samples.iter().copied().take(limit).collect(), capped);
     }
-    let n = ((samples.len() as u64 * to as u64) / from as u64) as usize;
+    let full = ((samples.len() as u64 * to as u64) / from as u64) as usize;
+    let capped = full > limit;
+    let n = full.min(limit);
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let pos = i as f64 * from as f64 / to as f64;
@@ -1611,7 +1623,7 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
         let b = samples[(i0 + 1).min(samples.len() - 1)];
         out.push(a + (b - a) * frac);
     }
-    out
+    (out, capped)
 }
 
 /// Whether the staged take still belongs to the active session (or, for a test-built show,
@@ -1758,6 +1770,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     let (commands, cut, recorded_narration) = take_commands(show, doc);
     let mut failed: Vec<String> = Vec::new();
+    // `edit.batch` keeps the entries that ran when a later entry fails; replacing a recording
+    // clears the old one first, so a failed save must restore the pre-save document as a whole.
+    let before_save = app.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.clone()));
     if !commands.is_empty() {
         if commands.len() > 10_000 {
             failed.push("the take is larger than the 10,000-command batch limit".to_string());
@@ -1773,6 +1788,16 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 Err(e) => failed.push(e),
             }
         }
+    }
+    if !failed.is_empty()
+        && let Some((uid, old_doc, old_selection, old_history)) = before_save
+        && let Some(st) = app.session.active_mut()
+        && st.uid == uid
+    {
+        st.doc = old_doc;
+        st.selection = old_selection;
+        st.history = old_history;
+        st.revision += 1;
     }
     if !failed.is_empty() {
         show.take_save_failed = true;

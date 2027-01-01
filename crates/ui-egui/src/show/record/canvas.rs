@@ -50,7 +50,7 @@ mod tests {
             full: Rect::NOTHING,
             top: Rect::NOTHING,
             notes: Rect::NOTHING,
-            slide: Rect::NOTHING,
+            slide: Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 400.0)),
             bottom: Rect::NOTHING,
             camera: egui::Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(120.0, 120.0)),
             views: Rect::NOTHING,

@@ -128,10 +128,15 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // A new presentation can reuse the old slide id, so the document counts too.
     let draft_elsewhere = rec.notes_edit.doc.is_some_and(|owner| owner != uid) && rec.notes_edit.edited();
     // The script follows the slide even while the pane is hidden: a teleprompter take that
-    // resumes on another slide starts at the top of that slide's script.
-    if !draft_elsewhere && (rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid)) {
-        rec.notes_scroll = 0.0;
-        rec.teleprompter.rewind();
+    // resumes on another slide starts at the top of that slide's script. Track the displayed
+    // script separately from the draft so hiding the pane updates the identity and rewinds once.
+    let script_id = (!draft_elsewhere).then_some((uid, slide_id));
+    if rec.notes_script != script_id {
+        if !draft_elsewhere {
+            rec.notes_scroll = 0.0;
+            rec.teleprompter.rewind();
+        }
+        rec.notes_script = script_id;
     }
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept

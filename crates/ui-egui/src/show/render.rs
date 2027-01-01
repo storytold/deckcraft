@@ -54,6 +54,7 @@ pub(super) fn render_frame(
     stamps: &[StepStamp],
     ink_until_ms: Option<u32>,
     skip_picture_fill: &[ShapeId],
+    skip: &[ShapeId],
     backdrop: Option<&deckcraft_render::Image>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
@@ -71,6 +72,7 @@ pub(super) fn render_frame(
         threads,
         ink_until_ms,
         skip_picture_fill,
+        skip,
         ..Default::default()
     };
     match backdrop {
@@ -167,30 +169,95 @@ fn collect_ancestors(shapes: &[deckcraft_model::Shape], target: ShapeId, out: &m
     false
 }
 
-/// The shapes of slide `idx` to leave out of the overlay drawn over the live shape `target`
-/// (one of `live`, the UI-painted frames on this slide) — everything at or below `target` plus
-/// every other live shape, so only the static content stacked strictly above `target` remains.
-/// `None` when nothing static is above `target`: no overlay is then needed. A group holding a
-/// live shape is split at the live child, so its later children stay in the overlay.
-pub(crate) fn overlay_skip(doc: &Presentation, idx: usize, live: &[ShapeId], target: ShapeId) -> Option<Vec<ShapeId>> {
-    let slide = doc.slides.get(idx)?;
-    if !has_shape(&slide.shapes, target) {
-        return None;
+/// The skip lists for a slide's live layers (`live`, in paint order) and its base frame.
+pub(crate) struct LiveMasks {
+    /// Static shapes left out of the base slide frame: everything stacked above the lowest live
+    /// layer, so each bucket paints once at its own stack position over the live frames.
+    pub(crate) base_skip: Vec<ShapeId>,
+    /// One overlay skip list per live layer: everything except the static shapes stacked above
+    /// `live[i]` and below `live[i + 1]`. `None` when that bucket is empty.
+    pub(crate) overlays: Vec<Option<Vec<ShapeId>>>,
+}
+
+impl Default for LiveMasks {
+    fn default() -> Self {
+        LiveMasks { base_skip: Vec::new(), overlays: Vec::new() }
     }
-    let mut above = std::collections::HashSet::new();
-    collect_above(&slide.shapes, target, &mut above);
-    if !above.iter().any(|id| !live.contains(id)) {
-        return None;
+}
+
+/// Split the static shapes above the live layers into one bucket per layer, and compute the skip
+/// list for each bucket's overlay plus the base-frame skip list. This lets a live reflection sit
+/// under the static foreground while translucent foreground composes over it exactly once.
+pub(crate) fn live_masks(doc: &Presentation, idx: usize, live: &[ShapeId]) -> LiveMasks {
+    let Some(slide) = doc.slides.get(idx) else { return LiveMasks::default() };
+    if live.is_empty() {
+        return LiveMasks::default();
     }
-    let mut ancestors = std::collections::HashSet::new();
-    collect_ancestors(&slide.shapes, target, &mut ancestors);
-    let mut skip = Vec::new();
-    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
-        if live.contains(&sh.id) || (!above.contains(&sh.id) && !ancestors.contains(&sh.id)) {
-            skip.push(sh.id);
+    let mut all_ids = Vec::new();
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| all_ids.push(sh.id));
+    let live_set: std::collections::HashSet<ShapeId> = live.iter().copied().collect();
+    // A live group's descendants are part of that live layer, not foreground buckets.
+    let mut live_subtree = std::collections::HashSet::new();
+    fn collect_live_subtree(
+        shapes: &[deckcraft_model::Shape],
+        live: &std::collections::HashSet<ShapeId>,
+        out: &mut std::collections::HashSet<ShapeId>,
+    ) {
+        for shape in shapes {
+            if live.contains(&shape.id) {
+                deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| {
+                    out.insert(sh.id);
+                });
+            } else if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
+                collect_live_subtree(children, live, out);
+            }
         }
-    });
-    Some(skip)
+    }
+    collect_live_subtree(&slide.shapes, &live_set, &mut live_subtree);
+    let above: Vec<std::collections::HashSet<ShapeId>> = live
+        .iter()
+        .map(|target| {
+            let mut set = std::collections::HashSet::new();
+            collect_above(&slide.shapes, *target, &mut set);
+            set
+        })
+        .collect();
+    let mut buckets: Vec<std::collections::HashSet<ShapeId>> = Vec::with_capacity(live.len());
+    for (i, above_i) in above.iter().enumerate() {
+        let above_next = above.get(i + 1);
+        let mut bucket = std::collections::HashSet::new();
+        for id in above_i {
+            if live_subtree.contains(id) || above_next.is_some_and(|next| next.contains(id)) {
+                continue;
+            }
+            bucket.insert(*id);
+        }
+        buckets.push(bucket);
+    }
+    let mut base_skip: std::collections::HashSet<ShapeId> = buckets.iter().flatten().copied().collect();
+    base_skip.retain(|id| !live_subtree.contains(id));
+    for target in live {
+        let mut ancestors = std::collections::HashSet::new();
+        collect_ancestors(&slide.shapes, *target, &mut ancestors);
+        for ancestor in ancestors {
+            base_skip.remove(&ancestor);
+        }
+    }
+    let mut overlays = Vec::with_capacity(live.len());
+    for bucket in buckets {
+        if bucket.is_empty() {
+            overlays.push(None);
+            continue;
+        }
+        let mut allowed = bucket;
+        let current: Vec<ShapeId> = allowed.iter().copied().collect();
+        for id in current {
+            collect_ancestors(&slide.shapes, id, &mut allowed);
+        }
+        let skip: Vec<ShapeId> = all_ids.iter().copied().filter(|id| !allowed.contains(id)).collect();
+        overlays.push(Some(skip));
+    }
+    LiveMasks { base_skip: all_ids.into_iter().filter(|id| base_skip.contains(id)).collect(), overlays }
 }
 
 /// Media on slide `idx` hidden until it plays, as it is when the slide is entered.
@@ -209,7 +276,7 @@ pub(super) fn prefetch_job(
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
         let tl = ShowState::timeline(&doc, next);
-        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None, &[], None)
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None, &[], &[], None)
     }
 }
 

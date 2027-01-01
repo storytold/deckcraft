@@ -397,6 +397,15 @@ impl SlideApp {
                 return Ok(json!({"recording": false}));
             }
             "show.discardTake" => {
+                let Some(show) = self.show.as_ref() else { return Err("no recording is open".into()) };
+                if show.record_view.has_pending_notes() {
+                    return Err("finish the notes edit before discarding the recording".into());
+                }
+                // An ordinary show shares the microphone with the standalone recorder: only a
+                // take owned by the show may be discarded, and only then stopped.
+                if !show.has_unsaved_take() && !show.take_save_failed() {
+                    return Err("no recording is open".into());
+                }
                 let Some(mut show) = self.show.take() else { return Err("no recording is open".into()) };
                 self.stop_mic();
                 show.discard_take();

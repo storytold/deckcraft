@@ -85,7 +85,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let doc = d.doc.clone();
     let (uid, index, target) = (d.uid, d.selection.slide, d.selection.target);
     let editing_text = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
-    let live_cameos = if target == Target::Slides { crate::camera::live_cameo_ids_for_editor(app, &doc, index, anim) } else { Vec::new() };
+    let (live_cameos, live_ids) =
+        if target == Target::Slides { super::media::editor_live_frames(app, &doc, index, anim) } else { (Vec::new(), Vec::new()) };
+    let base_skip = crate::show::render::live_masks(&doc, index, &live_ids).base_skip;
     let (page, slide, master, layout) = match target {
         Target::Slides => {
             let Some(slide) = doc.slides.get(index).cloned() else { return };
@@ -132,7 +134,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let revision_of = |region| {
         Revision::of(&(
             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
-            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale, &live_cameos),
+            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale, &live_cameos, &base_skip),
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -154,6 +156,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     state,
                     editing_text,
                     skip_picture_fill: &live_cameos,
+                    skip: &base_skip,
                     ..Default::default()
                 };
                 match layout {

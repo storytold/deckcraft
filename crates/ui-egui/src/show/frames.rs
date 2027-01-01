@@ -1,5 +1,5 @@
 use super::render::{
-    hidden_on_entry, overlay_skip, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay, render_threads,
+    hidden_on_entry, live_masks, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay, render_threads,
 };
 use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
@@ -10,12 +10,6 @@ use craft::ui::primitives::{CachedTexture, ContentPainterCx, Revision, TextureSt
 use egui::{Color32, ColorImage, Context, Rect, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
-
-/// Whether a cached foreground overlay should paint during a live Cameo fade. The base slide
-/// already carries that foreground under the fading camera mesh.
-pub(crate) fn overlay_during_cameo_fade(opacity: f64) -> bool {
-    opacity >= 0.999
-}
 
 /// The render identity of a picture owned by the framework store.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -395,6 +389,7 @@ fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
         ink_until_ms: None,
         hidden: hidden_on_entry(doc, slide),
         skip_picture_fill: vec![],
+        skip_above_live: vec![],
         plays: vec![],
         gif: 0,
     }
@@ -417,11 +412,12 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
 /// The key of the poster-filled companion raster, when one is needed: a live Cameo replaces the
 /// face in the base frame, and only presenter consumers or transition layers need the poster.
 fn poster_key(key: &Key, presenter: bool, remote: bool, transition: bool) -> Option<Key> {
-    if key.skip_picture_fill.is_empty() || !(presenter || remote || transition) {
+    if (key.skip_picture_fill.is_empty() && key.skip_above_live.is_empty()) || !(presenter || remote || transition) {
         return None;
     }
     let mut poster = key.clone();
     poster.skip_picture_fill.clear();
+    poster.skip_above_live.clear();
     Some(poster)
 }
 
@@ -520,6 +516,23 @@ pub(crate) fn prepare(
             .unwrap_or_default()
     };
     let skip_picture_fill: Vec<ShapeId> = cameos.iter().map(|(id, ..)| *id).collect();
+    let top_order = |id: ShapeId| {
+        doc.slides
+            .get(slide)
+            .and_then(|s| {
+                s.shapes.iter().position(|shape| {
+                    let mut found = false;
+                    deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| found |= sh.id == id);
+                    found
+                })
+            })
+            .unwrap_or(usize::MAX)
+    };
+    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, ..)| *id)).collect();
+    live_order.sort_by_key(|id| top_order(*id));
+    // Full-screen video covers the slide as one layer: the base frame keeps its foreground as
+    // before and no per-layer bucket overlays are needed.
+    let masks = if full_screen { crate::show::render::LiveMasks::default() } else { live_masks(doc, slide, &live_order) };
     let key = Key {
         slide,
         step: show.state.step,
@@ -529,6 +542,7 @@ pub(crate) fn prepare(
         ink_until_ms: show.ink_until_ms(doc, slide, now),
         hidden: hidden.clone(),
         skip_picture_fill,
+        skip_above_live: masks.base_skip.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
     };
@@ -563,6 +577,7 @@ pub(crate) fn prepare(
             &stamps,
             key.ink_until_ms,
             &key.skip_picture_fill,
+            &key.skip_above_live,
             backdrop.as_deref(),
         );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
@@ -589,6 +604,7 @@ pub(crate) fn prepare(
                 &stamps,
                 key.ink_until_ms,
                 &[],
+                &[],
                 backdrop.as_deref(),
             );
             put_frame(&store, ctx, frame.clone(), doc.clone(), image)
@@ -601,24 +617,9 @@ pub(crate) fn prepare(
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
     show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
-    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, ..)| *id)).collect();
-    let top_order = |id: ShapeId| {
-        doc.slides
-            .get(slide)
-            .and_then(|s| {
-                s.shapes.iter().position(|shape| {
-                    let mut found = false;
-                    deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| found |= sh.id == id);
-                    found
-                })
-            })
-            .unwrap_or(usize::MAX)
-    };
-    live_order.sort_by_key(|id| top_order(*id));
     let mut overlays = Vec::with_capacity(live_order.len());
-    for &target in &live_order {
-        let skip = if full_screen { None } else { overlay_skip(doc, slide, &live_order, target) };
-        let Some(skip) = skip else {
+    for skip in masks.overlays.iter().cloned() {
+        let Some(skip) = skip.filter(|_| !full_screen) else {
             overlays.push(None);
             continue;
         };
@@ -749,7 +750,7 @@ fn prepare_transition(
             key.ink_until_ms = tr.from_ink;
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.from_ink, &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.from_ink, &[], &[], None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -825,19 +826,16 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         .get(frame.key.slide)
         .and_then(|s| deckcraft_model::resolve::Ctx::for_slide(doc, s))
         .map_or_else(|| doc.masters.first().map(|m| m.scheme()).unwrap_or_else(|| deckcraft_model::Theme::default().colors), |c| c.scheme);
-    // The overlay for each live layer is masked to that layer only: outside the live frames the
-    // base slide already draws the same shapes, and a later frame covers earlier ones before its
-    // own overlay paints once over its region.
-    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
+    // Each live layer's bucket overlay paints the static shapes between it and the next live
+    // layer over the whole slide: the base frame omitted them everywhere, so they composite once
+    // at their own stack position (a translucent foreground over a live reflection, for example).
+    let over = |k: usize, painter: &egui::Painter| {
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
-        if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
-            add_clipped_overlay(painter, slide_rect, shape);
-        }
+        let clipped = painter.with_clip_rect(slide_rect);
+        clipped.image(tex.id, slide_rect, tex.uv(), Color32::WHITE);
     };
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
-        let mut meshes: Vec<egui::Mesh> = Vec::new();
-        let mut rects: Vec<Rect> = Vec::new();
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
             let (id, x, parent, _affine, st, turn, texture) = &live.cameos[*i];
@@ -849,9 +847,6 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let q = *parent * (shape_affine * crate::camera::animated(p, centre, st) + st.offset);
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
-            if let Some(mask) = crate::camera::cameo_mask(shape, *x, st.clip, &to_screen) {
-                meshes.push(mask);
-            }
             let clipped = cx.painter.with_clip_rect(slide_rect);
             crate::camera::paint_cameo_clipped(&clipped, texture, shape, *x, st.opacity, live.opaque, st.clip, &to_screen, &scheme);
         } else {
@@ -860,17 +855,10 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             let (_, id, rect, crop) = videos[*i];
             let mut video_shapes = Vec::new();
             if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
-                rects.push(rect);
                 cx.painter.extend(video_shapes);
             }
         }
-        // During a live Cameo fade the base slide already carries the foreground under the
-        // partially transparent camera mesh; repainting the cached foreground here would
-        // composite it twice.
-        let fading_cameo = *is_cameo && frame.live.as_ref().is_some_and(|live| !overlay_during_cameo_fade(live.cameos[*i].4.opacity));
-        if !fading_cameo {
-            over(k, &cx.painter, &meshes, &rects);
-        }
+        over(k, &cx.painter);
     }
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
@@ -939,6 +927,7 @@ mod tests {
             ink_until_ms: None,
             hidden: vec![],
             skip_picture_fill: vec![ShapeId(42)],
+            skip_above_live: vec![],
             plays: vec![],
             gif: 0,
         };
@@ -946,6 +935,7 @@ mod tests {
         for (presenter, remote, transition) in [(true, false, false), (false, true, false), (false, false, true)] {
             let poster = poster_key(&key, presenter, remote, transition).expect("these consumers need the poster");
             assert!(poster.skip_picture_fill.is_empty(), "the companion raster keeps the poster");
+            assert!(poster.skip_above_live.is_empty(), "the companion raster keeps the foreground");
             assert_eq!(poster.slide, key.slide);
         }
         let no_cameo = Key { skip_picture_fill: vec![], ..key };

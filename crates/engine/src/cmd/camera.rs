@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckcraft_color::Rgba;
 use deckcraft_geom::Xfrm;
-use deckcraft_model::style::{Compound, Effects, PictureFill, Shadow};
+use deckcraft_model::style::{Compound, Dash, Effects, PictureFill, Shadow};
 use deckcraft_model::{Cameo, ColorRef, Fill, Geom, Line, Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
@@ -107,7 +107,10 @@ fn center_shadow() -> Shadow {
 /// Whether a border carries nothing but its colour and width: a custom dash, compound, head or
 /// tail changes how the frame looks, so the shape no longer matches a preset.
 fn plain_border(l: &Line) -> bool {
-    l.dash.is_none() && l.compound.is_none_or(|c| c == Compound::Single) && l.head.is_none() && l.tail.is_none()
+    // An empty pattern also renders solid, so an explicit `"solid"` preset still matches the
+    // preset's plain frame.
+    let solid_dash = l.dash.as_ref().is_none_or(|d| matches!(d, Dash::Preset { name } if name == "solid"));
+    solid_dash && l.compound.is_none_or(|c| c == Compound::Single) && l.head.is_none() && l.tail.is_none()
 }
 
 /// Apply camera style `id` to `sh`. `none` clears the frame and effects but keeps the shape (the
@@ -692,6 +695,12 @@ mod tests {
             doc.doc.slides[0].shape(deckcraft_model::ShapeId(id)).expect("shape").clone()
         };
         assert_eq!(super::style_of(&styled), Some("simpleFrameRectangle"), "the preset matches its own frame");
+        s.execute("shape.line", &json!({"dash": "solid"})).unwrap();
+        let solid = {
+            let doc = s.doc().expect("doc");
+            doc.doc.slides[0].shape(deckcraft_model::ShapeId(id)).expect("shape").clone()
+        };
+        assert_eq!(super::style_of(&solid), Some("simpleFrameRectangle"), "an explicit solid dash still matches the preset");
         s.execute("shape.line", &json!({"dash": "dash"})).unwrap();
         let dashed = {
             let doc = s.doc().expect("doc");
@@ -699,6 +708,7 @@ mod tests {
         };
         assert_ne!(super::style_of(&dashed), Some("simpleFrameRectangle"), "a dashed border is not the preset's frame");
         s.execute("shape.line", &json!({"reset": true})).unwrap();
+        s.execute("camera.style", &json!({"style": "simpleFrameRectangle"})).unwrap();
         s.execute("shape.line", &json!({"compound": "double"})).unwrap();
         let doubled = {
             let doc = s.doc().expect("doc");
