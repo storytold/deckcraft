@@ -188,6 +188,24 @@ fn a_saved_camera_size_position_opens_for_the_cameo_selected_when_run() {
     assert_eq!(dlg["fields"]["x"].as_f64(), Some(300.0), "and shows that Cameo's box");
 }
 
+/// A control client may send anything as the parameters: a value that is not an object is
+/// refused, not written into, so the UI thread keeps running.
+#[test]
+fn camera_border_refuses_parameters_that_are_not_an_object() {
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let cameo = s.execute("insert.cameo", &json!({"rect": [40, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [cameo]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |_| {});
+    h.run_steps(2);
+    let err = h.state_mut().run("camera.border", json!([])).expect_err("an array is not a parameter object");
+    assert!(err.contains("object of parameters"), "{err}");
+    let err = h.state_mut().run("camera.border", json!("red")).expect_err("a string is not a parameter object");
+    assert!(err.contains("object of parameters"), "{err}");
+    let err = h.state_mut().run("camera.border", json!(null)).expect_err("the border needs an appearance parameter");
+    assert!(err.contains("nothing to set"), "null means no parameters: {err}");
+}
+
 /// Camera commands refuse a non-camera selection instead of falling back to the engine's general
 /// selection, and a delegated engine failure reaches the caller.
 #[test]

@@ -2645,6 +2645,49 @@ fn a_take_whose_deck_is_no_longer_active_is_kept_as_a_recovery_presentation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A take batch that fails leaves the original recording alone: the batch is validated on a copy
+/// of the deck first, so its cleanup never reaches the real one.
+#[test]
+fn a_failed_take_batch_keeps_the_original_recording() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("ink.stroke", &json!({"index": 0, "points": [[10.0, 10.0, 0.5], [50.0, 50.0, 0.5]], "color": [255, 0, 0], "width": 2.0})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    let mut show = Show::new(&doc, 0, false, false);
+    let strokes = |app: &crate::SlideApp| {
+        app.session
+            .active()
+            .map(|d| {
+                d.doc.slides[0]
+                    .shapes
+                    .iter()
+                    .filter_map(|sh| match &sh.kind {
+                        deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.len()),
+                        _ => None,
+                    })
+                    .sum::<usize>()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(strokes(&app), 1, "the slide carries the recording the take would replace");
+    let commands = vec![
+        json!({"id": "show.clearRecording", "params": {"scope": "current", "index": 0, "cameo": false}}),
+        json!({"id": "show.thisCommandDoesNotExist", "params": {}}),
+    ];
+    let failed = super::run_take_batch(&mut app, &mut show, &commands);
+    assert!(!failed.is_empty(), "the batch failed: {failed:?}");
+    assert_eq!(strokes(&app), 1, "the original recording is untouched");
+    // The cleanup command does clear the recording when the batch itself succeeds.
+    let cleared = super::run_take_batch(
+        &mut app,
+        &mut show,
+        &[json!({"id": "show.clearRecording", "params": {"scope": "current", "index": 0, "cameo": false}})],
+    );
+    assert!(cleared.is_empty(), "{cleared:?}");
+    assert_eq!(strokes(&app), 0, "the recording is cleared by a batch that succeeds");
+}
+
 /// A generic `show.end` while the window is hidden includes the quiet interval since the last
 /// visible tick, instead of holding the stale `last_now` as the close time.
 #[test]

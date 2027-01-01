@@ -167,7 +167,13 @@ impl SlideApp {
                 if ids.is_empty() {
                     return Err("Select a camera to change its border".into());
                 }
-                let mut params = p.clone();
+                // The parameters must be an object: a control client may send anything, and
+                // writing `ids` into a non-object would panic the UI thread.
+                let mut params = match p {
+                    Value::Null => json!({}),
+                    Value::Object(_) => p.clone(),
+                    _ => return Err("`camera.border` takes an object of parameters".into()),
+                };
                 params["ids"] = json!(ids);
                 return self.run("shape.line", params);
             }

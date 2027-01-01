@@ -187,6 +187,13 @@ macro_rules! walkers {
             }
             opt_fill(&$($m)? s.fill, f);
             opt_line(&$($m)? s.line, f);
+            // A picture in a shape's fill overlay (`a:fillOverlay`) is a media reference too: the
+            // media cleanup must not delete an image the overlay still paints.
+            if let Some(e) = &$($m)? s.effects
+                && let Some(overlay) = &$($m)? e.fill_overlay
+            {
+                fill(&$($m)? overlay.fill, f);
+            }
             if let Some(t) = &$($m)? s.text {
                 text(t, f);
             }
@@ -392,6 +399,22 @@ mod tests {
         let mut slide = p.slides.first().map(|s| slide_media(s)).unwrap_or_default();
         slide.sort();
         assert_eq!(slide, (9001..=9008).map(MediaId).collect::<Vec<_>>());
+    }
+
+    /// A picture in a shape's fill overlay is a media reference of the shape: the cleanup that
+    /// removes an unused image must not remove one the overlay still paints.
+    #[test]
+    fn a_fill_overlay_picture_is_a_reference() {
+        use deckcraft_model::style::{Effects, FillOverlay};
+        let mut p = defaults::new_presentation(None);
+        let mut s = (*p.slides.first().cloned().unwrap_or_default()).clone();
+        let overlaid = Shape {
+            effects: Some(Effects { fill_overlay: Some(FillOverlay { blend: "mult".into(), fill: Fill::Picture(pf(9001)) }), ..Default::default() }),
+            ..Default::default()
+        };
+        s.shapes = vec![overlaid];
+        p.slides = vec![Arc::new(s)];
+        assert!(slide_media(&p.slides[0]).contains(&MediaId(9001)), "the overlay's picture is a reference: {:?}", slide_media(&p.slides[0]));
     }
 
     /// A Cameo's structured replacement image is a media reference of the shape, so copy/paste and
