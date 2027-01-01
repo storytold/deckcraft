@@ -64,6 +64,7 @@ mod geometry;
 mod opts;
 mod raster;
 mod renderer;
+mod shrink;
 mod slide;
 mod stroke;
 mod text_draw;
