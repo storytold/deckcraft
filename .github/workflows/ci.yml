@@ -63,3 +63,5 @@ jobs:
       packages: >-
         libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev
         libgl1-mesa-dev
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

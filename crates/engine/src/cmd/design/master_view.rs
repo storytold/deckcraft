@@ -1,9 +1,12 @@
 use super::{
-    Arc, Fill, NO_ID_SPACE, PhType, Result, Run, RunKind, Session, Shape, ShapeId, Size, Target, TextBody, Value, bad, bool_param, json,
-    master_index, ok, opt_usize_param, rect_param, str_param,
+    Arc, Fill, MasterView, NO_ID_SPACE, PhType, Result, Run, RunKind, Session, Shape, ShapeId, Size, Target, TextBody, Value, bad, bool_param, json,
+    master_index, master_view_shown, ok, opt_usize_param, rect_param, str_param,
 };
 
 pub(super) fn master_view(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("toggle").and_then(Value::as_bool) == Some(true) && master_view_shown(s, MasterView::Slide) {
+        return close_master(s, p);
+    }
     let st = s.doc()?;
     let mi = opt_usize_param(p, "master", "view.slideMaster")?.unwrap_or_else(|| master_index(&st.doc, &st.selection));
     // A master thumbnail sends `{master}` and means the master itself. `{master, layout}` selects
@@ -58,7 +61,10 @@ pub fn handout_placeholder(kind: PhType, size: Size, id: ShapeId) -> Shape {
 const HANDOUT_KINDS: [(&str, PhType); 4] =
     [("header", PhType::Header), ("date", PhType::Date), ("footer", PhType::Footer), ("pageNumber", PhType::SlideNum)];
 
-pub(super) fn handout_view(s: &mut Session, _p: &Value) -> Result<Value> {
+pub(super) fn handout_view(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("toggle").and_then(Value::as_bool) == Some(true) && master_view_shown(s, MasterView::Handout) {
+        return close_master(s, p);
+    }
     let created = s.doc()?.doc.handout_master.is_none();
     if created {
         s.edit(|doc, _| {
@@ -166,7 +172,10 @@ pub fn notes_placeholder(kind: PhType, size: Size, id: ShapeId) -> Shape {
     }
 }
 
-pub(super) fn notes_view(s: &mut Session, _p: &Value) -> Result<Value> {
+pub(super) fn notes_view(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("toggle").and_then(Value::as_bool) == Some(true) && master_view_shown(s, MasterView::Notes) {
+        return close_master(s, p);
+    }
     let created = s.doc()?.doc.notes_master.as_ref().is_none_or(|m| m.shapes.is_empty());
     if created {
         s.edit(|doc, _| {

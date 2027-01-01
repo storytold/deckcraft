@@ -37,12 +37,13 @@ pub use deckcraft_model::Rgba;
 use serde::{Deserialize, Serialize};
 
 pub use easing::ease;
+pub use effects::desaturate_color;
 pub use interact::{Click, HitShape, Target};
 pub use mesh::{MeshVertex, layer_mesh};
 pub use morph::{MorphFrame, MorphPath, MorphText, morph_crop, morph_frame, morph_pairs, morph_xfrm};
 pub use path::{MotionPath, default_path};
 pub use reveal::{RAMP, Reveal, RevealShape};
-pub use show::{LinkJump, ShowAction, ShowState, safe_url, show_order};
+pub use show::{LinkJump, ShowAction, ShowState, looping, safe_url, show_order};
 pub use timeline::{EffectTiming, Sequence, StepStamp, Timeline, TriggerPlay};
 pub use transition::{DEFAULT_ASPECT, Layer, Source, transition_frame, transition_layers, uses_slide_parts};
 
@@ -50,7 +51,8 @@ pub use transition::{DEFAULT_ASPECT, Layer, Source, transition_frame, transition
 ///
 /// Same meaning as the renderer's `ShapeState`: translation in points, scale and rotation (degrees)
 /// around the shape's centre, a reveal clip in shape-local unit space `[l, t, r, b]`, a soft edged
-/// reveal over the shape's visual bounds, and a fill colour override.
+/// reveal over the shape's visual bounds, and a fill colour override or a reduction in the
+/// saturation of text colours.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimState {
     pub visible: bool,
@@ -63,6 +65,8 @@ pub struct AnimState {
     pub clip: Option<[f64; 4]>,
     pub reveal: Option<Reveal>,
     pub tint: Option<Rgba>,
+    #[serde(default)]
+    pub text_desaturation: f64,
 }
 
 impl Default for AnimState {
@@ -78,6 +82,7 @@ impl Default for AnimState {
             clip: None,
             reveal: None,
             tint: None,
+            text_desaturation: 0.0,
         }
     }
 }
@@ -110,12 +115,14 @@ impl AnimState {
             clip,
             reveal: d.reveal.or(self.reveal),
             tint: d.tint.or(self.tint),
+            text_desaturation: self.text_desaturation + (1.0 - self.text_desaturation) * d.text_desaturation,
         }
     }
     /// Replace any non-finite number with its neutral value and clamp opacity and clip.
     pub fn sanitized(mut self) -> AnimState {
         let f = |v: f64, d: f64| if v.is_finite() { v } else { d };
         self.opacity = f(self.opacity, 1.0).clamp(0.0, 1.0);
+        self.text_desaturation = f(self.text_desaturation, 0.0).clamp(0.0, 1.0);
         self.offset_x = f(self.offset_x, 0.0);
         self.offset_y = f(self.offset_y, 0.0);
         self.scale_x = f(self.scale_x, 1.0);

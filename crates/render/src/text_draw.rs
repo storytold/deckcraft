@@ -1,11 +1,11 @@
 use super::geometry::{blur, color, pre_translate, scale_of};
-use super::opts::ParaState;
+use super::opts::{ParaState, ShapeState};
 use super::{
     Affine, Arc, BezPath, Ctx, FontDb, HashMap, Opts, PhType, Rect, RenderContext, Rgba, Shape, TextBody, Vec2, colr, paint, peniko, resolve, reveal,
 };
 
 /// The prompt shown in an empty placeholder, formatted like its content would be.
-pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType) -> TextBody {
+pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType, translate: Option<&dyn Fn(&str) -> String>) -> TextBody {
     // Layout/master prompt text when the layout supplies a custom one.
     let (lp, _) = resolve::parents(rctx, s);
     let custom = lp.and_then(|l| l.ph.as_ref().filter(|p| p.has_custom_prompt).and(l.text.as_ref())).filter(|t| !t.is_empty());
@@ -19,7 +19,10 @@ pub(crate) fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType) -> TextBody {
     if txt.is_empty() || kind.is_footer_kind() {
         return TextBody::default();
     }
-    let mut t = TextBody::from_text(txt);
+    let mut t = match translate {
+        Some(translate) => TextBody::from_text(&translate(txt)),
+        None => TextBody::from_text(txt),
+    };
     if matches!(kind, PhType::Picture | PhType::Chart | PhType::Table | PhType::Media | PhType::Diagram | PhType::ClipArt) {
         t.body.anchor = Some(deckcraft_model::text::Anchor::Bottom);
         if let Some(p) = t.paragraphs.first_mut() {
@@ -69,8 +72,9 @@ pub fn draw_text(ctx: &mut RenderContext, rctx: &Ctx, s: &Shape, body: &TextBody
     draw_layout(ctx, &l, opts.rect, m);
 }
 
-/// Add transient list markers to an editor layout, using the document's own bullet glyphs.
+/// Add transient list markers to an editor layout, using the document's bullet glyphs or pictures.
 pub(crate) fn preview_empty_bullets(l: &mut deckcraft_text::TextLayout) {
+    l.picture_bullets.append(&mut l.empty_picture_bullets);
     for mut run in l.empty_bullets.drain(..) {
         run.color = Rgba::rgb(0xB3, 0xB3, 0xB3);
         run.alpha = 1.0;
@@ -109,13 +113,91 @@ pub fn draw_layout(ctx: &mut RenderContext, l: &deckcraft_text::TextLayout, tr: 
     draw_layout_with(ctx, l, tr, m, &[]);
 }
 
+/// Apply Desaturate after layout, where every run already has its own resolved colours.
+pub(crate) fn desaturate_layout(layout: &mut deckcraft_text::TextLayout, state: &ShapeState, ctx: &Ctx) {
+    use deckcraft_anim::desaturate_color;
+
+    if state.text_desaturation <= 0.0 && state.paras.iter().all(|(_, p)| p.text_desaturation <= 0.0) {
+        return;
+    }
+    let amount = |para| {
+        let extra = state.paras.iter().find(|(i, _)| *i == para).map_or(0.0, |(_, p)| p.text_desaturation);
+        combined_desaturation(state.text_desaturation, extra)
+    };
+    for run in &mut layout.runs {
+        let amount = amount(run.para);
+        if amount <= 0.0 {
+            continue;
+        }
+        run.color = desaturate_color(run.color, amount);
+        if let Some((color, _)) = &mut run.outline {
+            *color = desaturate_color(*color, amount);
+        }
+        if let Some(gradient) = &mut run.gradient {
+            for stop in &mut Arc::make_mut(gradient).stops {
+                stop.color = deckcraft_model::ColorRef::rgb(desaturate_color(ctx.color(&stop.color, None), amount));
+            }
+        }
+        if let Some(effects) = &mut run.effects {
+            if let Some(shadow) = &mut effects.shadow {
+                shadow.color = desaturate_color(shadow.color, amount);
+            }
+            if let Some((color, _)) = &mut effects.glow {
+                *color = desaturate_color(*color, amount);
+            }
+        }
+    }
+    // The behind-text decorations are authored run highlights.
+    for deco in &mut layout.decos {
+        deco.color = desaturate_color(deco.color, amount(deco.para));
+    }
+}
+
+fn combined_desaturation(shape: f64, paragraph: f64) -> f64 {
+    shape + (1.0 - shape) * paragraph
+}
+
+/// Paint raster list markers in their laid-out rectangles and report the ones that draw.
+pub(crate) fn draw_picture_bullets(
+    ctx: &mut RenderContext,
+    l: &deckcraft_text::TextLayout,
+    m: Affine,
+    para: impl Fn(usize) -> ParaState,
+    text_desaturation: f64,
+    mut track: impl FnMut(Affine, Rect),
+) {
+    for marker in &l.picture_bullets {
+        let ps = para(marker.para);
+        if ps.visible && ps.opacity > 0.001 {
+            let amount = combined_desaturation(text_desaturation, ps.text_desaturation);
+            let transform = m * Affine::translate(ps.offset);
+            if paint::picture_bullet(ctx, marker, transform, ps.opacity, amount) {
+                track(transform, marker.bounds);
+            }
+        }
+    }
+}
+
 /// Draw a laid-out text block with per-paragraph animation states.
 pub fn draw_layout_with(ctx: &mut RenderContext, l: &deckcraft_text::TextLayout, tr: Rect, m: Affine, paras: &[(usize, ParaState)]) {
+    draw_animated_layout(ctx, l, tr, m, paras, 0.0, |_, _| {});
+}
+
+/// The layout already carries animated text colours; pass the same amount to any glyph's own palette.
+pub(crate) fn draw_animated_layout(
+    ctx: &mut RenderContext,
+    l: &deckcraft_text::TextLayout,
+    tr: Rect,
+    m: Affine,
+    paras: &[(usize, ParaState)],
+    text_desaturation: f64,
+    mut track: impl FnMut(Affine, Rect),
+) {
     // A paragraph that is revealed through a soft edge is drawn on its own, in a layer masked over
     // its text; the others are drawn together.
     let revealed: Vec<(usize, ParaState, deckcraft_anim::Reveal)> =
         paras.iter().filter_map(|(p, s)| s.reveal.map(|r| (*p, *s, r))).filter(|(_, s, _)| s.visible && s.opacity > 0.001).collect();
-    draw_passes(ctx, l, tr, m, paras, &|p| !revealed.iter().any(|(q, _, _)| *q == p));
+    draw_passes(ctx, l, (tr, m), paras, text_desaturation, &mut track, &|p| !revealed.iter().any(|(q, _, _)| *q == p));
     for (p, state, reveal) in revealed {
         let mut opacity = 1.0;
         let mask = para_bounds(l, p).and_then(|b| {
@@ -128,7 +210,7 @@ pub fn draw_layout_with(ctx: &mut RenderContext, l: &deckcraft_text::TextLayout,
         });
         ctx.set_transform(Affine::IDENTITY);
         ctx.push_layer(None, None, Some(opacity as f32), mask, None);
-        draw_passes(ctx, l, tr, m, paras, &|q| q == p);
+        draw_passes(ctx, l, (tr, m), paras, text_desaturation, &mut track, &|q| q == p);
         ctx.pop_layer();
     }
 }
@@ -150,13 +232,15 @@ fn para_bounds(l: &deckcraft_text::TextLayout, p: usize) -> Option<Rect> {
     Some(b)
 }
 
-/// The passes of [`draw_layout_with`] for the paragraphs `include` accepts.
+/// The passes of [`draw_animated_layout`] for the paragraphs `include` accepts.
 fn draw_passes(
     ctx: &mut RenderContext,
     l: &deckcraft_text::TextLayout,
-    tr: Rect,
-    m: Affine,
+    // The text rectangle and the shape's transform.
+    (tr, m): (Rect, Affine),
     paras: &[(usize, ParaState)],
+    text_desaturation: f64,
+    track_picture_bullet: &mut dyn FnMut(Affine, Rect),
     include: &dyn Fn(usize) -> bool,
 ) {
     let para = |i: usize| paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
@@ -174,6 +258,8 @@ fn draw_passes(
     for d in l.decos.iter().filter(|d| d.behind) {
         deco(ctx, d);
     }
+    let bullet_para = |i: usize| ParaState { visible: include(i) && para(i).visible, ..para(i) };
+    draw_picture_bullets(ctx, l, m, bullet_para, text_desaturation, track_picture_bullet);
     // Text shadows, then glows, under all the text.
     for pass in [TextEffect::Shadow, TextEffect::Glow] {
         for run in &l.runs {
@@ -192,13 +278,14 @@ fn draw_passes(
             continue;
         }
         let m = m * Affine::translate(ps.offset);
+        let desaturation = combined_desaturation(text_desaturation, ps.text_desaturation);
         // A gradient fill starts over on every line and spans that line's text (from its top to
         // its bottom, from its first to its last character), as in PowerPoint.
         let mut grads: Vec<(usize, peniko::Gradient)> = Vec::new();
         for (gid, x, y) in &run.glyphs {
             let at = m * glyph_place(run, *gid, *x, *y);
             let Some(g) = run.gradient.as_ref().filter(|g| !g.stops.is_empty()) else {
-                draw_glyph(ctx, run, *gid, at, ps.opacity);
+                draw_glyph_with(ctx, run, *gid, at, ps.opacity, None, desaturation);
                 continue;
             };
             let li = lines_of.line_at(run.para, *y);
@@ -209,7 +296,7 @@ fn draw_passes(
                 grads.push((li, paint::gradient(&g.shape, stops, bounds, run.alpha * ps.opacity)));
             }
             let fill = grads.iter().find(|(i, _)| *i == li).map(|(_, g)| (g, Affine::translate((-*x, -*y))));
-            draw_glyph_with(ctx, run, *gid, at, ps.opacity, fill);
+            draw_glyph_with(ctx, run, *gid, at, ps.opacity, fill, desaturation);
         }
     }
     for d in l.decos.iter().filter(|d| !d.behind) {
@@ -395,7 +482,7 @@ fn text_effect(ctx: &mut RenderContext, run: &deckcraft_text::GlyphRun, which: T
 
 /// Draw glyph `gid` of `run` with its origin (on the baseline) mapped by `at`, faded by `opacity`.
 pub(crate) fn draw_glyph(ctx: &mut RenderContext, run: &deckcraft_text::GlyphRun, gid: u32, at: Affine, opacity: f64) {
-    draw_glyph_with(ctx, run, gid, at, opacity, None);
+    draw_glyph_with(ctx, run, gid, at, opacity, None, 0.0);
 }
 
 /// [`draw_glyph`], filled with `fill` (a gradient laid out in the text's space, and the map from
@@ -407,6 +494,7 @@ fn draw_glyph_with(
     at: Affine,
     opacity: f64,
     fill: Option<(&peniko::Gradient, Affine)>,
+    desaturation: f64,
 ) {
     let alpha = run.alpha * opacity;
     if (alpha <= 0.0 || run.color.a == 0) && run.outline.is_none() {
@@ -415,7 +503,11 @@ fn draw_glyph_with(
     let k = run.size / run.face.upem.max(1.0);
     // Colour glyphs (emoji) paint their own colours; an outline (text outline effect) still
     // strokes the plain glyph below.
-    if alpha > 0.0 && run.outline.is_none() && run.face.is_color() && colr::paint(ctx, &run.face, gid, at, k, run.color, alpha) {
+    if alpha > 0.0
+        && run.outline.is_none()
+        && run.face.is_color()
+        && colr::paint(ctx, &run.face, gid, at, k, colr::Colors { foreground: run.color, opacity: alpha, desaturation })
+    {
         return;
     }
     let path = glyph(&run.face, gid);

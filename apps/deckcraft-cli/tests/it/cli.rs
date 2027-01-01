@@ -255,7 +255,9 @@ Run it with: deckcraft-cli run --cmd 'format.size={…}'
 "
     );
     assert!(stdout(&cli(&["describe", "edit.copy"])).contains("Answers with {text, html?}.\n\nRun it with: deckcraft-cli run --cmd edit.copy\n"));
-    assert!(stdout(&cli(&["describe", "text.set"])).contains("Note: replaces the whole text, keeping the first run's formatting\n"));
+    let replacement = stdout(&cli(&["describe", "text.set"]));
+    assert!(replacement.contains("Note: replaces the whole text, keeping the first run's formatting."), "{replacement}");
+    assert!(replacement.contains("In outline mode, each line keeps its formatting and leading tabs set its level"), "{replacement}");
     assert_eq!(
         stdout(&cli(&["describe", "shape.setDefault"])),
         "shape.setDefault: Set as Default Shape.\n\nTakes no parameters.\nActs on the selected shapes.\n\nRun it with: deckcraft-cli run --cmd shape.setDefault\n"
@@ -270,13 +272,17 @@ fn describe_shows_alternative_sets_of_parameters() {
     assert!(remove.ends_with("Run it with: deckcraft-cli run --cmd animation.remove\n") && !remove.contains("Note:"), "{remove}");
     assert!(stdout(&cli(&["describe", "shape.move"])).contains(
         "  either:
-    dx, optional   pt (relative)
-    dy, optional   pt (relative)
-    ids, optional
+    dx, optional      pt (relative)
+    dy, optional      pt (relative)
+    id, optional
+    or ids, optional
+    slide, optional   zero-based index (requires id or ids; defaults to current slide)
   or:
-    x, optional    pt (absolute)
-    y, optional    pt (absolute)
-    ids, optional
+    x, optional       pt (absolute)
+    y, optional       pt (absolute)
+    id, optional
+    or ids, optional
+    slide, optional   zero-based index (requires id or ids; defaults to current slide)
 "
     ));
 }
@@ -286,4 +292,23 @@ fn commands_lists_one_line_per_command() {
     assert_eq!(stdout(&cli(&["commands", "format.size"])), "format.size — Font Size: {size: pt}\n");
     assert_eq!(stdout(&cli(&["commands", "slide.next"])), "slide.next — Next Slide\n");
     assert_eq!(stdout(&cli(&["commands", "shape.presets"])), "shape.presets — Shape Gallery → [{name, label, category}]\n");
+}
+
+/// The desktop-only Nightly launcher protocol never falls through to the CLI's stable directory
+/// discovery: every spelling leaves with exit 2 and says so.
+#[test]
+fn the_desktop_launcher_protocol_is_refused() {
+    for args in [
+        &["--launch-profile", "nightly-v1", "--profile-root", "/nightly-data/profiles/deckcraft", "--", "deck.pptx"][..],
+        &["--launch-profile", "nightly-v1", "info"][..],
+        &["--profile-root=/nightly-data/profiles/deckcraft", "info"][..],
+    ] {
+        let o = cli(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("desktop launcher protocol"), "{args:?}: {err}");
+    }
+    // Everything after the delimiter is a file name, so the flags there are not the protocol.
+    let o = cli(&["--", "--launch-profile"]);
+    assert_eq!(o.status.code(), Some(1), "`--` is an unknown subcommand, not a profile");
 }
