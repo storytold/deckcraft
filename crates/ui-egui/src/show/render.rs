@@ -172,8 +172,9 @@ fn ancestor_map(shapes: &[deckcraft_model::Shape]) -> AncestorMap {
     out
 }
 
-/// The ids of shapes whose box reaches past the slide's edge (a shape above a live Cameo that
-/// draws on the pasteboard): the base raster must keep them so their off-slide part stays visible.
+/// The ids of shapes whose box reaches past the slide's edge, including every ancestor group
+/// needed to reach a crossing descendant and every descendant of a crossing shape: the base
+/// raster must keep them so their off-slide part stays visible.
 pub(crate) fn shapes_off_slide(doc: &Presentation, idx: usize) -> std::collections::HashSet<ShapeId> {
     fn walk(
         shapes: &[deckcraft_model::Shape],
@@ -184,8 +185,11 @@ pub(crate) fn shapes_off_slide(doc: &Presentation, idx: usize) -> std::collectio
         let mut crossing = false;
         for s in shapes {
             let Some(x) = s.xfrm else {
-                if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-                    crossing |= walk(children, parent, slide, out);
+                if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
+                    && walk(children, parent, slide, out)
+                {
+                    out.insert(s.id);
+                    crossing = true;
                 }
                 continue;
             };
@@ -202,10 +206,13 @@ pub(crate) fn shapes_off_slide(doc: &Presentation, idx: usize) -> std::collectio
                     out.insert(sh.id);
                 });
                 crossing = true;
-            } else if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
-                && walk(children, m, slide, out)
-            {
-                crossing = true;
+            } else if let deckcraft_model::ShapeKind::Group { children, child } = &s.kind {
+                let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                let gm = parent * deckcraft_geom::group_child_affine(&x, ch);
+                if walk(children, gm, slide, out) {
+                    out.insert(s.id);
+                    crossing = true;
+                }
             }
         }
         crossing
@@ -215,6 +222,25 @@ pub(crate) fn shapes_off_slide(doc: &Presentation, idx: usize) -> std::collectio
         walk(&slide.shapes, deckcraft_geom::Affine::IDENTITY, (doc.slide_size.width, doc.slide_size.height), &mut out);
     }
     out
+}
+
+/// The editor base raster's skip and pasteboard-only lists for slide `idx` with `live` layers:
+/// foreground shapes are omitted from the base, except those crossing the slide edge, whose
+/// pasteboard portion stays in the base while the slide-sized live overlay paints the on-slide
+/// portion once.
+pub(crate) fn editor_base_lists(doc: &Presentation, idx: usize, live: &[ShapeId]) -> (Vec<ShapeId>, Vec<ShapeId>) {
+    let masks = live_masks(doc, idx, live);
+    let off = shapes_off_slide(doc, idx);
+    let mut skip = Vec::new();
+    let mut pasteboard = Vec::new();
+    for id in masks.base_skip {
+        if off.contains(&id) {
+            pasteboard.push(id);
+        } else {
+            skip.push(id);
+        }
+    }
+    (skip, pasteboard)
 }
 
 /// The skip lists for a slide's live layers (`live`, in paint order) and its base frame.

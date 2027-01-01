@@ -4,7 +4,7 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{live_masks, render_frame, render_overlay};
+use super::render::{editor_base_lists, live_masks, render_frame, render_overlay, shapes_off_slide};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -99,9 +99,10 @@ fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
 }
 
 /// A foreground shape that crosses the slide edge draws on the pasteboard, which the editor's
-/// slide-sized live overlays do not cover: the base raster must keep it.
+/// slide-sized live overlays do not cover: the base raster paints only its pasteboard portion,
+/// clipped to the pasteboard, and the overlay paints only its on-slide portion.
 #[test]
-fn a_foreground_shape_crossing_the_slide_edge_stays_in_the_base() {
+fn a_foreground_shape_crossing_the_slide_edge_paints_only_its_pasteboard_part_in_the_base() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
     let slide = session.active().expect("document").selection.slide;
@@ -110,13 +111,112 @@ fn a_foreground_shape_crossing_the_slide_edge_stays_in_the_base() {
         session.execute("shape.insert", &json!({"preset": "rect", "rect": [900.0, 210.0, 200.0, 60.0]})).expect("a shape crossing the edge")["id"]
             .as_u64()
             .expect("an id") as u32;
+    session
+        .edit(|doc, _| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[slide]);
+            for sh in &mut sl.shapes {
+                if sh.id.0 == edge {
+                    sh.fill = Some(deckcraft_model::style::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0))));
+                    sh.line = Some(deckcraft_model::style::Line::none());
+                }
+            }
+            Ok(())
+        })
+        .expect("the deck is edited");
     let doc = session.active().expect("document").doc.clone();
     let masks = live_masks(&doc, slide, &[ShapeId(cameo)]);
     assert!(masks.base_skip.contains(&ShapeId(edge)), "the base frame omits the foreground shape");
-    let off = crate::show::render::shapes_off_slide(&doc, slide);
+    let off = shapes_off_slide(&doc, slide);
     assert!(off.contains(&ShapeId(edge)), "the shape reaches past the slide's right edge");
-    let kept: Vec<ShapeId> = masks.base_skip.into_iter().filter(|id| !off.contains(id)).collect();
-    assert!(!kept.contains(&ShapeId(edge)), "the editor keeps an edge-crossing shape in its base raster");
+    let (skip, pasteboard) = editor_base_lists(&doc, slide, &[ShapeId(cameo)]);
+    assert!(!skip.contains(&ShapeId(edge)), "the crossing foreground is not omitted from the base raster");
+    assert!(pasteboard.contains(&ShapeId(edge)), "the base raster clips the crossing foreground to the pasteboard");
+    let w = doc.slide_size.width as u32;
+    let h = doc.slide_size.height as u32;
+    let skip_picture = [ShapeId(cameo)];
+    let opts = deckcraft_render::RenderOpts {
+        scale: 1.0,
+        size: Some((w + 160, h)),
+        skip: &skip,
+        pasteboard_only: &pasteboard,
+        skip_picture_fill: &skip_picture,
+        ..Default::default()
+    };
+    let base = deckcraft_render::render_slide(&doc, slide, &opts);
+    assert_eq!(base.pixel(920, 240), [255, 255, 255, 255], "the base leaves the on-slide part to the overlay");
+    assert_eq!(base.pixel(w + 40, 240), [255, 0, 0, 255], "the base paints the pasteboard part once");
+    let skip_overlay = masks.overlays[0].clone().expect("the foreground is the live layer's overlay");
+    let overlay = render_overlay(&doc, slide, ShowState::timeline(&doc, slide), 0, 0.0, (w, h), vec![], &skip_overlay, &[], 0, &[], &[], None);
+    let px = |img: &egui::ColorImage, x: u32, y: u32| img.pixels[(y as usize) * img.width() + x as usize];
+    assert_eq!(px(&overlay, 920, 240), egui::Color32::from_rgb(255, 0, 0), "the overlay paints the on-slide part once");
+}
+
+/// A group's children live in its child coordinate space: a scaled child space maps this child
+/// inside the slide, so it must not be treated as crossing the edge.
+#[test]
+fn a_group_child_is_tested_in_its_child_coordinate_space() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let slide = session.active().expect("document").selection.slide;
+    session
+        .edit(|doc, _| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[slide]);
+            let child =
+                deckcraft_model::Shape { id: ShapeId(9001), xfrm: Some(deckcraft_geom::Xfrm::new(950.0, 100.0, 50.0, 50.0)), ..Default::default() };
+            sl.shapes = vec![deckcraft_model::Shape {
+                id: ShapeId(9000),
+                xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 100.0, 100.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 1000.0, 1000.0) },
+                ..Default::default()
+            }];
+            Ok(())
+        })
+        .expect("the slide is edited");
+    let doc = session.active().expect("document").doc.clone();
+    let off = shapes_off_slide(&doc, slide);
+    assert!(!off.contains(&ShapeId(9001)), "the child maps inside the slide through the group's child space");
+    assert!(!off.contains(&ShapeId(9000)), "the group stays inside the slide");
+}
+
+/// A crossing descendant keeps every ancestor group needed to reach it in the base raster,
+/// while an unrelated sibling inside the group stays out of the base.
+#[test]
+fn a_crossing_child_keeps_its_ancestor_groups_in_the_base() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let slide = session.active().expect("document").selection.slide;
+    let cameo = session.execute("insert.cameo", &json!({"rect": [200.0, 100.0, 100.0, 100.0]})).expect("cameo")["id"].as_u64().expect("an id") as u32;
+    session
+        .edit(|doc, _| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[slide]);
+            let inside =
+                deckcraft_model::Shape { id: ShapeId(9101), xfrm: Some(deckcraft_geom::Xfrm::new(5.0, 5.0, 10.0, 10.0)), ..Default::default() };
+            let crossing =
+                deckcraft_model::Shape { id: ShapeId(9102), xfrm: Some(deckcraft_geom::Xfrm::new(255.0, 5.0, 10.0, 10.0)), ..Default::default() };
+            let inner = deckcraft_model::Shape {
+                id: ShapeId(9103),
+                xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 50.0, 50.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![inside, crossing], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            };
+            sl.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(9100),
+                xfrm: Some(deckcraft_geom::Xfrm::new(700.0, 100.0, 100.0, 100.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![inner], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .expect("the slide is edited");
+    let doc = session.active().expect("document").doc.clone();
+    let off = shapes_off_slide(&doc, slide);
+    assert!(off.contains(&ShapeId(9100)), "the outer ancestor group is retained");
+    assert!(off.contains(&ShapeId(9103)), "the inner ancestor group is retained");
+    assert!(off.contains(&ShapeId(9102)), "the crossing child is retained");
+    assert!(!off.contains(&ShapeId(9101)), "the sibling inside the slide is not crossing");
+    let (skip, pasteboard) = editor_base_lists(&doc, slide, &[ShapeId(cameo)]);
+    assert!(pasteboard.contains(&ShapeId(9100)) && pasteboard.contains(&ShapeId(9103)) && pasteboard.contains(&ShapeId(9102)), "{pasteboard:?}");
+    assert!(skip.contains(&ShapeId(9101)) && !skip.contains(&ShapeId(9100)), "{skip:?}");
 }
 
 /// The resampler never allocates more than the narration limit: a fresh 192 kHz buffer would

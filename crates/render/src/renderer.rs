@@ -39,6 +39,8 @@ pub struct Renderer {
     /// slice can be as long as the slide, and is tested for every shape drawn. Forgotten when a
     /// frame starts, so another frame's slice at the same address is never mistaken for it.
     skip: Option<(usize, usize, std::collections::HashSet<ShapeId>)>,
+    /// A shape in `RenderOpts::pasteboard_only` already pushed the clip excluding the slide.
+    pasteboard: bool,
 }
 
 impl Default for Renderer {
@@ -55,6 +57,7 @@ impl Default for Renderer {
             render_work: 0,
             shadow_work: 0,
             skip: None,
+            pasteboard: false,
         }
     }
 }
@@ -173,6 +176,7 @@ impl Renderer {
         self.render_work = 0;
         self.shadow_work = 0;
         self.skip = None;
+        self.pasteboard = false;
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
@@ -189,6 +193,7 @@ impl Renderer {
         self.render_work = 0;
         self.shadow_work = 0;
         self.skip = None;
+        self.pasteboard = false;
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
@@ -224,6 +229,7 @@ impl Renderer {
         self.render_work = 0;
         self.shadow_work = 0;
         self.skip = None;
+        self.pasteboard = false;
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
         let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0), Ctx::for_slide(pres, new.0)) else { return self.finish(ctx, w, h) };
@@ -273,6 +279,7 @@ impl Renderer {
         self.render_work = 0;
         self.shadow_work = 0;
         self.skip = None;
+        self.pasteboard = false;
         self.in_shadow_pass = false;
         let (w, h) = output_size(pres, opts);
         let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
@@ -443,6 +450,27 @@ impl Renderer {
         if let Some(a) = camera_turn(rctx, s, x.w, x.h) {
             m *= a;
         }
+        let pasteboard = !self.pasteboard && !self.in_shadow_pass && f.opts.pasteboard_only.contains(&s.id);
+        if pasteboard {
+            self.pasteboard = true;
+            // Even-odd over the visible output: the slide is cut out, the pasteboard remains.
+            let (sw, sh) = (f.pres.slide_size.width, f.pres.slide_size.height);
+            let k = f.opts.scale;
+            let bounds = if k.is_finite() && k > 0.0 {
+                let (cw, ch) = (f64::from(ctx.width()), f64::from(ctx.height()));
+                let (x0, y0) = (-f.opts.offset.0 / k, -f.opts.offset.1 / k);
+                let (x1, y1) = ((cw - f.opts.offset.0) / k, (ch - f.opts.offset.1) / k);
+                Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+            } else {
+                Rect::new(-1.0e6, -1.0e6, 1.0e6, 1.0e6)
+            };
+            let mut cut = bounds.to_path(0.1);
+            cut.extend(Rect::new(0.0, 0.0, sw, sh).to_path(0.1).elements().iter().copied());
+            ctx.set_transform(self.view);
+            ctx.set_fill_rule(peniko::Fill::EvenOdd);
+            ctx.push_layer(Some(&cut), None, None, None, None);
+            ctx.set_fill_rule(peniko::Fill::NonZero);
+        }
         let layered = st.opacity < 0.999 || st.clip.is_some();
         if layered {
             ctx.set_transform(m);
@@ -561,6 +589,10 @@ impl Renderer {
         }
         if layered {
             ctx.pop_layer();
+        }
+        if pasteboard {
+            ctx.pop_layer();
+            self.pasteboard = false;
         }
     }
 

@@ -88,10 +88,9 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let (live_cameos, live_ids) =
         if target == Target::Slides { super::media::editor_live_frames(app, &doc, index, anim) } else { (Vec::new(), Vec::new()) };
     // Shapes that reach past the slide edge draw on the pasteboard, which the slide-sized live
-    // overlays do not cover: keep them in the base raster so their off-slide part stays visible.
-    let off_slide = crate::show::render::shapes_off_slide(&doc, index);
-    let base_skip: Vec<deckcraft_model::ShapeId> =
-        crate::show::render::live_masks(&doc, index, &live_ids).base_skip.into_iter().filter(|id| !off_slide.contains(id)).collect();
+    // overlays do not cover: the base raster keeps only their off-slide part, clipped to the
+    // pasteboard, while the foreground overlay paints their on-slide part once.
+    let (base_skip, pasteboard_only) = crate::show::render::editor_base_lists(&doc, index, &live_ids);
     let (page, slide, master, layout) = match target {
         Target::Slides => {
             let Some(slide) = doc.slides.get(index).cloned() else { return };
@@ -138,7 +137,18 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let revision_of = |region| {
         Revision::of(&(
             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
-            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale, &live_cameos, &base_skip),
+            (
+                size,
+                scale.to_bits(),
+                region,
+                editing_text,
+                crate::media::gif_key(&gifs),
+                anim_key(anim),
+                app.ui.grayscale,
+                &live_cameos,
+                &base_skip,
+                &pasteboard_only,
+            ),
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -161,6 +171,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     editing_text,
                     skip_picture_fill: &live_cameos,
                     skip: &base_skip,
+                    pasteboard_only: &pasteboard_only,
                     ..Default::default()
                 };
                 match layout {

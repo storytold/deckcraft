@@ -89,6 +89,10 @@ pub struct RenderOpts<'a> {
     pub state: Option<&'a dyn Fn(ShapeId) -> ShapeState>,
     /// Don't draw these shapes (being edited in place, drawn by the UI).
     pub skip: &'a [ShapeId],
+    /// Draw these shapes clipped to the pasteboard (outside the slide): the editor's base raster
+    /// keeps only the off-slide part of a foreground shape crossing the slide edge while its
+    /// slide-sized live overlay paints the on-slide part.
+    pub pasteboard_only: &'a [ShapeId],
     /// Omit only the picture fill of these shapes, keeping their outline, effects and any
     /// backing fill: a live Camera frame replaces the poster while the UI paints the frame.
     pub skip_picture_fill: &'a [ShapeId],
@@ -127,6 +131,7 @@ impl Default for RenderOpts<'_> {
             show_hidden: false,
             state: None,
             skip: &[],
+            pasteboard_only: &[],
             skip_picture_fill: &[],
             skip_text: None,
             editing_text: None,
