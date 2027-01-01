@@ -15,7 +15,15 @@ use crate::{HistoryEntry, Result, Session, push_undo};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("edit.batch", "Batch Edit", [], None, "{commands: [{id, params?}]} — runs the commands as one undo step", has_doc, batch),
+        cmd!(
+            "edit.batch",
+            "Batch Edit",
+            [],
+            None,
+            "{commands: [{id, params?}], atomic?: bool} — runs the commands as one undo step (atomic: a failed entry rolls the whole batch back)",
+            has_doc,
+            batch
+        ),
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{}", can_redo, redo),
         cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?}", has_doc, cut),
@@ -865,6 +873,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if commands.len() > 10_000 {
         return Err(bad("edit.batch", "more than 10,000 commands"));
     }
+    let atomic = p.get("atomic").and_then(Value::as_bool).unwrap_or(false);
     // A missing `id` is a request bug, not a per-command failure: refuse the whole batch
     // before anything runs, so a later error cannot leave a half-applied take behind.
     if commands.iter().any(|c| c.get("id").and_then(Value::as_str).is_none()) {
@@ -885,6 +894,10 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             HistoryEntry { label: interaction.label, doc: interaction.doc, selection: interaction.selection, vertex_kind: interaction.vertex_kind },
         );
     }
+    // An atomic batch is all or nothing: a failing entry restores the document, selection and
+    // history from before the batch (and the outer command leaves no undo step, since the
+    // restored document is the same allocation it captured).
+    let start = if atomic { s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.clone())) } else { None };
     let mut ran = 0usize;
     let mut failed: Vec<String> = Vec::new();
     for c in commands {
@@ -948,6 +961,18 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // A child gesture command must not suppress the batch's own undo entry.
     if let Some(st) = s.active_mut() {
         st.interaction = None;
+    }
+    if atomic
+        && !failed.is_empty()
+        && let Some((uid, doc, sel, history)) = start
+        && let Some(st) = s.active_mut()
+        && st.uid == uid
+    {
+        st.doc = doc;
+        st.selection = sel;
+        st.history = history;
+        st.revision += 1;
+        ran = 0;
     }
     Ok(json!({"ran": ran, "failed": failed}))
 }
@@ -1068,5 +1093,34 @@ mod batch_tests {
             assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(1), "{id}: {v}");
             assert_eq!(s.doc().unwrap().uid, uid, "{id}: the document is still open");
         }
+    }
+
+    /// An atomic batch rolls every committed entry back when a later entry fails: the caller
+    /// gets the failures and the document and undo history stay as they were. Without the flag
+    /// the entries before the failure stay applied, as the other batch tests expect.
+    #[test]
+    fn an_atomic_batch_rolls_back_a_partial_failure() {
+        let commands = vec![
+            json!({"id": "transition.timing", "params": {"index": 0, "after": 1200}}),
+            json!({"id": "show.clearTiming", "params": {"index": 99}}),
+        ];
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let undo = s.doc().unwrap().history.undo.len();
+        let v = s.execute("edit.batch", &json!({"commands": commands, "atomic": true})).unwrap();
+        let failed = v.get("failed").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+        assert_eq!(failed.len(), 1, "{v}");
+        assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(0), "{v}");
+        assert_eq!(s.doc().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), None, "the first entry was rolled back");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step for a rolled-back batch");
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let v = s.execute("edit.batch", &json!({"commands": commands})).unwrap();
+        assert_eq!(v.get("failed").and_then(|f| f.as_array()).map(|a| a.len()), Some(1), "{v}");
+        assert_eq!(
+            s.doc().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+            Some(1200),
+            "a non-atomic batch keeps the entries that ran"
+        );
     }
 }

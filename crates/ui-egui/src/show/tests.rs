@@ -2671,7 +2671,8 @@ fn a_take_whose_deck_is_no_longer_active_is_kept_as_a_recovery_presentation() {
 }
 
 /// A take batch that fails leaves the original recording alone: the batch is validated on a copy
-/// of the deck first, so its cleanup never reaches the real one.
+/// of the deck first, so its cleanup never reaches the real one. A batch the engine refuses is a
+/// failed preflight, not a silent success; a clean commit clears the pending recovery slot.
 #[test]
 fn a_failed_take_batch_keeps_the_original_recording() {
     let mut s = deckcraft_engine::Session::with_new();
@@ -2696,14 +2697,30 @@ fn a_failed_take_batch_keeps_the_original_recording() {
             .unwrap_or_default()
     };
     assert_eq!(strokes(&app), 1, "the slide carries the recording the take would replace");
+    // A batch the engine refuses (no `id`) cannot pass preflight: the scratch error is a
+    // failure, not a successful preflight that runs the real batch.
+    let malformed = vec![json!({"params": {}})];
+    assert!(super::validate_take_batch(&app, &malformed).is_err(), "a refused batch is not a successful preflight");
+    let failed = super::run_take_batch(&mut app, &mut show, &malformed);
+    assert!(!failed.is_empty(), "the malformed batch failed: {failed:?}");
+    assert_eq!(strokes(&app), 1, "the original recording is untouched");
     let commands = vec![
         json!({"id": "show.clearRecording", "params": {"scope": "current", "index": 0, "cameo": false}}),
         json!({"id": "show.thisCommandDoesNotExist", "params": {}}),
     ];
+    {
+        let mut pending = super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.clear();
+        pending.push(commands.clone());
+    }
+    show.detached_pending = Some(0);
     let failed = super::run_take_batch(&mut app, &mut show, &commands);
     assert!(!failed.is_empty(), "the batch failed: {failed:?}");
     assert_eq!(strokes(&app), 1, "the original recording is untouched");
-    // The cleanup command does clear the recording when the batch itself succeeds.
+    assert_eq!(show.detached_pending, Some(0), "a failed preflight keeps the pending take");
+    assert!(!super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
+    // The cleanup command does clear the recording when the batch itself succeeds, and a clean
+    // commit clears the pending recovery slot.
     let cleared = super::run_take_batch(
         &mut app,
         &mut show,
@@ -2711,6 +2728,69 @@ fn a_failed_take_batch_keeps_the_original_recording() {
     );
     assert!(cleared.is_empty(), "{cleared:?}");
     assert_eq!(strokes(&app), 0, "the recording is cleared by a batch that succeeds");
+    assert_eq!(show.detached_pending, None, "a clean commit clears the pending slot");
+    assert!(super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
+    super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
+/// A replacement command that cannot allocate an id fails preflight: the batch's earlier cleanup
+/// never reaches the real deck, so the original recording survives.
+#[test]
+fn an_exhausted_id_space_leaves_a_take_batch_unapplied() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("ink.stroke", &json!({"index": 0, "points": [[10.0, 10.0, 0.5], [50.0, 50.0, 0.5]], "color": [255, 0, 0], "width": 2.0})).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).next_id = u32::MAX;
+    let doc = s.active().unwrap().doc.clone();
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    let mut show = Show::new(&doc, 0, false, false);
+    let commands = vec![
+        json!({"id": "show.clearRecording", "params": {"scope": "current", "index": 0, "cameo": false}}),
+        json!({"id": "ink.stroke", "params": {"index": 0, "points": [[10.0, 10.0, 0.5], [20.0, 20.0, 0.5]], "color": [0, 0, 255], "width": 2.0}}),
+    ];
+    let failed = super::run_take_batch(&mut app, &mut show, &commands);
+    assert!(!failed.is_empty(), "the exhausted id space fails preflight: {failed:?}");
+    let strokes: usize = app
+        .session
+        .active()
+        .map(|d| {
+            d.doc.slides[0]
+                .shapes
+                .iter()
+                .filter_map(|sh| match &sh.kind {
+                    deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.len()),
+                    _ => None,
+                })
+                .sum()
+        })
+        .unwrap_or_default();
+    assert_eq!(strokes, 1, "the original recording survives the refused replacement");
+}
+
+/// A live commit that reports a failed command (or an engine refusal) keeps the pending recovery
+/// slot; only a clean commit clears it.
+#[test]
+fn a_failed_commit_keeps_the_pending_take() {
+    let doc = deckcraft_model::Presentation::default();
+    let mut show = Show::new(&doc, 0, false, false);
+    {
+        let mut pending = super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.clear();
+        pending.push(vec![json!({"id": "transition.timing", "params": {}})]);
+    }
+    show.detached_pending = Some(0);
+    let failed = super::take_batch_result(&mut show, Ok(json!({"ran": 1, "failed": ["ink.stroke: no id space"]})));
+    assert_eq!(failed, vec!["ink.stroke: no id space"]);
+    assert_eq!(show.detached_pending, Some(0), "a failed commit keeps the pending slot");
+    assert!(!super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
+    let failed = super::take_batch_result(&mut show, Err("engine refused".into()));
+    assert_eq!(failed, vec!["engine refused"]);
+    assert_eq!(show.detached_pending, Some(0), "an engine refusal keeps the pending slot too");
+    let failed = super::take_batch_result(&mut show, Ok(json!({"ran": 1, "failed": []})));
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(show.detached_pending, None, "a clean commit clears the pending slot");
+    assert!(super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
+    super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
 /// A generic `show.end` while the window is hidden includes the quiet interval since the last

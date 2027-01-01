@@ -2175,28 +2175,46 @@ fn run_take_batch(app: &mut SlideApp, show: &mut Show, commands: &[serde_json::V
     // The batch clears the existing recording before the replacement commands, and a later
     // failure keeps that cleanup applied. The batch is therefore validated on a copy of the
     // deck first: only a batch that succeeds there is applied to the real one, so a failed
-    // replacement leaves the original recording intact.
-    if let Some(failed) = validate_take_batch(app, commands) {
+    // replacement leaves the original recording intact. The live batch is atomic too, so a
+    // failure that only appears on the real deck rolls every change back.
+    if let Err(failed) = validate_take_batch(app, commands) {
         return failed;
     }
-    match app.run("edit.batch", json!({"commands": commands})) {
+    let result = app.run("edit.batch", json!({"commands": commands, "atomic": true}));
+    take_batch_result(show, result)
+}
+
+/// Handle the live batch result: the pending recovery slot is cleared only when every command
+/// committed; a failed or partial batch keeps the take recoverable.
+fn take_batch_result(show: &mut Show, result: Result<serde_json::Value, String>) -> Vec<String> {
+    match result {
         Ok(v) => {
-            clear_pending_slot(&mut show.detached_pending);
-            v.get("failed").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+            let failed: Vec<String> = v
+                .get("failed")
+                .and_then(|f| f.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if failed.is_empty() {
+                clear_pending_slot(&mut show.detached_pending);
+            }
+            failed
         }
         Err(e) => vec![e],
     }
 }
 
-/// The failures a take batch causes on a copy of the deck, `None` when the whole batch succeeds.
-fn validate_take_batch(app: &SlideApp, commands: &[serde_json::Value]) -> Option<Vec<String>> {
-    let doc = app.session.active().map(|d| d.doc.clone())?;
+/// The failures a take batch causes on a copy of the deck: `Ok(())` when the whole batch succeeds
+/// there, `Err(failures)` when the batch cannot run or any entry fails.
+fn validate_take_batch(app: &SlideApp, commands: &[serde_json::Value]) -> Result<(), Vec<String>> {
+    let Some(st) = app.session.active() else { return Err(vec!["no presentation is open".into()]) };
+    let mut state = deckcraft_engine::DocState::new((*st.doc).clone(), None, "take".into());
+    state.selection = st.selection.clone();
     let mut scratch = deckcraft_engine::Session::new();
-    scratch.add_document(deckcraft_engine::DocState::new((*doc).clone(), None, "take".into()));
-    let result = scratch.execute("edit.batch", &json!({"commands": commands})).ok()?;
+    scratch.add_document(state);
+    let result = scratch.execute("edit.batch", &json!({"commands": commands, "atomic": true})).map_err(|e| vec![e.to_string()])?;
     let failed: Vec<String> =
         result.get("failed").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    (!failed.is_empty()).then_some(failed)
+    if failed.is_empty() { Ok(()) } else { Err(failed) }
 }
 
 /// Keep a take that could not be written: as a recovery file in the session or temp directory if
