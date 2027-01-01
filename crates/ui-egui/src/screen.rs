@@ -388,8 +388,8 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                         // The region must stay inside the picked target: an origin past its edge
                         // makes the recorder reject every frame.
                         let size = app.screen.selected.and_then(|i| app.screen.targets.get(i)).map(|t| (t.width, t.height)).unwrap_or((0, 0));
-                        for (label, i) in [("x", 0), ("y", 1), ("w", 2), ("h", 3)] {
-                            ui.label(label);
+                        for (label, i) in [(crate::tl!("X"), 0usize), (crate::tl!("Y"), 1), (crate::tl!("Width"), 2), (crate::tl!("Height"), 3)] {
+                            let label_resp = ui.label(label);
                             let mut v = app.screen.region[i];
                             // `x` and `w` are measured across the target's width, `y` and `h`
                             // down its height; the size fields start at the 64 px minimum. A host
@@ -403,7 +403,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                                 let span = i64::from(known).max(64);
                                 if i < 2 { (0, (span - 64).max(0)) } else { (64, span) }
                             };
-                            if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(1.0)).changed() {
+                            if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(1.0)).labelled_by(label_resp.id).changed() {
                                 app.screen.region[i] = v.clamp(lo, hi);
                                 // The origin and the size are clamped together: x + w (or y + h)
                                 // may not run past the target, or the recorder clips the region
@@ -420,8 +420,8 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label(crate::tl!("Frame rate"));
-                    ui.add(egui::Slider::new(&mut app.screen.fps, 10..=60).suffix(crate::tl!(" fps")));
+                    let label = ui.label(crate::tl!("Frame rate"));
+                    ui.add(egui::Slider::new(&mut app.screen.fps, 10..=60).suffix(crate::tl!(" fps"))).labelled_by(label.id);
                 });
                 ui.horizontal(|ui| {
                     // The capture backend does not draw the pointer yet: a toggle that changes
@@ -432,7 +432,8 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                             .on_disabled_hover_text(crate::tl!("The screen capture backend does not draw the pointer yet"));
                     });
                     ui.add_space(10.0);
-                    let quality = ui.add(egui::Slider::new(&mut app.screen.quality, 10..=51));
+                    let qlabel = ui.label(crate::tl!("Quality"));
+                    let quality = ui.add(egui::Slider::new(&mut app.screen.quality, 10..=51)).labelled_by(qlabel.id);
                     quality.on_hover_text(crate::tl!("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better"));
                 });
                 ui.add_space(4.0);

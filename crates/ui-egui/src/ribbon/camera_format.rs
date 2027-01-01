@@ -148,6 +148,7 @@ fn align_to_slide(choice: Option<&(Vec<deckcraft_model::ShapeId>, bool)>, select
 pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let sel = enabled(app, "arrange.bringForward");
+        let group_en = enabled(app, "arrange.group");
         let (m, a) = big_button_ex(ui, Icon::BringForward, "Bring\nForward", sel, true, false);
         if m.clicked() {
             run(app, "arrange.bringForward", json!({}));
@@ -172,7 +173,8 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
         let r = big_button(ui, Icon::AlignObjects, "Align", sel);
         egui::Popup::menu(&r).show(|ui| align_menu(app, ui));
         rows(ui, |ui| {
-            let (main, arrow) = small_button_ex(ui, Icon::Group, "Group", sel, false, true);
+            let arrow_on = group_en || enabled(app, "arrange.ungroup") || enabled(app, "arrange.regroup");
+            let (main, arrow) = widgets::small_button_split(ui, Icon::Group, "Group", group_en, arrow_on, false);
             if main.clicked() {
                 run(app, "arrange.group", json!({}));
             }
@@ -327,7 +329,20 @@ pub(super) mod widgets {
     }
 
     pub(super) fn small_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool, split: bool) -> (Response, Option<Response>) {
-        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, split)
+        let name = if label.is_empty() { "Options" } else { label };
+        small_button_named(ui, icon, label, name, enabled, enabled, selected, split)
+    }
+
+    pub(super) fn small_button_split(
+        ui: &mut Ui,
+        icon: Icon,
+        label: &str,
+        main_enabled: bool,
+        arrow_enabled: bool,
+        selected: bool,
+    ) -> (Response, Option<Response>) {
+        let name = if label.is_empty() { "Options" } else { label };
+        small_button_named(ui, icon, label, name, main_enabled, arrow_enabled, selected, true)
     }
 
     fn small_button_named(
@@ -336,15 +351,16 @@ pub(super) mod widgets {
         label: &str,
         name: &str,
         enabled: bool,
+        arrow_enabled: bool,
         selected: bool,
         split: bool,
     ) -> (Response, Option<Response>) {
         let t = Tokens::get(ui.ctx());
         let font = theme::font(12.0);
         let tw = if label.is_empty() { 0.0 } else { ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0 };
-        let arrow_w = if split { 12.0 } else { 0.0 };
+        let arrow_w = if split { 18.0 } else { 0.0 };
         let w = 24.0 + tw + arrow_w;
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), if enabled && !split { Sense::click() } else { Sense::hover() });
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), if enabled && !split { Sense::click() } else { Sense::hover() });
         if !name.is_empty() && !split {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
         }
@@ -356,13 +372,13 @@ pub(super) mod widgets {
             ui.interact(
                 Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max),
                 resp.id.with("a"),
-                if enabled { Sense::click() } else { Sense::hover() },
+                if arrow_enabled { Sense::click() } else { Sense::hover() },
             )
         });
         if split {
             main_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
             if let Some(a) = &arrow_resp {
-                a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
+                a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, arrow_enabled, format!("{name} options")));
             }
         }
         if let Some(c) = bg(ui, &main_resp, selected, &t) {
@@ -409,7 +425,7 @@ pub(super) mod widgets {
         let t = Tokens::get(ui.ctx());
         let font = theme::font(12.0);
         let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0;
-        let (rect, resp) = ui.allocate_exact_size(vec2(24.0 + tw, 22.0), if enabled { Sense::click() } else { Sense::hover() });
+        let (rect, resp) = ui.allocate_exact_size(vec2(24.0 + tw, 26.0), if enabled { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
         let painter = ui.painter_at(rect);
         if let Some(c) = bg(ui, &resp, false, &t) {
@@ -425,7 +441,7 @@ pub(super) mod widgets {
 
     pub(super) fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
             add(ui)
         })
         .inner
@@ -433,7 +449,7 @@ pub(super) mod widgets {
 
     pub(super) fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = vec2(1.0, 0.0);
+            ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
             ui.add_space(0.0);
             add(ui)
         })
@@ -481,10 +497,10 @@ pub(super) mod widgets {
             p.line_segment([pos2(c.x - 3.0, c.y + 3.0), pos2(c.x, c.y + 6.0)], Stroke::new(1.0, t.text_dim));
             p.line_segment([pos2(c.x, c.y + 6.0), pos2(c.x + 3.0, c.y + 3.0)], Stroke::new(1.0, t.text_dim));
             if up.clicked() {
-                out = Some(value + step);
+                out = Some(out.unwrap_or(value) + step);
             }
             if down.clicked() {
-                out = Some(value - step);
+                out = Some(out.unwrap_or(value) - step);
             }
         });
         out

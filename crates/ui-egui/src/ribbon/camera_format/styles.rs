@@ -9,7 +9,7 @@ use crate::theme::Tokens;
 use deckcraft_engine::cmd::camera::{STYLES, style_of};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-const TILE: egui::Vec2 = vec2(34.0, 34.0);
+const TILE: egui::Vec2 = vec2(44.0, 44.0);
 
 pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
     // Empty means "no preset tile matches", which covers both No Style and a hand-picked
@@ -23,8 +23,8 @@ pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
             run(app, "camera.style", json!({"style": id, "ids": ids}));
         }
         rows(ui, |ui| {
-            small(app, ui, Icon::ApplyToAll, "Apply to All Slides", "camera.applyToAll", json!({"ids": ids}));
-            let r = widgets::small_button(ui, Icon::Shapes, "Camera Shape", en, false);
+            small(app, ui, Icon::ApplyToAll, crate::tl!("Apply to All Slides"), "camera.applyToAll", json!({"ids": ids}));
+            let r = widgets::small_button(ui, Icon::Shapes, crate::tl!("Camera Shape"), en, false);
             egui::Popup::menu(&r).show(|ui| {
                 if let Some(p) = shapes_gallery(ui) {
                     // The drawing tools' gallery also lists freeform shapes; a Cameo can only take
@@ -35,9 +35,9 @@ pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
             camera_border(app, ui, en, &ids);
         });
         rows(ui, |ui| {
-            let r = widgets::small_button(ui, Icon::ShapeEffects, "Camera Effects", en, false);
+            let r = widgets::small_button(ui, Icon::ShapeEffects, crate::tl!("Camera Effects"), en, false);
             egui::Popup::menu(&r).show(|ui| effects_menu(app, ui, &ids));
-            small(app, ui, Icon::FormatBackground, "Format Object…", "view.pane", json!({"pane": "format"}));
+            small(app, ui, Icon::FormatBackground, crate::tl!("Format Object…"), "view.pane", json!({"pane": "format"}));
         });
     });
 }
@@ -46,6 +46,7 @@ pub(super) fn styles_section(app: &mut SlideApp, ui: &mut Ui) {
 fn style_gallery(ui: &mut Ui, current: &str, enabled: bool) -> Option<&'static str> {
     let t = Tokens::get(ui.ctx());
     let mut picked = None;
+    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
     for (i, st) in STYLES.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(TILE, if enabled { Sense::click() } else { Sense::hover() });
         let sel = st.id == current;
@@ -60,8 +61,9 @@ fn style_gallery(ui: &mut Ui, current: &str, enabled: bool) -> Option<&'static s
         if resp.has_focus() {
             painter.rect_stroke(rect.expand(2.0), CornerRadius::same(5), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, st.label));
-        if resp.on_hover_text(st.label).clicked() && enabled {
+        let name = crate::tl!(st.label);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, name));
+        if resp.on_hover_text(name).clicked() && enabled {
             picked = Some(st.id);
         }
     }
@@ -71,7 +73,7 @@ fn style_gallery(ui: &mut Ui, current: &str, enabled: bool) -> Option<&'static s
 /// Camera Border is a split button, as in PowerPoint: the button re-applies the colour last
 /// picked, the arrow opens Outline ▸ colour, weight and dashes.
 fn camera_border(app: &mut SlideApp, ui: &mut Ui, enabled: bool, ids: &[u32]) {
-    let (main, arrow) = small_button_ex(ui, Icon::ShapeOutline, "Camera Border", enabled, false, true);
+    let (main, arrow) = small_button_ex(ui, Icon::ShapeOutline, crate::tl!("Camera Border"), enabled, false, true);
     if main.clicked() {
         let c = app.last_outline.clone();
         run(app, "shape.line", json!({"color": c, "ids": ids}));
@@ -129,7 +131,7 @@ fn paint_style(p: &egui::Painter, r: Rect, i: usize) {
 pub(super) fn submit_camera_shape(app: &mut SlideApp, preset: &str, ids: &[u32]) {
     let draw_tool = matches!(preset, "curve" | "freeform" | "scribble");
     if draw_tool {
-        app.set_status("Pick a shape preset for a Cameo");
+        app.set_status(crate::tl!("Pick a shape preset for a Cameo"));
         return;
     }
     run(app, "shape.change", json!({"preset": preset, "ids": ids}));
