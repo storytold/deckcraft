@@ -641,7 +641,7 @@ fn apply_layout_with(doc: &mut Presentation, index: usize, layout: LayoutId, lef
     // or slide number the new layout lacks included, and is moved against the side edge of the
     // slide nearer its centre.
     let mut taken: Vec<u32> = lay_shapes.iter().chain(&out).chain(&old).filter_map(|s| s.ph.as_ref()).map(|p| p.idx).collect();
-    let slide_idx: Vec<u32> = out.iter().chain(&old).filter_map(|s| s.ph.as_ref()).map(|p| p.idx).collect();
+    let mut slide_idx: Vec<u32> = out.iter().chain(&old).filter_map(|s| s.ph.as_ref()).map(|p| p.idx).collect();
     for mut o in old {
         let empty_ph = o.ph.is_some() && o.text.as_ref().is_none_or(|t| t.is_empty()) && matches!(o.kind, deckcraft_model::ShapeKind::Shape);
         if empty_ph {
@@ -652,6 +652,7 @@ fn apply_layout_with(doc: &mut Presentation, index: usize, layout: LayoutId, lef
             && let Some(back) = lay_shapes.iter().filter_map(|l| l.ph.as_ref()).find(|q| q.kind == p.kind && !slide_idx.contains(&q.idx))
         {
             p.idx = back.idx;
+            slide_idx.push(back.idx);
         }
         let in_layout = |idx: u32| lay_shapes.iter().any(|l| l.ph.as_ref().is_some_and(|q| q.idx == idx));
         let footer_pairs = o.ph.as_ref().is_some_and(|p| p.kind.is_footer_kind() && in_layout(p.idx));
@@ -1886,6 +1887,40 @@ mod tests {
         let after = footer(&s);
         assert_eq!(after.ph.map(|p| p.idx), before.ph.map(|p| p.idx));
         assert_eq!(after.xfrm, None);
+    }
+
+    #[test]
+    fn two_orphaned_footers_do_not_take_the_same_slot_back() {
+        let mut s = Session::with_new();
+        s.execute("design.headerFooter", &json!({"footer": true, "footerText": "FOOT"})).expect("footer");
+        s.edit(|doc, _| {
+            // A second footer, on the slide and on its layout.
+            let layout = doc.slides.first().map(|x| x.layout).expect("slide");
+            let second = |id| {
+                let ph = Some(Placeholder { kind: PhType::Footer, idx: 21, ..Default::default() });
+                Shape { id: ShapeId(id), ph, xfrm: Some(frame(10.0, 100.0)), text: Some(TextBody::from_text("TWO")), ..Default::default() }
+            };
+            for m in &mut doc.masters {
+                for l in Arc::make_mut(m).layouts.iter_mut().filter(|l| l.id == layout) {
+                    l.shapes.push(second(990_001));
+                }
+            }
+            if let Some(slide) = doc.slides.first_mut().map(Arc::make_mut) {
+                slide.shapes.push(Shape { xfrm: None, ..second(990_002) });
+            }
+            add_layout(doc, "NOFOOT", &[(10, frame(60.0, 840.0))]);
+            Ok(())
+        })
+        .expect("seed");
+        let first = s.doc().expect("doc").doc.slides.first().map(|x| x.layout).expect("slide");
+        s.execute("slide.layout", &json!({"layout": "NOFOOT"})).expect("away");
+        s.execute("slide.layout", &json!({"layout": first})).expect("back");
+        let slide = s.doc().expect("doc").doc.slides.first().cloned().expect("slide");
+        let footers = slide.shapes.iter().filter_map(|x| x.ph.as_ref()).filter(|p| p.kind == PhType::Footer);
+        let mut idx: Vec<u32> = footers.map(|p| p.idx).collect();
+        idx.sort_unstable();
+        idx.dedup();
+        assert_eq!(idx.len(), 2, "each has its own slot: {idx:?}");
     }
 
     #[test]
