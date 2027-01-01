@@ -540,7 +540,8 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
 
 /// [`apply_layout`] for a change of theme: the placeholders the new layout has no counterpart for
 /// stay as they are drawn, with the idx they had. (PowerPoint copies the slide's layout into the
-/// new design instead, and nothing is left over; that is not done here.)
+/// new design instead, and nothing is left over; that is not done here.) When the change replaces
+/// the master, call [`pin_inherited_frames`] before it does.
 pub fn apply_layout_in_place(doc: &mut Presentation, index: usize, layout: LayoutId) -> Result<()> {
     apply_layout_with(doc, index, layout, false)
 }
@@ -583,7 +584,10 @@ fn apply_layout_with(doc: &mut Presentation, index: usize, layout: LayoutId, lef
     // over it.
     let frames: Vec<Option<deckcraft_model::Xfrm>> = {
         let slide = doc.slides.get(index).ok_or_else(|| bad("slide.layout", "no slide"))?;
-        let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide);
+        // A change of theme reads them from the slide's own layout only: once that is gone another
+        // stands in for it, and `pin_inherited_frames` has already read them from the real one.
+        let own = leftovers_to_the_edges || doc.layout(slide.layout).is_some();
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).filter(|_| own);
         // A footer, date or slide number pairs with the new layout's by idx, and then takes its frame.
         let pairs_anyway = |s: &deckcraft_model::Shape| {
             s.ph.as_ref().is_some_and(|p| p.kind.is_footer_kind() && lay_shapes.iter().any(|l| l.ph.as_ref().is_some_and(|q| q.idx == p.idx)))
@@ -1517,7 +1521,7 @@ mod tests {
     }
 
     #[test]
-    fn leftover_text_keeps_its_position_when_the_new_layout_has_only_a_picture() {
+    fn leftover_text_keeps_its_height_when_the_new_layout_has_only_a_picture() {
         // A layout with a picture placeholder at idx 1 and no text placeholder after it.
         let mut s = Session::with_new();
         s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "One\nTwo"})).expect("new slide");
@@ -1539,7 +1543,10 @@ mod tests {
         };
         super::apply_layout(doc, slide_index, target).expect("apply");
         let body = doc.slides[slide_index].shapes.iter().find(|x| x.text.as_ref().is_some_and(|t| t.text() == "One\nTwo")).expect("body kept");
-        assert_eq!(body.xfrm, Some(before));
+        // Same top and size, against the nearer side edge as an orphan, so it no longer pairs with
+        // the picture placeholder by idx.
+        assert_eq!(body.xfrm, Some(deckcraft_model::Xfrm { x: 0.0, ..before }));
+        assert_eq!(body.ph.as_ref().map(|p| p.idx), Some(deckcraft_model::resolve::ORPHAN_IDX));
     }
 
     fn deck_of(n: usize) -> Session {
@@ -1802,6 +1809,26 @@ mod tests {
         .expect("apply");
         let c = shape_with(&s, "C");
         assert_eq!((c.ph.as_ref().map(|p| p.idx), c.xfrm.map(|x| x.x)), (Some(11), Some(495.0)));
+    }
+
+    #[test]
+    fn a_change_of_theme_takes_no_frame_from_a_layout_standing_in_for_a_gone_one() {
+        // The slide's layout is gone, as after its master was replaced, and the first layout stands in.
+        // A placeholder that had no frame must not take that one's.
+        let case = Case { width: 960.0, b: frame(60.0, 405.0), c: frame(495.0, 405.0), target: vec![(10, frame(60.0, 840.0))], explicit: None };
+        let mut s = seeded(&case);
+        s.edit(|doc, _| {
+            let dst = doc.masters.iter().flat_map(|m| m.layouts.iter()).find(|l| l.name == "DST").map(|l| l.id).expect("DST");
+            let first = doc.masters.first_mut().map(Arc::make_mut).and_then(|m| m.layouts.first_mut()).expect("a layout");
+            let ph = Some(Placeholder { kind: PhType::Obj, idx: 11, ..Default::default() });
+            first.shapes.push(Shape { id: ShapeId(990_001), ph, xfrm: Some(frame(10.0, 100.0)), ..Default::default() });
+            if let Some(slide) = doc.slides.first_mut().map(Arc::make_mut) {
+                slide.layout = LayoutId(990_000);
+            }
+            super::apply_layout_in_place(doc, 0, dst)
+        })
+        .expect("apply");
+        assert_eq!(shape_with(&s, "C").xfrm, None);
     }
 
     #[test]
