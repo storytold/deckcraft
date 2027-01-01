@@ -293,17 +293,21 @@ fn a_hidden_notes_pane_rewinds_the_script_once_per_slide_change() {
     };
     let ctx = egui::Context::default();
     let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
-    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    let run = |app: &mut crate::SlideApp, show: &mut Show, rec: &mut RecordView| {
+        let mut out = ctx.run_ui(raw(), |ui| super::ui(app, ui, show, rec, &doc, &layout));
+        out.textures_delta.clear();
+    };
+    run(&mut app, &mut show, &mut rec);
     assert_eq!(rec.notes_script, Some((uid, Some(doc.slides[0].id))), "the hidden pane records the script it shows");
     rec.teleprompter.offset = 42.0;
-    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    run(&mut app, &mut show, &mut rec);
     assert_eq!(rec.teleprompter.offset, 42.0, "the same script is not rewound again");
     show.state.slide = 1;
-    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    run(&mut app, &mut show, &mut rec);
     assert_eq!(rec.teleprompter.offset, 0.0, "the next slide's script starts at the top");
     assert_eq!(rec.notes_script, Some((uid, Some(doc.slides[1].id))), "the identity follows the slide");
     rec.teleprompter.offset = 42.0;
-    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    run(&mut app, &mut show, &mut rec);
     assert_eq!(rec.teleprompter.offset, 42.0, "the new script is not rewound again");
 }
 
