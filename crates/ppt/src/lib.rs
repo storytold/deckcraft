@@ -15,6 +15,7 @@ mod doc;
 mod draw;
 mod geom;
 mod record;
+mod show;
 mod text;
 
 use deckcraft_model::Presentation;

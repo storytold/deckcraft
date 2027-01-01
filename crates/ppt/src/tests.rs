@@ -959,3 +959,38 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// How a slide comes in, how fast, and when it goes by itself.
+#[test]
+fn transitions_are_read() {
+    let of = |effect: u8, direction: u8, flags: u16, speed: u8, time: u32| {
+        let info = [le32(&[time, 0]), vec![direction, effect], flags.to_le_bytes().to_vec(), vec![speed, 0, 0, 0]].concat();
+        let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), atom(rt::SLIDE_SHOW_SLIDE_INFO, 0, &info), drawing(None, &[])]);
+        open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[])).slides[0].transition.clone()
+    };
+    const CLICK: u16 = 0x1;
+    const AUTOMATIC: u16 = 0x400;
+    let looks = |effect, direction| of(effect, direction, CLICK, 1, 0).map(|t| format!("{} {}", t.kind, t.option));
+    // A cut is no transition, unless it goes through black.
+    assert_eq!((looks(0, 0), looks(0, 2)), (None, None));
+    assert_eq!(looks(0, 1).as_deref(), Some("cut throughBlack"));
+    assert_eq!(looks(4, 6).as_deref(), Some("cover ld"));
+    assert_eq!(looks(10, 2).as_deref(), Some("wipe r"));
+    assert_eq!(looks(13, 3).as_deref(), Some("split vertIn"));
+    // Every one is a transition the app knows, whatever its direction.
+    for effect in 1..=27 {
+        for direction in [0, 1, 7, 255] {
+            let Some(t) = of(effect, direction, CLICK, 1, 0) else { continue };
+            let known = deckcraft_model::anim::TRANSITIONS.iter().find(|k| k.0 == t.kind).unwrap();
+            assert!(t.option.is_empty() || known.4.contains(&t.option.as_str()), "{effect} {direction}: {t:?}");
+        }
+    }
+    let [slow, medium, fast] = [0, 1, 2].map(|speed| of(6, 0, CLICK, speed, 0).unwrap().duration_ms);
+    assert!(slow > medium && medium > fast);
+    // By itself after five seconds, and not on a click.
+    let timed = of(0, 0, AUTOMATIC, 1, 5000).unwrap();
+    assert_eq!((timed.kind.as_str(), timed.advance_after_ms, timed.advance_on_click), ("none", Some(5000), false));
+    // A time that is switched off is none.
+    assert_eq!(of(6, 0, CLICK, 1, 5000).unwrap().advance_after_ms, None);
+    assert_eq!(of(0, 0, CLICK, 1, 5000), None);
+}
