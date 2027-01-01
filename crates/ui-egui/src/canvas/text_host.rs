@@ -185,7 +185,7 @@ impl TextEditorHost for EngineTextHost<'_> {
         // The picture shades the selection behind the glyphs; veil only what it can't (WordArt, notes).
         let mut selected = self.target.clone();
         self.offsets.apply(TextSelection::new(range.start, range.end), &mut selected);
-        if self.session.active().is_some_and(|state| text::selection_highlight(state, &selected, deckcraft_color::Rgba::BLACK).is_some()) {
+        if self.session.active().is_some_and(|state| text::shades_selection(state, &selected)) {
             return Vec::new();
         }
         layout

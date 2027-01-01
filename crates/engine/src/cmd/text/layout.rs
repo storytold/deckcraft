@@ -161,6 +161,12 @@ pub fn selection_highlight(st: &DocState, t: &TextSel, color: deckcraft_color::R
     Some(deckcraft_render::TextHighlight { shape: t.shape, cell: t.cell, from, to, color })
 }
 
+/// Whether the renderer shades this selection itself, so the UI must not veil it too.
+pub fn shades_selection(st: &DocState, t: &TextSel) -> bool {
+    // Only whether there is a highlight matters here, not its colour.
+    selection_highlight(st, t, deckcraft_color::Rgba::BLACK).is_some()
+}
+
 /// The text position under slide point `p` in the text being edited (its shape or cell).
 pub fn text_pos_at(st: &DocState, t: &TextSel, p: Point) -> Pos {
     match text_frame(st, t) {
