@@ -156,14 +156,20 @@ impl SlideApp {
                 // The Size and Position dialog for the selected Cameos: the ids are resolved when
                 // the command runs, so a saved toolbar button cannot carry an earlier selection.
                 let ids = crate::camera::selected_cameo_ids(self);
-                let _ = self.run("shape.sizePosition", json!({"ids": ids}));
+                if ids.is_empty() {
+                    return Err("Select a camera to change its size and position".into());
+                }
+                return self.run("shape.sizePosition", json!({"ids": ids}));
             }
             "camera.border" => {
                 // Camera Border for the selected Cameos, resolved when the command runs.
                 let ids = crate::camera::selected_cameo_ids(self);
+                if ids.is_empty() {
+                    return Err("Select a camera to change its border".into());
+                }
                 let mut params = p.clone();
                 params["ids"] = json!(ids);
-                let _ = self.run("shape.line", params);
+                return self.run("shape.line", params);
             }
             "view.handoutPerPage" => {
                 let n = p.get("n").and_then(Value::as_u64).filter(|n| matches!(*n, 1 | 2 | 3 | 4 | 6 | 9)).ok_or("`n` must be 1, 2, 3, 4, 6 or 9")?;

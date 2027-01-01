@@ -3573,3 +3573,44 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+/// A live Cameo inside a fading group is composited with the group's other children before the
+/// group's opacity applies: an opaque camera covers the lower rectangle instead of letting it
+/// bleed through the half-faded camera.
+#[test]
+fn a_camera_frame_inside_a_fading_group_composites_before_group_opacity() {
+    use deckcraft_model::Background;
+    use deckcraft_model::style::PictureFill;
+    let cam = Image { width: 2, height: 2, pixels: [0u8, 0, 0, 255].repeat(4) };
+    let rect = Shape {
+        id: ShapeId(2),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 200.0, 100.0)),
+        fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(255, 255, 255)))),
+        geom: Geom::preset("rect"),
+        ..Default::default()
+    };
+    let cameo = Shape {
+        id: ShapeId(3),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+        kind: ShapeKind::Picture { fill: PictureFill::default() },
+        geom: Geom::preset("rect"),
+        ..Default::default()
+    };
+    let group = Shape {
+        id: ShapeId(1),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 200.0, 100.0)),
+        kind: ShapeKind::Group { children: vec![rect, cameo], child: Xfrm::new(0.0, 0.0, 200.0, 100.0) },
+        ..Default::default()
+    };
+    let mut p = deck_with(vec![group]);
+    let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+    slide.background = Some(Background::Fill { fill: Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 0))) });
+    let state = |id: ShapeId| if id == ShapeId(1) { ShapeState { opacity: 0.5, ..Default::default() } } else { ShapeState::default() };
+    let frames = [(ShapeId(3), &cam)];
+    let opts = RenderOpts { scale: 1.0, state: Some(&state), camera_frames: &frames, ..Default::default() };
+    let img = render_slide(&p, 0, &opts);
+    let covered = img.pixel(50, 50);
+    assert_eq!(covered, [0, 0, 0, 255], "the opaque camera covers the rectangle before the group fades: {covered:?}");
+    let faded = img.pixel(150, 50);
+    assert!((faded[0] as i32 - 128).abs() <= 2 && faded[3] == 255, "the uncovered rectangle fades with its group: {faded:?}");
+}

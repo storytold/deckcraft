@@ -135,6 +135,15 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let size = ((page_size.width * scale).round().max(1.0) as u32, (page_size.height * scale).round().max(1.0) as u32);
     let visible = visible_region(space.view.visible(), scale);
     let live_cameos = crate::camera::live_cameo_ids(app);
+    // Cameos inside a fading group are drawn by the renderer with the camera frame, so the
+    // group's children composite before the group's opacity applies.
+    let baked_cameos = crate::camera::baked_cameo_ids(app);
+    let camera_image = if baked_cameos.is_empty() { None } else { crate::camera::frame_image(&app.camera) };
+    let camera_seq = if camera_image.is_some() { app.camera.frame_seq() } else { 0 };
+    let camera_frames: Vec<(ShapeId, &deckcraft_render::Image)> = match &camera_image {
+        Some(image) => baked_cameos.iter().map(|id| (*id, image)).collect(),
+        None => Vec::new(),
+    };
     // Content above the lowest live frame is painted by the live stack (band overlays in
     // canvas/media) over the camera, not baked into the base slide; otherwise a translucent
     // camera would blend the same upper shapes twice.
@@ -165,6 +174,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
             live_cameos.clone(),
             upper_skip.clone(),
+            baked_cameos.clone(),
+            camera_seq,
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -187,6 +198,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     editing_text,
                     skip,
                     skip_fill: &live_cameos,
+                    camera_frames: &camera_frames,
                     ..Default::default()
                 };
                 match layout {

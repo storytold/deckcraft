@@ -442,7 +442,8 @@ fn has_ink(s: &Shape) -> bool {
 }
 
 /// The fragment of a group with the given children: the group's own box and child mapping, the
-/// children of one side.
+/// children of one side. `template` carries no children of its own, so a fragment clones only the
+/// group's own fields and never the complete original child list.
 fn group_fragment(template: &Shape, children: Vec<Shape>) -> Shape {
     let mut fragment = template.clone();
     if let ShapeKind::Group { children: slot, .. } = &mut fragment.kind {
@@ -496,6 +497,16 @@ fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> 
     let (ShapeKind::Group { children: oc, .. }, ShapeKind::Group { children: nc, .. }) = (&old.kind, &new.kind) else {
         return vec![(new.clone(), false)];
     };
+    // Child-free templates of both sides, cloned once per fragment: building a fragment must not
+    // deep-clone the complete original child list only to discard it again.
+    let bare = |s: &Shape| {
+        let mut template = s.clone();
+        if let ShapeKind::Group { children, .. } = &mut template.kind {
+            children.clear();
+        }
+        template
+    };
+    let (old_template, new_template) = (bare(old), bare(new));
     let mut frags: Vec<(Shape, bool)> = Vec::new();
     let mut side = false;
     let mut children: Vec<Shape> = Vec::new();
@@ -504,7 +515,7 @@ fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> 
     macro_rules! start_fragment {
         ($side:expr) => {{
             if open {
-                let template = if side { old } else { new };
+                let template = if side { &old_template } else { &new_template };
                 frags.push((group_fragment(template, std::mem::take(&mut children)), side));
             }
             side = $side;
@@ -538,7 +549,7 @@ fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> 
         }
     }
     if open {
-        let template = if side { old } else { new };
+        let template = if side { &old_template } else { &new_template };
         frags.push((group_fragment(template, children), side));
     }
     frags
@@ -634,10 +645,11 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
                 (Some(fa), Some(fb)) if fa != fb => Some(Fill::solid(ColorRef::rgb(mix_color(fa, fb, s)))),
                 _ => sb.fill.clone(),
             };
-            for (at, (fragment, is_old)) in split_group(sa, sb, ink).into_iter().enumerate() {
-                let mut m = Shape { xfrm: x, ..fragment };
-                // The group's fill is painted once, by the fragment that comes first.
-                m.fill = if at == 0 { fill.clone() } else { None };
+            for (fragment, is_old) in split_group(sa, sb, ink) {
+                // Every fragment keeps the group's blended fill: the renderer inherits a group's
+                // fill into its children (`Fill::Group`/`None`); it paints no separate background
+                // once, so clearing it on later fragments drops the inherited child paint.
+                let m = Shape { xfrm: x, fill: fill.clone(), ..fragment };
                 push(m, is_old, 1.0);
             }
             continue;

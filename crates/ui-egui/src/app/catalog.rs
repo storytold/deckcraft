@@ -39,8 +39,11 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "view.pane", label: "Task Pane", params: "{pane: format|animation|selection|comments|designer|background|smartart|null}" },
     // The Camera Format commands resolve the selected Cameos when they run, so a saved toolbar
     // button never carries the ids of an earlier selection.
-    UiCommand { id: "camera.sizePosition", label: "Size and Position…", params: "{}" },
-    UiCommand { id: "camera.border", label: "Camera Border", params: "{color?: color, width?: pt}" },
+    // A distinct label: the generic Shape Action keeps its own Size and Position entry, which
+    // targets every selected object; this one targets only the selected Cameos.
+    UiCommand { id: "camera.sizePosition", label: "Camera Size and Position…", params: "{}" },
+    // The handler calls shape.line, which requires at least one appearance parameter.
+    UiCommand { id: "camera.border", label: "Camera Border", params: "{color?: color, width?: pt} (at least one key)" },
     UiCommand { id: "review.thesaurusPane", label: "Thesaurus", params: "{word?}: open the Thesaurus pane on the selected word" },
     UiCommand { id: "view.tab", label: "Ribbon Tab", params: "{tab}" },
     UiCommand { id: "view.collapseRibbon", label: "Collapse the Ribbon", params: "{}" },

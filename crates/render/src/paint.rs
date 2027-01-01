@@ -192,8 +192,53 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
         missing(ctx, bounds);
         return;
     };
-    let px_scale = crate::scale_of(m);
-    let dest = match &pf.mode {
+    let dest = dest_rect(pf, bounds);
+    // Decode for the whole image's size on screen, not the box's: a cropped picture shows only part
+    // of it, magnified (#762).
+    let want = (dest.width().abs().max(dest.height().abs()) * crate::scale_of(m)).max(1.0);
+    let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
+    let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {
+        missing(ctx, bounds);
+        return;
+    };
+    let (iw, ih) = (pm.width() as f64, pm.height() as f64);
+    if iw < 1.0 || ih < 1.0 {
+        return;
+    }
+    let natural = images::natural_size(&item.data).unwrap_or((iw, ih));
+    draw_pixmap(ctx, &pm, iw, ih, natural, pf, bounds, m);
+}
+
+/// Draw a live camera frame as a Cameo picture in `bounds`: `frame` is straight RGBA8, painted
+/// with the picture's crop, mode and transparency like a decoded image.
+pub fn picture_frame(ctx: &mut RenderContext, frame: &crate::Image, pf: &PictureFill, bounds: Rect, m: Affine) {
+    let (w, h) = (frame.width, frame.height);
+    let pixels = w as usize * h as usize;
+    if w == 0 || h == 0 || w > u16::MAX as u32 || h > u16::MAX as u32 || frame.pixels.len() < pixels * 4 {
+        missing(ctx, bounds);
+        return;
+    }
+    // Straight RGBA8 to the premultiplied pixmap the renderer paints.
+    let data: Vec<vello_cpu::color::PremulRgba8> = frame
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(pixels)
+        .map(|p| {
+            let a = p[3] as u16;
+            let premul = |c: u8| ((c as u16 * a + 127) / 255) as u8;
+            vello_cpu::color::PremulRgba8 { r: premul(p[0]), g: premul(p[1]), b: premul(p[2]), a: p[3] }
+        })
+        .collect();
+    let pm = std::sync::Arc::new(vello_cpu::Pixmap::from_parts(data, w as u16, h as u16));
+    let (fw, fh) = (f64::from(w), f64::from(h));
+    draw_pixmap(ctx, &pm, fw, fh, (fw, fh), pf, bounds, m);
+}
+
+/// Where a picture fill's decoded image lands inside `bounds` for its stretch mode and crop.
+fn dest_rect(pf: &PictureFill, bounds: Rect) -> Rect {
+    match &pf.mode {
         PictureMode::Stretch { fill_rect } => {
             let [l, t, r, b] = *fill_rect;
             let inner = Rect::new(
@@ -205,19 +250,23 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
             crate::crop_dest(inner, pf.crop)
         }
         PictureMode::Tile { .. } => bounds,
-    };
-    // Decode for the whole image's size on screen, not the box's: a cropped picture shows only part
-    // of it, magnified (#762).
-    let want = (dest.width().abs().max(dest.height().abs()) * px_scale).max(1.0);
-    let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
-    let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {
-        missing(ctx, bounds);
-        return;
-    };
-    let (iw, ih) = (pm.width() as f64, pm.height() as f64);
-    if iw < 1.0 || ih < 1.0 {
-        return;
     }
+}
+
+/// Draw a decoded premultiplied picture `pm` (`iw` x `ih`, natural size `natural` at 96 dpi for
+/// tiling) honouring `pf`'s crop, stretch/tile mode and transparency.
+#[allow(clippy::too_many_arguments)]
+fn draw_pixmap(
+    ctx: &mut RenderContext,
+    pm: &std::sync::Arc<vello_cpu::Pixmap>,
+    iw: f64,
+    ih: f64,
+    natural: (f64, f64),
+    pf: &PictureFill,
+    bounds: Rect,
+    m: Affine,
+) {
+    let dest = dest_rect(pf, bounds);
     let alpha = pf.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
     let image = vello_cpu::Image {
         image: vello_cpu::ImageSource::Pixmap(pm.clone()),
@@ -229,7 +278,7 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
         if !(*sx > 0.0 && *sy > 0.0 && sx.is_finite() && sy.is_finite()) {
             return;
         }
-        let (nw, nh) = images::natural_size(&item.data).unwrap_or((iw, ih));
+        let (nw, nh) = natural;
         // PowerPoint draws the tile at a whole number of output pixels.
         // Per axis: a group can stretch its child space unevenly, and a pixel is then a different
         // number of shape units across and down.

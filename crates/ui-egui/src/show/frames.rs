@@ -317,6 +317,12 @@ impl ShowFrames {
         self.current.as_ref().map(|(_, texture)| texture)
     }
 
+    /// Cameos painted as separate live UI layers in the prepared frame (none when baked into it).
+    #[cfg(test)]
+    pub(crate) fn prepared_live_cameos(&self) -> Vec<ShapeId> {
+        self.prepared.as_ref().and_then(|frame| frame.live.as_ref()).map(|live| live.cameos.iter().map(|c| c.0).collect()).unwrap_or_default()
+    }
+
     /// The landed preview for the currently wanted identity.
     pub(crate) fn next_texture(&self) -> Option<&CachedTexture> {
         self.next.as_ref().map(|(_, texture)| texture)
@@ -366,7 +372,17 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), live: vec![], plays: vec![], gif: 0 }
+    Key {
+        slide,
+        step: 0,
+        size,
+        doc: Arc::as_ptr(doc) as usize,
+        hidden: hidden_on_entry(doc, slide),
+        live: vec![],
+        plays: vec![],
+        gif: 0,
+        camera: 0,
+    }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -433,29 +449,48 @@ pub(crate) fn prepare(
     // A screenshot captures the window as painted: omit the live camera layer while a capture is
     // queued or read back, exactly as the editor's canvas does.
     let camera_texture = if hide_live { None } else { camera.texture().cloned() };
+    // A camera frame the renderer can bake into the slide when a Cameo sits inside a fading
+    // group: the group's opacity must composite the Cameo together with its static children.
+    let camera_image = if hide_live || camera_texture.is_none() { None } else { crate::camera::frame_image(camera) };
     let anim = super::live_state(&tl, show.state.step, t, &plays, &stamps);
-    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = if full_screen || camera_texture.is_none() {
-        vec![]
-    } else {
-        crate::camera::cameo_boxes(&doc.slides[slide].shapes)
-            .into_iter()
-            .filter(|b| crate::camera::live_alpha(b.shape) > 0.0)
-            .filter_map(|b| {
-                let mut state = anim(b.shape.id);
-                let mut parent = deckcraft_geom::Affine::IDENTITY;
-                for (ancestor, group_xfrm, child_map) in &b.groups {
-                    let group = anim(*ancestor);
-                    if !group.visible || group.opacity <= 0.0 {
-                        return None;
-                    }
-                    state.opacity *= group.opacity;
-                    // Compose this group's animation in its own local box coordinates around its
-                    // box centre, map through B to parent space, then through G to child space.
-                    parent *= group_animated_child(&group, group_xfrm, *child_map);
+    let mut cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = Vec::new();
+    let mut baked_ids: Vec<ShapeId> = Vec::new();
+    if !full_screen && camera_texture.is_some() {
+        for b in crate::camera::cameo_boxes(&doc.slides[slide].shapes) {
+            if crate::camera::live_alpha(b.shape) <= 0.0 {
+                continue;
+            }
+            let mut state = anim(b.shape.id);
+            let mut parent = deckcraft_geom::Affine::IDENTITY;
+            let mut fading = false;
+            let mut skipped = false;
+            for (ancestor, group_xfrm, child_map) in &b.groups {
+                let group = anim(*ancestor);
+                if !group.visible || group.opacity <= 0.0 {
+                    skipped = true;
+                    break;
                 }
-                crate::camera::live_opacity(&hidden, b.shape.id, &state).map(|_| (b.shape.id, b.xfrm, parent, state))
-            })
-            .collect()
+                if group.opacity < 0.999 {
+                    fading = true;
+                }
+                state.opacity *= group.opacity;
+                // Compose this group's animation in its own local box coordinates around its
+                // box centre, map through B to parent space, then through G to child space.
+                parent *= group_animated_child(&group, group_xfrm, *child_map);
+            }
+            if skipped || crate::camera::live_opacity(&hidden, b.shape.id, &state).is_none() {
+                continue;
+            }
+            if fading && camera_image.is_some() {
+                baked_ids.push(b.shape.id);
+            } else {
+                cameos.push((b.shape.id, b.xfrm, parent, state));
+            }
+        }
+    }
+    let camera_frames: Vec<(ShapeId, &deckcraft_render::Image)> = match &camera_image {
+        Some(image) => baked_ids.iter().map(|id| (*id, image)).collect(),
+        None => Vec::new(),
     };
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _)| *id)).collect();
     let top_order = |id: ShapeId| {
@@ -485,9 +520,12 @@ pub(crate) fn prepare(
         live: live_ids.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
+        camera: if camera_frames.is_empty() { 0 } else { camera.frame_seq() },
     };
     let back_key = BackKey { slide, size, doc: doc_ptr };
     let frame_key = FrameKey::Frame(key.clone());
+    let complete_key = Key { live: Vec::new(), camera: 0, ..key.clone() };
+    let complete_frame_key = FrameKey::Frame(complete_key.clone());
     // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
     // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.
     let ink_until_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0) as u32);
@@ -507,7 +545,7 @@ pub(crate) fn prepare(
         texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
     }
     let rendered = texture.is_none();
-    let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
+    let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &complete_frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
         let image = render_frame(
@@ -526,10 +564,43 @@ pub(crate) fn prepare(
             backdrop.as_deref(),
             &upper_skip,
             &live_ids,
+            &camera_frames,
         );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
-    show.frames.current = Some((frame_key, texture));
+    // The complete, camera-free slide is separate from the live-layer underlay: Presenter View,
+    // the remote presenter and transition `Source::New` show every shape, not only the underlay
+    // below the lowest live frame.
+    let complete_texture = if complete_key == key {
+        texture
+    } else {
+        let cached = (!animating && ink_until_ms.is_none())
+            .then(|| store.state(ctx, &complete_frame_key, complete_frame_key.revision()).shown())
+            .flatten();
+        cached.unwrap_or_else(|| {
+            let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
+            let image = render_frame(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                hidden.clone(),
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                ink_until_ms,
+                backdrop.as_deref(),
+                &[],
+                &[],
+                &[],
+            );
+            put_frame(&store, ctx, complete_frame_key.clone(), doc.clone(), image)
+        })
+    };
+    show.frames.current = Some((complete_frame_key, complete_texture));
     show.frames.shown = Some(slide);
     if show.remote_opened && show.presenter && (rendered || changed || show.remote_preview.is_none()) {
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
@@ -566,6 +637,7 @@ pub(crate) fn prepare(
                     &plays,
                     &stamps,
                     ink_until_ms,
+                    &camera_frames,
                 );
                 put_picture(&store, ctx, overlay.clone(), doc, image);
             }
@@ -689,8 +761,24 @@ fn prepare_transition(
                 None => FrameKey::Frame(key),
             };
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image =
-                    render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.old_ink_until_ms, None, &[], &[]);
+                let image = render_frame(
+                    doc,
+                    from,
+                    timeline,
+                    step,
+                    0.0,
+                    size,
+                    vec![],
+                    &[],
+                    render_threads(),
+                    &[],
+                    &[],
+                    tr.old_ink_until_ms,
+                    None,
+                    &[],
+                    &[],
+                    &[],
+                );
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);

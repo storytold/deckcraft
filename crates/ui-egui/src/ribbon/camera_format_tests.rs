@@ -186,3 +186,29 @@ fn a_saved_camera_size_position_opens_for_the_cameo_selected_when_run() {
     assert_eq!(ids, json!([b]), "the dialog targets the Cameo selected when the command runs");
     assert_eq!(dlg["fields"]["x"].as_f64(), Some(300.0), "and shows that Cameo's box");
 }
+
+/// Camera commands refuse a non-camera selection instead of falling back to the engine's general
+/// selection, and a delegated engine failure reaches the caller.
+#[test]
+fn camera_commands_guard_the_selection_and_propagate_delegated_errors() {
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let cameo = s.execute("insert.cameo", &json!({"rect": [40, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [rect]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |_| {});
+    h.run_steps(2);
+    h.state_mut().run("camera.border", json!({"color": "#ff0000", "width": 2.0})).expect_err("an ordinary rectangle is not a camera selection");
+    assert!(h.state().session.active().unwrap().shape(ShapeId(rect as u32)).unwrap().line.is_none(), "the rectangle's border is untouched");
+    h.state_mut().run("camera.sizePosition", json!({})).expect_err("an ordinary rectangle is not a camera selection");
+    assert!(
+        !crate::dialogs::inspect(&h.ctx).as_array().unwrap().iter().any(|d| d["key"] == "sizePosition"),
+        "no Size and Position dialog opens for the rectangle"
+    );
+    h.state_mut().session.execute("edit.select", &json!({"ids": [cameo]})).unwrap();
+    let err = h.state_mut().run("camera.border", json!({})).expect_err("shape.line rejects the missing appearance parameters");
+    assert!(err.contains("nothing to set"), "the delegated engine error is returned: {err}");
+    h.state_mut().run("camera.border", json!({"color": "#ff0000", "width": 2.0})).expect("a valid border applies to the selected Cameo");
+    let line = h.state().session.active().unwrap().shape(ShapeId(cameo as u32)).unwrap().line.clone().expect("the border was applied");
+    assert_eq!(line.width, Some(2.0));
+}

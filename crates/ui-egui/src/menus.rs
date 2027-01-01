@@ -58,6 +58,19 @@ mod tests {
         }
     }
 
+    /// The palette keeps the generic Size and Position action and gives the camera-specific one
+    /// its own entry; parameterless Camera Border calls are excluded.
+    #[test]
+    fn palette_lists_the_generic_size_position_and_excludes_parameterless_camera_border() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
+        let entries = palette_entries(&session);
+        let generic = entries.iter().find(|entry| entry.command().id == "shape.sizePosition").expect("the generic action stays in the palette");
+        let camera = entries.iter().find(|entry| entry.command().id == "camera.sizePosition").expect("the camera action has its own palette entry");
+        assert_ne!(generic.label().as_str(), camera.label().as_str(), "the camera entry must not hide the generic Size and Position action");
+        assert!(entries.iter().all(|entry| entry.command().id != "camera.border"), "a parameterless camera.border would set no border");
+    }
+
     /// Interface Language only reported the setting when the palette ran it, so choosing it did
     /// nothing; the language is picked in Preferences….
     #[test]

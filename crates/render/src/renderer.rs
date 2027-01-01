@@ -806,7 +806,13 @@ impl Renderer {
                 ctx.push_clip_layer(outline);
                 let t = f.opts.gif_times.iter().find(|g| g.0 == s.id).map(|g| g.1);
                 let pf = paint::tiled_picture_per_point(pf, pt_xy);
-                paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
+                if let Some((_, frame)) = f.opts.camera_frames.iter().find(|(id, _)| *id == s.id) {
+                    // A live Cameo composited inside a fading group: the renderer's own layers
+                    // apply the group's opacity once to the group content and the camera frame.
+                    paint::picture_frame(ctx, frame, &pf, bounds, m);
+                } else {
+                    paint::picture(ctx, f.pres, &paint::resolved(rctx, &pf, None), bounds, m, t);
+                }
                 ctx.pop_layer();
             }
             // An object DeckCraft doesn't model (an embedded OLE object, an unknown graphic): its

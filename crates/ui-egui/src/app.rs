@@ -279,10 +279,13 @@ impl SlideApp {
         }
         self.media.stop_owned(crate::media::Owner::Show);
         if let Some(path) = kept.rsplit_once("the take was kept at ").map(|(_, path)| path.trim().to_string()) {
-            // A recovery presentation is restored by the app on the next start; the command-file
-            // fallback is not, so the notice says which one it is.
-            let recovery = path.ends_with(".deckcraft");
-            self.take_notice = Some(crate::TakeNotice { path, recovery });
+            // The saved format and automatic discoverability are separate: a presentation staged
+            // outside the recovery folder (the temporary-directory fallback) is not scanned on the
+            // next start, and the command-file fallback is not a presentation at all.
+            let presentation = path.ends_with(".deckcraft");
+            let recovery = presentation
+                && self.session.recovery_dir.as_deref().is_some_and(|dir| std::path::Path::new(&path).starts_with(dir));
+            self.take_notice = Some(crate::TakeNotice { path, presentation, recovery });
             self.take_close = true;
         }
         true

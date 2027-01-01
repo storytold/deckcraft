@@ -147,7 +147,10 @@ struct InputTarget {
 pub(crate) struct TakeNotice {
     /// The file the take was kept in.
     pub path: String,
-    /// The file is a recovery presentation, which the app restores on the next start.
+    /// The file is a recovery presentation (`.deckcraft`) rather than a command log.
+    pub presentation: bool,
+    /// The presentation was written into the session's recovery directory, which the app scans
+    /// on the next start; a presentation staged in a temporary directory is not discovered.
     pub recovery: bool,
 }
 

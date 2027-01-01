@@ -1,4 +1,4 @@
-use super::{DateTime, Fields, Rgba, ShapeId, Vec2, datetime};
+use super::{DateTime, Fields, Image, Rgba, ShapeId, Vec2, datetime};
 
 /// Animation state of one shape during a slide show or preview.
 #[derive(Clone, Debug)]
@@ -113,6 +113,10 @@ pub struct RenderOpts<'a> {
     pub transparent_background: bool,
     /// Skip only the picture/fill content of these shapes, keeping their outline and effects.
     pub skip_fill: &'a [ShapeId],
+    /// Live camera frames painted in place of these Cameos' placeholder pictures: (shape id,
+    /// premultiplied RGBA frame). A Cameo inside a fading group is drawn by the renderer instead
+    /// of the UI layer so the group's opacity composites all its children as one layer.
+    pub camera_frames: &'a [(ShapeId, &'a Image)],
     /// Strokes stamped later than this (ms from the slide's entry) stay hidden: a recording
     /// preview reveals each stroke when the recording drew it. `None` draws the whole ink layer.
     pub ink_until_ms: Option<u32>,
@@ -139,6 +143,7 @@ impl Default for RenderOpts<'_> {
             now: None,
             transparent_background: false,
             skip_fill: &[],
+            camera_frames: &[],
             ink_until_ms: None,
             old_ink_until_ms: None,
         }

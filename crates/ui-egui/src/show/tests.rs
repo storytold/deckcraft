@@ -498,7 +498,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[]);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[], &[]);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -549,8 +549,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back), &[], &[]);
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None, &[], &[]);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back), &[], &[], &[]);
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None, &[], &[], &[]);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -1856,6 +1856,69 @@ fn a_band_keeps_its_ancestor_groups() {
     assert!(skip.contains(&ShapeId(1)), "the live frame itself is skipped: {skip:?}");
 }
 
+/// Presenter View and transition `Source::New` read the complete, camera-free slide frame,
+/// not the live-layer underlay: shapes above a live Cameo stay in that frame.
+#[test]
+fn the_current_frame_includes_shapes_above_a_live_cameo() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [400.0, 100.0, 200.0, 100.0]})).unwrap();
+    s.execute("insert.cameo", &json!({"rect": [40.0, 100.0, 100.0, 100.0]})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let h = harness(s, Services::default());
+    let ctx = &h.ctx;
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(FakeCamera::default().sized(64, 48))));
+    camera.set_preview(true);
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera uploaded a frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let size = (480, 270);
+    let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &camera, ctx, 0.0, &[], room, false);
+    let got = show.frames.current_source(ctx).expect("the current slide frame").image.clone();
+    let want = render_frame(&doc, 0, ShowState::timeline(&doc, 0), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[], &[]);
+    assert_eq!(got.size, want.size);
+    assert_eq!(got.pixels, want.pixels, "the current frame is the complete camera-free slide, including shapes above the Cameo");
+}
+
+/// A Cameo inside a group fading on the show timeline is baked into the slide render for the
+/// fade, so the group's opacity composites the camera with its static children in one layer.
+#[test]
+fn a_cameo_in_a_fading_group_is_baked_into_the_show_frame() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 100.0, 200.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let cameo = s.execute("insert.cameo", &json!({"rect": [40.0, 100.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [rect, cameo]})).unwrap();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    s.execute(
+        "animation.add",
+        &json!({"effect": "fade", "class": "entrance", "ids": [group], "start": "withPrevious", "duration": 1000}),
+    )
+    .unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let h = harness(s, Services::default());
+    let ctx = &h.ctx;
+    let mut camera = crate::camera::CameraHost::new(Some(Box::new(FakeCamera::default().sized(64, 48))));
+    camera.set_preview(true);
+    camera.tick(ctx);
+    assert!(camera.texture().is_some(), "the fake camera uploaded a frame");
+    let mut show = Show::new(&doc, 0, false, false);
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    show.after_enter(&doc, 5.0);
+    assert!(show.state.playing, "the automatic entrance plays");
+    let media = crate::media::MediaHost::default();
+    let room = vec2(480.0, 270.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &camera, ctx, 5.5, &[], room, false);
+    assert!(show.frames.prepared_live_cameos().is_empty(), "the Cameo in the fading group is baked into the slide frame");
+    let _ = prepare(&mut show, &doc, &media, &camera, ctx, 6.5, &[], room, false);
+    assert_eq!(show.frames.prepared_live_cameos(), vec![ShapeId(cameo as u32)], "an opaque group's Cameo paints live again");
+}
+
 /// The base frame bakes in nothing from the lowest live shape upward: the band overlays paint it
 /// once over the live frames, so a translucent live layer never blends an upper shape twice.
 #[test]
@@ -1871,8 +1934,8 @@ fn the_base_frame_leaves_upper_shapes_to_the_overlays() {
     assert!(!skip.contains(&ShapeId(a)), "the live shape stays for skip_fill, keeping its outline and effects");
     let size = (200, 200);
     let tl = ShowState::timeline(&pres, 0);
-    let base = render_frame(&pres, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &skip, &[ShapeId(a)]);
-    let full = render_frame(&pres, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[]);
+    let base = render_frame(&pres, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &skip, &[ShapeId(a)], &[]);
+    let full = render_frame(&pres, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, None, &[], &[], &[]);
     assert_ne!(base.pixels, full.pixels, "the base frame omitted the upper shape and the live fill");
 }
 
@@ -2561,6 +2624,7 @@ fn a_take_whose_deck_is_no_longer_active_is_kept_as_a_recovery_presentation() {
     let path = notice.path.clone();
     assert!(std::path::Path::new(&path).is_file(), "the take presentation was written: {path}");
     assert!(notice.recovery, "the take is a recovery presentation the app restores");
+    assert!(notice.presentation, "and it is a presentation, not a command log");
     harness.run_steps(3);
     assert!(crate::dialogs::open_keys(&harness.ctx).iter().any(|key| key == "takeSaved"), "the location notice is shown");
     let dialogs = crate::dialogs::inspect(&harness.ctx);
@@ -2644,13 +2708,54 @@ fn a_take_kept_as_a_command_file_is_not_reported_as_a_recovery_presentation() {
     assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
     let notice = harness.state().take_notice.clone().expect("the take location is held for the notice");
     assert!(notice.path.ends_with(".json"), "the command-file fallback was written: {}", notice.path);
-    assert!(!notice.recovery, "a command file is not a recovery presentation");
+    assert!(!notice.presentation, "a command file is not a recovery presentation");
+    assert!(!notice.recovery, "a command file is not restored automatically");
     harness.run_steps(3);
     let dialogs = crate::dialogs::inspect(&harness.ctx);
     let shown = dialogs.as_array().unwrap().iter().find(|d| d["key"] == "takeSaved").expect("takeSaved dialog");
     assert_eq!(shown["fields"]["recovery"].as_bool(), Some(false), "the notice is told the file is not a recovery presentation");
+    assert_eq!(shown["fields"]["presentation"].as_bool(), Some(false), "and not a presentation");
     assert_eq!(shown["fields"]["path"].as_str(), Some(notice.path.as_str()), "the notice names the saved file");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without a recovery directory the take presentation is staged in the temporary folder, which
+/// startup does not scan: the notice must not promise automatic restoration, and the dialog
+/// offers manual opening instead of the command-log message.
+#[test]
+fn a_take_staged_in_the_temporary_folder_is_not_reported_as_a_recovery_presentation() {
+    use craft::ui::shell::embed::CloseDecision;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    assert!(session.recovery_dir.is_none(), "no recovery directory: the temporary folder is the fallback");
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("show.start", json!({"rehearse": true, "from": 0})).unwrap();
+    harness.run_steps(2);
+    {
+        let show = harness.state_mut().show.as_mut().expect("show running");
+        show.timings.clear();
+        show.slide_start = 0.0;
+        show.show_start = 0.0;
+        show.timing_slide = 0;
+        show.timing_base = 0.0;
+        show.last_now = 2.5;
+    }
+    // Another presentation becomes active: the take's deck can no longer take it.
+    harness.state_mut().session.execute("file.new", &json!({})).unwrap();
+    assert_eq!(harness.state_mut().close_decision(), CloseDecision::Hold);
+    let notice = harness.state().take_notice.clone().expect("the take location is held for the notice");
+    assert!(notice.path.ends_with(".deckcraft"), "the take was staged as a presentation: {}", notice.path);
+    assert!(std::path::Path::new(&notice.path).is_file(), "the temporary presentation exists: {}", notice.path);
+    assert!(notice.presentation, "the file is a presentation");
+    assert!(!notice.recovery, "but startup does not scan the temporary folder");
+    harness.run_steps(3);
+    let dialogs = crate::dialogs::inspect(&harness.ctx);
+    let shown = dialogs.as_array().unwrap().iter().find(|d| d["key"] == "takeSaved").expect("takeSaved dialog");
+    assert_eq!(shown["fields"]["recovery"].as_bool(), Some(false), "not restored automatically");
+    assert_eq!(shown["fields"]["presentation"].as_bool(), Some(true), "a presentation to open by hand");
+    let _ = std::fs::remove_file(&notice.path);
 }
 
 /// Detached recovery commands aggregate timing segments per slide, matching normal saving.

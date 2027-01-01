@@ -16,6 +16,8 @@ pub use craft_pptx::MAX_TAG_BYTES;
 /// 3-D settings) instead of scanning strings.
 pub use xml::{Doc as XmlDoc, El as XmlEl, parse as parse_xml};
 
+use std::collections::HashMap;
+
 use deckcraft_model::{Presentation, Shape, ShapeKind, defaults};
 
 #[derive(Debug, thiserror::Error)]
@@ -922,31 +924,31 @@ fn set_cameo_nth_picture(shapes: &mut [deckcraft_model::Shape], counter: &mut us
     false
 }
 
-/// The chain of elements from `root` down to `target`, inclusive; empty when `target` is not a
-/// descendant of `root`.
-fn element_path<'a>(root: &'a craft_xml::El, target: &craft_xml::El) -> Vec<&'a craft_xml::El> {
-    fn walk<'a>(el: &'a craft_xml::El, target: &craft_xml::El, path: &mut Vec<&'a craft_xml::El>, depth: usize) -> bool {
+/// Paths from `root` down to every `liveFeedProps` descendant (inclusive), keyed by the element's
+/// address, collected in one bounded traversal: one pass over the part instead of a fresh
+/// depth-first search from the slide root for every Cameo.
+fn feed_paths(root: &craft_xml::El) -> HashMap<usize, Vec<&craft_xml::El>> {
+    fn walk<'a>(el: &'a craft_xml::El, path: &mut Vec<&'a craft_xml::El>, out: &mut HashMap<usize, Vec<&'a craft_xml::El>>, depth: usize) {
         if depth > 128 {
-            return false;
+            return;
         }
         path.push(el);
-        if std::ptr::eq(el, target) {
-            return true;
+        if el.local() == "liveFeedProps" {
+            out.insert(el as *const craft_xml::El as usize, path.clone());
         }
         for child in el.elements() {
-            if walk(child, target, path, depth + 1) {
-                return true;
-            }
+            walk(child, path, out, depth + 1);
         }
         path.pop();
-        false
     }
-    let mut path = Vec::new();
-    if walk(root, target, &mut path, 0) { path } else { Vec::new() }
+    let mut out = HashMap::new();
+    walk(root, &mut Vec::new(), &mut out, 0);
+    out
 }
 
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
+    let feed_paths = feed_paths(&el);
     let all_shape_ids: Vec<Option<u32>> = el.find_all(craft_xml::Local("cNvPr")).take(10_000).map(|c| c.attr_u32("id")).collect();
     let pic_ids: Vec<Option<u32>> = el
         .find_all(craft_xml::Local("pic"))
@@ -982,7 +984,7 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         // descendants or attributes may use, nearest declaration first, onto liveFeedProps. The
         // chain is the real slide-root-to-feed path, so a declaration on any enclosing element
         // (a group, the shape tree, the common slide data) is included.
-        let path = element_path(&el, feed_el);
+        let path = feed_paths.get(&(feed_el as *const craft_xml::El as usize)).cloned().unwrap_or_default();
         let mut scope: Vec<&craft_xml::El> = path.iter().rev().copied().collect();
         if scope.is_empty() {
             scope.push(&el);
@@ -1523,6 +1525,39 @@ mod cameo_scope_tests {
         );
         let raw = cameo.raw.expect("the retained feed");
         assert!(raw.contains("xmlns:lf="), "the inherited binding is kept on the retained feed: {raw}");
+    }
+
+    /// Two Cameos under different enclosing groups each resolve their own ancestor chain and
+    /// namespace declaration from the single path collection.
+    #[test]
+    fn separate_cameo_groups_keep_their_own_ancestor_chains() {
+        let pik = |id: u32, props: &str| {
+            format!(
+                r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="Camera {id}"/><p:cNvPicPr><a:extLst><a:ext uri="{LIVE_FEED_URI}"><lf:liveFeedProps><lf:backgroundProps><lf:{props}/></lf:backgroundProps></lf:liveFeedProps></a:ext></a:extLst></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:spPr/></p:pic>"#
+            )
+        };
+        let xml = format!(
+            r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:grpSp xmlns:lf="{NS_ALF}">{}</p:grpSp><p:grpSp><p:grpSp xmlns:lf="{NS_ALF}">{}</p:grpSp></p:grpSp></p:spTree></p:cSld></p:sld>"#,
+            pik(2, "Blur"),
+            pik(3, "Custom"),
+        );
+        let mut shapes: Vec<deckcraft_model::Shape> = [2u32, 3]
+            .into_iter()
+            .map(|id| deckcraft_model::Shape {
+                id: deckcraft_model::ShapeId(id),
+                kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+                ..Default::default()
+            })
+            .collect();
+        apply_cameo(xml.as_bytes(), &mut shapes);
+        let first = shapes[0].cameo.clone().expect("the first Cameo is read");
+        let second = shapes[1].cameo.clone().expect("the second Cameo is read");
+        assert_eq!(first.background.as_ref().map(|b| b.mode), Some(deckcraft_model::CameraBackgroundMode::Blur));
+        assert_eq!(second.background.as_ref().map(|b| b.mode), Some(deckcraft_model::CameraBackgroundMode::Custom));
+        for cameo in [&first, &second] {
+            let raw = cameo.raw.as_deref().expect("the retained feed");
+            assert!(raw.contains("xmlns:lf="), "each Cameo keeps its own enclosing group's binding: {raw}");
+        }
     }
 }
 

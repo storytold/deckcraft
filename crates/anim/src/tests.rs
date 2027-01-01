@@ -1015,6 +1015,112 @@ fn identical_groups_split_timed_ink_under_both_clocks() {
     assert_eq!(children(&f.shapes[0].0).len(), 2, "with the ordinary child drawn once too");
 }
 
+/// A group split into fragments gives every fragment the group's blended fill: a rectangle with
+/// `Fill::Group` in a later fragment inherits the group's fill from its own fragment, not from
+/// the first one, because the renderer paints no separate group background once.
+#[test]
+fn every_morph_group_fragment_keeps_the_blended_group_fill() {
+    use deckcraft_model::{InkStroke, ShapeKind};
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let ink = |id: u32, at_ms: u32| Shape {
+        id: ShapeId(id),
+        kind: ShapeKind::Ink {
+            strokes: vec![InkStroke {
+                points: vec![(10.0, 10.0, 1.0), (90.0, 90.0, 1.0)],
+                color: Rgba::BLACK,
+                width: 4.0,
+                highlighter: false,
+                at_ms: Some(at_ms),
+            }],
+        },
+        ..shape(id, "Ink")
+    };
+    let group = |root: u32, ink_id: u32, box_id: u32, color: Rgba| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
+        fill: Some(Fill::solid(ColorRef::rgb(color))),
+        kind: ShapeKind::Group {
+            children: vec![
+                ink(ink_id, 5500),
+                Shape { fill: Some(Fill::Group), ..shape(box_id, "Box") },
+            ],
+            child: Xfrm::new(0.0, 0.0, 1.0, 1.0),
+        },
+        ..Default::default()
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![group(1, 2, 3, Rgba::rgb(255, 0, 0))];
+    b.shapes = vec![group(10, 11, 12, Rgba::rgb(0, 0, 255))];
+    // Outgoing clock reaches the 5.5 s stroke, incoming one has not: the stroke is its own
+    // outgoing fragment and the rectangle is a later incoming fragment.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(5000) });
+    assert_eq!(f.shapes.len(), 2, "one outgoing ink fragment and one incoming rectangle fragment");
+    let want = ColorRef::rgb(Rgba::rgb(128, 0, 128));
+    for (sh, old) in &f.shapes {
+        let fill = match &sh.fill {
+            Some(Fill::Solid { color }) => color.clone(),
+            other => panic!("fragment (old={old}) lost the group fill: {other:?}"),
+        };
+        assert_eq!(fill, want, "every fragment carries the blended group fill");
+    }
+    let new_kids = match &f.shapes.iter().find(|(_, old)| !*old).expect("the incoming fragment").0.kind {
+        ShapeKind::Group { children, .. } => children,
+        _ => panic!("an incoming group fragment"),
+    };
+    assert_eq!(new_kids.len(), 1);
+    assert_eq!(new_kids[0].fill, Some(Fill::Group), "the rectangle's inherited fill reference is preserved");
+}
+
+/// Fragments of a group keep exactly the children of their run, in original paint order, and
+/// each carries the group's own transform and child mapping.
+#[test]
+fn morph_group_fragments_keep_only_their_own_children() {
+    use deckcraft_model::{InkStroke, ShapeKind};
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let ink = |id: u32| Shape {
+        id: ShapeId(id),
+        kind: ShapeKind::Ink {
+            strokes: vec![InkStroke {
+                points: vec![(10.0, 10.0, 1.0), (90.0, 90.0, 1.0)],
+                color: Rgba::BLACK,
+                width: 4.0,
+                highlighter: false,
+                at_ms: Some(5500),
+            }],
+        },
+        ..shape(id, "Ink")
+    };
+    let rect_shape = |id: u32| shape(id, "Box");
+    let group = |root: u32, ids: &[u32]| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
+        kind: ShapeKind::Group {
+            children: vec![ink(ids[0]), rect_shape(ids[1]), ink(ids[2]), rect_shape(ids[3]), ink(ids[4])],
+            child: Xfrm::new(5.0, 6.0, 2.0, 2.0),
+        },
+        ..Default::default()
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![group(1, &[2, 3, 4, 5, 6])];
+    b.shapes = vec![group(10, &[11, 12, 13, 14, 15])];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(5000) });
+    assert_eq!(f.shapes.len(), 5, "alternating outgoing ink and ordinary children split into one fragment each");
+    let want_order = [("Ink", true), ("Box", false), ("Ink", true), ("Box", false), ("Ink", true)];
+    for ((sh, old), (name, want_old)) in f.shapes.iter().zip(want_order) {
+        assert_eq!(sh.name, "Group 1");
+        assert_eq!(*old, want_old);
+        assert_eq!(sh.xfrm, Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)), "the fragment keeps the group's box");
+        let ShapeKind::Group { children, child } = &sh.kind else { panic!("a group fragment") };
+        assert_eq!(children.len(), 1, "each fragment holds only its own run's child");
+        assert_eq!(children[0].name, name);
+        assert_eq!(*child, Xfrm::new(5.0, 6.0, 2.0, 2.0), "the child mapping is preserved");
+    }
+}
+
 /// Overlapping strokes of one identical ink shape keep their paint order when the recording
 /// clocks split them between the outgoing and incoming copies.
 #[test]

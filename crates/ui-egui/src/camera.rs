@@ -112,6 +112,11 @@ impl CameraHost {
         self.frame.as_ref()
     }
 
+    /// Sequence of the most recent camera frame; `0` before the first frame.
+    pub fn frame_seq(&self) -> u64 {
+        self.frame.as_ref().map_or(0, |f| f.seq)
+    }
+
     pub fn texture(&self) -> Option<&TextureHandle> {
         self.texture.as_ref().map(|(_, t)| t)
     }
@@ -541,10 +546,59 @@ pub(crate) fn selected_cameo_ids(app: &SlideApp) -> Vec<u32> {
     app.session.active().map(|st| st.selected_shapes().iter().filter(|s| s.is_cameo()).map(|s| s.id.0).collect()).unwrap_or_default()
 }
 
+/// The frame's dimensions when it has a drawable, renderer-handleable RGBA image.
+fn frame_dims(frame: &CameraFrame) -> Option<(u32, u32)> {
+    let (w, h) = (frame.width, frame.height);
+    let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (w > 0 && h > 0 && w <= u32::from(u16::MAX) && h <= u32::from(u16::MAX) && frame.rgba.len() >= bytes).then_some((w, h))
+}
+
+/// Whether the host has a frame the renderer can paint inside a fading group.
+fn camera_frame_ready(host: &CameraHost) -> bool {
+    host.texture().is_some() && host.frame().is_some_and(|f| frame_dims(f).is_some())
+}
+
+/// The latest camera frame as straight RGBA8 for `paint::picture_frame`.
+pub(crate) fn frame_image(host: &CameraHost) -> Option<deckcraft_render::Image> {
+    let frame = host.frame()?;
+    let (w, h) = frame_dims(frame)?;
+    let bytes = w as usize * h as usize * 4;
+    Some(deckcraft_render::Image { width: w, height: h, pixels: frame.rgba[..bytes].to_vec() })
+}
+
+/// Whether an enclosing group is mid-fade on the animation preview. Painting the group's static
+/// children and this Cameo separately would apply the group's opacity twice and expose lower
+/// content, so such a Cameo renders inside the group's own renderer layer instead.
+fn cameo_in_fading_group(cameo: &CameoBox<'_>, tl: &deckcraft_anim::Timeline, t: f64) -> bool {
+    cameo.groups.iter().any(|(ancestor, _, _)| {
+        let st = crate::canvas::preview::shape_state_at(tl, *ancestor, t);
+        st.visible && st.opacity < 0.999
+    })
+}
+
+/// Live Cameos inside a fading ancestor group, which the renderer paints from the camera frame
+/// so the group's opacity composites them together with the group's static children.
+pub(crate) fn baked_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
+    if capture_hides_live(app) || !app.camera.preview_on() || !camera_frame_ready(&app.camera) {
+        return Vec::new();
+    }
+    let Some((tl, t)) = app.anim_preview_draw() else { return Vec::new() };
+    let Some(d) = app.session.active() else { return Vec::new() };
+    if d.selection.target != deckcraft_engine::Target::Slides {
+        return Vec::new();
+    }
+    let Some(slide) = d.doc.slides.get(d.selection.slide) else { return Vec::new() };
+    cameo_boxes(&slide.shapes)
+        .into_iter()
+        .filter(|b| cameo_in_fading_group(b, &tl, t) && cameo_is_live(b, Some((&tl, t))))
+        .map(|b| b.shape.id)
+        .collect()
+}
+
 /// Cameo shapes whose live camera frame is currently available for the active editor slide; the
 /// base render skips their placeholder so it cannot show through a translucent live frame.
 pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
-    if capture_hides_live(app) || !app.camera.preview_on() || app.camera.texture().is_none() {
+    if capture_hides_live(app) || !app.camera.preview_on() || !camera_frame_ready(&app.camera) {
         return Vec::new();
     }
     // Match preview_layers: Cameos hidden/faded, or clipped by an empty reveal, by the animation
@@ -555,7 +609,12 @@ pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
         return Vec::new();
     }
     let Some(slide) = d.doc.slides.get(d.selection.slide) else { return Vec::new() };
-    cameo_boxes(&slide.shapes).into_iter().filter(|b| cameo_is_live(b, frame.as_ref().map(|(tl, t)| (tl, *t)))).map(|c| c.shape.id).collect()
+    cameo_boxes(&slide.shapes)
+        .into_iter()
+        .filter(|b| cameo_is_live(b, frame.as_ref().map(|(tl, t)| (tl, *t))))
+        .filter(|b| !frame.as_ref().is_some_and(|(tl, t)| cameo_in_fading_group(b, tl, *t)))
+        .map(|c| c.shape.id)
+        .collect()
 }
 
 pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
@@ -586,6 +645,11 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
     for cameo in cameo_boxes(&slide.shapes) {
+        // A Cameo inside a fading group is drawn by the slide render with the camera frame, so
+        // the group's children composite before its opacity applies.
+        if let Some((tl, t)) = frame.as_ref() && cameo_in_fading_group(&cameo, tl, *t) {
+            continue;
+        }
         let shape = cameo.shape;
         // A preview that hides or fades the Cameo out paints nothing: the unanimated fallback
         // belongs to a slide without a preview, not to a Cameo the preview hides.
@@ -683,6 +747,10 @@ fn overlay_texture(
         let frame = app.anim_preview_draw();
         let state_of = |id: ShapeId| frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, id, *t)).unwrap_or_default();
         let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> = Some(&state_of);
+        let baked = baked_cameo_ids(app);
+        let camera_image = if baked.is_empty() { None } else { frame_image(&app.camera) };
+        let camera_frames: Vec<(ShapeId, &deckcraft_render::Image)> =
+            match &camera_image { Some(img) => baked.iter().map(|id| (*id, img)).collect(), None => Vec::new() };
         let opts = deckcraft_render::RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),
             edit: true,
@@ -692,6 +760,7 @@ fn overlay_texture(
             editing_text: editing,
             gif_times: &times,
             threads: crate::show::render::render_threads(),
+            camera_frames: &camera_frames,
             ..Default::default()
         };
         let img = deckcraft_render::render_slide_part(doc, idx, deckcraft_render::SlidePart::Content, &opts);
@@ -2373,6 +2442,41 @@ mod tests {
         assert!(!app.camera.preview_on(), "the editor preview stops on the start screen");
         assert_eq!(app.camera.device().map(String::as_str), Some("cam-2"), "the remembered device choice stays");
         assert_eq!(fake.stops(), 1);
+    }
+
+    /// A Cameo inside a group fading on the animation preview is baked into the slide render
+    /// instead of painted as a live UI layer, so the group's opacity composites both together.
+    #[test]
+    fn a_cameo_in_a_fading_group_is_baked_into_the_editor_render() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.layout", &serde_json::json!({"layout": "blank"})).unwrap();
+        let rect = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [10.0, 10.0, 200.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+        let cameo =
+            session.execute("insert.cameo", &serde_json::json!({"rect": [10.0, 10.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+        session.execute("edit.select", &serde_json::json!({"ids": [rect, cameo]})).unwrap();
+        let group = session.execute("arrange.group", &serde_json::json!({})).unwrap()["id"].as_u64().unwrap();
+        session
+            .execute(
+                "animation.add",
+                &serde_json::json!({"effect": "fade", "class": "entrance", "ids": [group], "start": "withPrevious", "duration": 1000}),
+            )
+            .unwrap();
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        assert!(h.state().camera.texture().is_some(), "the fake camera uploaded a frame");
+        h.state_mut().run("animation.preview", serde_json::json!({})).expect("preview");
+        h.state_mut().hold_anim_preview(Some(0.5)).expect("hold half-way through the fade");
+        h.run_steps(2);
+        let view = craft::behavior::CanvasView::new(h.ctx.content_rect(), Point::ZERO, 1.0);
+        assert_eq!(baked_cameo_ids(h.state_mut()), vec![ShapeId(cameo as u32)], "the fading group's Cameo is baked into the slide render");
+        assert!(live_cameo_ids(h.state_mut()).is_empty(), "and is not also a separate live layer");
+        assert!(preview_layers(h.state_mut(), &view).is_empty(), "no live camera mesh is painted over the fading group");
+        h.state_mut().hold_anim_preview(Some(1.5)).expect("hold after the fade");
+        h.run_steps(2);
+        assert!(baked_cameo_ids(h.state_mut()).is_empty(), "an opaque group needs no baking");
+        assert_eq!(live_cameo_ids(h.state_mut()), vec![ShapeId(cameo as u32)], "the Cameo paints live again");
     }
 
     /// A crop that moves the picture wholly outside the Camera Shape paints an empty mesh: the
