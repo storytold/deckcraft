@@ -339,6 +339,10 @@ pub struct LaserSample {
     pub y: f64,
     /// Milliseconds from the start of the slide.
     pub t_ms: u32,
+    /// A visibility change: the dot is hidden from this sample until the next visible one. A
+    /// hidden sample carries no position.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// The laser path recorded for one slide.
@@ -410,7 +414,7 @@ pub struct Shape {
     pub text: Option<TextBody>,
     pub hidden: bool,
     pub locked: bool,
-    /// Text box (`txBox="1"`): no fill, autosize, wrap off by default.
+    /// Text box (`txBox="1"`): no fill, wrap off by default.
     pub text_box: bool,
     /// Alt text.
     pub descr: String,

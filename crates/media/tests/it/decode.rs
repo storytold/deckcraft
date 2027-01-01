@@ -392,11 +392,16 @@ fn player_plays_decoded_audio_through_the_mixer() {
 
 /// Damaged files found by mutation fuzzing the fixtures above (so CC0 like them): each must come
 /// back as an error or as audio — not panic (symphonia's Matroska reader panics on the first two)
-/// and not hang (the MP4 demuxer reported the same error forever on the last two).
+/// and not hang (the MP4 demuxer reported the same error forever on the last two). The last file is
+/// `tone.m4a` rebuilt as a fragmented file with a 4 GB default sample size in its `trex`; after
+/// it comes that file with a 1-byte default and ten runs, with no per-sample fields, that each
+/// claim `u32::MAX` samples.
 #[test]
 fn damaged_media_neither_panics_nor_hangs() {
-    for name in ["damaged/ebml-header.mkv", "damaged/ebml-position.webm", "damaged/demux-loop.mp4", "damaged/demux-loop.m4a"] {
-        let b = fixture(name);
+    let names =
+        ["damaged/ebml-header.mkv", "damaged/ebml-position.webm", "damaged/demux-loop.mp4", "damaged/demux-loop.m4a", "damaged/trex-size.m4a"];
+    let files = names.map(|name| (name.to_string(), fixture(name)));
+    for (name, b) in files.into_iter().chain([("ten entry-less runs of u32::MAX samples".to_string(), entryless_runs())]) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let ok = std::panic::catch_unwind(|| {
@@ -418,6 +423,29 @@ fn damaged_media_neither_panics_nor_hangs() {
             Err(_) => panic!("{name} still decoding after 20 s"),
         }
     }
+}
+
+/// `damaged/trex-size.m4a` with a 1-byte default sample size in its `trex`, and its one `trun`,
+/// which gives no per-sample fields, claiming `u32::MAX` samples and repeated nine times: before
+/// the guard bounded such runs, symphonia stepped through every sample each one claims.
+fn entryless_runs() -> Bytes {
+    let mut b = fixture("damaged/trex-size.m4a").to_vec();
+    let start = |b: &[u8], kind: &[u8]| b.windows(4).position(|w| w == kind).expect("the box is in the fixture") - 4;
+    let size = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    // `trex`: its header, version and flags, track ID, default description index and duration, then the size.
+    let trex = start(&b, b"trex");
+    b[trex + 24..trex + 28].copy_from_slice(&1u32.to_be_bytes());
+    let trun = start(&b, b"trun");
+    assert_eq!((size(&b, trun), size(&b, trun + 8)), (16, 0), "one run with no per-sample fields");
+    b[trun + 12..trun + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+    let run = b[trun..trun + 16].to_vec();
+    for kind in [b"moof", b"traf"] {
+        let at = start(&b, kind);
+        let grown = size(&b, at) + 9 * 16;
+        b[at..at + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    b.splice(trun + 16..trun + 16, run.repeat(9));
+    Arc::new(b)
 }
 
 /// MP4s whose sample tables were damaged by a mutation fuzzer (from `tone.m4a`, so CC0 like it):

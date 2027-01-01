@@ -326,6 +326,88 @@ fn zip_text(bytes: &[u8], name: &str) -> String {
     d
 }
 
+#[test]
+fn audio_only_webm_saves_as_sound_alongside_webm_video() {
+    use craft_opc::{Limits, Package};
+    use craft_xml::Local;
+    use deckcraft_engine::Session;
+    use deckcraft_engine::cmd::{base64_decode, base64_encode};
+    use serde_json::json;
+
+    let audio: &[u8] = include_bytes!("../../../media/tests/fixtures/silence-opus.webm");
+    let video: &[u8] = include_bytes!("../../../media/tests/fixtures/clip-vp9.webm");
+    let clips = [("audio", "silence-opus.webm", audio, false), ("video", "clip-vp9.webm", video, true)];
+    let slide_part = "ppt/slides/slide1.xml";
+
+    for order in [clips, [clips[1], clips[0]]] {
+        let mut session = Session::with_new();
+        for (kind, name, bytes, is_video) in order {
+            let inserted = session.execute(&format!("insert.{kind}"), &json!({"name": name, "data": base64_encode(bytes)})).expect("insert WebM");
+            assert_eq!(inserted["contentType"], format!("{kind}/webm"));
+            assert_eq!(inserted["probe"]["audio"]["codec"], "Opus");
+            assert_eq!(inserted["probe"]["video"].is_object(), is_video);
+        }
+
+        let saved = session.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save PPTX");
+        let bytes = base64_decode(saved["data"].as_str().expect("saved data")).expect("base64 PPTX");
+        let package = Package::open(&bytes, &Limits::new(128, 8 << 20, 16 << 20)).expect("PPTX package");
+        let types = package.content_types();
+        let type_xml = craft_xml::parse(package.get("[Content_Types].xml").expect("content types")).expect("content-type XML");
+        let default = type_xml.children(Local("Default")).find(|tag| tag.attr("Extension") == Some("webm")).expect("WebM Default");
+        // Media is written in shape order. Test each MIME as both the first and second part.
+        let default_mime = format!("{}/webm", order[0].0);
+        assert_eq!(default.attr("ContentType"), Some(default_mime.as_str()));
+        let overrides: Vec<_> =
+            type_xml.children(Local("Override")).filter(|tag| tag.attr("PartName").is_some_and(|p| p.ends_with(".webm"))).collect();
+        assert_eq!(overrides.len(), 1, "one of the two WebM parts needs a distinct MIME");
+
+        let slide = craft_xml::parse(package.get(slide_part).expect("slide XML")).expect("parse slide");
+        let shapes = slide.path(&[Local("cSld"), Local("spTree")]).expect("shape tree");
+        let rels = package.rels(slide_part);
+        session.execute("file.openBytes", &json!({"name": "mixed.pptx", "data": saved["data"]})).expect("reopen PPTX");
+        let reopened = &session.doc().expect("reopened deck").doc;
+
+        for (kind, _, original, is_video) in clips {
+            let file_tag = format!("{kind}File");
+            let (properties, file) = shapes
+                .children(Local("pic"))
+                .filter_map(|shape| shape.path(&[Local("nvPicPr"), Local("nvPr")]))
+                .find_map(|properties| properties.child(Local(&file_tag)).map(|file| (properties, file)))
+                .expect("audio or video file marker");
+            let link = rels.by_id(file.attr("r:link").expect("file link")).expect("file relationship");
+            let media = properties.child(Local("extLst")).and_then(|ext| ext.find(Local("media"))).expect("embedded media marker");
+            let embed = rels.by_id(media.attr("r:embed").expect("media embed")).expect("media relationship");
+            assert_eq!(link.kind(), kind);
+            assert_eq!(embed.kind(), "media");
+            assert!(!link.external && !embed.external);
+            assert_eq!(link.target, embed.target);
+            assert!(link.target.ends_with(".webm"));
+            assert_eq!(package.get(&link.target), Some(original));
+
+            let mime = format!("{kind}/webm");
+            assert_eq!(types.of(&link.target), Some(mime.as_str()));
+            if mime != default_mime {
+                let part_name = format!("/{}", link.target);
+                assert_eq!(overrides[0].attr("PartName"), Some(part_name.as_str()));
+                assert_eq!(overrides[0].attr("ContentType"), Some(mime.as_str()));
+            }
+
+            let clip = reopened.slides[0]
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.kind {
+                    ShapeKind::Media(clip) if clip.video == is_video => Some(clip),
+                    _ => None,
+                })
+                .expect("reopened media keeps its audio or video classification");
+            let item = reopened.media(clip.media).expect("reopened media bytes");
+            assert_eq!(item.content_type, mime);
+            assert_eq!(item.data.as_slice(), original);
+        }
+        assert_eq!(reopened.slides[0].shapes.iter().filter(|shape| matches!(shape.kind, ShapeKind::Media(_))).count(), clips.len());
+    }
+}
+
 fn zip_has_payload(bytes: &[u8], payload: &[u8]) -> bool {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
     for i in 0..z.len() {
@@ -369,6 +451,39 @@ fn an_alternate_content_model_keeps_the_glb_and_its_poster() {
         assert_eq!(model_item.content_type, "model/gltf-binary");
         assert_eq!(q.media(*poster_id).expect("poster").data.as_ref(), poster.as_slice());
     }
+}
+
+/// A missing 3-D model part makes the reader import the fallback picture. The picture after
+/// the `AlternateContent` must still map to its own shape, or its Cameo marker lands on the
+/// fallback.
+#[test]
+fn a_missing_model_fallback_does_not_shift_a_later_cameo() {
+    let poster = png([40, 80, 120]);
+    let fallback = r#"<p:pic><p:nvPicPr><p:cNvPr id="5" name="Model poster"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#;
+    let camera = r#"<p:pic><p:nvPicPr><p:cNvPr id="6" name="Camera 2"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/><a:extLst><a:ext uri="{51228E76-BA90-4043-B771-695A4F85340A}"><alf:liveFeedProps xmlns:alf="http://schemas.microsoft.com/office/drawing/2021/livefeed"/></a:ext></a:extLst></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#;
+    let frame = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" Requires="am3d"><p:contentPart r:id="rIdModel"><p:nvContentPartPr><p:cNvPr id="4" name="Missing model"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm></p:contentPart></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>{camera}"#
+    );
+    let bytes = with_parts(&[("ppt/media/poster.png", poster.clone())], |name, s| {
+        if name == "ppt/slides/slide1.xml" {
+            s.replacen("</p:spTree>", &format!("{frame}</p:spTree>"), 1)
+        } else if name == "ppt/slides/_rels/slide1.xml.rels" {
+            s.replacen(
+                "</Relationships>",
+                r#"<Relationship Id="rIdModel" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="../media/missing.glb"/><Relationship Id="rIdPoster" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/poster.png"/></Relationships>"#,
+                1,
+            )
+        } else {
+            s
+        }
+    });
+    let p = deckcraft_pptx::import(&bytes).expect("import");
+    let fallback = by_name(&p, "Model poster");
+    assert!(!fallback.is_cameo(), "the fallback picture kept the next picture's marker");
+    let camera = by_name(&p, "Camera 2");
+    assert!(camera.is_cameo(), "the Cameo marker stayed on its own picture");
+    assert_eq!(camera.cameo.as_ref().map(|c| c.live), Some(true));
+    assert!(matches!(fallback.kind, ShapeKind::Picture { .. }), "the missing model falls back to its picture");
 }
 
 #[test]

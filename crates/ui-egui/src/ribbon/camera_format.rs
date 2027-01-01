@@ -8,6 +8,7 @@ mod camera;
 mod size;
 mod styles;
 use super::{Icon, SlideApp, Ui};
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use serde_json::{Value, json};
 
 /// The Cameos in the selection, in selection order. The tab also shows for a mixed selection, so a
@@ -16,18 +17,20 @@ pub(super) fn cameo_ids(app: &SlideApp) -> Vec<u32> {
     app.session.active().map(|st| st.selected_shapes().iter().filter(|s| s.is_cameo()).map(|s| s.id.0).collect()).unwrap_or_default()
 }
 
-/// The Camera Format tab, in PowerPoint's group order.
-pub(super) fn camera_format(app: &mut SlideApp, ui: &mut Ui) {
-    camera::camera_section(app, ui);
-    styles::styles_section(app, ui);
-    accessibility::accessibility_section(app, ui);
-    arrange::arrange_section(app, ui);
-    size::size_section(app, ui);
+/// The Camera Format tab, in PowerPoint's group order. Each section is its own ribbon group so
+/// the scrolling row can bring any one of them into view instead of clipping one wide group.
+pub(super) fn camera_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("cameraFormat.camera", "Camera", Icon::Cameo.id().into()), |ui| camera::camera_section(app, ui));
+    row.group(RibbonGroup::new("cameraFormat.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| styles::styles_section(app, ui));
+    row.group(RibbonGroup::new("cameraFormat.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
+        accessibility::accessibility_section(app, ui);
+    });
+    row.group(RibbonGroup::new("cameraFormat.arrange", "Arrange", Icon::AlignObjects.id().into()), |ui| arrange::arrange_section(app, ui));
+    row.group(RibbonGroup::new("cameraFormat.size", "Size", Icon::SlideSize.id().into()), |ui| size::size_section(app, ui));
 }
 
-// The Camera Format sections paint their own groups with the ribbon's original egui widgets. The
-// upstream shell wraps the tab's body in one `RibbonGroup`; these helpers reproduce the original
-// group layout, split arrows, accessible names and steppers the section tests exercise.
+// The sections paint their own controls with the ribbon's original egui widgets. These helpers
+// reproduce the original layouts, split arrows, accessible names and steppers.
 
 pub(super) fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     widgets::group(ui, add)
@@ -80,20 +83,8 @@ pub(super) fn small_button_ex(
     widgets::small_button_ex(ui, icon, label, on, selected, split)
 }
 
-pub(super) fn small_button_split(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    main_on: bool,
-    arrow_on: bool,
-    selected: bool,
-) -> (egui::Response, Option<egui::Response>) {
-    widgets::small_button_split(ui, icon, label, main_on, arrow_on, selected)
-}
-
 pub(super) fn menu_item(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, id: &str, p: Value) {
     let en = enabled(app, id);
-    let label = tl!(label);
     let r = widgets::small_button(ui, icon, label, en, false);
     if r.clicked() {
         run(app, id, p);
@@ -112,7 +103,7 @@ pub(super) fn rotate_menu(app: &mut SlideApp, ui: &mut Ui) {
     menu_item(app, ui, Icon::FlipV, "Flip Vertical", "arrange.flipVertical", json!({}));
     menu_item(app, ui, Icon::FlipH, "Flip Horizontal", "arrange.flipHorizontal", json!({}));
     ui.separator();
-    if ui.add_enabled(enabled(app, "arrange.rotateRight"), egui::Button::new(tl!("More Rotation Options…"))).clicked() {
+    if ui.add_enabled(enabled(app, "arrange.rotateRight"), egui::Button::new("More Rotation Options…")).clicked() {
         run(app, "view.pane", json!({"pane": "format", "tab": "size"}));
         ui.close();
     }
@@ -181,7 +172,7 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
         let r = big_button(ui, Icon::AlignObjects, "Align", sel);
         egui::Popup::menu(&r).show(|ui| align_menu(app, ui));
         rows(ui, |ui| {
-            let (main, arrow) = small_button_split(ui, Icon::Group, "Group", enabled(app, "arrange.group"), true, false);
+            let (main, arrow) = small_button_ex(ui, Icon::Group, "Group", sel, false, true);
             if main.clicked() {
                 run(app, "arrange.group", json!({}));
             }
@@ -214,10 +205,6 @@ pub(super) mod widgets {
     const RIBBON_H: f32 = 66.0;
     const SPLIT_ARROW_W: f32 = 14.0;
 
-    fn focus_ring(painter: &egui::Painter, rect: Rect, t: &Tokens) {
-        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-    }
-
     fn bg(ui: &Ui, r: &Response, selected: bool, t: &Tokens) -> Option<Color32> {
         if !r.sense.senses_click() && !r.sense.senses_drag() {
             return None;
@@ -247,35 +234,33 @@ pub(super) mod widgets {
 
     pub(super) fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, split: bool, selected: bool) -> (Response, Option<Response>) {
         let t = Tokens::get(ui.ctx());
-        let label = tl!(label);
         let font = theme::font(11.0);
         let lines: Vec<&str> = wrap_label(label);
         let text_w = lines.iter().map(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), t.text).size().x)).fold(0.0f32, f32::max);
         let w = big_button_width(text_w, split);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, RIBBON_H - 2.0), if enabled { Sense::click() } else { Sense::hover() });
         let spoken = label.replace('\n', " ");
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, spoken.as_str()));
+        resp.widget_info(|| {
+            if selected {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, true, &spoken)
+            } else {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, &spoken)
+            }
+        });
         let painter = ui.painter_at(rect.expand(1.0));
         let arrow_rect = split.then(|| split_arrow_rect(rect));
         let main_resp = resp.clone();
         let arrow_resp = arrow_rect.map(|r| ui.interact(r, resp.id.with("arrow"), if enabled { Sense::click() } else { Sense::hover() }));
         if split && let Some(a) = &arrow_resp {
-            let arrow_name = crate::i18n::fmt(tl!("{name} options"), &[("name", spoken.as_str())]);
-            a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, arrow_name.as_str()));
+            a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{spoken} options")));
         }
         if let Some(c) = bg(ui, &main_resp, selected, &t) {
             painter.rect_filled(rect, CornerRadius::same(4), c);
         }
-        if main_resp.has_focus() {
-            focus_ring(&painter, rect, &t);
-        }
-        if let (Some(ar), Some(a)) = (arrow_rect, &arrow_resp) {
-            if let Some(c) = bg(ui, a, false, &t) {
-                painter.rect_filled(ar, CornerRadius::same(4), c);
-            }
-            if a.has_focus() {
-                focus_ring(&painter, ar, &t);
-            }
+        if let (Some(ar), Some(a)) = (arrow_rect, &arrow_resp)
+            && let Some(c) = bg(ui, a, false, &t)
+        {
+            painter.rect_filled(ar, CornerRadius::same(4), c);
         }
         let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.min.y + 19.0), vec2(30.0, 30.0));
         icons::paint(&painter, icon_rect, icon, t.text, !enabled);
@@ -291,6 +276,10 @@ pub(super) mod widgets {
         if split {
             let chevron_y = rect.min.y + 39.0 + 12.5 * lines.len().saturating_sub(1) as f32 + 7.0;
             chevron(&painter, pos2(rect.max.x - 7.0, chevron_y), 3.0, col);
+        }
+        focus_ring(&painter, label_rect, &main_resp, &t);
+        if let (Some(ar), Some(a)) = (arrow_rect, &arrow_resp) {
+            focus_ring(&painter, ar, a, &t);
         }
         (if split { main_resp } else { resp }, arrow_resp)
     }
@@ -325,46 +314,39 @@ pub(super) mod widgets {
         p.line_segment([pos2(c.x, c.y + s * 0.5), pos2(c.x + s, c.y - s * 0.5)], Stroke::new(1.2, col));
     }
 
+    /// The custom controls paint themselves, so they must paint the keyboard-focus ring the
+    /// standard egui buttons would have drawn.
+    fn focus_ring(painter: &egui::Painter, rect: Rect, response: &Response, t: &Tokens) {
+        if response.has_focus() {
+            painter.rect_stroke(rect.shrink(1.0), CornerRadius::same(3), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+        }
+    }
+
     pub(super) fn small_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> Response {
         small_button_ex(ui, icon, label, enabled, selected, false).0
     }
 
     pub(super) fn small_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool, split: bool) -> (Response, Option<Response>) {
-        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, enabled, selected, split)
+        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, split)
     }
 
-    pub(super) fn small_button_split(
-        ui: &mut Ui,
-        icon: Icon,
-        label: &str,
-        main_enabled: bool,
-        arrow_enabled: bool,
-        selected: bool,
-    ) -> (Response, Option<Response>) {
-        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, main_enabled, arrow_enabled, selected, true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn small_button_named(
         ui: &mut Ui,
         icon: Icon,
         label: &str,
         name: &str,
         enabled: bool,
-        arrow_enabled: bool,
         selected: bool,
         split: bool,
     ) -> (Response, Option<Response>) {
         let t = Tokens::get(ui.ctx());
-        let label = tl!(label);
-        let name = tl!(name);
         let font = theme::font(12.0);
         let tw = if label.is_empty() { 0.0 } else { ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0 };
         let arrow_w = if split { 12.0 } else { 0.0 };
         let w = 24.0 + tw + arrow_w;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), if enabled && !split { Sense::click() } else { Sense::hover() });
         if !name.is_empty() && !split {
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, name));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
         }
         let painter = ui.painter_at(rect);
         let main_rect = Rect::from_min_max(rect.min, pos2(rect.max.x - arrow_w, rect.max.y));
@@ -374,29 +356,26 @@ pub(super) mod widgets {
             ui.interact(
                 Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max),
                 resp.id.with("a"),
-                if arrow_enabled { Sense::click() } else { Sense::hover() },
+                if enabled { Sense::click() } else { Sense::hover() },
             )
         });
         if split {
-            main_resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, name));
+            main_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
             if let Some(a) = &arrow_resp {
-                let arrow_name = crate::i18n::fmt(tl!("{name} options"), &[("name", name)]);
-                a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, arrow_enabled, arrow_name.as_str()));
+                a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
             }
         }
         if let Some(c) = bg(ui, &main_resp, selected, &t) {
             painter.rect_filled(main_rect, CornerRadius::same(4), c);
         }
-        if main_resp.has_focus() {
-            focus_ring(&painter, main_rect, &t);
+        if let Some(a) = &arrow_resp
+            && let Some(c) = bg(ui, a, false, &t)
+        {
+            painter.rect_filled(Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), CornerRadius::same(4), c);
         }
+        focus_ring(&painter, main_rect, &main_resp, &t);
         if let Some(a) = &arrow_resp {
-            if let Some(c) = bg(ui, a, false, &t) {
-                painter.rect_filled(Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), CornerRadius::same(4), c);
-            }
-            if a.has_focus() {
-                focus_ring(&painter, Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), &t);
-            }
+            focus_ring(&painter, Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), a, &t);
         }
         icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), icon, t.text, !enabled);
         if !label.is_empty() {
@@ -428,7 +407,6 @@ pub(super) mod widgets {
 
     pub(super) fn check_item(ui: &mut Ui, label: &str, enabled: bool, on: bool) -> Response {
         let t = Tokens::get(ui.ctx());
-        let label = tl!(label);
         let font = theme::font(12.0);
         let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(24.0 + tw, 22.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -437,9 +415,7 @@ pub(super) mod widgets {
         if let Some(c) = bg(ui, &resp, false, &t) {
             painter.rect_filled(rect, CornerRadius::same(4), c);
         }
-        if resp.has_focus() {
-            focus_ring(&painter, rect, &t);
-        }
+        focus_ring(&painter, rect, &resp, &t);
         if on {
             icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), Icon::Check, t.text, !enabled);
         }
@@ -448,18 +424,11 @@ pub(super) mod widgets {
     }
 
     pub(super) fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let r = ui.horizontal_top(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             add(ui)
-        });
-        separator(ui);
-        r.inner
-    }
-
-    fn separator(ui: &mut Ui) {
-        let t = Tokens::get(ui.ctx());
-        let (rect, _) = ui.allocate_exact_size(vec2(4.0, RIBBON_H - 6.0), Sense::hover());
-        ui.painter().line_segment([pos2(rect.center().x, rect.min.y + 6.0), pos2(rect.center().x, rect.max.y - 4.0)], Stroke::new(1.0, t.separator));
+        })
+        .inner
     }
 
     pub(super) fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -471,88 +440,64 @@ pub(super) mod widgets {
         .inner
     }
 
-    pub(super) fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
+    #[derive(Clone)]
+    struct SpinnerDraft {
+        ids: Vec<u32>,
+        value: f64,
+        text: String,
+    }
+
+    pub(super) fn spinner(ui: &mut Ui, label: &str, value: f64, step: f64, suffix: &str, width: f32, ids: &[u32]) -> Option<f64> {
         let t = Tokens::get(ui.ctx());
-        let label = tl!(label);
-        let key = ui.scope_id().with(id);
-        let start_key = key.with("start");
-        let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| fmt_num(value, suffix));
+        let key = ui.scope_id().with(label);
+        let mut text: String = ui
+            .data_mut(|d| d.get_temp::<SpinnerDraft>(key))
+            .filter(|d| d.ids.as_slice() == ids && d.value == value)
+            .map_or_else(|| fmt_num(value, suffix), |d| d.text);
         let mut out = None;
-        // The value a spinner arrow steps from: the pending typed edit when it committed in this
-        // same frame, else the shape's current value.
-        let mut base = value;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let value_name = crate::i18n::fmt(tl!("{label} value"), &[("label", label)]);
-            // The baseline is the field's text before this pass edits it: a middle-click paste into
-            // an unfocused field inserts and requests focus in the same pass, and the paste is a
-            // change from the old value that focus loss must commit.
-            let before_edit = text.clone();
-            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(value_name);
+            let r =
+                ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(format!("{label} value"));
             if r.has_focus() {
-                ui.data_mut(|d| {
-                    if d.get_temp::<String>(start_key).is_none() {
-                        d.insert_temp(start_key, before_edit);
-                    }
-                    d.insert_temp(key, text.clone());
-                });
-            } else if r.lost_focus() {
-                ui.data_mut(|d| d.remove::<String>(key));
+                ui.data_mut(|d| d.insert_temp(key, SpinnerDraft { ids: ids.to_vec(), value, text: text.clone() }));
             } else {
-                ui.data_mut(|d| {
-                    d.remove::<String>(key);
-                    d.remove::<String>(start_key);
-                });
+                ui.data_mut(|d| d.remove::<SpinnerDraft>(key));
             }
             if r.lost_focus() {
-                // Commit only an edited value: merely focusing a field (or tabbing through it)
-                // must not submit the rounded display value and change the shape's size.
-                let start = ui.data_mut(|d| {
-                    let start = d.get_temp::<String>(start_key);
-                    d.remove::<String>(start_key);
-                    start
-                });
-                if start.as_deref() != Some(text.as_str()) {
-                    let trimmed = text.trim();
-                    let unit = suffix.trim();
-                    let num = if unit.is_empty() { trimmed } else { trimmed.strip_suffix(unit).map(str::trim_end).unwrap_or(trimmed).trim() };
-                    if let Ok(v) = num.parse::<f64>()
-                        && v.is_finite()
-                    {
-                        out = Some(v);
-                        base = v;
-                    }
-                }
+                out = changed_spinner_value(&text, value, suffix);
             }
             let (rect, _) = ui.allocate_exact_size(vec2(12.0, 22.0), Sense::hover());
-            let up_rect = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.center().y));
-            let up = ui.interact(up_rect, key.with("up"), Sense::click());
-            let up_name = crate::i18n::fmt(tl!("Increase {label}"), &[("label", label)]);
-            up.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, up_name.as_str()));
-            if up.has_focus() {
-                focus_ring(ui.painter(), up_rect, &t);
-            }
-            let down_rect = Rect::from_min_max(pos2(rect.min.x, rect.center().y), rect.max);
-            let down = ui.interact(down_rect, key.with("dn"), Sense::click());
-            let down_name = crate::i18n::fmt(tl!("Decrease {label}"), &[("label", label)]);
-            down.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, down_name.as_str()));
-            if down.has_focus() {
-                focus_ring(ui.painter(), down_rect, &t);
-            }
+            let up = ui.interact(Rect::from_min_max(rect.min, pos2(rect.max.x, rect.center().y)), key.with("up"), Sense::click());
+            up.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Increase {label}")));
+            let down = ui.interact(Rect::from_min_max(pos2(rect.min.x, rect.center().y), rect.max), key.with("dn"), Sense::click());
+            down.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Decrease {label}")));
             let p = ui.painter();
+            focus_ring(p, up.rect, &up, &t);
+            focus_ring(p, down.rect, &down, &t);
             let c = rect.center();
             p.line_segment([pos2(c.x - 3.0, c.y - 3.0), pos2(c.x, c.y - 6.0)], Stroke::new(1.0, t.text_dim));
             p.line_segment([pos2(c.x, c.y - 6.0), pos2(c.x + 3.0, c.y - 3.0)], Stroke::new(1.0, t.text_dim));
             p.line_segment([pos2(c.x - 3.0, c.y + 3.0), pos2(c.x, c.y + 6.0)], Stroke::new(1.0, t.text_dim));
             p.line_segment([pos2(c.x, c.y + 6.0), pos2(c.x + 3.0, c.y + 3.0)], Stroke::new(1.0, t.text_dim));
             if up.clicked() {
-                out = Some(base + step);
+                out = Some(value + step);
             }
             if down.clicked() {
-                out = Some(base - step);
+                out = Some(value - step);
             }
         });
         out
+    }
+
+    /// The value a spinner draft changes to, or `None` when it was not actually edited (a focus
+    /// visit or a retyped value that still formats identically). Only the shown unit suffix is
+    /// removed; the rest must parse as one finite number, so exponent notation stays significant.
+    fn changed_spinner_value(text: &str, current: f64, suffix: &str) -> Option<f64> {
+        let trimmed = text.trim();
+        let number = trimmed.strip_suffix(suffix.trim()).unwrap_or(trimmed).trim();
+        let value = number.parse::<f64>().ok().filter(|value| value.is_finite())?;
+        (fmt_num(value, suffix) != fmt_num(current, suffix)).then_some(value)
     }
 
     fn fmt_num(v: f64, suffix: &str) -> String {
@@ -571,16 +516,12 @@ pub(super) mod galleries {
 
     pub(super) fn shapes_gallery(ui: &mut Ui) -> Option<&'static str> {
         let mut picked = None;
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-            ui.vertical(|ui| {
-                // The shared preset catalog (the freeform drawing tools are not presets and are
-                // not part of it): every shape a Cameo can take, not only three.
-                for preset in deckcraft_geom::preset::CATALOG {
-                    if ui.button(tl!(preset.label)).clicked() {
-                        picked = Some(preset.name);
-                    }
+        ui.vertical(|ui| {
+            for (name, label) in [("rect", "Rectangle"), ("ellipse", "Ellipse"), ("roundRect", "Rounded Rectangle")] {
+                if ui.button(label).clicked() {
+                    picked = Some(name);
                 }
-            });
+            }
         });
         picked
     }
@@ -595,7 +536,7 @@ pub(super) mod galleries {
             ("No Soft Edges", json!({"softEdges": 0.0, "ids": ids})),
             ("Bevel", json!({"bevel": "circle", "ids": ids})),
         ] {
-            if ui.button(tl!(label)).clicked() {
+            if ui.button(label).clicked() {
                 run(app, "shape.effects", params);
             }
         }
@@ -603,8 +544,7 @@ pub(super) mod galleries {
 
     pub(super) fn outline_menu(app: &mut SlideApp, ui: &mut Ui, _scheme: &deckcraft_color::ColorScheme, ids: &[u32]) {
         for color in ["tx1", "accent1", "accent2"] {
-            let label = crate::i18n::fmt(tl!("Color {color}"), &[("color", color)]);
-            if ui.button(label).clicked() {
+            if ui.button(format!("Color {color}")).clicked() {
                 app.last_outline = json!(color);
                 run(app, "shape.line", json!({"color": color, "ids": ids}));
             }
@@ -615,7 +555,7 @@ pub(super) mod galleries {
             ("2.25 pt", json!({"width": 2.25, "ids": ids})),
             ("Dashed", json!({"dash": "dash", "ids": ids})),
         ] {
-            if ui.button(tl!(label)).clicked() {
+            if ui.button(label).clicked() {
                 run(app, "shape.line", params);
             }
         }

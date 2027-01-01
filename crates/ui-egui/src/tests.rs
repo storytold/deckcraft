@@ -31,18 +31,6 @@ fn control_harness(
     (h, tx)
 }
 
-/// `show.record` starts the take through a UI request, so the Record view has to begin it: a take
-/// that was never captured is discarded by `save_take` when the show ends.
-#[test]
-fn a_recording_started_by_a_command_is_captured() {
-    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
-    harness.state_mut().run("show.record", json!({"from": 0})).unwrap();
-    harness.run_steps(3);
-    let show = harness.state().show.as_ref().expect("the command started the show");
-    assert!(show.record, "it is a recording, not a plain show");
-    assert!(show.record_view.captured, "the take is captured, so save_take keeps it");
-}
-
 fn shape_rot(app: &SlideApp) -> f64 {
     let d = app.session.active().unwrap();
     let id = d.selection.shapes[0];
@@ -120,6 +108,42 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
         })
         .filter(|path| files.file(path).is_some())
         .collect()
+}
+
+#[test]
+fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
+    fn two_slide_outline() -> Session {
+        let mut session = Session::with_new();
+        for (title, body) in [("First", "Overview"), ("Second", "Details\n\tExample")] {
+            session.execute("slide.new", &json!({"layout": "titleAndContent", "title": title, "body": body})).unwrap();
+        }
+        session.execute("slide.delete", &json!({"index": 0})).unwrap();
+        session
+    }
+
+    let crlf = b"First\r\n\tOverview\r\nSecond\r\n\tDetails\r\n\t\tExample\r\n";
+    let lf = b"First\n\tOverview\nSecond\n\tDetails\n\t\tExample\n";
+    let browser = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut h = files_harness(two_slide_outline(), browser.clone());
+    assert!(h.state_mut().export_as("outline", json!({})));
+    h.run_steps(2);
+    let paths = downloaded(&browser);
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].extension().unwrap(), "txt");
+    assert_eq!(browser.file(&paths[0]).unwrap().as_slice(), crlf);
+
+    let names = ["outline.TXT", "outline.md", "outline"];
+    let desktop = Arc::new(ScriptedFiles::answering(names.map(|name| Picked::Saved { path: name.into(), file_type: None })));
+    let mut h = files_harness(two_slide_outline(), desktop.clone());
+    let original = h.state().session.active().unwrap().path.clone();
+    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), lf.as_slice()]) {
+        let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
+        assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
+        assert_eq!(desktop.file(std::path::Path::new(name)).unwrap().as_slice(), expected);
+    }
+    let active = h.state().session.active().unwrap();
+    assert_eq!(active.path, original);
+    assert!(active.is_dirty());
 }
 
 /// A PNG may omit the background; JPEG remains opaque.
@@ -346,6 +370,42 @@ fn home_shows_the_start_screen_over_the_open_presentation() {
     harness.run_steps(2);
     assert!(!harness.state().backstage_open(), "a new presentation leaves Home");
     assert_eq!(harness.state().session.documents().len(), 2);
+}
+
+/// #2652: Ctrl+= is subscript while text is selected, but with the File view open it must not
+/// format the slide behind it.
+#[test]
+fn ctrl_equal_in_the_file_view_does_not_format_the_hidden_slide() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Hello".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let baseline = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline
+    };
+    let before = baseline(&h);
+    h.state_mut().run("app.home", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().backstage_open());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    assert_eq!(baseline(&h), before, "Ctrl+= in the File view formats nothing behind it");
+
+    // The same chord subscripts the selected shape in the normal view.
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.set", &json!({"id": title.0, "text": "Hello"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [title.0]})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    let baseline =
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline;
+    assert!(baseline.is_some_and(|b| b < 0.0), "Ctrl+= subscripts the selected text on the slide");
 }
 
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
@@ -1278,57 +1338,6 @@ fn mouse_wheel_over_a_zoomed_canvas_pans_and_outside_the_canvas_does_not_navigat
     assert_eq!(slide_at(h.state()), 0, "wheel input outside the canvas is ignored");
 }
 
-/// Closing the recording's deck while another deck stays open ends its show through the closed
-/// destination path: the take is reported as not saved, the microphone stops, and nothing is
-/// written to the remaining deck.
-#[test]
-fn closing_the_recording_deck_reports_the_take_not_saved() {
-    let mut session = Session::with_new();
-    session.execute("file.new", &json!({})).unwrap();
-    session.set_active(0);
-    let mut h = crate::test_harness::harness(session, Services::default());
-    h.state_mut().run("show.record", json!({"from": 0})).unwrap();
-    h.run_steps(3);
-    assert!(h.state().show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the take started");
-    h.state_mut().session.close_document(0);
-    h.run_steps(2);
-    assert!(h.state().show.is_none(), "the closed deck's show is dropped");
-    let status = h.state().status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
-    assert!(status.contains("closed") && status.contains("not saved"), "the loss is reported: {status}");
-    let doc = h.state().session.active().unwrap().doc.clone();
-    assert!(
-        !doc.slides[0].shapes.iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Media(c) if c.narration)),
-        "nothing is saved to the remaining deck"
-    );
-}
-
-/// Every invalid control `show.start` destination is refused before the current take is
-/// finalized: the recording stays open, capturing, with nothing written to its deck.
-#[test]
-fn a_refused_control_show_start_keeps_the_recording_take() {
-    let session = Session::with_new();
-    let (mut h, tx) = control_harness(session);
-    let ctx = h.ctx.clone();
-    h.state_mut().run("show.record", json!({"from": 0})).unwrap();
-    h.run_steps(3);
-    assert!(h.state().show.as_ref().is_some_and(|s| s.record && s.capturing && s.record_view.captured), "the take started");
-    let before = h.state().show.as_ref().unwrap().clock_snapshot();
-    for params in [json!({"from": -1}), json!({"custom": "Missing"})] {
-        let (req, reply) = craft::automation::control::ControlRequest::new("show.start", params);
-        tx.send(req).unwrap();
-        h.state_mut().raw_input_hook(&ctx, &mut egui::RawInput::default());
-        let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
-        assert_eq!(answer["ok"], false, "{answer}");
-        let show = h.state().show.as_ref().expect("the take's show stays open");
-        assert!(show.record && show.capturing && show.record_view.captured, "the invalid start did not finalize the take");
-        assert_eq!(show.clock_snapshot(), before, "the recording clocks were not reset");
-    }
-    assert!(
-        h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
-        "nothing was saved to the deck"
-    );
-}
-
 /// An indexed show request refuses non-indices and slides beyond the deck.
 #[test]
 fn show_start_refuses_a_from_that_is_not_a_slide() {
@@ -1361,6 +1370,22 @@ fn show_start_refuses_a_from_that_is_not_a_slide() {
     let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(h.state().show.as_ref().map(|s| (s.state.slide, s.reading)), Some((2, true)));
+}
+
+#[test]
+fn show_start_refuses_record_with_rehearse() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let (mut h, tx) = control_harness(s);
+    let ctx = h.ctx.clone();
+    h.run_steps(2);
+    let (req, reply) = craft::automation::control::ControlRequest::new("show.start", json!({"record": true, "rehearse": true}));
+    tx.send(req).unwrap();
+    h.state_mut().raw_input_hook(&ctx, &mut egui::RawInput::default());
+    let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(answer.to_string().contains("record") && answer.to_string().contains("rehearse"), "{answer}");
+    assert!(h.state().show.is_none());
 }
 
 /// The pen is drawing. A flick must not turn the page out from under the stroke.
@@ -1498,6 +1523,8 @@ fn input_target_changes_retract_a_queued_click() {
         "scroll",
         "document",
         "document return",
+        // Translated labels have other widths, so the same point can be another ribbon button (#2236 review).
+        "language",
     ] {
         let mut h = crate::test_harness::harness_with(
             Session::with_new(),
@@ -1569,6 +1596,10 @@ fn input_target_changes_retract_a_queued_click() {
                     }
                 }
                 assert_ne!(crate::ribbon::scroll_position(h.state(), &ctx), before, "the real ribbon arrow scrolls its row");
+            }
+            "language" => {
+                crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tInsert\tEinfügen\n");
+                h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
             }
             "document" | "document return" => {
                 h.state_mut().run("file.new", json!({})).unwrap();
@@ -1675,45 +1706,6 @@ fn hidden_viewport_advances_show_and_presenter_clocks_from_logic() {
     assert_eq!(resumed.state.slide, 1);
     assert!((resumed.presenter_elapsed(20.0) - 10.0).abs() < 1e-9);
     assert!((resumed.clock_snapshot().slide_start - 12.0).abs() < 1e-9);
-}
-
-/// A hidden show advances the deck it started on even after another presentation became active:
-/// switching tabs does not lend the hidden show the active deck's slides or timings.
-#[test]
-fn a_hidden_show_advances_its_own_deck_after_a_tab_switch() {
-    fn raw_at(time: f64, minimized: bool, occluded: bool) -> egui::RawInput {
-        let mut raw = egui::RawInput { time: Some(time), ..Default::default() };
-        raw.viewports.insert(
-            egui::ViewportId::ROOT,
-            egui::ViewportInfo { minimized: Some(minimized), occluded: Some(occluded), native_pixels_per_point: Some(1.0), ..Default::default() },
-        );
-        raw
-    }
-    let mut session = Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    session.execute("transition.timing", &json!({"index": 0, "after": 1000})).unwrap();
-    session.execute("transition.timing", &json!({"index": 1, "after": null})).unwrap();
-    session.execute("file.new", &json!({})).unwrap();
-    let b_index = session.active_index().unwrap();
-    session.set_active(0);
-    let mut harness = crate::test_harness::harness(session, Services::default());
-    let ctx = harness.ctx.clone();
-    let app = harness.state_mut();
-    app.start_show(0, false);
-    ctx.run_ui(raw_at(10.0, false, false), |ui| {
-        app.logic(ui.ctx());
-        app.ui(ui);
-    })
-    .drop_without_applying_deltas();
-    let start = app.show.as_ref().expect("show started").clock_snapshot();
-    let t0 = web_time::Instant::now();
-    app.show.as_mut().expect("show started").observe_visible_frame(10.0, t0);
-    app.session.set_active(b_index);
-    let _ = ctx.run_logic(&raw_at(12.0, true, false), |ctx| app.tick_hidden_show(ctx, t0 + std::time::Duration::from_secs(2)));
-    let hidden = app.show.as_ref().expect("hidden show");
-    assert_eq!(hidden.state.slide, 1, "the show's own After transition advances while another tab is active");
-    assert!((hidden.clock_snapshot().slide_start - 12.0).abs() < 1e-9, "the visible frame at 10 s anchored the clock: {start:?}");
-    assert_eq!(app.session.active_index(), Some(b_index), "the user's active tab stays put");
 }
 
 /// A visible window can receive an overdue logic-only pass before the next paint. That pass
@@ -1924,28 +1916,242 @@ fn interface_text_in_every_shipped_script_has_ink() {
     h.run_steps(1);
 }
 
-/// A background insertion before the saved slide keeps the user's selection on the same slide
-/// by identity, not on whichever slide now sits at its old index.
+/// #2128: the ribbon reads the installed system clipboard, not the internal copy.
 #[test]
-fn a_background_insert_restores_the_saved_slide_by_identity() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &json!({})).unwrap();
-    s.execute("slide.new", &json!({})).unwrap();
-    let st = s.active().unwrap();
-    let doc_uid = st.uid;
-    let ids: Vec<deckcraft_model::SlideId> = st.doc.slides.iter().map(|sl| sl.id).collect();
-    let saved = ids[2];
-    let place = ids[0];
-    let place_instance = st.doc.slides.iter().find(|sl| sl.id == place).expect("place slide").instance_id();
-    s.execute("file.new", &json!({})).unwrap();
-    let other_uid = s.active().unwrap().uid;
-    let mut app = crate::test_harness::test_app(s, Services::default());
-    let target = crate::FileTarget::Document { doc: doc_uid, place: crate::state::FilePlace::Slide { id: place, instance: place_instance } };
-    app.execute_on_target(&target, "Duplicate", "slide.duplicate", &json!({})).expect("duplicate slide");
-    let restored = app.session.documents().iter().find(|d| d.uid == doc_uid).expect("target document");
-    let now = restored.doc.slide_index(saved).expect("saved slide still exists");
-    assert_eq!(now, 3, "duplicating after the place shifted the saved slide to index 3");
-    assert_eq!(restored.selection.slide, now, "the selection follows the saved slide identity");
-    assert_eq!(restored.doc.slides[now].id, saved);
-    assert_eq!(app.session.active().unwrap().uid, other_uid, "the user stays in their document");
+fn ribbon_paste_pastes_the_system_clipboard_over_the_selection() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Hello".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("From another app".into())]).unwrap(), Written::Written);
+    // The stacked split button's icon is its main action; its label below opens the menu.
+    let paste = h.get_by_role_and_label(egui::accesskit::Role::Button, "Paste").rect();
+    let at = egui::pos2(paste.center().x, paste.top() + paste.height() * 0.25);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.event(button(true));
+    h.event(button(false));
+    // The click asks the window for the clipboard; the platform answers with a Paste event.
+    h.run_steps(2);
+    h.event(egui::Event::Paste("From another app".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "From another app");
+}
+
+#[test]
+fn requested_paste_and_match_formatting_takes_no_picture_and_keeps_copied_text() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Keep me".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(
+        clipboard.offer(&[ClipItem::Html("<p><b>Plain words</b></p>".into()), ClipItem::Text("Plain words".into())]).unwrap(),
+        Written::Written
+    );
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    let body = h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap();
+    assert_eq!(body.text(), "Plain words");
+    assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold != Some(true)));
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap(), Written::Written);
+    let before = h.state().session.active().unwrap().doc.slides[0].shapes.len();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Plain words");
+    // No request survives the command: this independent paste, with text editing ended, is an ordinary picture paste.
+    h.state_mut().session.execute("text.exit", &json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before + 1);
+}
+
+#[test]
+fn an_unanswered_text_only_request_does_not_drop_a_later_picture_and_textless_copies_delete_nothing() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    assert_eq!(clipboard.offer(&[ClipItem::Text("".into())]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    let before = h.state().session.active().unwrap().doc.slides[0].shapes.len();
+    assert_eq!(clipboard.offer(&[ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)))]).unwrap(), Written::Written);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shapes.len(), before + 1);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Keep me".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    assert_eq!(clipboard.offer(&[ClipItem::Text("\u{2060}".into())]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Keep me");
+}
+
+/// A host with no readable system clipboard (the web app) still pastes the text last copied inside DeckCraft.
+#[test]
+fn paste_and_match_formatting_falls_back_to_the_text_copied_inside_the_app() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let _ = ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Text("".into())]).unwrap();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Copied");
+}
+
+/// A picture copied elsewhere after text was copied inside the app is not replaced by the stale in-app text.
+#[test]
+fn paste_and_match_formatting_ignores_the_in_app_text_when_the_clipboard_holds_a_picture() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Copied".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.copy", &json!({})).unwrap();
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let image = ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    assert_eq!(ClipboardHandle::of(&h.ctx).offer(&[image]).unwrap(), Written::Written);
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Replaced");
+}
+
+/// On macOS a press on the empty status bar and a drag moves the window, as the title bar does.
+#[test]
+fn a_drag_on_the_macos_status_bar_moves_the_window() {
+    // A native window can take window commands; the default test shell cannot, so it would refuse the move.
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().inset_titlebar = true;
+    h.run_steps(4);
+    // The free stretch after the slide counter, before the language link and the controls.
+    let from = egui::pos2(150.0, h.get_by_label("Window status bar").rect().center().y);
+    let to = from + egui::vec2(0.0, -60.0);
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(to),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .expect("the home window's output")
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag));
+    }
+    assert!(started, "the status bar starts the window drag");
+}
+
+/// Where the system or the app's own title bar moves the window (Windows, Linux), the status bar does not.
+#[test]
+fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(4);
+    assert!(h.query_by_label("Window status bar").is_none(), "no drag surface without the macOS frame");
+    let from = egui::pos2(150.0, h.get_by_label("Zoom").rect().center().y);
+    let to = from + egui::vec2(0.0, -60.0);
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(to),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "the status bar does not start a window drag");
+}
+
+#[test]
+fn title_bar_appearance_button_names_current_state_and_switches() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    h.get_by_role_and_label(Role::Button, "Light appearance, switch to dark").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Dark);
+    assert!(h.query_by_role_and_label(Role::Button, "Light appearance, switch to dark").is_none());
+    h.get_by_role_and_label(Role::Button, "Dark appearance, switch to light").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+}
+
+/// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
+/// window keeps its place.
+#[test]
+fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), |platform| {
+        let shell = std::mem::take(&mut platform.install.shell_info);
+        platform.install.shell_info = shell.clone().caps(shell.caps | craft::host::target::Caps::WINDOW_COMMANDS);
+    });
+    h.state_mut().inset_titlebar = true;
+    h.run_steps(4);
+    let from = h.get_by_label("Zoom").rect().center();
+    let mut started = false;
+    for event in [
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerMoved(from + egui::vec2(30.0, 0.0)),
+        egui::Event::PointerMoved(from + egui::vec2(60.0, 0.0)),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+        started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
+    }
+    assert!(!started, "a drag on the zoom slider does not move the window");
+    assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
+}
+
+#[test]
+fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
+    // #1305: the install-location hint was a status message, which opening the file Finder
+    // launched the app with clears.
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    let app = harness.state_mut();
+    app.set_standing_status("move me to Applications");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
+    app.set_status("Recovered 1 unsaved presentation");
+    assert_eq!(app.shown_status().as_deref(), Some("Recovered 1 unsaved presentation"));
+    app.note_recent("/tmp/talk.pptx");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
 }

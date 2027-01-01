@@ -1,9 +1,8 @@
 //! Reset zeroes the capture clock; Undo puts back the value Reset replaced.
 use egui::Ui;
 
-use super::super::{RecordControl, RecordView, ui_control};
+use super::super::RecordView;
 use super::button;
-use crate::show::Show;
 
 /// Whether the clock holds a value Reset replaced, so Undo can put it back.
 pub(super) fn undo_enabled(rec: &RecordView) -> bool {
@@ -11,19 +10,21 @@ pub(super) fn undo_enabled(rec: &RecordView) -> bool {
 }
 
 /// Draw Reset and Undo. Returns whether either was clicked this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, ui_caller: bool) -> bool {
+pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, now: f64) -> bool {
     let mut clicked = false;
 
-    if button(ui, crate::tl!("Reset"), true).on_hover_text(crate::tl!("Reset the capture clock")).clicked() {
-        clicked |= ui_control(show, rec, RecordControl::Reset, now, ui_caller);
+    if button(ui, "Reset", true).on_hover_text("Reset the capture clock").clicked() {
+        rec.reset(now);
+        clicked = true;
     }
 
     // Undo is only live while a Reset value is stored; a second Undo has nothing to put back.
     let undo = ui
-        .add_enabled(undo_enabled(rec), egui::Button::new(egui::RichText::new(crate::tl!("Undo")).size(13.0)).frame(false))
-        .on_hover_text(crate::tl!("Restore the clock from before Reset"));
+        .add_enabled(undo_enabled(rec), egui::Button::new(egui::RichText::new("Undo").size(13.0)).frame(false))
+        .on_hover_text("Restore the clock from before Reset");
     if undo.clicked() {
-        clicked |= ui_control(show, rec, RecordControl::Undo, now, ui_caller);
+        rec.undo(now);
+        clicked = true;
     }
 
     clicked

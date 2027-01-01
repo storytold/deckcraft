@@ -1,6 +1,6 @@
 use super::presenter::NOTES_STEP;
 use super::zoom::toggle_blank;
-use super::{Blank, Show, ShowZoomInputs};
+use super::{Blank, MicSlot, Show, ShowZoomInputs, before_slide_change_with};
 use deckcraft_model::Presentation;
 use std::sync::Arc;
 
@@ -113,6 +113,19 @@ pub(crate) enum ShowCommands {
     Digit9,
 }
 
+impl ShowCommands {
+    /// Whether the command still works in a window while its slide grid is open: the grid covers the slide, not the
+    /// timer, and a presenter's grid leaves the audience's screen in view.
+    pub(crate) fn works_over_grid(self, window: ShowWindow) -> bool {
+        use ShowCommands::*;
+        match self {
+            Grid | Cancel | Back | Timer | TimerReset | End => true,
+            Black | White => window == ShowWindow::Presenter,
+            _ => false,
+        }
+    }
+}
+
 /// Run one command in its target window and apply its navigation action before returning.
 pub(crate) fn run_command(
     show: &mut Show,
@@ -121,12 +134,36 @@ pub(crate) fn run_command(
     command: ShowCommands,
     window: ShowWindow,
     zoom: &ShowZoomInputs<'_>,
-    mic: &mut super::MicSlot,
+) -> bool {
+    run_command_inner(show, doc, now, command, window, zoom, None)
+}
+
+pub(crate) fn run_command_with_mic(
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    command: ShowCommands,
+    window: ShowWindow,
+    zoom: &ShowZoomInputs<'_>,
+    mic: &mut MicSlot,
+) -> bool {
+    run_command_inner(show, doc, now, command, window, zoom, Some(mic))
+}
+
+fn run_command_inner(
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    command: ShowCommands,
+    window: ShowWindow,
+    zoom: &ShowZoomInputs<'_>,
+    mut mic: Option<&mut MicSlot>,
 ) -> bool {
     use ShowCommands::*;
+    let from = show.state.slide;
     let presenter = window == ShowWindow::Presenter;
     let grid = if presenter { show.presenter_grid } else { show.grid };
-    if grid && !matches!(command, Grid | Cancel | Back) {
+    if grid && !command.works_over_grid(window) {
         return true;
     }
     let digit = match command {
@@ -163,7 +200,7 @@ pub(crate) fn run_command(
             if !show.goto.is_empty() {
                 show.take_goto().filter(|i| *i < doc.slides.len()).map(|i| show.state.goto(doc, i))
             } else {
-                return run_command(show, doc, now, Next, window, zoom, mic);
+                return run_command_inner(show, doc, now, Next, window, zoom, mic.as_deref_mut());
             }
         }
         EraseTyped if !show.goto.is_empty() => {
@@ -202,8 +239,12 @@ pub(crate) fn run_command(
         EraseInk => {
             show.strokes.clear();
             show.ink_strokes.clear();
-            if let Some(slide) = show.current_slide(doc) {
-                show.recorded.retain(|stroke| stroke.slide.id != slide.id);
+            show.ink_active = None;
+            let slide = show.state.slide;
+            let before = show.recorded.len();
+            show.recorded.retain(|(recorded, ..)| *recorded != slide);
+            if show.recorded.len() != before {
+                show.capture_changed();
             }
             None
         }
@@ -242,7 +283,13 @@ pub(crate) fn run_command(
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
     };
     if let Some(action) = action {
-        keep &= show.apply_with_mic(action, doc, now, mic);
+        let mut empty_mic: MicSlot = None;
+        let mic_ref: &mut MicSlot = match mic {
+            Some(slot) => slot,
+            None => &mut empty_mic,
+        };
+        before_slide_change_with(mic_ref, show, doc, now, &action, Some(from));
+        keep &= show.apply_with_source(action, doc, now, Some(from));
     }
     keep
 }

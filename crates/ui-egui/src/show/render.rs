@@ -6,10 +6,7 @@ pub(super) fn render_threads() -> u16 {
 
 /// Fit the slide into `room` for the Record view's canvas, keeping its aspect ratio.
 pub(super) fn fit(room: Rect, doc: &Presentation) -> Rect {
-    // Keep any valid portrait slide (e.g. 72×4032) at its real ratio; only invalid dimensions
-    // fall back to 16:9.
-    let ratio = (doc.slide_size.width / doc.slide_size.height) as f32;
-    let aspect = if ratio.is_finite() && ratio > 0.0 { ratio } else { 16.0 / 9.0 };
+    let aspect = super::zoom::slide_aspect(doc);
     let (w, h) =
         if room.width() / room.height().max(1.0) > aspect { (room.height() * aspect, room.height()) } else { (room.width(), room.width() / aspect) };
     Rect::from_center_size(room.center(), egui::vec2(w, h))
@@ -55,8 +52,8 @@ pub(super) fn render_frame(
     threads: u16,
     plays: &[TriggerPlay],
     stamps: &[StepStamp],
-    backdrop: Option<&deckcraft_render::Image>,
     ink_until_ms: Option<u32>,
+    backdrop: Option<&deckcraft_render::Image>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
         let mut st = state_for(&tl, id, step, t, plays, stamps);
@@ -123,17 +120,37 @@ pub(super) fn render_overlay(
 /// playing `videos` (that video, everything below it and the other videos). Empty when nothing
 /// is above a video: the video frame is then painted last.
 pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[ShapeId]) -> Vec<ShapeId> {
-    let Some(slide) = doc.slides.get(idx) else { return vec![] };
-    let Some(first) = slide.shapes.iter().position(|s| videos.contains(&s.id)) else { return vec![] };
-    if slide.shapes.iter().skip(first + 1).all(|s| videos.contains(&s.id)) {
+    if videos.is_empty() {
         return vec![];
     }
-    slide.shapes.iter().enumerate().filter(|(i, s)| *i <= first || videos.contains(&s.id)).map(|(_, s)| s.id).collect()
+    let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    fn walk(shapes: &[deckcraft_model::Shape], videos: &[ShapeId], depth: usize, seen: &mut bool, above: &mut bool, skip: &mut Vec<ShapeId>) {
+        if depth > 32 {
+            return;
+        }
+        for shape in shapes {
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
+                // Keep ancestors: skipping a group would also discard its children above the video,
+                // and rendering the children separately would lose their transforms and inherited style.
+                walk(children, videos, depth + 1, seen, above, skip);
+            } else if videos.contains(&shape.id) {
+                *seen = true;
+                skip.push(shape.id);
+            } else if !*seen {
+                skip.push(shape.id);
+            } else {
+                *above = true;
+            }
+        }
+    }
+    let (mut seen, mut above, mut skip) = (false, false, Vec::new());
+    walk(&slide.shapes, videos, 0, &mut seen, &mut above, &mut skip);
+    if above { skip } else { vec![] }
 }
 
-/// Media on slide `idx` hidden until it plays, as it is when the slide is entered.
+/// Media hidden on slide `idx` before playback starts.
 pub(super) fn hidden_on_entry(doc: &Presentation, idx: usize) -> Vec<ShapeId> {
-    crate::media::slide_media(doc, idx).into_iter().filter(|(_, _, clip)| clip.hide_while_not_playing).map(|m| m.0).collect()
+    crate::media::slide_media(doc, idx).into_iter().filter(|(_, _, clip)| clip.hidden_during_show(false)).map(|m| m.0).collect()
 }
 
 /// Makes the first-frame render job shared by navigation prefetch and presenter previews.
@@ -141,18 +158,19 @@ pub(super) fn prefetch_job(
     doc: std::sync::Arc<Presentation>,
     next: usize,
     size: (u32, u32),
+    ink_until_ms: Option<u32>,
 ) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
     move |_cancel| {
         let hidden = hidden_on_entry(&doc, next);
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
         let tl = ShowState::timeline(&doc, next);
-        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], None, None)
+        render_frame(&doc, next, tl, 0, 0.0, size, hidden, &[], threads, &[], &[], ink_until_ms, None)
     }
 }
 
-/// The Presenter View's picture of slide `next`: the whole slide, every shape shown, not the frame it enters with,
-/// so the presenter sees what the slide holds before its builds play.
+/// The Presenter View's picture of slide `next`: all animation builds shown, but media hidden
+/// on entry stays hidden, so the presenter sees the slide's contents without hidden audio icons.
 pub(super) fn preview_job(
     doc: std::sync::Arc<Presentation>,
     next: usize,
@@ -161,7 +179,15 @@ pub(super) fn preview_job(
     move |_cancel| {
         // Leave a core for the UI thread; wasm's renderer must remain sequential.
         let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
-        let opts = RenderOpts { scale: f64::from(size.0) / doc.slide_size.width.max(1.0), size: Some(size), threads, ..Default::default() };
+        let hidden = hidden_on_entry(&doc, next);
+        let state = |id| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+        let opts = RenderOpts {
+            scale: f64::from(size.0) / doc.slide_size.width.max(1.0),
+            size: Some(size),
+            threads,
+            state: Some(&state),
+            ..Default::default()
+        };
         crate::textures::to_color_image(&deckcraft_render::render_slide(&doc, next, &opts), false)
     }
 }
@@ -186,34 +212,36 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
     m
 }
 
-/// Renders the backgrounds and contents of a transition's two slides once.
+/// Renders the backgrounds and contents of a transition's two slides once. In a Record Preview
+/// the departing content shows all its recorded ink and the arriving content obeys its cutoff.
 pub(super) fn part_textures(
     doc: &Presentation,
     from: Option<usize>,
     to: usize,
     size: (u32, u32),
-    from_ink_until_ms: Option<u32>,
-    to_ink_until_ms: Option<u32>,
+    old_ink_until_ms: Option<u32>,
+    new_ink_until_ms: Option<u32>,
 ) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
-    let opts = |ink_until_ms| RenderOpts {
-        scale: size.0 as f64 / doc.slide_size.width.max(1.0),
-        size: Some(size),
-        threads,
-        ink_until_ms,
-        ..Default::default()
-    };
-    let tex = |i: usize, part: SlidePart, opts: &RenderOpts| {
-        let img = deckcraft_render::render_slide_part(doc, i, part, opts);
+    let tex = |i: usize, part: SlidePart, ink_until_ms: Option<u32>| {
+        let hidden = hidden_on_entry(doc, i);
+        let state = move |id: ShapeId| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+        let opts = RenderOpts {
+            scale: size.0 as f64 / doc.slide_size.width.max(1.0),
+            size: Some(size),
+            state: Some(&state),
+            threads,
+            ink_until_ms,
+            ..Default::default()
+        };
+        let img = deckcraft_render::render_slide_part(doc, i, part, &opts);
         crate::textures::to_color_image(&img, false)
     };
-    let from_opts = opts(from_ink_until_ms);
-    let to_opts = opts(to_ink_until_ms);
     [
-        from.map(|i| tex(i, SlidePart::Backdrop, &from_opts)),
-        from.map(|i| tex(i, SlidePart::Content, &from_opts)),
-        Some(tex(to, SlidePart::Backdrop, &to_opts)),
-        Some(tex(to, SlidePart::Content, &to_opts)),
+        from.map(|i| tex(i, SlidePart::Backdrop, None)),
+        from.map(|i| tex(i, SlidePart::Content, old_ink_until_ms)),
+        Some(tex(to, SlidePart::Backdrop, None)),
+        Some(tex(to, SlidePart::Content, new_ink_until_ms)),
     ]
 }

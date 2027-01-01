@@ -107,14 +107,21 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "open_presentation",
             "Open presentation",
-            "Open a .deckcraft or .pptx file by path.",
+            "Open a .deckcraft or .pptx file by path. A file that is already open is shown with its unsaved edits (alreadyOpen: true).",
             obj(json!({"path": string("File path")}), &["path"]),
             false,
         ),
         tool(
+            "list_presentations",
+            "List presentations",
+            "List the open presentations: index, title, path (null when the document has no file), dirty, active.",
+            obj(json!({}), &[]),
+            true,
+        ),
+        tool(
             "save_presentation",
             "Save presentation",
-            "Save the active presentation (.deckcraft or .pptx by extension).",
+            "Save the active editable presentation (.deckcraft, .pptx, .potx or .ppsx by extension). Use export for PDF, outlines and other copies.",
             obj(json!({"path": string("File path (optional when it was opened from a file)")}), &[]),
             false,
         ),
@@ -401,6 +408,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         }
         "new_presentation" => wrap(exec(b, "file.new", a)),
         "open_presentation" => wrap(exec(b, "file.open", a)),
+        "list_presentations" => wrap(exec(b, "file.list", json!({}))),
         "save_presentation" => wrap(exec(b, "file.save", a)),
         "export" => wrap(exec(b, "file.export", a)),
         "inspect_document" => wrap(b.call("document.inspect", json!({}))),

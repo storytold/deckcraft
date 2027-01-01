@@ -44,7 +44,7 @@ pub(super) enum FrameKey {
         size: (u32, u32),
         /// Old background/content, then new background/content.
         part: usize,
-        /// Recorded-ink reveal cutoff for the transition images (None outside a recording preview).
+        /// Recorded-ink cutoff for this content part.
         ink_until_ms: Option<u32>,
     },
 }
@@ -301,6 +301,11 @@ impl ShowFrames {
         self.shown
     }
 
+    /// Media excluded from the prepared frame of `slide`, shared by painting and hit testing.
+    pub(super) fn hidden(&self, slide: usize) -> Option<&[ShapeId]> {
+        self.prepared.as_ref().filter(|frame| frame.key.slide == slide).map(|frame| frame.hidden.as_slice())
+    }
+
     /// The prepared current presenter picture.
     pub(crate) fn current_texture(&self) -> Option<&CachedTexture> {
         self.current.as_ref().map(|(_, texture)| texture)
@@ -354,48 +359,8 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
     (width.round().clamp(1.0, limit) as u32, (width / aspect).round().clamp(1.0, limit) as u32)
 }
 
-/// Hide recorded-ink strokes stamped after `cutoff` in a shape subtree (groups included).
-pub(super) fn filter_ink_recursive(shape: &mut deckcraft_model::Shape, cutoff: Option<u32>) {
-    let Some(until) = cutoff else { return };
-    match &mut shape.kind {
-        deckcraft_model::ShapeKind::Ink { strokes } => {
-            strokes.retain(|stroke| stroke.at_ms.is_none_or(|at| at <= until));
-        }
-        deckcraft_model::ShapeKind::Group { children, .. } => {
-            for child in children {
-                filter_ink_recursive(child, Some(until));
-            }
-        }
-        _ => {}
-    }
-}
-
-fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0, ink_until_ms: None }
-}
-
-/// The recorded-ink cutoff for a preview at `preview_ms` and the next reveal time after it.
-/// Returns `(None, None)` when the slide has no timed strokes. The cutoff is the latest reveal
-/// already due, so the frame key changes only when a stroke actually appears.
-pub(super) fn ink_reveal(slide: &deckcraft_model::Slide, preview_ms: u32) -> (Option<u32>, Option<u32>) {
-    let mut any = false;
-    let mut due = 0u32;
-    let mut next: Option<u32> = None;
-    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
-        if let deckcraft_model::ShapeKind::Ink { strokes } = &sh.kind {
-            for stroke in strokes {
-                if let Some(at) = stroke.at_ms {
-                    any = true;
-                    if at <= preview_ms {
-                        due = due.max(at);
-                    } else {
-                        next = Some(next.map_or(at, |n| n.min(at)));
-                    }
-                }
-            }
-        }
-    });
-    (any.then_some(due), next)
+fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32), ink_until: Option<u32>) -> Key {
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0, ink_until }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -445,19 +410,10 @@ pub(crate) fn prepare(
         .collect();
     let animating = show.state.playing || show.state.trigger_playing();
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
-    // A recording preview replays recorded ink on the slide clock: strokes stamped in the future
-    // stay hidden until their reveal, which also wakes a repaint and changes the frame key.
-    let preview_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32);
-    let (ink_until_ms, next_ink_reveal) = match preview_ms {
-        Some(ms) => {
-            let (due, next) = doc.slides.get(slide).map(|sl| ink_reveal(sl, ms)).unwrap_or((None, None));
-            (due, next.map(|at| now + f64::from(at.saturating_sub(ms)) / 1000.0))
-        }
-        None => (None, None),
-    };
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
+    let ink_until = show.recording_preview.then(|| super::preview_ink_until_ms(doc, slide, super::preview_elapsed_ms(show, now)));
     let key = Key {
         slide,
         step: show.state.step,
@@ -466,7 +422,7 @@ pub(crate) fn prepare(
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
-        ink_until_ms,
+        ink_until,
     };
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
@@ -498,8 +454,8 @@ pub(crate) fn prepare(
             render_threads(),
             &plays,
             &stamps,
+            ink_until,
             backdrop.as_deref(),
-            ink_until_ms,
         );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
@@ -531,7 +487,7 @@ pub(crate) fn prepare(
                 render_threads(),
                 &plays,
                 &stamps,
-                ink_until_ms,
+                ink_until,
             );
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
@@ -546,25 +502,23 @@ pub(crate) fn prepare(
     let wanted =
         (!animating && show.trans.is_none() && !show.preview_only).then(|| show.state.peek_next(doc)).flatten().filter(|&next| !has_gifs(doc, next));
     if let Some(queues) = &show.frames.queues {
-        let wanted = wanted.map(|slide| entry_key(doc, slide, size));
+        let preview = show.recording_preview;
+        let wanted = wanted.map(|slide| entry_key(doc, slide, size, preview.then(|| super::preview_ink_until_ms(doc, slide, 0))));
         queues.next.reprioritize(|queued, priority| (wanted.as_ref() == Some(queued)).then_some(priority));
         if let Some(wanted) = wanted {
             let frame = FrameKey::Frame(wanted.clone());
             if store.state(ctx, &frame, frame.revision()).shown().is_none() && !queues.next.contains(&wanted) {
                 let doc = doc.clone();
                 let next = wanted.slide;
+                let next_ink = wanted.ink_until;
                 queues.next.submit(wanted, Priority::BACKGROUND, move |cancel| {
-                    let image = prefetch_job(doc.clone(), next, size)(cancel);
+                    let image = prefetch_job(doc.clone(), next, size, next_ink)(cancel);
                     Prefetch { doc, image }
                 });
                 ctx.request_repaint();
             }
         }
     }
-    let wake = match (wake, next_ink_reveal) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
     if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing(*id)) { Some(0.0) } else { wake }
 }
 
@@ -577,13 +531,21 @@ fn prepare_transition(
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
 ) {
-    let Some(p) = show.advance_transition_frame(now) else { return };
-    let Some(tr) = &mut show.trans else { return };
+    let preview_ink = show.recording_preview.then(|| super::preview_ink_until_ms(doc, frame.key.slide, super::preview_elapsed_ms(show, now)));
+    // The outgoing slide keeps the cutoff it had when the presenter left it, not everything the
+    // slide will ever show: a stroke stamped after the departure must not appear in the transition.
+    let old_ink = show.trans.as_ref().and_then(|tr| tr.ink_until);
+    let Some(p) = show.trans.as_mut().map(|tr| tr.progress(now)) else { return };
+    if p >= 1.0 {
+        show.trans = None;
+        // The preview's exit check ran before preparation cleared its transition.
+        if show.preview_only && !show.autoplay {
+            ctx.request_repaint();
+        }
+        return;
+    }
+    let Some(tr) = &show.trans else { return };
     let (slide, size) = (frame.key.slide, frame.key.size);
-    // The arriving slide's cutoff comes from the prepared frame; the departing slide's cutoff
-    // was captured when the transition began, so it keeps that slide's last visible reveal state.
-    let to_cutoff = frame.key.ink_until_ms;
-    let from_cutoff = tr.from_ink_until_ms;
     if tr.kind == "morph"
         && let Some(from) = tr.from
         && let Some(a) = doc.slides.get(from)
@@ -593,13 +555,14 @@ fn prepare_transition(
             let state = state_for(tl, id, 0, 0.0, &[], &[]);
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
-        let morph = morph_frame_filtered(doc, a, b, p, from_cutoff, to_cutoff, &hidden);
+        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
         let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
         let opts = RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),
             size: Some(size),
             state: Some(&state),
             threads: render_threads(),
+            ink_until_ms: frame.key.ink_until,
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -618,26 +581,21 @@ fn prepare_transition(
                 t: morph.mix,
             })
             .collect();
-        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
+        let image = deckcraft_render::render_blend_with_ink(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts, old_ink);
         let key = FrameKey::Morph(frame.key.clone(), from);
         put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
         frame.morph = Some(key);
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
-            let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part {
-                doc: frame.key.doc,
-                from: tr.from,
-                to: slide,
-                size,
-                part,
-                ink_until_ms: if part < 2 { from_cutoff } else { to_cutoff },
-            });
+            let cutoffs = [None, old_ink, None, preview_ink];
+            let keys: [FrameKey; 4] =
+                std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part, ink_until_ms: cutoffs[part] });
             let missing = keys
                 .iter()
                 .enumerate()
                 .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, from_cutoff, to_cutoff)) {
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, old_ink, preview_ink)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }
@@ -647,13 +605,12 @@ fn prepare_transition(
         } else if let Some(from) = tr.from {
             let timeline = ShowState::timeline(doc, from);
             let step = timeline.steps();
-            let mut key = entry_key(doc, from, size);
+            let mut key = entry_key(doc, from, size, old_ink);
             key.step = step;
-            key.hidden.clear();
-            key.ink_until_ms = from_cutoff;
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, from_cutoff);
+                let hidden = hidden_on_entry(doc, from);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, hidden, &[], render_threads(), &[], &[], old_ink, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
@@ -661,33 +618,6 @@ fn prepare_transition(
         frame.layers = transition_layers(&tr.kind, &tr.option, tr.reverse, p, doc.slide_size.width / doc.slide_size.height.max(1.0));
     }
     ctx.request_repaint();
-}
-
-/// Morph one frame between `a` and `b` with each side's recorded ink filtered by its own reveal
-/// cutoff before shapes are paired. Two slides that share an identical named ink shape would
-/// otherwise pair on the unfiltered content and emit one incoming clone, losing the outgoing
-/// side's reveal state; filtering separate clones keeps each side's visible strokes.
-pub(super) fn morph_frame_filtered(
-    doc: &Presentation,
-    a: &deckcraft_model::Slide,
-    b: &deckcraft_model::Slide,
-    p: f64,
-    from_cutoff: Option<u32>,
-    to_cutoff: Option<u32>,
-    hidden: &dyn Fn(ShapeId) -> bool,
-) -> deckcraft_anim::MorphFrame {
-    if from_cutoff.is_none() && to_cutoff.is_none() {
-        return deckcraft_anim::morph_frame(doc, a, b, p, hidden);
-    }
-    let mut from_slide = a.clone();
-    let mut to_slide = b.clone();
-    for shape in &mut from_slide.shapes {
-        filter_ink_recursive(shape, from_cutoff);
-    }
-    for shape in &mut to_slide.shapes {
-        filter_ink_recursive(shape, to_cutoff);
-    }
-    deckcraft_anim::morph_frame(doc, &from_slide, &to_slide, p, hidden)
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
@@ -761,5 +691,107 @@ fn swap_old_new(source: Source) -> Source {
         Source::OldContent => Source::NewContent,
         Source::NewContent => Source::OldContent,
         Source::Black | Source::White => source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fade_departing_texture_keeps_hidden_audio_invisible() -> Result<(), Box<dyn std::error::Error>> {
+        use deckcraft_geom::Xfrm;
+        use deckcraft_model::{MediaClip, Shape, ShapeKind};
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        let audio = ShapeId(5000);
+        session.edit(|doc, _| {
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id: audio,
+                xfrm: Some(Xfrm::new(80.0, 80.0, 240.0, 240.0)),
+                kind: ShapeKind::Media(MediaClip { hide_while_not_playing: true, ..Default::default() }),
+                ..Default::default()
+            }];
+            Ok(())
+        })?;
+        session.execute("transition.set", &json!({"kind": "fade", "index": 1}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let ctx = Context::default();
+        let mut show = Show::new(&doc, 0, false, false);
+        // The departing slide was displayed, but its cached picture is absent.
+        show.frames.shown = Some(0);
+        let enter = show.state.goto(&doc, 1);
+        assert!(show.apply(enter, &doc, 0.0));
+        let _ = prepare(&mut show, &doc, &MediaHost::default(), &ctx, 0.1, &[], egui::vec2(96.0, 54.0));
+        let old = show.frames.prepared.as_ref().and_then(|frame| frame.old.as_ref()).ok_or("fade has no departing texture")?;
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let source = store.source::<FrameSource>(&ctx, old, old.revision()).ok_or("departing pixels were not retained")?;
+        let size = (source.image.size[0] as u32, source.image.size[1] as u32);
+        let timeline = ShowState::timeline(&doc, 0);
+        let step = timeline.steps();
+        let visible = render_frame(&doc, 0, timeline.clone(), step, 0.0, size, vec![], &[], 0, &[], &[], None, None);
+        let hidden = render_frame(&doc, 0, timeline, step, 0.0, size, vec![audio], &[], 0, &[], &[], None, None);
+        assert_ne!(visible.pixels, hidden.pixels, "the fixture's audio glyph must be visible without the hidden mask");
+        assert_eq!(source.image.pixels, hidden.pixels, "the fade must not reveal audio hidden on the departing slide");
+        Ok(())
+    }
+
+    #[test]
+    fn finished_transition_clears_trans_stops_idle_wake_and_resumes_prefetch() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("slide.new", &json!({"layout": "blank"}))?;
+        session.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500}))?;
+        let doc = session.active().ok_or("no document")?.doc.clone();
+        let h = crate::test_harness::harness(session, crate::Services::default());
+        let ctx = &h.ctx;
+        let media = MediaHost::default();
+        let room_px = egui::vec2(96.0, 54.0);
+        let size = render_size(ctx, &doc, room_px);
+        let next_key = entry_key(&doc, 2, size, None);
+
+        let mut show = Show::new(&doc, 0, false, false);
+        show.frames.initialize(
+            ctx,
+            &h.state().host,
+            ShowFrameOptions {
+                next: QueueOptions { lanes: 0, ..Default::default() },
+                backdrops: QueueOptions { lanes: 0, ..Default::default() },
+                previews: QueueOptions { lanes: 0, ..Default::default() },
+            },
+        );
+        show.frames.shown = Some(0);
+        let enter = show.state.goto(&doc, 1);
+        assert!(show.apply(enter, &doc, 0.0));
+
+        // Prime (p = 0.0), bind clock (p = 0.0), and mid-transition (p = 0.5): transition stays active and blocks prefetch.
+        for now in [0.0, 0.5, 0.75] {
+            let wake = prepare(&mut show, &doc, &media, ctx, now, &[], room_px);
+            assert_eq!(wake, Some(0.0), "active transition must keep requesting frames at {now}");
+            assert!(show.trans.is_some(), "transition must remain active at {now}");
+            let queues = show.frames.queues.as_ref().ok_or("no queues")?;
+            assert!(!queues.next.contains(&next_key), "prefetch must stay blocked while transition runs at {now}");
+        }
+
+        // At p == 1.0 (now = 1.0), transition clears, idle wake stops, and slide 2 prefetch is queued.
+        let wake = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room_px);
+        assert!(show.trans.is_none(), "transition must clear once progress reaches 1.0");
+        assert_eq!(wake, None, "finished transition must stop forcing 0s repaint wakes");
+        assert!(show.frames.queues.as_ref().ok_or("no queues")?.next.contains(&next_key), "next-slide prefetch must resume once transition clears");
+
+        // Once the prefetched frame lands and the pointer idles past POINTER_IDLE, no wake remains.
+        show.frames.run_inline(16);
+        let wake = prepare(&mut show, &doc, &media, ctx, 3.0, &[], room_px);
+        assert_eq!(wake, None);
+        assert_eq!(show.next_wake(&doc, &media, 3.0), None);
+        assert!(!show.frames.queues.as_ref().ok_or("no queues")?.next.contains(&next_key));
+        let store = show.frames.store.as_ref().ok_or("no texture store")?;
+        let next_frame = FrameKey::Frame(next_key);
+        assert!(store.state(ctx, &next_frame, next_frame.revision()).shown().is_some(), "slide 2 prefetch must finish and populate the cache");
+        Ok(())
     }
 }

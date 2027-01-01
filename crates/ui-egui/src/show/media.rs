@@ -1,4 +1,6 @@
-use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
+use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, pos2, vec2};
+use crate::SlideApp;
+use crate::media::{MediaHost, Owner};
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CanvasView, Proposal};
 use craft::timeline::ui::transport::MediaControls;
@@ -6,49 +8,23 @@ use craft::ui::contract::ShowContainer as _;
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::{Env, Word};
 use deckcraft_anim::AnimState;
+use deckcraft_model::MediaClip;
 
 /// The media-host voice for slide transition sounds (no shape has this id).
 pub(crate) const TRANSITION_SOUND: ShapeId = ShapeId(u32::MAX);
 
-/// Hold the show's own media while a take is paused, and restart exactly what the pause
-/// stopped. Every show-owned voice that plays is held, so a clip that starts during the hold
-/// is held too and the recorded narration, ink and media stay in step. A clip the presenter
-/// had already paused stays paused: it is not among the voices the pause stopped, so the
-/// resume does not restart it.
-pub(super) fn reconcile_take_media(app: &mut SlideApp, show: &mut Show) {
-    if show.record_paused_at.is_some() {
-        if !show.take_media_held {
-            show.take_media_held = true;
-        }
-        for id in app.media.ids() {
-            if app.media.owner(id) != Some(crate::media::Owner::Show) || !app.media.is_playing(id) {
-                continue;
-            }
-            app.media.pause(id);
-            if !show.take_media_paused.contains(&id) {
-                show.take_media_paused.push(id);
-            }
-        }
-        return;
-    }
-    if !show.take_media_held {
-        return;
-    }
-    show.take_media_held = false;
-    for id in std::mem::take(&mut show.take_media_paused) {
-        // Only a voice the pause stopped, still owned by the show and still waiting to play,
-        // is started again.
-        if app.media.owner(id) == Some(crate::media::Owner::Show)
-            && app.media.status(id).is_some_and(|s| s.state == deckcraft_media::PlayState::Paused)
-        {
-            app.media.resume(id);
-        }
+impl Show {
+    /// Bind voices to the current slide before applying that tick's authored media cues.
+    pub(crate) fn sync_media(&mut self, media: &mut MediaHost, doc_uid: u64, doc: &Presentation, now: f64) {
+        show_media(media, self, doc_uid, doc, now);
+        run_pending_media(media, self, doc_uid, doc, now);
+        run_media_cues(media, self, doc_uid, doc);
     }
 }
 
 /// Start the media of a newly shown slide: media from the previous slide stops unless it plays
 /// across slides; media set to start automatically plays. Everything stops at the end.
-pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+fn show_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     let cur = if show.ended { None } else { Some(show.state.slide) };
     if show.media_slide == cur {
         return;
@@ -56,33 +32,33 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
     show.media_slide = cur;
     // A pending start belongs to the slide it was scheduled on.
     show.pending_media.clear();
+    let transition_only = show.preview_only && !show.autoplay;
     let trans = cur.and_then(|i| doc.slides.get(i)).and_then(|s| s.transition.as_ref());
     let sound = trans.and_then(|t| t.sound);
     let sound_loop = trans.is_some_and(|t| t.sound_loop);
     // [Stop Previous Sound] ends a transition sound still playing.
     let stop_previous = trans.is_some_and(|t| t.stop_sound);
     let keep: Vec<ShapeId> = match cur {
-        Some(i) => app
-            .media
+        Some(i) => media
             .ids()
             .into_iter()
-            .filter(|id| app.media.clip(*id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
+            .filter(|id| !transition_only && media.clip(*id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
             // A transition sound plays to its end, as in PowerPoint, unless the new slide has its own.
-            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| app.media.is_playing(*id)))
+            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| media.is_playing(*id)))
             .collect(),
         None => vec![],
     };
-    for id in app.media.ids() {
+    for id in media.ids() {
         if !keep.contains(&id) {
-            app.media.stop(id);
+            media.stop(id);
         }
     }
-    if let Some(media) = sound {
+    if let Some(sound_id) = sound {
         // Loop Until Next Sound: it repeats until another slide's sound or Stop Previous Sound.
-        let clip = deckcraft_model::MediaClip { media, volume: 1.0, loop_play: sound_loop, ..Default::default() };
-        app.media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, crate::media::Owner::Show);
+        let clip = deckcraft_model::MediaClip { media: sound_id, volume: 1.0, loop_play: sound_loop, ..Default::default() };
+        media.play(doc_uid, doc, TRANSITION_SOUND, &clip, None, Owner::Show);
     }
-    if let Some(i) = cur {
+    if !transition_only && let Some(i) = cur {
         for (id, _, clip) in crate::media::slide_media(doc, i) {
             if !super::play_on_enter(&clip, show.without_narration(doc)) || keep.contains(&id) {
                 continue;
@@ -90,10 +66,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0)),
-                // A held take holds the show's media: a clip that would start now waits for the
-                // resume, so it does not run ahead of the recorded narration and ink.
-                _ if show.record_paused_at.is_some() => show.pending_media.push((id, now)),
-                _ => app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show),
+                _ => media.play(doc_uid, doc, id, &clip, None, Owner::Show),
             }
         }
     }
@@ -101,12 +74,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 
 /// Start the automatic clips whose slide-start delay has come. Entries for a slide the show has
 /// left are dropped, so a pending start never fires late on another slide.
-pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
-    // A held recording pauses the slide clock, so a delayed start waits with it; `resume_recording`
-    // shifts the deadlines by the held period.
-    if show.record_paused_at.is_some() {
-        return;
-    }
+fn run_pending_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     let current = Some(show.state.slide);
     show.pending_media.retain(|(id, due)| {
         if *due > now {
@@ -116,7 +84,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
             return false;
         }
         let Some(clip) = crate::media::find_clip(doc, *id, current) else { return false };
-        app.media.play(doc_uid, doc, *id, &clip, None, crate::media::Owner::Show);
+        media.play(doc_uid, doc, *id, &clip, None, Owner::Show);
         false
     });
 }
@@ -127,42 +95,36 @@ pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
     show.pending_media.retain(|(pending, _)| *pending != id);
 }
 
-/// A manual action from the over-picture media bar. Taking over a clip with the bar cancels its
-/// pending automatic start so the deadline cannot resume it later.
-pub(super) enum MediaBarAction {
-    Toggle,
-    Seek(f64),
+/// A media-bar play/pause click: the presenter now owns the clip, so its pending automatic
+/// start is cancelled before toggling.
+pub(super) fn media_bar_toggle(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip) {
+    cancel_pending_media(show, id);
+    app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
 }
 
-pub(super) fn apply_media_bar(
-    app: &mut SlideApp,
-    show: &mut Show,
-    doc_uid: u64,
-    doc: &Presentation,
-    id: ShapeId,
-    clip: &deckcraft_model::MediaClip,
-    action: MediaBarAction,
-) {
+/// A media-bar seek: seeking also takes ownership of the clip and cancels its pending start.
+pub(super) fn media_bar_seek(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip, position: f64) {
     cancel_pending_media(show, id);
-    match action {
-        MediaBarAction::Toggle => app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show),
-        MediaBarAction::Seek(position) => app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show),
-    }
+    app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
 }
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
 /// the clip is already playing, Pause toggles, Stop stops.
-pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
+fn run_media_cues(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation) {
+    if show.preview_only && !show.autoplay {
+        show.media_cues.clear();
+        return;
+    }
     for (id, effect) in std::mem::take(&mut show.media_cues) {
         let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };
         // The presenter took over the clip: a start scheduled for it must not fire later.
         cancel_pending_media(show, id);
         match effect.as_str() {
-            "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
-            "stop" => app.media.stop(id),
+            "pause" => media.toggle(doc_uid, doc, id, &clip, Owner::Show),
+            "stop" => media.stop(id),
             // Already playing (it also starts automatically): leave it running.
-            _ if app.media.is_playing(id) => {}
-            _ => app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show),
+            _ if media.is_playing(id) => {}
+            _ => media.play(doc_uid, doc, id, &clip, Some(0.0), Owner::Show),
         }
     }
 }
@@ -188,16 +150,21 @@ fn media_bar_rect(shape: Rect, h: f32) -> Rect {
         Rect::from_min_size(pos2(shape.center().x - w / 2.0, shape.max.y + 4.0), vec2(w, h))
     }
 }
+fn current_hidden<'a>(show: &'a Show, doc: &Presentation, slide: usize) -> std::borrow::Cow<'a, [ShapeId]> {
+    show.frames.hidden(slide).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| super::render::hidden_on_entry(doc, slide).into())
+}
 
-/// Map media shapes through the canvas view before placing their screen-space playback bars, `bar_height` high.
+/// Map visible media through the canvas view before placing its playback bars, `bar_height` high.
 pub(super) fn slide_media_bars(
     view: CanvasView,
     doc: &Presentation,
     slide: usize,
     bar_height: f32,
+    hidden: &[ShapeId],
 ) -> Vec<(ShapeId, deckcraft_model::MediaClip, Rect, Rect)> {
     crate::media::slide_media(doc, slide)
         .into_iter()
+        .filter(|(id, _, _)| !hidden.contains(id))
         .map(|(id, x, clip)| {
             let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
             let bar = media_bar_rect(r, bar_height);
@@ -218,7 +185,8 @@ pub(super) fn media_bar_target(
         return None;
     }
     let p = view.to_screen(at);
-    let items = slide_media_bars(view, doc, show.state.slide, bar_height);
+    let hidden = current_hidden(show, doc, show.state.slide);
+    let items = slide_media_bars(view, doc, show.state.slide, bar_height, &hidden);
     if let Some((id, clip, _, bar)) = items.iter().rev().find(|(_, _, _, bar)| bar.contains(p)) {
         return Some((*id, clip.clone(), *bar));
     }
@@ -226,11 +194,13 @@ pub(super) fn media_bar_target(
     Some((*id, clip.clone(), *bar))
 }
 
-/// The media shape under the pointer on the shown slide.
-pub(super) fn media_hit(doc: &Presentation, slide: usize, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
-    crate::media::slide_media(doc, slide)
+/// The visible media shape at the slide-space point.
+pub(super) fn media_hit(doc: &Presentation, show: &Show, at: Point) -> Option<(ShapeId, deckcraft_model::MediaClip)> {
+    let hidden = current_hidden(show, doc, show.state.slide);
+    crate::media::slide_media(doc, show.state.slide)
         .into_iter()
         .rev()
+        .filter(|(id, _, _)| !hidden.contains(id))
         .find_map(|(id, x, clip)| (at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h).then_some((id, clip)))
 }
 
@@ -270,7 +240,7 @@ fn inverse_transform_point(p: (f64, f64), center: (f64, f64), state: AnimState) 
 }
 
 impl Under {
-    fn visible(&self, id: ShapeId) -> bool {
+    pub(super) fn visible(&self, id: ShapeId) -> bool {
         self.shapes.iter().zip(&self.visible).find(|(h, _)| h.id == id).is_none_or(|(_, v)| *v)
     }
 }
@@ -299,7 +269,8 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
             HitShape { id: s.id, parent: s.parent, is_group: s.is_group, link: s.link.as_ref().map(|l| l.action.clone()), under_pointer }
         })
         .collect();
-    let visible: Vec<bool> = states.iter().map(|a| a.visible && a.opacity > 0.0).collect();
+    let hidden = current_hidden(show, doc, i);
+    let visible: Vec<bool> = shapes.iter().zip(&states).map(|(s, a)| a.visible && a.opacity > 0.0 && !hidden.contains(&s.id)).collect();
     let mut under = Under { shapes: hits, visible, pick: None };
     let shown = |id: ShapeId| under.visible(id);
     // A hyperlink in text applies when its shape is the one on top.
@@ -330,11 +301,6 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
 impl Show {
     /// Advance the clock of the running triggered animations.
     pub(super) fn tick_triggers(&mut self, doc: &Presentation, now: f64) {
-        // A paused recording holds triggered animations with the slide clock; resume restarts the
-        // trigger clock so the held interval is not added.
-        if self.record_paused_at.is_some() {
-            return;
-        }
         self.timeline(doc);
         if let Some((_, tl)) = &self.timeline {
             self.state.tick(tl, now);
@@ -344,9 +310,6 @@ impl Show {
     /// A click on the slide: the shape under the pointer acts, or the background advances.
     pub(super) fn click_slide(&mut self, doc: &Presentation, under: &Under, now: f64) -> Click {
         self.timeline(doc);
-        // A paused take holds the slide clock: the click's trigger tick must not advance over the
-        // pause (and resume resets the trigger clock to the resumed time).
-        let now = self.playback_time(now);
         let last = self.last_viewed;
         match &self.timeline {
             Some((_, tl)) => self.state.click(doc, tl, &under.shapes, &|id| under.visible(id), now, last),
@@ -408,35 +371,13 @@ mod tests {
     use crate::SlideApp;
 
     /// A blank deck whose first slide holds one automatic audio clip starting `delay_ms` late.
-    fn app_with_delayed_clip_on_second_slide(delay_ms: Option<u32>) -> SlideApp {
-        let mut s = deckcraft_engine::Session::with_new();
-        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-        s.edit(|doc, _| {
-            let media = doc
-                .add_media("tone.wav", "audio/wav", vec![0u8; 64])
-                .ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no media".into() })?;
-            let id = deckcraft_model::ShapeId(
-                doc.alloc_id().ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no id".into() })?,
-            );
-            let shape = deckcraft_model::Shape {
-                id,
-                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 40.0, 40.0)),
-                kind: ShapeKind::Media(MediaClip { media, autoplay: true, duration_ms: 500, start_delay_ms: delay_ms, ..Default::default() }),
-                ..Default::default()
-            };
-            std::sync::Arc::make_mut(&mut doc.slides[1]).shapes.push(shape);
-            Ok(())
-        })
-        .unwrap();
-        crate::test_harness::test_app(s, crate::Services::default())
-    }
-
     fn app_with_delayed_clip(delay_ms: Option<u32>) -> SlideApp {
         let mut s = deckcraft_engine::Session::with_new();
         s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         s.edit(|doc, _| {
+            let bytes = deckcraft_media::wav_mono(8_000, &vec![0.0; 32_000]).expect("silent wav");
             let media = doc
-                .add_media("tone.wav", "audio/wav", vec![0u8; 64])
+                .add_media("tone.wav", "audio/wav", bytes)
                 .ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no media".into() })?;
             let id = deckcraft_model::ShapeId(
                 doc.alloc_id().ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no id".into() })?,
@@ -461,32 +402,12 @@ mod tests {
         let doc = app.session.active().unwrap().doc.clone();
         let uid = app.session.active().unwrap().uid;
         let mut show = Show::new(&doc, 0, false, false);
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        show_media(&mut app.media, &mut show, uid, &doc, 10.0);
         assert_eq!(show.pending_media.len(), 1, "the clip is scheduled, not started");
         assert!((show.pending_media[0].1 - 12.0).abs() < 1e-9);
         // Before its time the start is kept; the slide it belongs to is still showing.
-        run_pending_media(&mut app, &mut show, uid, &doc, 11.0);
+        run_pending_media(&mut app.media, &mut show, uid, &doc, 11.0);
         assert_eq!(show.pending_media.len(), 1);
-    }
-
-    /// The hidden logic tick must keep waking for a pending start, and dispatch it once due:
-    /// a hidden window leaves the clip silent past its deadline otherwise.
-    #[test]
-    fn a_due_delayed_clip_starts_on_a_hidden_pass_and_wakes_for_its_deadline() {
-        let mut app = app_with_delayed_clip(Some(2_000));
-        let doc = app.session.active().unwrap().doc.clone();
-        let uid = app.session.active().unwrap().uid;
-        let mut show = Show::new(&doc, 0, false, false);
-        show.started = true;
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
-        assert_eq!(show.pending_media.len(), 1);
-        assert_eq!(show.next_wake(&doc, 11.0), Some(12.0), "the pending deadline wakes the hidden show");
-        let id = show.pending_media[0].0;
-        let mut mic: super::super::MicSlot = None;
-        assert!(show.advance_hidden(&doc, 12.0, &mut mic));
-        super::super::dispatch_media(&mut app, &mut show, uid, &doc, 12.0);
-        assert!(app.media.is_playing(id), "the due clip starts on the hidden timeline");
-        assert!(show.pending_media.is_empty(), "the dispatched start is consumed");
     }
 
     /// The hidden logic tick must keep waking for a pending start, or a hidden window leaves the
@@ -498,7 +419,7 @@ mod tests {
         let uid = app.session.active().unwrap().uid;
         let mut show = Show::new(&doc, 0, false, false);
         show.started = true;
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        show_media(&mut app.media, &mut show, uid, &doc, 10.0);
         assert!(show.hidden_time_driven(&doc), "the pending clip is time-driven");
         show.pending_media.clear();
         assert!(!show.hidden_time_driven(&doc), "nothing is left to wake for");
@@ -511,93 +432,31 @@ mod tests {
         let doc = app.session.active().unwrap().doc.clone();
         let uid = app.session.active().unwrap().uid;
         let mut show = Show::new(&doc, 0, false, false);
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        show_media(&mut app.media, &mut show, uid, &doc, 10.0);
         assert!(show.pending_media.is_empty());
     }
-    /// A presenter who starts and pauses a delayed clip through the media bar owns it: the bar
-    /// action cancels the pending automatic start so the deadline cannot resume the clip.
+    /// A presenter who starts and pauses a delayed clip owns it: the pending automatic start
+    /// must not resume it at the deadline (thread `show/media.rs:70`).
     #[test]
     fn a_manually_paused_clip_stays_paused_past_its_deadline() {
         let mut app = app_with_delayed_clip(Some(2_000));
         let doc = app.session.active().unwrap().doc.clone();
         let uid = app.session.active().unwrap().uid;
         let mut show = Show::new(&doc, 0, false, false);
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        show_media(&mut app.media, &mut show, uid, &doc, 10.0);
         assert_eq!(show.pending_media.len(), 1, "the delayed start is scheduled");
         let id = show.pending_media[0].0;
         let clip = clip_of(&doc, id);
-        // The presenter takes over through the media bar: start, then pause.
-        apply_media_bar(&mut app, &mut show, uid, &doc, id, &clip, MediaBarAction::Toggle);
-        apply_media_bar(&mut app, &mut show, uid, &doc, id, &clip, MediaBarAction::Toggle);
+        // The presenter takes over through the media bar before the deadline: play, then pause.
+        // Valid media lets the assertion prove playback actually started and then stopped.
+        media_bar_toggle(&mut app, &mut show, uid, &doc, id, &clip);
+        assert!(app.media.is_playing(id), "the bar's play starts the clip");
+        media_bar_toggle(&mut app, &mut show, uid, &doc, id, &clip);
+        assert!(!app.media.is_playing(id), "the bar's pause stops the clip");
         assert!(show.pending_media.is_empty(), "the manual take owns the clip now");
         // Past the deadline the automatic start must not fire the clip back up.
-        run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
+        run_pending_media(&mut app.media, &mut show, uid, &doc, 13.0);
         assert!(!app.media.is_playing(id), "manual pause holds past the deadline");
-    }
-
-    /// Pausing a recording holds a delayed automatic start and preserves its remaining delay on
-    /// resume instead of starting the clip immediately (thread `show/media.rs:75`).
-    #[test]
-    fn a_recording_pause_holds_a_delayed_start_and_resume_keeps_the_remaining_delay() {
-        let mut app = app_with_delayed_clip(Some(2_000));
-        let doc = app.session.active().unwrap().doc.clone();
-        let uid = app.session.active().unwrap().uid;
-        let mut show = Show::new(&doc, 0, false, false);
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
-        assert_eq!(show.pending_media.len(), 1);
-        let id = show.pending_media[0].0;
-        show.pause_recording(10.5);
-        run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
-        assert!(show.pending_media.len() == 1 && !app.media.is_playing(id), "the held take does not start the clip");
-        show.resume_recording(20.0);
-        assert!((show.pending_media[0].1 - 21.5).abs() < 1e-9, "the 1.5 s remaining delay shifts past the 9.5 s hold");
-        run_pending_media(&mut app, &mut show, uid, &doc, 21.0);
-        assert!(!app.media.is_playing(id), "not due yet after the hold");
-        run_pending_media(&mut app, &mut show, uid, &doc, 21.5);
-        assert!(app.media.is_playing(id), "the clip starts when its remaining delay ends");
-        assert!(show.pending_media.is_empty());
-    }
-
-    /// A paused take holds the show's own media, and the resume restarts exactly what the pause
-    /// stopped, so the recorded narration, ink and media stay in step (thread
-    /// `show/record/mod.rs:239`).
-    #[test]
-    fn a_paused_take_holds_the_show_media_and_resumes_it() {
-        let mut app = app_with_delayed_clip(None);
-        let doc = app.session.active().unwrap().doc.clone();
-        let uid = app.session.active().unwrap().uid;
-        let mut show = Show::new(&doc, 0, false, false);
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
-        let id = crate::media::slide_media(&doc, 0).into_iter().next().map(|(id, _, _)| id).expect("the slide's clip");
-        assert!(app.media.is_playing(id), "the clip plays with the slide");
-        show.pause_recording(10.5);
-        reconcile_take_media(&mut app, &mut show);
-        assert!(!app.media.is_playing(id), "the paused take holds the clip");
-        assert_eq!(app.media.status(id).map(|s| s.state), Some(deckcraft_media::PlayState::Paused), "the clip waits to play again");
-        show.resume_recording(12.0);
-        reconcile_take_media(&mut app, &mut show);
-        assert!(app.media.is_playing(id), "the resumed take restarts the clip");
-    }
-
-    /// A slide entered while the recording is paused has its delayed automatic starts rebuilt
-    /// against the resumed clock, not deleted on Resume (thread `show.rs:755`).
-    #[test]
-    fn a_slide_entered_while_paused_reschedules_its_delayed_start_on_resume() {
-        let mut app = app_with_delayed_clip_on_second_slide(Some(2_000));
-        let doc = app.session.active().unwrap().doc.clone();
-        let uid = app.session.active().unwrap().uid;
-        let mut show = Show::new(&doc, 0, false, false);
-        show_media(&mut app, &mut show, uid, &doc, 10.0);
-        show.pause_recording(10.5);
-        show.state.slide = 1;
-        show.state.step = 0;
-        show_media(&mut app, &mut show, uid, &doc, 12.0);
-        assert_eq!(show.pending_media.len(), 1, "the slide entered while paused schedules its delayed clip");
-        show.resume_recording(20.0);
-        assert_eq!(show.media_slide, None, "resume asks the next dispatch to rebuild the entered slide");
-        super::super::dispatch_media(&mut app, &mut show, uid, &doc, 20.0);
-        assert_eq!(show.pending_media.len(), 1, "the delayed clip is rescheduled instead of lost");
-        assert!((show.pending_media[0].1 - 22.0).abs() < 1e-9, "the delay runs from the resumed clock: {:?}", show.pending_media);
     }
 
     fn clip_of(doc: &Presentation, id: deckcraft_model::ShapeId) -> MediaClip {

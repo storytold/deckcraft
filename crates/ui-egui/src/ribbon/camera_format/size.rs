@@ -28,22 +28,22 @@ pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let r = big_button(ui, Icon::Crop, "Crop", enabled(app, "picture.crop"));
         egui::Popup::menu(&r).show(|ui| {
-            ui.label(crate::tl!("Crop to Shape"));
+            ui.label("Crop to Shape");
             if let Some(p) = shapes_gallery(ui) {
                 // The gallery lists the drawing tools too; `shape.change` only knows presets.
                 super::styles::submit_camera_shape(app, p, &ids);
             }
             ui.separator();
             for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-                if ui.button(crate::tl!(label)).clicked() {
+                if ui.button(label).clicked() {
                     run(app, "picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v, "ids": ids}));
                 }
             }
         });
         rows(ui, |ui| {
             let Some(x) = xfrm else {
-                ui.label(crate::tl!("Height:"));
-                ui.label(crate::tl!("Width:"));
+                ui.label("Height:");
+                ui.label("Width:");
                 return;
             };
             let len = app.session.prefs.units;
@@ -51,19 +51,19 @@ pub(super) fn size_section(app: &mut SlideApp, ui: &mut Ui) {
             // " cm" needs more room than the inch mark.
             let width = if len == deckcraft_geom::Unit::Inches { 54.0 } else { 66.0 };
             ui.horizontal(|ui| {
-                ui.label(crate::tl!("Height:"));
-                if let Some(v) = widgets::spinner(ui, "ch", "Height", x.h / ppu, 0.1, suffix, width) {
+                ui.label("Height:");
+                if let Some(v) = widgets::spinner(ui, "Height", x.h / ppu, 0.1, suffix, width, &ids) {
                     // A zero side would collapse the frame; keep it above the smallest usable one.
                     run(app, "shape.resize", json!({"h": (v * ppu).max(MIN_SIDE), "lockAspect": true, "ids": ids}));
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(crate::tl!("Width: "));
-                if let Some(v) = widgets::spinner(ui, "cw", "Width", x.w / ppu, 0.1, suffix, width) {
+                ui.label("Width: ");
+                if let Some(v) = widgets::spinner(ui, "Width", x.w / ppu, 0.1, suffix, width, &ids) {
                     run(app, "shape.resize", json!({"w": (v * ppu).max(MIN_SIDE), "lockAspect": true, "ids": ids}));
                 }
             });
-            if ui.add_enabled(xfrm.is_some(), egui::Button::new(crate::tl!("Size and Position…"))).clicked() {
+            if ui.add_enabled(xfrm.is_some(), egui::Button::new("Size and Position…")).clicked() {
                 // A Cameo's aspect is locked in the file; open the dialog that way.
                 run(app, "shape.sizePosition", json!({"lockAspect": true, "ids": ids}));
             }
@@ -79,7 +79,7 @@ mod tests {
     use deckcraft_model::ShapeId;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use crate::{Services, SlideApp};
 
@@ -89,8 +89,8 @@ mod tests {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-        let mut h = crate::test_harness::state_harness(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
-            app.ui.tab = "Camera Format".into()
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
         });
         h.run_steps(4);
         (h, ShapeId(u32::try_from(id).unwrap()))
@@ -98,6 +98,18 @@ mod tests {
 
     fn xfrm(app: &SlideApp, id: ShapeId) -> deckcraft_geom::Xfrm {
         app.session.active().and_then(|st| st.shape(id)).and_then(|s| s.xfrm).unwrap()
+    }
+
+    fn dialog(h: &mut Harness<'static, SlideApp>, key: &str, value: Value) {
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": key, "value": value})).unwrap().unwrap();
+        h.run_steps(2);
+    }
+
+    fn confirm(h: &mut Harness<'static, SlideApp>) {
+        let ctx = h.ctx.clone();
+        crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+        h.run_steps(3);
     }
 
     #[test]
@@ -139,8 +151,8 @@ mod tests {
         let text = s.execute("insert.textBox", &json!({"rect": [500, 400, 200, 80], "text": "Hello"})).unwrap()["id"].as_u64().unwrap();
         let cameo = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [text, cameo]})).unwrap();
-        let mut h = crate::test_harness::state_harness(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
-            app.ui.tab = "Camera Format".into()
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
         });
         h.run_steps(4);
         (h, ShapeId(u32::try_from(text).unwrap()), ShapeId(u32::try_from(cameo).unwrap()))
@@ -186,57 +198,75 @@ mod tests {
         assert_eq!(fields["lock"].as_bool(), Some(true), "the Cameo aspect is locked");
     }
 
-    /// A typed edit and an arrow press/release in one frame steps from the committed value, not
-    /// the stale pre-edit value that would overwrite the typed width.
     #[test]
-    fn an_arrow_click_steps_from_a_typed_value_committed_in_the_same_frame() {
+    fn an_unchanged_spinner_focus_does_not_resize_the_cameo() {
         let (mut h, id) = cameo_app(1600.0);
         let before = xfrm(h.state(), id);
-        h.get_by_label("Width value").click();
+        h.get_by_label("Height value").focus();
         h.run_steps(1);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.event(egui::Event::Text("50".into()));
-        h.run_steps(1);
-        let rect = h.get_by_label("Increase Width").rect();
-        h.event(egui::Event::PointerMoved(rect.center()));
-        h.event(egui::Event::PointerButton {
-            pos: rect.center(),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.event(egui::Event::PointerButton {
-            pos: rect.center(),
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run_steps(1);
-        let after = xfrm(h.state(), id);
-        let ppu = h.state().session.prefs.units.points_per_unit();
-        let expected = 50.1 * ppu;
-        assert!((after.w - expected).abs() < 2.0, "the step builds on the committed value: expected ~{expected}, got {}", after.w);
-        assert!(after.w > before.w * 2.0, "the typed value replaced the stale field value");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(xfrm(h.state(), id), before, "focusing and leaving an unchanged field is not an edit");
     }
 
-    /// A middle-click paste into an unfocused Width field inserts and focuses in one pass; losing
-    /// focus must still commit that edit rather than reset the field to the shape's old width.
     #[test]
-    fn a_middle_click_paste_into_an_unfocused_width_field_resizes_on_focus_loss() {
+    fn a_spinner_keeps_exponent_notation_meaning() {
         let (mut h, id) = cameo_app(1600.0);
-        let before = xfrm(h.state(), id);
-        let width = h.get_by_label("Width value");
-        let rect = width.rect();
-        let pasted = "99";
-        h.hover_at(rect.center());
+        h.get_by_label("Height value").focus();
         h.run_steps(1);
-        h.event(egui::Event::MiddleClickPaste { pos: rect.center(), text: pasted.into() });
+        h.get_by_label("Height value").set_text_value_accesskit("1e0\"");
         h.run_steps(1);
-        let shown = h.get_by_label("Width value").value().unwrap_or_default();
-        // Tabbing away drops focus, which commits the edited value.
         h.key_press(egui::Key::Tab);
         h.run_steps(2);
         let after = xfrm(h.state(), id);
-        assert!(after.w > before.w + 0.1, "the pasted width resized the Cameo: {before:?} -> {after:?} (field showed {shown:?})");
+        assert!((after.h - 72.0).abs() < 1e-6, "1e0 inches is 72 points, got {}", after.h);
+        assert!((after.w - 72.0).abs() < 1e-6, "the locked square follows, got {}", after.w);
+    }
+
+    #[test]
+    fn a_multi_cameo_dialog_sends_only_the_edited_properties() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let a = s.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("insert.cameo", &json!({"rect": [520, 300, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
+        h.run_steps(4);
+        let (a, b) = (ShapeId(u32::try_from(a).unwrap()), ShapeId(u32::try_from(b).unwrap()));
+        let (a_before, b_before) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        h.get_by_label("Size and Position…").click();
+        h.run_steps(2);
+        dialog(&mut h, "rot", json!(30.0));
+        confirm(&mut h);
+        let (a_after, b_after) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        assert_eq!((a_after.x, a_after.y, a_after.w, a_after.h), (a_before.x, a_before.y, a_before.w, a_before.h));
+        assert_eq!((b_after.x, b_after.y, b_after.w, b_after.h), (b_before.x, b_before.y, b_before.w, b_before.h), "the other Cameo stays put");
+        assert_eq!((a_after.rot, b_after.rot), (30.0, 30.0), "the edited rotation reaches both targets");
+    }
+
+    #[test]
+    fn a_multi_cameo_scale_edit_keeps_each_targets_own_size() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let a = s.execute("insert.cameo", &json!({"rect": [200, 100, 160, 160]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("insert.cameo", &json!({"rect": [520, 300, 80, 80]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
+        });
+        h.run_steps(4);
+        let (a, b) = (ShapeId(u32::try_from(a).unwrap()), ShapeId(u32::try_from(b).unwrap()));
+        let (a_before, b_before) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        h.get_by_label("Size and Position…").click();
+        h.run_steps(2);
+        dialog(&mut h, "scaleW", json!(150.0));
+        confirm(&mut h);
+        let (a_after, b_after) = (xfrm(h.state(), a), xfrm(h.state(), b));
+        assert_eq!((a_after.x, a_after.y), (a_before.x, a_before.y));
+        assert_eq!((b_after.x, b_after.y), (b_before.x, b_before.y), "a scale edit does not move either Cameo");
+        assert!((a_after.w - a_before.w * 1.5).abs() < 1e-6, "each Cameo keeps its own width ratio");
+        assert!((b_after.w - b_before.w * 1.5).abs() < 1e-6, "the smaller Cameo is not resized to the larger one");
     }
 }

@@ -17,7 +17,7 @@ use craft::ui::runtime::frame::FrameInput;
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, embed};
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
 pub(crate) mod files;
@@ -169,6 +169,7 @@ impl SlideApp {
             frame_now: 0.0,
             frame_at: None,
             close_take_refused: false,
+            frame_time: 0.0,
             root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
@@ -179,6 +180,7 @@ impl SlideApp {
             comments_pane: Default::default(),
             pane_menu: None,
             smartart_focus: None,
+            smartart_button_focus: None,
             slide_reveal: None,
             insert_zoom: Default::default(),
             smooth_corners: Default::default(),
@@ -192,12 +194,15 @@ impl SlideApp {
             selection_ime: Default::default(),
             last_fill: json!("accent1"),
             last_outline: json!("tx1"),
+            last_font_color: None,
             table_pen: json!({"width": 1.0}),
             session,
             services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
+            presenter_disabled: false,
+            hide_about_community_link: false,
             show: None,
             anim_preview: None,
             reuse_target: None,
@@ -206,6 +211,8 @@ impl SlideApp {
             record: crate::record::Recorder::default(),
             screen: Default::default(),
             status: None,
+            status_message: None,
+            standing_status: None,
             toast: None,
             toast_queue: Vec::new(),
             opening: None,
@@ -214,8 +221,10 @@ impl SlideApp {
             show_instance: 0,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
+            inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
             backstage: None,
             pending_urls: Vec::new(),
+            media_seen: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -238,6 +247,11 @@ impl SlideApp {
         Ok(app)
     }
 
+    /// Hide the community link in About for an embedding Web page.
+    pub fn hide_about_community_link(&mut self) {
+        self.hide_about_community_link = true;
+    }
+
     /// Removes temporary PDFs created for printing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn cleanup_print_previews(&mut self) {
@@ -246,39 +260,50 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
-        // Save an open take before dropping the show or opening the quit guard; a retryable
-        // refusal holds the close with the show intact, and a saved take makes the deck dirty so
-        // the existing dialog runs and Cancel keeps the saved take.
-        let has_take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.awaiting_retry);
-        if has_take
-            && !self.close_take_refused
-            && let Err(problem) = self.finish_take_for_close()
+        crate::panels::flush_alt_text(self);
+        // A focused Record script is in-memory unsaved work: write the owning draft before the
+        // dirty check so the Quit question covers it. A failed write keeps the window open and is
+        // answered by the owner's prompt rather than dropped.
+        let active = self.session.active().map(|doc| doc.uid);
+        let notes_uid = self
+            .show
+            .as_ref()
+            .and_then(|show| show.doc_uid.or(active))
+            .filter(|uid| crate::show::has_unsaved_notes(self.show.as_ref(), active, *uid));
+        let mut notes_failed = false;
+        if let Some(uid) = notes_uid
+            && let Err(reason) = crate::show::flush_record_notes(self, Some(uid))
         {
-            self.close_take_refused = true;
-            self.set_status(problem);
-            return embed::CloseDecision::Hold;
+            self.set_status(reason);
+            notes_failed = true;
         }
-        if self.close_take_refused {
-            // Only the same retained take suppresses the retry; once it was saved/discarded or a
-            // successor take exists, a new close request must try to save that take.
-            let still_refused = self.show.as_ref().is_some_and(|show| show.record_view.awaiting_retry);
-            if still_refused {
-                return embed::CloseDecision::Hold;
-            }
-            self.close_take_refused = false;
+        // A recorded take belongs to the presentation the show was opened over. Other clean
+        // presentations need no question just because that one has unsaved recording work.
+        let take_uid = self
+            .show
+            .as_ref()
+            .filter(|show| show.has_unsaved_take())
+            .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
+        // A recording whose presentation or slide is gone gets its own Save/Discard/Cancel prompt
+        // instead of being attributed to whichever presentation happens to be active.
+        let audio_uid = if self.audio_recording() { self.audio_owner_uid() } else { None };
+        // An orphaned recording is answered first: its Save inserts the recording on the active
+        // presentation, so that presentation's own Save must come after it, not before it.
+        let mut dirty = Vec::new();
+        if self.audio_orphaned() {
+            dirty.push(crate::record::ORPHAN_AUDIO_UID);
         }
-        // Standalone Record Audio keeps live samples and a retryable WAV outside the document's
-        // dirty state: hold the close until the user chooses Stop or Cancel in the window.
-        if self.audio_recording() {
-            self.set_status("Stop or cancel the audio recording before closing the window".to_string());
-            return embed::CloseDecision::Hold;
-        }
-        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
-        if !dirty.is_empty() && !self.quit_allowed() {
-            // A finished guard whose approval no longer covers the documents as they are now (a
-            // recording inserted after the answer) gets a fresh question about them.
-            if self.dialogs.closing.as_ref().is_none_or(|closing| closing.is_finished()) {
-                self.show = None;
+        dirty.extend(
+            self.session
+                .documents()
+                .iter()
+                .filter(|doc| {
+                    doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid) || (notes_failed && notes_uid == Some(doc.uid))
+                })
+                .map(|doc| doc.uid),
+        );
+        if (!dirty.is_empty() || self.audio_recording()) && !self.quit_allowed() {
+            if self.dialogs.closing.is_none() && !dirty.is_empty() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
             embed::CloseDecision::Hold
@@ -309,6 +334,25 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
+        self.status_message = None;
+    }
+
+    /// A status message built from a template: `status` holds its English text, and the status
+    /// bar shows it in the interface language (#2110).
+    pub fn set_status_message(&mut self, msg: crate::i18n::Message) {
+        self.status = Some((msg.english(), self.clock.now() * 1000.0));
+        self.status_message = Some(msg);
+    }
+
+    /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).
+    pub fn set_standing_status(&mut self, msg: impl Into<String>) {
+        self.standing_status = Some(msg.into());
+    }
+
+    /// What the status bar and the start screen show: the fresh status message, or else the
+    /// standing notice.
+    pub fn shown_status(&mut self) -> Option<String> {
+        self.shown_fresh_status().or_else(|| self.standing_status.clone())
     }
 
     /// Enables the desktop's automatic release check.
@@ -325,18 +369,34 @@ impl SlideApp {
 
     /// Posts a notice through the next shell pass, including over the File and show pages.
     pub fn notify(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
         if self.toast.as_ref().is_some_and(|t| t.sticky) {
-            // A sticky failure stays until closed; the transient notice waits behind it.
-            toast::note(self, msg);
-            return;
+            // A failure the user must read stays up; this notice waits behind it.
+            if !crate::toast::note(self, msg.clone()) {
+                // The waiting queue is bounded; hand the overflow to the notice center rather
+                // than dropping a message such as a later file-opening error.
+                self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+            }
+        } else {
+            self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
         }
-        self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
     }
 
     /// Returns a status message only while its six-second linger is active.
     pub(crate) fn fresh_status(&self) -> Option<&str> {
         let (msg, at) = self.status.as_ref()?;
         (self.clock.now() * 1000.0 - at < STATUS_LINGER_MS).then_some(msg.as_str())
+    }
+
+    /// [`Self::fresh_status`] in the interface language, for drawing (#2110). A message set from a
+    /// template is filled in now; any other is looked up as it is, so the UI's fixed messages and
+    /// the engine's follow the language too. The control channel reads the English `status`.
+    pub(crate) fn shown_fresh_status(&self) -> Option<String> {
+        let msg = self.fresh_status()?;
+        Some(match &self.status_message {
+            Some(m) if m.english() == msg => m.shown(),
+            _ => crate::i18n::tc("@msg", msg).to_string(),
+        })
     }
 
     /// The document count and active uid distinguish document replacement from index changes.
@@ -388,6 +448,9 @@ impl SlideApp {
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;
+        }
+        if let Some(time) = raw.time.filter(|time| time.is_finite()) {
+            self.frame_time = time;
         }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
@@ -467,11 +530,6 @@ impl SlideApp {
         }
     }
 
-    /// Current show clock domain time: the last pass's frame time plus the wall time since it.
-    pub(crate) fn current_frame_now(&self) -> f64 {
-        self.frame_now + self.frame_at.map_or(0.0, |at| at.elapsed().as_secs_f64())
-    }
-
     /// The UI clock in seconds, the take's own time base.
     pub(crate) fn monotonic_secs() -> f64 {
         craft::platform::clock::monotonic_ms() as f64 / 1000.0
@@ -489,7 +547,6 @@ impl SlideApp {
         }
         self.observe_frame_clock(craft::ui::runtime::frame::clock(ctx));
         self.sync_ui_caller(ctx);
-        self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
@@ -499,7 +556,7 @@ impl SlideApp {
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
-        self.tick_media_clock(ctx);
+        self.tick_media_clock();
         // A new close request is a fresh attempt: clear stale screen-take failures BEFORE this
         // pass's tick can produce a new failure that the close handler must still consume, and
         // retry a retained take that a previous close refused.
@@ -570,6 +627,11 @@ impl SlideApp {
         }
         self.poll_camera(ctx);
         self.tick_audio_recording();
+        self.tick_hidden_show(ctx, web_time::Instant::now());
+        // Hidden authored cues can start a voice after the media clock was ticked.
+        if self.media.publish_status(&mut self.session) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(15));
+        }
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();
@@ -594,6 +656,7 @@ impl SlideApp {
             return;
         }
         self.sync_ui_caller(&ctx);
+        self.frame_time = ctx.input(|input| input.time);
         // The language every label this pass draws is looked up in (Preferences › Language).
         let lang = crate::i18n::Lang::from_pref(&self.ui.language);
         crate::i18n::set_current(lang);
@@ -706,7 +769,7 @@ impl SlideApp {
             ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
         if let craft::settings::SaveStatus::Failed(error) = saved.status {
-            self.set_status(format!("Could not save settings: {error}"));
+            self.set_status_message(crate::i18n::Message::Fmt("Could not save settings: {error}", vec![("error", error.to_string())]));
         }
         self.notices.clone().show(ui);
         for url in std::mem::take(&mut self.pending_urls) {
@@ -763,7 +826,8 @@ impl SlideApp {
                 Intake::Quit => {
                     WindowHost::of(ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::Close);
                 }
-                Intake::OpenFor { action, .. } => self.set_status(format!("Unsupported system file action: {action}")),
+                Intake::OpenFor { action, .. } => self
+                    .set_status_message(crate::i18n::Message::Fmt("Unsupported system file action: {action}", vec![("action", action.to_string())])),
             }
         }
     }

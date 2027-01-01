@@ -104,6 +104,21 @@ pub(crate) fn harness_framed(
     builder.build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
 }
 
+/// Builds a harness for a test-prepared app, running the production input, logic and UI passes as
+/// the window does.
+pub(crate) fn harness_ui(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<SlideApp>,
+    adjust: impl FnOnce(&mut SlideApp),
+) -> egui_kittest::Harness<'static, SlideApp> {
+    builder.build_eframe(move |cc| {
+        let mut app = window(cc, session, services, |_| {});
+        adjust(&mut app);
+        app
+    })
+}
+
 /// Builds on the caller's size and clock, allowing shared file scripts or control services.
 pub(crate) fn harness_with(
     session: Session,
@@ -149,4 +164,17 @@ mod tests {
         let app = test_app(session, Services::default());
         assert!(app.session.screen.host_installed(), "a supplied session keeps its host when no replacement service was supplied");
     }
+}
+
+/// The width in pixels of the widest raster image in a PDF, read from its image dictionaries.
+pub(crate) fn widest_pdf_image(pdf: &[u8]) -> Option<u32> {
+    const KEY: &[u8] = b"/Width ";
+    pdf.windows(KEY.len())
+        .enumerate()
+        .filter(|(_, part)| *part == KEY)
+        .filter_map(|(at, _)| {
+            let digits: Vec<u8> = pdf[at + KEY.len()..].iter().copied().take_while(u8::is_ascii_digit).collect();
+            std::str::from_utf8(&digits).ok()?.parse::<u32>().ok()
+        })
+        .max()
 }

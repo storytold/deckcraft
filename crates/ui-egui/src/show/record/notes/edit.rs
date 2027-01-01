@@ -27,10 +27,12 @@ pub(crate) struct State {
     /// The presentation the draft was written in. New presentations reuse slide ids, so the id
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
-    /// Whether the draft has been loaded from the slide's notes yet. A cleared draft (`reset`) is
-    /// not loaded, even when focus stays in the editor across a slide change.
-    loaded: bool,
-    draft: Draft,
+    /// The last save failure, shown in the Record view until a save succeeds or the draft is
+    /// discarded.
+    pub(super) error: Option<String>,
+    /// The slide the egui editor state (and its undo history) was last cleared for.
+    undo_for: Option<(Option<u64>, Option<deckcraft_model::SlideId>)>,
+    pub(super) draft: Draft,
 }
 
 impl State {
@@ -38,26 +40,30 @@ impl State {
     pub(super) fn reset(&mut self, slide: Option<deckcraft_model::SlideId>) {
         self.slide = slide;
         self.draft = Draft::default();
-        self.loaded = false;
+        self.error = None;
     }
 
     /// The draft for `slide` in `doc`; a different document starts a fresh one.
-    pub(super) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>) {
+    pub(crate) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>) {
         self.doc = Some(doc);
         self.reset(slide);
     }
+}
 
-    /// Replace the draft with the document's notes when the draft is not loaded yet (a slide or
-    /// document change), or when unfocused notes changed elsewhere. An unsaved edit is kept and
-    /// saved once the field loses focus.
-    fn sync(&mut self, slide: Option<deckcraft_model::SlideId>, notes: &deckcraft_model::text::TextBody, focused: bool) {
-        let changed_elsewhere = !focused && !self.draft.edited && self.draft.body != *notes;
-        if !self.loaded || self.slide != slide || changed_elsewhere {
-            self.slide = slide;
-            self.draft = Draft::new(notes);
-            self.loaded = true;
-        }
-    }
+/// The presentation that owns `rec`'s draft: the one it was written in, or the active tab when the
+/// draft has not been bound to a document yet.
+pub(super) fn owner(app: &SlideApp, rec: &RecordView) -> Option<u64> {
+    rec.notes_edit.doc.or_else(|| app.session.active().map(|d| d.uid))
+}
+
+/// The notes-save failure currently shown in the Record view, if any.
+pub(super) fn save_error(rec: &RecordView) -> Option<&str> {
+    rec.notes_edit.error.as_deref()
+}
+
+/// Whether `rec` holds a typed script that belongs to `uid` and is not in its document yet.
+pub(super) fn has_unsaved_for(rec: &RecordView, uid: u64, active: Option<u64>) -> bool {
+    rec.notes_edit.draft.edited && rec.notes_edit.doc.or(active) == Some(uid)
 }
 
 /// The editor's fixed id, shared by every slide so focus survives a slide change cleanly.
@@ -70,22 +76,48 @@ pub(super) fn has_focus(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.has_focus(editor_id()))
 }
 
+/// Whether the notes editor owns this frame's Escape. egui surrenders a text field's focus at
+/// the start of the frame a plain Escape arrives in (`Memory::begin_pass`), so by the time any
+/// UI runs `has_focus` is already false; `had_focus_last_frame` still names the field the Escape
+/// came from. The Record shell and the show must not read that Escape as a close request.
+pub(super) fn owns_escape(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(editor_id()) || m.had_focus_last_frame(editor_id()))
+}
+
 /// Draw the editable script for `slide`, saving an edit once the field loses focus.
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Arc<Presentation>, slide: usize) {
     let notes = doc.slides.get(slide).map(|s| s.notes.clone()).unwrap_or_default();
-    let focused = has_focus(ui.ctx());
-    // A draft written for another slide, a cleared draft (slide/document change) even while the
-    // field keeps focus, or notes changed elsewhere while unfocused, is loaded from the document.
+    // A draft written for another slide, or an unedited draft whose notes changed elsewhere
+    // (even with focus still in the field after a slide deletion), is replaced by what the
+    // document holds now. An edited draft is kept until it is saved.
+    let stale = !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    rec.notes_edit.sync(slide_id, &notes, focused);
-    // Escape leaves the field; it must not leave the Record view or stop the take.
-    if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if stale || (rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited) {
+        rec.notes_edit.slide = slide_id;
+        rec.notes_edit.draft = Draft::new(&notes);
+        // The editor's undo history belongs to the text it just left behind.
+        rec.notes_edit.undo_for = None;
+    }
+    // The editor id is shared by every slide so focus survives navigation; its undo history is
+    // not, because undo restores whole-text snapshots from the previous slide.
+    let undo_for = Some((rec.notes_edit.doc, slide_id));
+    if rec.notes_edit.undo_for != undo_for {
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id()) {
+            state.clear_undoer();
+            egui::TextEdit::store_state(ui.ctx(), editor_id(), state);
+        }
+        rec.notes_edit.undo_for = undo_for;
+    }
+    // Escape leaves the field; it must not leave the Record view or stop the take. egui has
+    // already surrendered the field's focus at the start of this frame, so consume the key here
+    // before the Record shell or the show can read it as a close request.
+    if owns_escape(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         ui.ctx().memory_mut(|m| m.surrender_focus(editor_id()));
     }
 
     let look = Look { size: rec.notes_px, color: Some(Color32::from_gray(224)) };
     let output = notes_editor(ui, &mut rec.notes_edit.draft, &look, |e| {
-        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text(crate::tl!("Click to add notes"))
+        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text("Click to add notes")
     });
 
     if rec.notes_edit.draft.edited {
@@ -96,68 +128,87 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
         if clicked_outside {
             ui.ctx().memory_mut(|m| m.surrender_focus(editor_id()));
         }
-        if !has_focus(ui.ctx()) {
-            save(app, rec, slide);
+        if !has_focus(ui.ctx())
+            && let Err(e) = save(app, rec, slide)
+        {
+            app.set_status(e.clone());
         }
     }
 }
 
-/// Write the draft back to its slide if it has an unsaved edit, then clear the flag.
-pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
+/// Write the draft back to its slide if it has an unsaved edit, then clear the flag. The draft is
+/// kept and the error returned when the write fails.
+pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
+    let result = save_inner(app, rec, slide);
+    rec.notes_edit.error = result.as_ref().err().cloned();
+    result
+}
+
+fn save_inner(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
     if !rec.notes_edit.draft.edited {
-        return;
+        return Ok(());
     }
-    // Resolve the draft's slide id against the document as it is now. A slide deleted meanwhile
-    // means the edit has nowhere to go: skip it rather than write to whichever slide took the
-    // index.
-    // The draft belongs to the show's presentation, not whichever tab is active: resolve its
-    // owner and run the command there, restoring the active tab afterwards.
-    let owner_idx = match rec.notes_edit.doc {
-        Some(uid) => match app.session.documents().iter().position(|d| d.uid == uid) {
-            Some(i) => Some(i),
+    // The Record view can keep showing its owning presentation while another tab is active: the
+    // document the draft was written in, not the active tab, decides where the script is saved.
+    let uid = owner(app, rec);
+    let Some(target_idx) = uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) else {
+        let reason = "the presentation this note belongs to is not open".to_string();
+        log::warn!("record notes: {reason}");
+        return Err(reason);
+    };
+    // Resolve the draft's slide id against that document as it is now. A slide deleted meanwhile
+    // has nowhere to go: keep the draft and report why rather than write to whichever slide took
+    // the index.
+    let index = match rec.notes_edit.slide {
+        Some(id) => match app.session.documents()[target_idx].doc.slide_index(id) {
+            Some(i) => i,
             None => {
-                log::warn!("record notes: the presentation this edit was written in is gone; the edit is dropped");
-                rec.notes_edit.draft.edited = false;
-                return;
+                let reason = "the slide this note was written on is no longer in the presentation".to_string();
+                log::warn!("record notes: {reason}");
+                return Err(reason);
             }
         },
-        None => None,
-    };
-    let index = match rec.notes_edit.slide {
-        Some(id) => {
-            let resolved = match owner_idx {
-                Some(i) => app.session.documents()[i].doc.slide_index(id),
-                None => app.session.active().and_then(|d| d.doc.slide_index(id)),
-            };
-            match resolved {
-                Some(i) => i,
-                None => {
-                    log::warn!("record notes: the slide this edit was written on is gone; the edit is dropped");
-                    rec.notes_edit.draft.edited = false;
-                    return;
-                }
-            }
-        }
         None => slide,
     };
+    // A newer edit to the same slide's notes wins: an edited draft may not overwrite it.
+    let current = app.session.documents()[target_idx].doc.slides.get(index).map(|slide| slide.notes.clone()).unwrap_or_default();
+    if current != rec.notes_edit.draft.base {
+        let reason = "the notes on this slide changed elsewhere; discard the draft or reopen it".to_string();
+        log::warn!("record notes: {reason}");
+        return Err(reason);
+    }
     // The editor holds plain text; the command takes the formatted body. Rebuild it from what
     // was actually typed, otherwise a typed script is discarded on blur.
     deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
-    rec.notes_edit.draft.edited = false;
-    let params = json!({"body": rec.notes_edit.draft.body.clone(), "index": index});
-    // Run in the draft's owning document without disturbing the active tab's text-edit boundary.
-    let result = match owner_idx {
-        Some(i) => app.session.with_active(i, |session| session.execute("slide.notes", &params)).map_err(|e| e.to_string()),
-        None => app.session.execute("slide.notes", &params).map_err(|e| e.to_string()),
-    };
-    if let Err(e) = result {
-        log::warn!("record notes: edit to slide {index} not saved: {e}");
+    let body = rec.notes_edit.draft.body.clone();
+    // Write to the draft's own document, restoring the active tab afterwards. The command acts on
+    // the active document only, so another tab must not be the target (or left active).
+    let active_before = app.session.active_index();
+    if active_before != Some(target_idx) {
+        app.session.set_active(target_idx);
+    }
+    let result = app.session.execute("slide.notes", &json!({"body": body, "index": index})).map(|_| ()).map_err(|e| e.to_string());
+    if active_before != Some(target_idx)
+        && let Some(i) = active_before
+    {
+        app.session.set_active(i);
+    }
+    match result {
+        Ok(()) => {
+            rec.notes_edit.draft.base = rec.notes_edit.draft.body.clone();
+            rec.notes_edit.draft.edited = false;
+            Ok(())
+        }
+        Err(e) => {
+            log::warn!("record notes: edit to slide {index} not saved: {e}");
+            Err(e)
+        }
     }
 }
 
 /// Save an in-progress edit before the pane or the Record view goes away.
-pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, _doc: &Arc<Presentation>, slide: usize) {
-    save(app, rec, slide);
+pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
+    save(app, rec, slide)
 }
 
 #[cfg(test)]
@@ -188,17 +239,18 @@ mod tests {
         let (mut app, doc) = app_with("original");
         let mut rec = RecordView::default();
         rec.notes_edit.reset(Some(doc.slides[0].id));
-        rec.notes_edit.loaded = true;
-        rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("original"));
+        rec.notes_edit.draft.text = "edited".into();
+        rec.notes_edit.draft.body = TextBody::from_text("edited");
         rec.notes_edit.draft.edited = true;
 
-        flush(&mut app, &mut rec, &doc, 0);
+        flush(&mut app, &mut rec, 0).unwrap();
         assert_eq!(notes_text(&app), "edited", "the draft is written to the slide");
         assert!(!rec.notes_edit.draft.edited, "the edit is marked saved");
 
         // A second flush has nothing to save, even if the body is changed without an edit.
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("stale"));
-        flush(&mut app, &mut rec, &doc, 0);
+        flush(&mut app, &mut rec, 0).unwrap();
         assert_eq!(notes_text(&app), "edited", "an unedited draft does not overwrite the notes");
     }
 
@@ -207,66 +259,90 @@ mod tests {
         let (mut app, doc) = app_with("keep me");
         let mut rec = RecordView::default();
         rec.notes_edit.reset(Some(doc.slides[0].id));
-        rec.notes_edit.loaded = true;
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("discarded"));
 
-        flush(&mut app, &mut rec, &doc, 0);
+        flush(&mut app, &mut rec, 0).unwrap();
         assert_eq!(notes_text(&app), "keep me");
+    }
+
+    /// The notes draft is written to the document that supplied the notes even when another tab
+    /// is active, and the active tab is left as it was.
+    #[test]
+    fn a_draft_saves_to_its_own_document_not_the_active_tab() {
+        let mut session = deckcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.notes", &json!({"index": 0, "text": "owner notes"})).unwrap();
+        let owner_uid = session.active().unwrap().uid;
+        let owner_slide = session.active().unwrap().doc.slides[0].id;
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.notes", &json!({"index": 0, "text": "other notes"})).unwrap();
+        let other_uid = session.active().unwrap().uid;
+        let mut app = crate::test_harness::test_app(session, crate::Services::default());
+        assert_eq!(app.session.active().unwrap().uid, other_uid);
+
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset_in(owner_uid, Some(owner_slide));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("owner notes"));
+        rec.notes_edit.draft.text = "owner notes edited".into();
+        rec.notes_edit.draft.body = TextBody::from_text("owner notes edited");
+        rec.notes_edit.draft.edited = true;
+        flush(&mut app, &mut rec, 0).unwrap();
+
+        assert!(!rec.notes_edit.draft.edited, "the edit is saved");
+        let docs = app.session.documents();
+        assert_eq!(docs.iter().find(|d| d.uid == owner_uid).unwrap().doc.slides[0].notes_text(), "owner notes edited");
+        assert_eq!(docs.iter().find(|d| d.uid == other_uid).unwrap().doc.slides[0].notes_text(), "other notes");
+        assert_eq!(app.session.active().unwrap().uid, other_uid, "the active tab stays active");
+    }
+
+    /// A draft that cannot be written (its document or slide is gone) is kept and reported, never
+    /// silently dropped or written to another slide.
+    #[test]
+    fn a_draft_that_cannot_be_written_is_kept_and_reported() {
+        let (mut app, _doc) = app_with("original");
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset_in(u64::MAX, Some(deckcraft_model::SlideId(1)));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("unsaved script"));
+        rec.notes_edit.draft.edited = true;
+        let err = flush(&mut app, &mut rec, 0).unwrap_err();
+        assert!(err.contains("not open"), "{err}");
+        assert!(rec.notes_edit.draft.edited, "the unwritable draft is retained");
+        assert_eq!(notes_text(&app), "original", "nothing was written elsewhere");
+
+        rec.notes_edit.doc = app.session.active().map(|d| d.uid);
+        rec.notes_edit.slide = Some(deckcraft_model::SlideId(424_242));
+        let err = flush(&mut app, &mut rec, 0).unwrap_err();
+        assert!(err.contains("no longer in the presentation"), "{err}");
+        assert!(rec.notes_edit.draft.edited, "the draft stays for the user to recover");
+        assert_eq!(notes_text(&app), "original", "no other slide was overwritten");
+    }
+
+    /// A newer edit to the same slide's notes is not overwritten by a stale focused draft.
+    #[test]
+    fn a_newer_edit_to_the_same_slide_wins_over_a_stale_draft() {
+        let (mut app, doc) = app_with("original");
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset(Some(doc.slides[0].id));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("original"));
+        rec.notes_edit.draft.text = "stale edit".into();
+        rec.notes_edit.draft.edited = true;
+        app.session.execute("slide.notes", &json!({"index": 0, "text": "newer edit"})).unwrap();
+        let err = flush(&mut app, &mut rec, 0).unwrap_err();
+        assert!(err.contains("changed elsewhere"), "{err}");
+        assert_eq!(notes_text(&app), "newer edit", "the newer document edit is preserved");
+        assert!(rec.notes_edit.draft.edited, "the draft is retained for an explicit choice");
     }
 
     #[test]
     fn reset_moves_the_draft_to_the_new_slide_and_clears_it() {
         let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
         let mut rec = RecordView {
-            notes_edit: State { slide: Some(first), doc: None, loaded: true, draft: Draft::new(&TextBody::from_text("first")) },
+            notes_edit: State { slide: Some(first), doc: None, error: None, undo_for: None, draft: Draft::new(&TextBody::from_text("first")) },
             ..Default::default()
         };
 
         rec.notes_edit.reset(Some(second));
         assert_eq!(rec.notes_edit.slide, Some(second));
         assert_eq!(rec.notes_edit.draft, Draft::default(), "the old slide's text is not carried over");
-    }
-
-    /// A slide change while the field keeps focus clears the draft; the next pass must load the
-    /// destination slide's notes even though the focus state would otherwise suppress a reload.
-    #[test]
-    fn a_cleared_draft_loads_the_destination_notes_even_when_focused() {
-        let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
-        let mut rec = RecordView::default();
-        rec.notes_edit.reset_in(7, Some(first));
-        rec.notes_edit.sync(Some(first), &TextBody::from_text("first slide"), true);
-        assert_eq!(rec.notes_edit.draft.text, "first slide");
-        rec.notes_edit.reset_in(7, Some(second));
-        rec.notes_edit.sync(Some(second), &TextBody::from_text("second slide"), true);
-        assert_eq!(rec.notes_edit.draft.text, "second slide", "the focused field loads the new slide's notes instead of staying empty");
-    }
-
-    /// The draft's own presentation is written even when another tab is active; the active tab
-    /// is restored afterwards and the other document's reused slide id is not touched.
-    #[test]
-    fn save_writes_to_the_drafts_presentation_not_the_active_tab() {
-        let (mut app, doc) = app_with("A notes");
-        let uid_a = app.session.active().unwrap().uid;
-        let slide_a = doc.slides[0].id;
-        let other = (*doc).clone();
-        let b_idx = app.session.add_document(deckcraft_engine::DocState::new(other, None, "B".into()));
-        let uid_b = app.session.documents()[b_idx].uid;
-        app.session.set_active(b_idx);
-        app.run("slide.go", json!({"index": 0})).unwrap();
-        app.run("slide.notes", json!({"index": 0, "text": "B notes"})).unwrap();
-        let slide_b = app.session.active().unwrap().doc.slides[0].id;
-        let mut rec = RecordView::default();
-        rec.notes_edit.reset_in(uid_a, Some(slide_a));
-        rec.notes_edit.sync(Some(slide_a), &TextBody::from_text("A notes"), false);
-        rec.notes_edit.draft = Draft::new(&TextBody::from_text("A edited"));
-        rec.notes_edit.draft.edited = true;
-        assert_eq!(slide_a, slide_b, "both decks reuse the slide id; the draft's document keeps the edit apart");
-        save(&mut app, &mut rec, 0);
-        let notes_a = app.session.documents()[0].doc.slides[0].notes_text();
-        let notes_b = app.session.documents()[b_idx].doc.slides[0].notes_text();
-        assert_eq!(notes_a, "A edited", "the show's own document gets the edit");
-        assert_eq!(notes_b, "B notes", "the other presentation's slide is untouched");
-        assert_eq!(app.session.active_index(), Some(b_idx), "the active tab is restored");
-        assert_eq!(app.session.active().unwrap().uid, uid_b);
     }
 }

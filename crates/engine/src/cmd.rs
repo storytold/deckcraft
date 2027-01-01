@@ -55,6 +55,9 @@ pub struct CommandSpec {
     /// are written unspaced, `ms|null`), `(…)` is a remark and `→` starts the answer.
     pub params: &'static str,
     pub enabled: Enabled,
+    /// Optional discovery/menu predicate when dispatch must stay permissive (e.g. no-op clears
+    /// in a take batch). `None` uses `enabled` for both.
+    pub discover: Option<Enabled>,
     pub run: Run,
     pub journal: bool,
     pub undoable: bool,
@@ -96,7 +99,7 @@ impl CommandSpec {
     }
 
     pub fn info(&self, s: &Session) -> CommandInfo {
-        let e = (self.enabled)(s);
+        let e = (self.discover.unwrap_or(self.enabled))(s);
         CommandInfo {
             id: self.id,
             label: self.label,
@@ -175,13 +178,16 @@ pub fn can_redo(s: &Session) -> std::result::Result<(), String> {
 
 macro_rules! cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: None, run: $run, journal: true, undoable: true }
     };
     (query $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: None, run: $run, journal: false, undoable: false }
     };
     (noundo $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: None, run: $run, journal: true, undoable: false }
+    };
+    (discover $discover:expr, $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: Some($discover), run: $run, journal: true, undoable: true }
     };
 }
 pub(crate) use cmd;
@@ -412,6 +418,31 @@ pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
     Ok(s.doc()?.selection.shapes.clone())
 }
 
+/// The shape tree an ID-targeted command edits. An explicit slide is scoped to that slide's
+/// shape tree and never changes the session's visible slide or selection. Only the commands in
+/// [`SLIDE_TARGETED`] read `slide` as the slide to edit; for any other command `slide` means
+/// something else (a link's destination, say) and the active selection is used.
+pub(crate) fn target_selection(s: &Session, p: &Value, cmd: &str) -> Result<crate::Selection> {
+    const SLIDE_TARGETED: [&str; 5] = ["text.set", "shape.move", "shape.setBounds", "shape.fill", "format.painterApply"];
+    let st = s.doc()?;
+    if !SLIDE_TARGETED.contains(&cmd) {
+        return Ok(st.selection.clone());
+    }
+    let Some(slide) = opt_usize_param(p, "slide", cmd)? else { return Ok(st.selection.clone()) };
+    let has_id = id_param(p, "id", cmd)?.is_some();
+    let has_ids = p.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
+    if !has_id && !has_ids {
+        return Err(bad(cmd, "`slide` requires `id` or non-empty `ids`"));
+    }
+    if slide >= st.doc.slides.len() {
+        return Err(bad(cmd, format!("no slide {slide}")));
+    }
+    let mut selection = st.selection.clone();
+    selection.slide = slide;
+    selection.target = crate::Target::Slides;
+    Ok(selection)
+}
+
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)
 }
@@ -533,23 +564,51 @@ fn ctx_xfrm(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: 
     .unwrap_or_default()
 }
 
-/// Run `f` on each target shape (copy-on-write), materialising inherited boxes first.
+/// Run `f` on each target shape (copy-on-write), materialising inherited boxes first. An explicit
+/// `target` (and `slide` for a slide target) edits that shape tree without moving the session
+/// selection, so an explicit-ID edit keeps the user's selection in the undo step.
 pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
+    edit_shapes_inner(s, p, cmd, false, f)
+}
+
+fn edit_shapes_inner(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    reroute_target: bool,
+    f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>,
+) -> Result<Value> {
     let mut ids = targets(s, p)?;
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
     }
+    let target_override: Option<(crate::Target, Option<usize>)> = match p.get("target") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let target: crate::Target =
+                serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
+            let slide = opt_usize_param(p, "slide", cmd)?;
+            Some((target, slide))
+        }
+    };
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
-    s.edit(|doc, sel| {
+    let mut target = target_selection(s, p, cmd)?;
+    if let Some((target_tree, slide)) = target_override {
+        target.target = target_tree;
+        if let Some(slide) = slide {
+            target.slide = slide;
+        }
+    }
+    s.edit_with_reroute_selection(reroute_target.then_some(&target), |doc, _sel| {
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
             .iter()
-            .filter_map(|id| current_shapes(doc, sel).and_then(|v| deckcraft_model::find_shape(v, *id)))
-            .map(|sh| (sh.id, xfrm_of(doc, sel, sh)))
+            .filter_map(|id| current_shapes(doc, &target).and_then(|v| deckcraft_model::find_shape(v, *id)))
+            .map(|sh| (sh.id, xfrm_of(doc, &target, sh)))
             .collect();
-        let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
+        let shapes = crate::shapes_mut(doc, &target).ok_or_else(|| bad(cmd, "no slide"))?;
         let mut n = 0;
         for id in &ids {
             if let Some(sh) = deckcraft_model::find_shape_mut(shapes, *id) {
@@ -571,12 +630,15 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
 /// locked targets are left out, and when every target is locked nothing changes.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
+    let target = target_selection(s, p, cmd)?;
     let st = s.doc()?;
-    let free: Vec<u32> = ids.iter().filter(|id| !st.shape(**id).is_some_and(|x| x.locked)).map(|id| id.0).collect();
+    let shapes = current_shapes(&st.doc, &target);
+    let free: Vec<u32> =
+        ids.iter().filter(|id| !shapes.and_then(|v| deckcraft_model::find_shape(v, **id)).is_some_and(|x| x.locked)).map(|id| id.0).collect();
     if !ids.is_empty() && free.is_empty() {
         return Err(bad(cmd, "the object is locked"));
     }
-    edit_shapes(s, &with_param(p, "ids", Value::from(free)), cmd, f)
+    edit_shapes_inner(s, &with_param(p, "ids", Value::from(free)), cmd, true, f)
 }
 
 pub(crate) fn current_shapes<'a>(doc: &'a deckcraft_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<deckcraft_model::Shape>> {

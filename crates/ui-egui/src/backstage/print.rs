@@ -1,6 +1,7 @@
 use super::files::in_places;
-use super::info::{SAVE_TYPES, task_row};
+use super::info::{SAVE_TYPES, pdf_resolution_checkbox, task_row};
 use super::{Backstage, ExportTask, Icon, PrintScope, SlideApp, Ui, Value, json};
+use crate::app::files::pdf_resolution;
 use crate::thumb_source::{DeckThumbs, ThumbKey, paint, thumbnails};
 use craft::behavior::{ColumnWidth, Selection, SelectionChange, keyed};
 use craft::ui::buttons::{Arrangement, Button, Link};
@@ -253,7 +254,16 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
         }
     };
     Stack::new().sizing(Sizing::FillWidth).gap(Gap::Row).show(ui, |ui, _| {
-        Picture::painter("Print preview", ThumbAspect::from_ratio(pw / ph.max(1.0)), paint_page).extent(PictureSize::Fit).show(ui);
+        let aspect = pw / ph.max(1.0);
+        // Reserve room for chrome, page header, pager row, and bottom margin from the viewport
+        // height (not cursor/available height, which can differ between Stack measure and layout).
+        const CHROME_AND_PAGER_RESERVE: f32 = 240.0;
+        let max_h = (ui.ctx().content_rect().height() - CHROME_AND_PAGER_RESERVE).max(160.0);
+        let pic_w = (max_h * aspect).min(ui.available_width()).max(1.0);
+        ui.scope(|ui| {
+            ui.set_max_width(pic_w);
+            Picture::painter("Print preview", ThumbAspect::from_ratio(aspect), paint_page).extent(PictureSize::Fit).show(ui);
+        });
         // PanePager reports only the input delivered to this pass; a second pass cannot repeat its step.
         match (PanePager {
             shown: if count == 0 { 0 } else { index + 1 },
@@ -339,8 +349,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Text::new(format!("• {}", tl!("Opens on any device with a PDF viewer"))).show(ui);
                 Text::new(format!("• {}", tl!("The presentation keeps its own file"))).show(ui);
                 Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label(tl!("Include hidden slides")).show(ui);
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new("Create PDF").icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
+                    app.export_as("pdf", pdf_resolution(json!({"includeHidden": bs.pdf_hidden}), bs.smaller_pdf));
                 }
             }
             ExportTask::Handouts => {
@@ -360,8 +371,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Field::new(tl!("Slides per page")).show(ui, |ui, _| {
                     Select::new(tl!("Slides per page"), Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
                 });
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
+                    app.export_as("pdf", pdf_resolution(json!({"layout": "handouts", "perPage": bs.handouts_per_page}), bs.smaller_pdf));
                 }
             }
             ExportTask::FileType => {

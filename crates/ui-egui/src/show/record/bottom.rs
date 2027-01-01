@@ -79,13 +79,7 @@ pub(super) fn nav_enabled(slide: usize, count: usize) -> (bool, bool) {
 
 /// The slide count label, as PowerPoint reads it.
 pub(super) fn slide_count_label(slide: usize, count: usize) -> String {
-    if count == 0 {
-        crate::tl!("No slides").to_owned()
-    } else {
-        let shown = slide.saturating_add(1).min(count).to_string();
-        let total = count.to_string();
-        crate::i18n::fmt(crate::tl!("Slide {slide} of {count}"), &[("slide", &shown), ("count", &total)])
-    }
+    if count == 0 { "No slides".to_owned() } else { format!("Slide {} of {}", slide.saturating_add(1).min(count), count) }
 }
 
 /// Choose a colour. A colour press in PowerPoint starts the pen (or keeps the highlighter);
@@ -203,9 +197,9 @@ pub(super) fn ui(
     let (prev_on, next_on) = nav_enabled(show.state.slide, count);
 
     let prev = ui.interact(r.prev, ui.scope_id().with("record_bottom_prev"), click_sense(prev_on));
-    prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev_on, crate::tl!("Previous slide")));
+    prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev_on, "Previous slide"));
     let next = ui.interact(r.next, ui.scope_id().with("record_bottom_next"), click_sense(next_on));
-    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, next_on, crate::tl!("Next slide")));
+    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, next_on, "Next slide"));
 
     // All three tools stay live: the eraser does nothing until there is ink, as in PowerPoint.
     let mut tools = Vec::with_capacity(3);
@@ -213,7 +207,7 @@ pub(super) fn ui(
         let resp = ui.interact(r.tool(i), ui.scope_id().with(("record_bottom_tool", i)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, rec.ink.tool == tool, tool_name(tool)));
         if tool == InkTool::Eraser {
-            let hint = if show.has_ink() { eraser_hint(show.stroke_count()) } else { crate::tl!("Eraser: nothing to erase yet").to_owned() };
+            let hint = if show.has_ink() { eraser_hint(show.stroke_count()) } else { "Eraser: nothing to erase yet".to_owned() };
             let _ = resp.clone().on_hover_text(hint);
         }
         tools.push((tool, resp));
@@ -224,47 +218,48 @@ pub(super) fn ui(
     let mut selected_swatch = palette_index(show.ink_color());
     let mut swatches = Vec::with_capacity(INK_COLORS.len());
     for (i, ink_name) in INK_NAMES.iter().enumerate() {
-        let number = (i + 1).to_string();
-        let name = crate::i18n::fmt(crate::tl!("Ink colour {n}"), &[("n", &number)]);
+        let name = format!("Ink colour {}", i + 1);
         let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
         let selected = selected_swatch == Some(i);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
-        let _ = resp.clone().on_hover_text(format!("{name} {}", crate::tl!(ink_name)));
+        let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
         swatches.push(resp);
     }
 
     // Clicks first, so the count, progress and swatch rings show the new state this frame.
     if prev.clicked() && prev_on {
+        let from = show.state.slide;
         let action = show.state.prev(doc);
         // The chevrons are the Record view's main navigation: the take ends here, on the slide
         // being left, exactly as the keyboard and the reading bar do it.
-        show.apply_with_mic(action, doc, now, mic);
+        super::super::before_slide_change_with(mic, show, doc, now, &action, Some(from));
+        show.apply_with_source(action, doc, now, Some(from));
     }
-    if next.clicked() && next_on && !show.finish_transition(show.clock(now)) {
+    if next.clicked() && next_on {
+        let from = show.state.slide;
         let action = show.state.next(doc);
-        show.apply_with_mic(action, doc, now, mic);
+        super::super::before_slide_change_with(mic, show, doc, now, &action, Some(from));
+        show.apply_with_source(action, doc, now, Some(from));
     }
     for (tool, resp) in &tools {
         if resp.clicked() {
             pick_tool(rec, *tool);
+            // A toolbar click is the authoritative change; commands update `Show` directly.
+            show.set_ink_mode(ink_mode(rec.ink.tool));
         }
     }
     for (i, resp) in swatches.iter().enumerate() {
         if resp.clicked() {
             pick_color(rec, i);
+            show.set_ink_mode(ink_mode(rec.ink.tool));
         }
     }
 
-    // One source of truth for the canvas and the recording. A click in the strip drives the show;
-    // a show command (Pen/Arrow/Laser) drives the strip instead of being overwritten every pass.
-    let toolbar_changed = tools.iter().any(|(_, resp)| resp.clicked()) || swatches.iter().any(|resp| resp.clicked());
-    let mode = ink_mode(rec.ink.tool);
-    if show.ink_mode() != mode {
-        if toolbar_changed {
-            show.set_ink_mode(mode);
-        } else {
-            rec.ink.tool = ink_tool(show.ink_mode());
-        }
+    // One source of truth for the canvas and the recording: the show's command state wins unless
+    // the toolbar was just clicked above.
+    let tool = ink_tool(show.ink_mode());
+    if rec.ink.tool != tool {
+        rec.ink.tool = tool;
     }
     // A swatch click applies its colour; otherwise follow the show's live ink colour when the
     // palette has it and never overwrite a colour outside the palette (the deck's pen colour)
@@ -314,12 +309,9 @@ fn paint_strip(ui: &Ui, rect: Rect) {
 /// The eraser's hover text tells the user whether there is anything to remove.
 fn eraser_hint(strokes: usize) -> String {
     match strokes {
-        0 => crate::tl!("Eraser: nothing to erase yet").to_owned(),
-        1 => crate::tl!("Eraser: 1 stroke").to_owned(),
-        n => {
-            let count = n.to_string();
-            crate::i18n::fmt(crate::tl!("Eraser: {n} strokes"), &[("n", &count)])
-        }
+        0 => "Eraser: nothing to erase yet".to_owned(),
+        1 => "Eraser: 1 stroke".to_owned(),
+        n => format!("Eraser: {n} strokes"),
     }
 }
 
@@ -329,10 +321,10 @@ fn click_sense(enabled: bool) -> Sense {
 
 fn tool_name(tool: InkTool) -> &'static str {
     match tool {
-        InkTool::Arrow => crate::tl!("Pointer"),
-        InkTool::Pen => crate::tl!("Pen"),
-        InkTool::Highlighter => crate::tl!("Highlighter"),
-        InkTool::Eraser => crate::tl!("Eraser"),
+        InkTool::Arrow => "Pointer",
+        InkTool::Pen => "Pen",
+        InkTool::Highlighter => "Highlighter",
+        InkTool::Eraser => "Eraser",
     }
 }
 

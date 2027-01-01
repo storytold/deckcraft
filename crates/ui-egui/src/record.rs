@@ -13,6 +13,9 @@ use crate::SlideApp;
 use crate::clock::monotonic_secs;
 use crate::theme;
 
+/// The closing-guard key for a recording whose captured destination has gone.
+pub(crate) const ORPHAN_AUDIO_UID: u64 = u64::MAX;
+
 /// A take shorter than this is almost always an accidental click, not a recording.
 pub(crate) const MIN_SECONDS: f64 = 0.2;
 /// Longest recording kept on one slide.
@@ -63,6 +66,12 @@ pub(crate) fn elapsed_text(seconds: f64) -> String {
     format!("{minutes}:{secs:04.1}")
 }
 
+/// A finished take whose insertion failed: kept until Retry inserts it or the user discards it.
+struct PendingAudio {
+    wav: Vec<u8>,
+    target: crate::FileTarget,
+}
+
 /// The take in progress: its rate (set by the first captured buffer) and mono samples.
 struct Take {
     rate: u32,
@@ -79,44 +88,52 @@ struct Take {
 #[derive(Default)]
 pub(crate) struct Recorder {
     take: Option<Take>,
-    /// A validated WAV whose insertion failed: kept so Stop can retry or Cancel discard it,
-    /// with the captured duration so the bar still shows the take's length.
-    pending: Option<(Vec<u8>, crate::FileTarget, f64)>,
-    /// The microphone failure notice was already shown for this take; keep the buffered take
-    /// until the user chooses Stop (keep) or Cancel (discard).
-    failure_noticed: bool,
-    /// The original slide of a finished take was gone; the next Stop inserts on the slide in view
-    /// only after the user has moved there and confirmed.
-    retarget: bool,
+    pending: Option<PendingAudio>,
+    generation: u64,
 }
 
 impl Recorder {
     pub(crate) fn is_recording(&self) -> bool {
+        self.take.is_some()
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Whether a take is recording or a finished one awaits insertion.
+    pub(crate) fn has_audio(&self) -> bool {
         self.take.is_some() || self.pending.is_some()
     }
 
-    pub(crate) fn clear_pending(&mut self) {
-        self.pending = None;
-        self.failure_noticed = false;
-        self.retarget = false;
+    fn doc_uid(&self) -> Option<u64> {
+        let target = self.target()?;
+        match target {
+            crate::FileTarget::Document { doc, .. } => Some(*doc),
+            crate::FileTarget::Absent => None,
+        }
     }
 
-    /// Record that this take's microphone failure was reported. Returns true only for the first
-    /// report, so the sticky notice is not replaced on every frame.
-    fn mark_failure_noticed(&mut self) -> bool {
-        if self.failure_noticed {
-            false
-        } else {
-            self.failure_noticed = true;
-            true
-        }
+    fn target(&self) -> Option<&crate::FileTarget> {
+        self.pending.as_ref().map(|p| &p.target).or_else(|| self.take.as_ref().map(|t| &t.target))
+    }
+
+    pub(crate) fn unsaved_version_for(&self, uid: u64) -> Option<u64> {
+        (self.has_audio() && self.doc_uid() == Some(uid)).then_some(self.generation)
+    }
+
+    fn take_pending(&mut self) -> Option<PendingAudio> {
+        self.pending.take()
+    }
+
+    fn store_pending(&mut self, wav: Vec<u8>, target: crate::FileTarget) {
+        self.pending = Some(PendingAudio { wav, target });
     }
 
     /// Seconds captured so far.
     pub(crate) fn elapsed(&self) -> f64 {
-        match (&self.take, &self.pending) {
-            (Some(t), _) if t.rate > 0 => t.samples.len() as f64 / t.rate as f64,
-            (None, Some((_, _, secs))) => *secs,
+        match &self.take {
+            Some(t) if t.rate > 0 => t.samples.len() as f64 / t.rate as f64,
             _ => 0.0,
         }
     }
@@ -128,24 +145,23 @@ impl Recorder {
 
     /// Wall-clock time since Start, so the bar moves even while the first buffer is pending.
     pub(crate) fn started_ago(&self, now: f64) -> f64 {
-        match (&self.take, &self.pending) {
-            (Some(t), _) => (now - t.started).max(0.0),
-            (None, Some((_, _, secs))) => *secs,
-            _ => 0.0,
-        }
+        self.take.as_ref().map(|t| (now - t.started).max(0.0)).unwrap_or(0.0)
     }
 
     /// Open the microphone and begin a take. A failed start leaves the recorder idle.
+    #[allow(dead_code)]
     pub(crate) fn start(&mut self, mic: Option<&mut (dyn MicIn + '_)>, now: f64, target: crate::FileTarget) -> Result<(), String> {
         if self.is_recording() {
             return Err("A recording is already in progress".into());
         }
+        if self.pending.is_some() {
+            return Err("Insert or discard the recorded audio first".into());
+        }
         let mic = mic.ok_or_else(|| "Audio recording isn't available here".to_string())?;
         mic.stop();
         mic.start().map_err(|e| format!("Couldn't start recording: {e}"))?;
+        self.generation = self.generation.wrapping_add(1);
         self.take = Some(Take { rate: 0, samples: Vec::new(), started: now, full: false, target });
-        self.failure_noticed = false;
-        self.retarget = false;
         Ok(())
     }
 
@@ -173,21 +189,19 @@ impl Recorder {
     /// the caller can retry or discard it, and a rejected take keeps the microphone running: no
     /// error path here ends the recording state without the caller choosing it.
     pub(crate) fn finish(&mut self, mut mic: Option<&mut (dyn MicIn + '_)>) -> Result<(Vec<u8>, crate::FileTarget), String> {
-        if let Some((wav, target, _)) = &self.pending {
-            return Ok((wav.clone(), *target));
-        }
         if let Some(mic) = mic.as_mut() {
             self.tick(Some(&mut **mic));
         }
-        // The device may have gone away mid-take: stop the stream, but keep the buffered speech
-        // and let Stop encode it (or Cancel discard it). A healthy rejected take keeps its
-        // microphone running so the user can record more and stop again.
-        if mic.as_ref().and_then(|mic| mic.failure()).is_some()
-            && let Some(mic) = mic.as_mut()
-        {
-            mic.stop();
+        // The device may have gone away mid-take: say so instead of saving a truncated clip. The
+        // take stays so the caller can discard it explicitly.
+        if let Some(e) = mic.as_ref().and_then(|mic| mic.failure()) {
+            if let Some(mic) = mic.as_mut() {
+                mic.stop();
+            }
+            return Err(format!("The microphone stopped: {e}"));
         }
         // A rejected take keeps its microphone running: the user can record more and stop again
+        // instead of being stuck with a stopped device and a frozen clock.
         if let Some(take) = &self.take
             && let Err(e) = check(take.rate, take.samples.len())
         {
@@ -198,11 +212,52 @@ impl Recorder {
             mic.stop();
         }
         match encode(take.rate, &take.samples) {
-            Ok(wav) => {
-                let secs = if take.rate > 0 { take.samples.len() as f64 / take.rate as f64 } else { 0.0 };
-                self.pending = Some((wav.clone(), take.target, secs));
-                Ok((wav, take.target))
+            Ok(wav) => Ok((wav, take.target)),
+            Err(e) => {
+                self.take = Some(take);
+                Err(e)
             }
+        }
+    }
+
+    /// Whether the take has enough samples for a valid clip.
+    pub(crate) fn take_usable(&self) -> bool {
+        self.take.as_ref().is_some_and(|take| check(take.rate, take.samples.len()).is_ok())
+    }
+
+    /// Whether the take has no usable samples yet (for example, the device failed before opening).
+    pub(crate) fn take_empty(&self) -> bool {
+        self.take.as_ref().is_some_and(|take| take.samples.is_empty() || take.rate == 0)
+    }
+
+    /// Forget slide identity after `uid` reloads and reissues IDs; other documents' targets stay.
+    pub(crate) fn detach_target_for(&mut self, uid: u64) {
+        fn detach(target: &mut crate::FileTarget, uid: u64) {
+            if let crate::FileTarget::Document { doc, .. } = *target
+                && doc == uid
+            {
+                *target = crate::FileTarget::Document { doc, place: crate::state::FilePlace::Unspecified };
+            }
+        }
+        if let Some(pending) = self.pending.as_mut() {
+            detach(&mut pending.target, uid);
+        }
+        if let Some(take) = self.take.as_mut() {
+            detach(&mut take.target, uid);
+        }
+    }
+
+    /// Current recorder generation, used to keep a cancelled Quit from clearing a newer take.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Encode the samples already collected after the device failed. The failure path still keeps
+    /// the take because it is the only copy of what was recorded before the device went away.
+    pub(crate) fn finish_captured(&mut self) -> Result<(Vec<u8>, crate::FileTarget), String> {
+        let Some(take) = self.take.take() else { return Err("No recording is in progress".into()) };
+        match encode(take.rate, &take.samples) {
+            Ok(wav) => Ok((wav, take.target)),
             Err(e) => {
                 self.take = Some(take);
                 Err(e)
@@ -214,8 +269,6 @@ impl Recorder {
     pub(crate) fn cancel(&mut self, mic: Option<&mut (dyn MicIn + '_)>) {
         self.take = None;
         self.pending = None;
-        self.failure_noticed = false;
-        self.retarget = false;
         if let Some(mic) = mic {
             mic.stop();
         }
@@ -224,9 +277,70 @@ impl Recorder {
 
 impl SlideApp {
     /// Whether the host supplies a microphone (false in the browser and with `DECKCRAFT_NO_AUDIO`).
-    #[allow(dead_code)]
     pub(crate) fn has_mic(&self) -> bool {
         self.services.mic.is_some()
+    }
+
+    pub(crate) fn audio_target_uid(&self) -> Option<u64> {
+        self.record.doc_uid()
+    }
+
+    /// Whether the recording's captured destination still resolves to an open presentation's
+    /// slide, layout, master or page.
+    pub(crate) fn audio_target_live(&self) -> bool {
+        let Some(crate::FileTarget::Document { doc, place }) = self.record.target() else {
+            return false;
+        };
+        let Some(d) = self.session.documents().iter().find(|d| d.uid == *doc) else {
+            return false;
+        };
+        match place {
+            crate::state::FilePlace::Slide(id) => d.doc.slide_index(*id).is_some(),
+            crate::state::FilePlace::Master(id) => d.doc.masters.iter().any(|m| m.id == *id),
+            crate::state::FilePlace::Layout { master, layout } => {
+                d.doc.masters.iter().any(|m| m.id == *master && m.layouts.iter().any(|l| l.id == *layout))
+            }
+            crate::state::FilePlace::NotesPage(t) => match t {
+                deckcraft_engine::Target::Handout => d.doc.handout_master.is_some(),
+                deckcraft_engine::Target::NotesMaster => d.doc.notes_master.is_some(),
+                _ => false,
+            },
+            crate::state::FilePlace::Unspecified => false,
+        }
+    }
+
+    /// The open presentation the recording belongs to, when its destination still exists there.
+    pub(crate) fn audio_owner_uid(&self) -> Option<u64> {
+        if !self.audio_recording() || !self.audio_target_live() {
+            return None;
+        }
+        self.audio_target_uid()
+    }
+
+    /// A recording or pending WAV whose captured destination has gone.
+    pub(crate) fn audio_orphaned(&self) -> bool {
+        self.audio_recording() && self.audio_owner_uid().is_none()
+    }
+
+    /// Whether anything the app holds (a dirty document, a show take or a recorder take) would
+    /// be lost if the window or host frame closed.
+    pub fn has_unsaved_work(&self) -> bool {
+        let active = self.session.active().map(|doc| doc.uid);
+        self.session.documents().iter().any(|d| d.is_dirty())
+            || self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take)
+            || self.audio_recording()
+            || self.ui.alt_text_draft.as_ref().is_some_and(|draft| draft.text != draft.base)
+            || self.session.documents().iter().any(|d| crate::show::has_unsaved_notes(self.show.as_ref(), active, d.uid))
+    }
+
+    pub(crate) fn audio_unsaved_version_for(&self, uid: u64) -> Option<u64> {
+        self.record.unsaved_version_for(uid)
+    }
+
+    /// Drain captured samples into a retained take before the input is stopped.
+    pub(crate) fn drain_audio_recording(&mut self) {
+        let mic = self.services.mic.as_deref_mut();
+        self.record.tick(mic);
     }
 
     /// Stop the microphone after a take has been saved or cancelled.
@@ -237,27 +351,19 @@ impl SlideApp {
     }
 
     pub(crate) fn audio_recording(&self) -> bool {
-        self.record.is_recording()
+        self.record.has_audio()
     }
 
-    /// A standalone audio take can only be started, stopped or cancelled by the window: the
-    /// control channel's synthetic clicks are automation and have no authority over the user's
-    /// microphone or retained recording.
-    fn require_window_audio_authority(&mut self) -> Result<(), String> {
-        if !self.session.ui_caller() {
-            let message = "The DeckCraft window must start, stop or cancel its own audio recording".to_string();
-            self.set_status(message.clone());
-            return Err(message);
-        }
-        Ok(())
-    }
-
-    /// Record ▸ Audio: open the microphone and show the record bar.
+    /// Record ▸ Audio ▸ Audio: open the microphone and show the record bar.
     pub(crate) fn start_audio_recording(&mut self) -> Result<(), String> {
-        self.require_window_audio_authority()?;
         if self.session.active().is_none() {
             self.set_status("Open a presentation first");
             return Err("Open a presentation first".into());
+        }
+        if self.show.as_ref().is_some_and(crate::show::Show::owns_microphone) {
+            let message = "Stop the recording show before recording audio: the show owns the microphone".to_string();
+            self.set_status(message.clone());
+            return Err(message);
         }
         let now = monotonic_secs();
         // The take belongs to the slide it starts on, wherever the user browses meanwhile.
@@ -277,14 +383,30 @@ impl SlideApp {
         // The device opens asynchronously: a refused permission or a lost microphone shows up only
         // here, and the take must not keep a running clock over a stream that recorded nothing.
         if let Some(e) = self.services.mic.as_ref().and_then(|m| m.failure()) {
-            if self.record.mark_failure_noticed() {
-                let mic = self.services.mic.as_deref_mut();
-                self.record.tick(mic);
-                let text = format!("The microphone stopped: {e}. Press Stop to keep what was recorded or Cancel to discard it.");
-                // The status bar expires and the File tab hides it: keep a notice up until dismissed.
-                self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
-                self.set_status(text);
-            }
+            // Samples captured since the last frame are still in the device buffer.
+            self.drain_audio_recording();
+            let text = if self.record.take_empty() {
+                // Nothing was captured before the device failed: clear the dead take instead of
+                // leaving the record bar counting over a stream that produced no samples.
+                self.cancel_audio_recording();
+                format!("The microphone stopped: {e}. The take was cancelled.")
+            } else {
+                // Keep what was already captured: finishing the take turns the samples collected
+                // before the failure into an audio clip instead of discarding them with the device.
+                match self.stop_audio_recording() {
+                    Ok(()) => format!("The microphone stopped: {e}. The take was kept."),
+                    // `finish_captured` restored the take because it is unusable: clear it rather
+                    // than leave a dead device behind a recording state.
+                    Err(_) if self.record.is_recording() => {
+                        self.cancel_audio_recording();
+                        format!("The microphone stopped: {e}. The take was cancelled.")
+                    }
+                    Err(err) => format!("The microphone stopped: {e}. {err}"),
+                }
+            };
+            // The status bar expires and the File tab hides it: keep a notice up until dismissed.
+            self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
+            self.set_status(text);
             return;
         }
         let mic = self.services.mic.as_deref_mut();
@@ -293,66 +415,98 @@ impl SlideApp {
 
     /// Stop the take, validate it and insert it as audio on the current slide (one undo step).
     pub(crate) fn stop_audio_recording(&mut self) -> Result<(), String> {
-        self.require_window_audio_authority()?;
-        let (wav, target) = match self.record.finish(self.services.mic.as_deref_mut()) {
-            Ok(done) => done,
-            Err(e) => {
-                self.set_status(e.clone());
-                return Err(e);
+        let (wav, target) = if let Some(pending) = self.record.take_pending() {
+            (pending.wav, pending.target)
+        } else {
+            // `finish` stops the device, which clears its recorded failure; capture it first.
+            let device_failed = self.services.mic.as_ref().and_then(|m| m.failure()).is_some();
+            match self.record.finish(self.services.mic.as_deref_mut()) {
+                Ok(done) => done,
+                Err(e) => {
+                    // A lost device makes `finish` refuse; the samples collected before it failed are
+                    // still in the take, so encode those instead of discarding them.
+                    if device_failed && let Ok(done) = self.record.finish_captured() {
+                        done
+                    } else {
+                        self.set_status(e.clone());
+                        return Err(e);
+                    }
+                }
             }
         };
         let name = self.next_recording_name();
         let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
-        // Inserted where the take started, not where the user happens to be now. When that slide
-        // or its presentation has gone the audio is still real, so keep the take on the slide in
-        // view; any other failure keeps its own error.
-        match self.execute_on_target(&target, "The recording", "insert.audio", &params) {
+        // Inserted where the take started, not wherever the user happens to be now. When that
+        // destination has gone the WAV is retained for an explicit destination choice.
+        let primary = if self.viewing_target(&target) {
+            self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string())
+        } else {
+            self.execute_on_target(&target, "The recording", "insert.audio", &params, &[]).map(|_| ())
+        };
+        match primary {
             Ok(()) => {
-                self.record.clear_pending();
-                self.clear_microphone_notice();
                 self.set_status("Recording inserted on the slide it was made for");
             }
-            Err(e) if target_gone(&e) => {
-                if !self.record.retarget {
-                    self.record.retarget = true;
-                    let text = "The recording's original slide is gone. Go to the slide you want and press Stop to insert it there, or Cancel to discard it.".to_string();
-                    self.set_status(text.clone());
-                    return Err(text);
-                }
-                if let Err(again) = self.session.execute("insert.audio", &params).map(|_| ()) {
-                    let text = format!("Couldn't insert the recording: {again}. Press Stop to retry or Cancel.");
-                    self.set_status(text.clone());
-                    return Err(text);
-                }
-                self.record.clear_pending();
-                self.clear_microphone_notice();
-                self.set_status("Recording inserted on the current slide: the one it was made for is gone");
-            }
             Err(e) => {
-                self.set_status(format!("Couldn't insert the recording: {e}. Press Stop to retry or Cancel."));
-                return Err(e);
+                let gone = target_gone(&e);
+                self.record.store_pending(wav, target);
+                let text = if gone {
+                    "The slide or presentation this recording was made for is gone; insert the recording on the current slide or discard it"
+                        .to_string()
+                } else {
+                    format!("Couldn't insert the recording: {e}")
+                };
+                self.set_status(text.clone());
+                return Err(text);
             }
         }
         Ok(())
     }
 
-    /// Cancel the take: stop the microphone and insert nothing.
-    pub(crate) fn cancel_audio_recording(&mut self) {
-        if self.require_window_audio_authority().is_err() {
-            return;
+    /// Insert the retained or active recording on the active slide (or a new presentation) —
+    /// an explicit destination choice for a take whose recorded slide or presentation is gone.
+    pub(crate) fn insert_audio_recording_here(&mut self) -> Result<(), String> {
+        let wav = if let Some(pending) = self.record.take_pending() {
+            pending.wav
+        } else {
+            // `finish` stops the device, which clears its recorded failure; capture it first.
+            let device_failed = self.services.mic.as_ref().and_then(|m| m.failure()).is_some();
+            match self.record.finish(self.services.mic.as_deref_mut()) {
+                Ok((wav, _)) => wav,
+                Err(e) => {
+                    if device_failed && let Ok((wav, _)) = self.record.finish_captured() {
+                        wav
+                    } else {
+                        self.set_status(e.clone());
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        if self.session.active().is_none() {
+            self.session.execute("file.new", &serde_json::json!({})).map_err(|e| e.to_string())?;
         }
-        self.record.cancel(self.services.mic.as_deref_mut());
-        self.clear_microphone_notice();
-        self.set_status("Recording cancelled");
+        let target = self.capture_file_target();
+        let name = self.next_recording_name();
+        let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
+        match self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string()) {
+            Ok(()) => {
+                self.set_status("Recording inserted on the current slide");
+                Ok(())
+            }
+            Err(e) => {
+                self.record.store_pending(wav, target);
+                let text = format!("Couldn't insert the recording: {e}");
+                self.set_status(text.clone());
+                Err(text)
+            }
+        }
     }
 
-    /// The microphone failure notice belongs to the resolved take; remove it and reveal any
-    /// queued notice that waited behind it.
-    fn clear_microphone_notice(&mut self) {
-        if self.toast.as_ref().is_some_and(|t| t.sticky && t.text.starts_with("The microphone stopped:")) {
-            self.toast = None;
-            crate::toast::show_queued(self);
-        }
+    /// Cancel the take: stop the microphone and insert nothing.
+    pub(crate) fn cancel_audio_recording(&mut self) {
+        self.record.cancel(self.services.mic.as_deref_mut());
+        self.set_status("Recording cancelled");
     }
 
     /// `Recording 1.wav`, `Recording 2.wav`… avoiding the names already in the presentation.
@@ -371,6 +525,32 @@ impl SlideApp {
 
 /// The floating record bar: elapsed time, Stop and Cancel.
 pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
+    if app.record.has_pending() {
+        let t = theme::Tokens::get(ctx);
+        let target_live = app.audio_target_live();
+        egui::Area::new(egui::Id::unique("record_audio_bar")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -56.0]).order(egui::Order::Foreground).show(
+            ctx,
+            |ui| {
+                egui::Frame::NONE
+                    .fill(t.card)
+                    .stroke(egui::Stroke::new(1.0, t.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(if target_live { "Recording ready to insert" } else { "Recording kept: its slide is gone" });
+                            if ui.button(if target_live { "Retry" } else { "Insert on current slide" }).clicked() {
+                                let _ = if target_live { app.stop_audio_recording() } else { app.insert_audio_recording_here() };
+                            }
+                            if ui.button("Discard").clicked() {
+                                app.cancel_audio_recording();
+                            }
+                        });
+                    });
+            },
+        );
+        return;
+    }
     if !app.record.is_recording() {
         return;
     }
@@ -407,8 +587,7 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
 }
 
 /// `execute_on_target`'s refusals for a target that no longer exists: the presentation was closed,
-/// or the slide (the place) it points at is gone. A recording that took either still has real
-/// audio, so it is inserted in view rather than lost.
+/// or the slide (the place) it points at is gone.
 fn target_gone(e: &str) -> bool {
     e.contains("the presentation it was chosen for is closed") || e.contains("was not applied:")
 }

@@ -14,7 +14,7 @@ use super::{big_button, big_button_ex, enabled, group, run, widgets};
 pub(super) fn camera_section(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         let on = app.camera_preview.is_on();
-        let (main, arrow) = big_button_ex(ui, Icon::Cameo, "Enable\nCamera\nPreview", enabled(app, "cameo.preview"), true, on);
+        let (main, arrow) = big_button_ex(ui, Icon::Cameo, "Enable\nCamera Preview", enabled(app, "cameo.preview"), true, on);
         let main = main.on_hover_text(tooltip(app));
         if main.clicked() {
             run(app, "cameo.preview", json!({}));

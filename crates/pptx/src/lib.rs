@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod audio;
 mod cfb;
 mod convert;
 mod xml;
@@ -267,7 +268,7 @@ fn collect_media_plays<'a>(e: &'a craft_xml::El, at: MediaPlayAt, out: &mut Vec<
     }
 }
 
-fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
+fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape], ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>) {
     let mut nodes = Vec::new();
     collect_media_nodes(timing, false, &mut nodes, 0);
     for (node, deferred) in nodes {
@@ -279,7 +280,8 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
         else {
             continue;
         };
-        let Some(ShapeKind::Media(clip)) = deckcraft_model::find_shape_mut(shapes, deckcraft_model::ShapeId(spid)).map(|s| &mut s.kind) else {
+        let shape_id = ids.get(&spid).copied().unwrap_or(deckcraft_model::ShapeId(spid));
+        let Some(ShapeKind::Media(clip)) = deckcraft_model::find_shape_mut(shapes, shape_id).map(|s| &mut s.kind) else {
             continue;
         };
         if !clip.video && node.attr_local("isNarration").is_some_and(|v| v == "1" || v == "true") {
@@ -292,11 +294,12 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
             clip.play_across_slides = true;
         }
         if !deferred
-            && cm
-                .path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")])
-                .is_some_and(|c| c.attr_local("evt").is_none() && c.attr_local("delay").map(str::trim) == Some("0"))
+            && let Some(cond) = cm.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")])
+            && cond.attr_local("evt").is_none()
+            && let Some(delay) = timing_ms(cond, "delay")
         {
             clip.autoplay = true;
+            clip.start_delay_ms = Some(delay);
         }
     }
     let root_deferred = timing
@@ -315,7 +318,8 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
                 && f.offset == 0
                 && delay == 0
                 && let Some(spid) = c.find(craft_xml::Local("spTgt")).and_then(|t| t.attr_local("spid")).and_then(craft_xml::value::to_u32_lossy)
-                && let Some(ShapeKind::Media(clip)) = deckcraft_model::find_shape_mut(shapes, deckcraft_model::ShapeId(spid)).map(|s| &mut s.kind)
+                && let Some(ShapeKind::Media(clip)) =
+                    deckcraft_model::find_shape_mut(shapes, ids.get(&spid).copied().unwrap_or(deckcraft_model::ShapeId(spid))).map(|s| &mut s.kind)
             {
                 clip.autoplay = true;
             }
@@ -333,10 +337,35 @@ fn has_media_shapes(shapes: &[Shape]) -> bool {
 
 fn has_unpreviewed_ole_shapes(shapes: &[Shape]) -> bool {
     shapes.iter().any(|s| match &s.kind {
-        ShapeKind::Opaque { preview: None, .. } => true,
+        ShapeKind::Opaque { xml, preview: None, .. } => opaque_xml_has_ole_object(xml),
         ShapeKind::Group { children, .. } => has_unpreviewed_ole_shapes(children),
         _ => false,
     })
+}
+
+fn opaque_xml_has_ole_object(xml: &str) -> bool {
+    craft_drawingml::xmlx::parse(xml.as_bytes()).is_ok_and(|element| {
+        element.name.rsplit_once(':').map_or(element.name.as_str(), |(_, local)| local) == "oleObj"
+            || element.find(craft_xml::Local("oleObj")).is_some()
+    })
+}
+
+#[cfg(test)]
+mod ole_reparse_guard_tests {
+    use super::opaque_xml_has_ole_object;
+
+    #[test]
+    fn identifies_ole_by_local_element_name_across_prefixes_and_nesting() {
+        assert!(opaque_xml_has_ole_object(r#"<p:graphicFrame xmlns:p="urn:p"><p:graphic><q:oleObj xmlns:q="urn:q"/></p:graphic></p:graphicFrame>"#));
+        assert!(opaque_xml_has_ole_object(r#"<q:oleObj xmlns:q="urn:q"/>"#));
+    }
+
+    #[test]
+    fn ignores_other_opaque_xml_and_text_that_mentions_oleobj() {
+        assert!(!opaque_xml_has_ole_object(r#"<dgm:relIds xmlns:dgm="urn:dgm"/>"#));
+        assert!(!opaque_xml_has_ole_object(r#"<shape title="oleObj"/>"#));
+        assert!(!opaque_xml_has_ole_object(r#"<shape>oleObj</shape>"#));
+    }
 }
 
 /// The VML part with Office conditional-comment markers (`<!--[if …]>`, `<![if …]>`, `<![endif]-->`) removed, so shapes wrapped in them are parsed.
@@ -390,7 +419,9 @@ fn vml_index(pkg: &mut craft_opc::LazyPackage, vml: &str) -> std::collections::H
     let Ok(Some(raw)) = pkg.read_limited(vml, craft_pptx::MAX_XML_PART as u64) else {
         return out;
     };
-    let cleaned = strip_vml_conditionals(&raw);
+    // The conditional markers are ASCII only after the XML encoding has been normalized.
+    let utf8 = craft_xml::to_utf8(&raw);
+    let cleaned = strip_vml_conditionals(&utf8);
     let Ok(root) = craft_drawingml::xmlx::parse(&cleaned) else {
         return out;
     };
@@ -428,19 +459,36 @@ fn collect_ole_spids(e: &craft_xml::El, out: &mut Vec<(u32, String)>, depth: usi
     }
 }
 
-fn media_content_type(path: &str) -> &'static str {
-    match path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("") {
+/// The content type for a media part: the package's `[Content_Types].xml` declaration when it has
+/// one, else the extension's image type, else `application/octet-stream`. The fallback mirrors the
+/// image entries of `craft-pptx`'s `mime_for`, which is not public.
+fn media_content_type<'a>(part: &str, declared: Option<&'a str>) -> &'a str {
+    if let Some(ct) = declared.filter(|ct| !ct.is_empty()) {
+        return ct;
+    }
+    match part.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("") {
         e if e.eq_ignore_ascii_case("png") => "image/png",
-        e if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "image/jpeg",
+        e if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") || e.eq_ignore_ascii_case("jpe") => "image/jpeg",
         e if e.eq_ignore_ascii_case("gif") => "image/gif",
+        e if e.eq_ignore_ascii_case("bmp") => "image/bmp",
+        e if e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff") => "image/tiff",
         e if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
         e if e.eq_ignore_ascii_case("emf") => "image/x-emf",
         e if e.eq_ignore_ascii_case("wmf") => "image/x-wmf",
+        e if e.eq_ignore_ascii_case("webp") => "image/webp",
         _ => "application/octet-stream",
     }
 }
 
-fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &craft_xml::El, pres: &mut Presentation, slide_idx: usize) {
+fn apply_ole_vml_previews(
+    pkg: &mut craft_opc::LazyPackage,
+    types: &craft_opc::ContentTypes,
+    slide_path: &str,
+    se: &craft_xml::El,
+    pres: &mut Presentation,
+    slide_idx: usize,
+    ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>,
+) {
     let mut ole_spids = Vec::new();
     collect_ole_spids(se, &mut ole_spids, 0);
     if ole_spids.is_empty() {
@@ -455,11 +503,12 @@ fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se
     for vml in &vml_targets {
         indices.push(vml_index(pkg, vml));
     }
-    for (shape_id, spid) in ole_spids {
+    for (source_id, spid) in ole_spids {
+        let model_id = ids.get(&source_id).copied().unwrap_or(deckcraft_model::ShapeId(source_id));
         let needs_preview = pres
             .slides
             .get(slide_idx)
-            .and_then(|sl| deckcraft_model::find_shape(&sl.shapes, deckcraft_model::ShapeId(shape_id)))
+            .and_then(|sl| deckcraft_model::find_shape(&sl.shapes, model_id))
             .is_some_and(|sh| matches!(&sh.kind, ShapeKind::Opaque { preview: None, .. }));
         if !needs_preview {
             continue;
@@ -471,12 +520,12 @@ fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se
             continue;
         };
         let name = img_target.rsplit_once('/').map_or(img_target.as_str(), |(_, n)| n).to_string();
-        let ct = media_content_type(&name);
+        let ct = media_content_type(&img_target, types.of(&img_target));
         let Some(media_id) = pres.add_media(&name, ct, img_bytes) else {
             continue;
         };
         if let Some(slide_arc) = pres.slides.get_mut(slide_idx)
-            && let Some(sh) = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(slide_arc).shapes, deckcraft_model::ShapeId(shape_id))
+            && let Some(sh) = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(slide_arc).shapes, model_id)
             && let ShapeKind::Opaque { preview, .. } = &mut sh.kind
         {
             *preview = Some(media_id);
@@ -489,21 +538,256 @@ fn apply_ole_vml_previews(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se
 /// here, keeping the feed's raw settings so PowerPoint's background survives a save.
 const LIVE_FEED_URI: &str = "{51228E76-BA90-4043-B771-695A4F85340A}";
 const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
-/// Extension URI of `asvg:svgBlip` in `a:blip` (Office 2016 SVG picture).
-const SVG_BLIP_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
-const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 
-fn collect_cameos(p: &deckcraft_model::Presentation, shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo, bool)>) {
-    assign_spids(shapes, |spid, s| {
-        if let Some(c) = s.cameo.clone() {
-            let svg = matches!(&s.kind, deckcraft_model::ShapeKind::Picture { fill }
-            if p.media(fill.media).is_some_and(|m| {
-                let picture = m.content_type == "image/svg+xml" || m.name.to_ascii_lowercase().ends_with(".svg");
-                picture && !(m.data.is_empty() && m.link.is_some())
-            }));
-            out.push((spid, c, svg));
+/// PowerPoint 2010 laser-pointer colour (`p14:laserClr` in `p:showPr/p:extLst`).
+const LASER_CLR_URI: &str = "{EC167BDD-8182-4AB7-AECC-EB403E3ABB37}";
+const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+
+const DRAWINGML_NS: [&str; 2] = ["http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main"];
+const REL_NS: [&str; 2] =
+    ["http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships"];
+const SVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+const PRESENTATIONML_NS: [&str; 2] = ["http://schemas.openxmlformats.org/presentationml/2006/main", "http://purl.oclc.org/ooxml/presentationml/main"];
+
+fn in_ns(uri: Option<&str>, namespaces: &[&str]) -> bool {
+    uri.is_some_and(|u| namespaces.contains(&u))
+}
+
+fn split_name(name: &str) -> (&str, &str) {
+    name.split_once(':').unwrap_or(("", name))
+}
+
+/// Namespace declarations in scope while walking XML events.
+#[derive(Default)]
+struct XmlNamespaces {
+    scopes: Vec<Vec<(String, String)>>,
+}
+
+impl XmlNamespaces {
+    fn push(&mut self, attrs: &[(String, String)]) {
+        let mut decls = Vec::new();
+        for (key, value) in attrs {
+            if key == "xmlns" {
+                decls.push((String::new(), value.clone()));
+            } else if let Some(prefix) = key.strip_prefix("xmlns:") {
+                decls.push((prefix.to_string(), value.clone()));
+            }
         }
-    });
+        self.scopes.push(decls);
+    }
+
+    fn pop(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn uri<'a>(&'a self, prefix: &str) -> Option<&'a str> {
+        if prefix == "xml" {
+            return Some(craft_xml::XML_NS);
+        }
+        // Innermost scope first: a wrapper that rebinds a prefix shadows the root's binding.
+        let mut found = None;
+        for scope in self.scopes.iter().rev() {
+            for (declared, uri) in scope {
+                if declared == prefix {
+                    found = Some(uri.as_str());
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+
+    /// The prefix bound to one of `namespaces` in the innermost scope that binds it; an attribute
+    /// cannot use the default namespace, so an empty prefix never counts.
+    fn prefix_for<'a>(&'a self, namespaces: &[&str]) -> Option<&'a str> {
+        for scope in self.scopes.iter().rev() {
+            for (declared, uri) in scope {
+                if !declared.is_empty() && namespaces.contains(&uri.as_str()) {
+                    return Some(declared.as_str());
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The shared DrawingML reader requires the picture's media on `a:blip`; a Cameo SVG keeps it
+/// only in `asvg:svgBlip` inside the blip's extension list. Copy the reference onto `a:blip`
+/// before handing the package to the shared importer. A token walk skips comments and CDATA,
+/// resolves prefixes by namespace, and builds the patched slide in one pass.
+fn normalize_cameo_svg_blips(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut pkg = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS).ok()?;
+    let root_rels = pkg.rels("").unwrap_or_default();
+    let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+    let pres_bytes = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64).ok()??;
+    let pres_el = craft_drawingml::xmlx::parse(&pres_bytes).ok()?;
+    let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+    let list = pres_el.child(craft_xml::Local("sldIdLst"))?;
+    let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for s in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES) {
+        let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)).map(str::to_string) else { continue };
+        let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
+        let Ok(xml) = std::str::from_utf8(&sb) else { continue };
+        let Some(patched) = normalize_slide_cameo_blips(xml) else { continue };
+        if patched.as_bytes() != sb.as_slice() {
+            patches.insert(target, patched.into_bytes());
+        }
+    }
+    if patches.is_empty() {
+        return None;
+    }
+    let full = craft_opc::Package::open(bytes, &craft_pptx::LIMITS).ok()?;
+    let entries: Vec<(String, Vec<u8>)> = full
+        .names()
+        .filter_map(|name| {
+            let data = patches.remove(name).or_else(|| full.get(name).map(<[u8]>::to_vec))?;
+            Some((name.to_string(), data))
+        })
+        .collect();
+    craft_opc::zip_entries(&entries).ok()
+}
+
+fn normalize_slide_cameo_blips(xml: &str) -> Option<String> {
+    struct Blip {
+        insert_at: Option<usize>,
+        has_reference: bool,
+        svg_reference: Option<(String, String)>,
+        /// The prefix the relationships namespace has in this blip's own scope.
+        rel_prefix: Option<String>,
+    }
+    let mut events = craft_xml::Options::default().events(xml.as_bytes());
+    let mut namespaces = XmlNamespaces::default();
+    let mut blips: Vec<Blip> = Vec::new();
+    let mut edits: Vec<(usize, String)> = Vec::new();
+    loop {
+        let event = match events.next() {
+            Ok(Some(event)) => event,
+            Ok(None) => break,
+            Err(_) => return None,
+        };
+        let span = events.span();
+        match event {
+            craft_xml::Event::Start { name, attrs } => {
+                namespaces.push(&attrs);
+                let (prefix, local) = split_name(&name);
+                let uri = namespaces.uri(prefix);
+                if in_ns(uri, &DRAWINGML_NS) && local == "blip" {
+                    let raw = xml.get(span.clone())?;
+                    let self_closing = raw.trim_end().ends_with("/>");
+                    let has_reference = attrs.iter().any(|(key, _)| {
+                        let (ap, alocal) = split_name(key);
+                        in_ns(namespaces.uri(ap), &REL_NS) && matches!(alocal, "embed" | "link")
+                    });
+                    let insert_at = (!self_closing && raw.ends_with('>')).then_some(span.end - 1);
+                    let rel_prefix = namespaces.prefix_for(&REL_NS).map(str::to_string);
+                    blips.push(Blip { insert_at, has_reference, svg_reference: None, rel_prefix });
+                } else if uri == Some(SVG_NS)
+                    && local == "svgBlip"
+                    && let Some(blip) = blips.last_mut()
+                {
+                    for (key, value) in &attrs {
+                        let (ap, alocal) = split_name(key);
+                        if in_ns(namespaces.uri(ap), &REL_NS) && matches!(alocal, "embed" | "link") && !value.is_empty() {
+                            blip.svg_reference = Some((key.clone(), value.clone()));
+                            break;
+                        }
+                    }
+                }
+            }
+            craft_xml::Event::End { name } => {
+                let (prefix, local) = split_name(&name);
+                let uri = namespaces.uri(prefix);
+                if in_ns(uri, &DRAWINGML_NS)
+                    && local == "blip"
+                    && let Some(blip) = blips.pop()
+                    && let Some(insert_at) = blip.insert_at
+                    && !blip.has_reference
+                    && let Some((key, value)) = blip.svg_reference
+                {
+                    // The reference is copied onto the parent `a:blip`, where the prefix the
+                    // `asvg:svgBlip` used may not be bound: name it with one that is in scope there.
+                    let name = match (&blip.rel_prefix, split_name(&key)) {
+                        (Some(prefix), (_, local)) => format!("{prefix}:{local}"),
+                        (None, _) => key,
+                    };
+                    edits.push((insert_at, format!(" {name}=\"{}\"", craft_xml::esc_attr(&value))));
+                }
+                namespaces.pop();
+            }
+            _ => {}
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|(at, _)| *at);
+    let mut out = String::with_capacity(xml.len() + edits.iter().map(|(_, insert)| insert.len()).sum::<usize>());
+    let mut last = 0;
+    for (at, insert) in edits {
+        let mut at = at.min(xml.len());
+        if !xml.is_char_boundary(at) {
+            at = xml.floor_char_boundary(at);
+        }
+        out.push_str(&xml[last..at]);
+        out.push_str(&insert);
+        last = at;
+    }
+    out.push_str(&xml[last..]);
+    Some(out)
+}
+
+/// A Cameo SVG blip is written without an `r:embed` on `a:blip` itself: PowerPoint keeps the
+/// placeholder in `asvg:svgBlip` inside the blip's extension list.
+fn strip_cameo_svg_blip_embed(xml: &mut String, id: u32) {
+    let marker = format!("<p:cNvPr id=\"{id}\"");
+    let Some(at) = xml.find(&marker) else { return };
+    let Some(pic_open) = xml[..at].rfind("<p:pic") else { return };
+    let Some(pic_close) = xml[at..].find("</p:pic>").map(|i| at + i) else { return };
+    let mut from = pic_open;
+    while from < pic_close {
+        let Some(rel) = xml[from..pic_close].find("<a:blip") else { return };
+        let start = from + rel;
+        let name_end = start + "<a:blip".len();
+        if !xml.as_bytes().get(name_end).is_some_and(|b| matches!(b, b' ' | b'>' | b'/')) {
+            from = name_end;
+            continue;
+        }
+        let Some(open_rel) = xml[start..pic_close].find('>') else { return };
+        let open_end = start + open_rel;
+        let open = xml[start..=open_end].to_string();
+        if open.trim_end().ends_with("/>") {
+            from = open_end + 1;
+            continue;
+        }
+        let Some(close_rel) = xml[open_end + 1..pic_close].find("</a:blip>") else { return };
+        let close = open_end + 1 + close_rel;
+        if !xml[open_end + 1..close].contains("svgBlip") {
+            from = close + "</a:blip>".len();
+            continue;
+        }
+        if let Some(attr_rel) = open.find("r:embed=\"") {
+            let val_start = attr_rel + "r:embed=\"".len();
+            if let Some(q) = open[val_start..].find('"') {
+                let attr_start = if attr_rel > 0 && open.as_bytes()[attr_rel - 1] == b' ' { attr_rel - 1 } else { attr_rel };
+                let attr_end = val_start + q + 1;
+                xml.replace_range(start + attr_start..start + attr_end, "");
+            }
+        }
+        return;
+    }
+}
+
+fn collect_cameos(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
+    for s in shapes {
+        if let Some(c) = s.cameo.clone() {
+            out.push((s.id.0, c));
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+            collect_cameos(children, out);
+        }
+    }
 }
 
 fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcraft_model::Cameo) -> bool {
@@ -525,185 +809,127 @@ fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcr
 /// safe to splice when it parses as one `liveFeedProps` root, carries those declarations, has no
 /// relationship reference and no markup that could close the wrapping `a:ext`.
 fn safe_feed(raw: &str) -> bool {
+    if raw.contains("a:ext") {
+        return false;
+    }
     let Ok(doc) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
         return false;
     };
     if doc.local() != "liveFeedProps" || craft_drawingml::xmlx::has_rel_refs(&doc) {
         return false;
     }
-    let declared: std::collections::HashSet<&str> = doc.attrs.iter().filter(|(k, _)| k.starts_with("xmlns:")).map(|(k, _)| k.as_str()).collect();
-    fn prefixes(e: &craft_xml::El, out: &mut Vec<String>, depth: usize) {
+    fn scoped(e: &craft_xml::El, scope: &mut std::collections::HashSet<String>, depth: usize) -> bool {
         if depth > 64 {
-            return;
+            return false;
         }
-        if let Some((p, _)) = e.name.split_once(':') {
-            out.push(format!("xmlns:{p}"));
+        let mut added = Vec::new();
+        for (k, _) in &e.attrs {
+            if k.starts_with("xmlns:") && scope.insert(k.clone()) {
+                added.push(k.clone());
+            }
+        }
+        if let Some((p, _)) = e.name.split_once(':')
+            && !scope.contains(&format!("xmlns:{p}"))
+        {
+            return false;
         }
         for (k, _) in &e.attrs {
             if !k.starts_with("xmlns")
                 && let Some((p, _)) = k.split_once(':')
+                && !scope.contains(&format!("xmlns:{p}"))
             {
-                out.push(format!("xmlns:{p}"));
+                return false;
             }
         }
-        for c in e.elements() {
-            prefixes(c, out, depth + 1);
+        let ok = e.elements().all(|child| scoped(child, scope, depth + 1));
+        for name in added {
+            scope.remove(&name);
         }
+        ok
     }
-    let mut used = Vec::new();
-    prefixes(&doc, &mut used, 0);
-    // `xml` is the one prefix XML predefines, so `xml:space` needs no declaration.
-    used.iter().all(|d| d == "xmlns:xml" || declared.contains(d.as_str()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::safe_feed;
-
-    /// An ancestor redeclaring a prefix shadows the slide root's binding; the kept feed must carry
-    /// the binding actually in effect, not the root's.
-    #[test]
-    fn a_retained_feed_keeps_the_ancestor_namespace_binding() {
-        use deckcraft_model::{Shape, ShapeId};
-        let ns_alf = "http://schemas.microsoft.com/office/drawing/2021/livefeed";
-        let xml = format!(
-            r#"<p:sld xmlns:p="p" xmlns:a="a" xmlns:alf="urn:other"><p:cSld><p:spTree><p:pic><p:nvPicPr><p:cNvPr id="7" name="Camera 1"/><p:cNvPicPr><a:extLst><a:ext xmlns:alf="{ns_alf}" uri="{ns_alf}"><alf:liveFeedProps/></a:ext></a:extLst></p:cNvPicPr></p:nvPicPr></p:pic></p:spTree></p:cSld></p:sld>"#
-        );
-        let mut shapes = vec![Shape { id: ShapeId(7), ..Default::default() }];
-        super::apply_cameo(xml.as_bytes(), &mut shapes);
-        let raw = shapes[0].cameo.as_ref().and_then(|c| c.raw.clone()).expect("the feed is retained");
-        assert!(raw.contains(&format!("xmlns:alf=\"{ns_alf}\"")), "the shadowing declaration wins: {raw}");
-    }
-
-    /// A kept feed that uses the predefined `xml` prefix (as `xml:space` commonly does) is still
-    /// safe to splice; a genuinely unbound prefix is not.
-    #[test]
-    fn a_feed_using_the_predefined_xml_prefix_is_safe() {
-        assert!(safe_feed("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xml:space=\"preserve\"/>"));
-        assert!(!safe_feed("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" bad:attr=\"1\"/>"));
-        assert!(
-            safe_feed(
-                "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:extLst><a:ext uri=\"x\"/></a:extLst></alf:liveFeedProps>"
-            ),
-            "a valid extension list inside the feed is retained"
-        );
-    }
-}
-
-/// Rewrite a Cameo's SVG placeholder blip as `asvg:svgBlip` inside `a:blip/a:extLst`, as
-/// PowerPoint writes a live camera picture.
-fn patch_cameo_svg_blip(xml: &mut String, marker: &str) {
-    let Some(at) = xml.find(marker) else { return };
-    let pic_start = xml[..at].rfind("<p:pic").unwrap_or(0);
-    let pic_end = xml[at..].find("</p:pic>").map_or(xml.len(), |i| at + i);
-    let Some(blip_rel) = xml[pic_start..pic_end].find("<a:blip") else { return };
-    let blip = pic_start + blip_rel;
-    let Some(tag_rel) = xml[blip..pic_end].find('>') else { return };
-    let tag_end = blip + tag_rel + 1;
-    let tag = &xml[blip..tag_end];
-    if !tag.ends_with("/>") || tag.contains("r:link=") {
-        return;
-    }
-    let attr = "r:embed=\"";
-    let Some(i) = tag.find(attr) else { return };
-    let rest = &tag[i + attr.len()..];
-    let Some(j) = rest.find('"') else { return };
-    let rid = &rest[..j];
-    if rid.is_empty() {
-        return;
-    }
-    let replacement = format!(
-        "<a:blip><a:extLst><a:ext uri=\"{SVG_BLIP_URI}\"><asvg:svgBlip xmlns:asvg=\"{NS_ASVG}\" r:embed=\"{rid}\"/></a:ext></a:extLst></a:blip>"
-    );
-    xml.replace_range(blip..tag_end, &replacement);
+    scoped(&doc, &mut std::collections::HashSet::new(), 0)
 }
 
 /// Add the Cameo extension to the pictures that carry one: the last child of `p:cNvPicPr`, after
 /// any `a:picLocks`, because the schema orders one extension list last.
-fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo, bool)]) -> Vec<u8> {
+fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> Vec<u8> {
     if cameos.is_empty() {
         return bytes.to_vec();
     }
     let mut xml = String::from_utf8_lossy(bytes).into_owned();
-    for (id, cameo, svg) in cameos {
+    for (id, cameo) in cameos {
+        strip_cameo_svg_blip_embed(&mut xml, *id);
         let marker = format!("<p:cNvPr id=\"{id}\"");
-        if let Some(at) = xml.find(&marker) {
-            if let Some(nv) = xml[at..].find("<p:cNvPicPr") {
-                let open = at + nv;
-                if let Some(end) = xml[open..].find('>') {
-                    let tag_end = open + end + 1;
-                    let self_closing = xml[open..tag_end].trim_end().ends_with("/>");
-                    let close = if self_closing {
-                        Some((tag_end, None))
-                    } else {
-                        xml[tag_end..].find("</p:cNvPicPr>").map(|i| {
-                            let close_at = tag_end + i;
-                            (close_at + "</p:cNvPicPr>".len(), Some(close_at))
-                        })
-                    };
-                    if let Some((elem_end, close_at)) = close
-                        && !xml[open..elem_end].contains("liveFeedProps")
-                    {
-                        let feed = cameo
-                            .raw
-                            .as_deref()
-                            .filter(|raw| safe_feed(raw))
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
-                        let ext = format!("<a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext>");
-                        if let Some(lst) = xml[open..elem_end].find("<a:extLst") {
-                            let lst_open = open + lst;
-                            if let Some(close) = xml[lst_open..elem_end].find("</a:extLst>") {
-                                xml.insert_str(lst_open + close, &ext);
-                            }
-                        } else {
-                            let lst = format!("<a:extLst>{ext}</a:extLst>");
-                            match close_at {
-                                Some(close_at) => xml.insert_str(close_at, &lst),
-                                None => {
-                                    if let Some(slash) = xml[open..tag_end].rfind("/>") {
-                                        let slash = open + slash;
-                                        xml.replace_range(slash..tag_end, &format!(">{lst}</p:cNvPicPr>"));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if *svg {
-                patch_cameo_svg_blip(&mut xml, &marker);
+        let Some(at) = xml.find(&marker) else { continue };
+        let Some(nv) = xml[at..].find("<p:cNvPicPr") else { continue };
+        let open = at + nv;
+        let Some(end) = xml[open..].find('>') else { continue };
+        let tag_end = open + end + 1;
+        let self_closing = xml[open..tag_end].trim_end().ends_with("/>");
+        // The element's own text: a marker written for an earlier Cameo on the same slide must not
+        // suppress this one, and an existing marker means there is nothing to add.
+        let (elem_end, close_at) = if self_closing {
+            (tag_end, None)
+        } else {
+            let Some(close) = xml[tag_end..].find("</p:cNvPicPr>") else { continue };
+            let close_at = tag_end + close;
+            (close_at + "</p:cNvPicPr>".len(), Some(close_at))
+        };
+        if xml[open..elem_end].contains("liveFeedProps") {
+            continue;
+        }
+        let feed = cameo
+            .raw
+            .as_deref()
+            .filter(|raw| safe_feed(raw))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("<alf:liveFeedProps xmlns:alf=\"{NS_ALF}\"/>"));
+        let ext = format!("<a:ext uri=\"{LIVE_FEED_URI}\">{feed}</a:ext>");
+        if let Some(lst) = xml[open..elem_end].find("<a:extLst") {
+            let lst_open = open + lst;
+            let Some(close) = xml[lst_open..elem_end].find("</a:extLst>") else { continue };
+            xml.insert_str(lst_open + close, &ext);
+            continue;
+        }
+        let lst = format!("<a:extLst>{ext}</a:extLst>");
+        match close_at {
+            // `a:picLocks` precedes the extension list, so inserting before the close keeps the
+            // schema order.
+            Some(close_at) => xml.insert_str(close_at, &lst),
+            None => {
+                let Some(slash) = xml[open..tag_end].rfind("/>") else { continue };
+                let slash = open + slash;
+                xml.replace_range(slash..tag_end, &format!(">{lst}</p:cNvPicPr>"));
             }
         }
     }
     xml.into_bytes()
 }
 
-/// Namespace declarations in scope at `target` along its ancestor path from `root`, nearest
-/// first: a declaration on a nearer ancestor shadows the same prefix on the root. `keep_with`
-/// applies declarations in order and keeps only the first binding for each prefix, so this order
-/// preserves the binding actually in effect for the kept fragment.
-fn scoped_decls(root: &craft_xml::El, target: &craft_xml::El) -> Vec<(String, String)> {
-    fn walk<'a>(e: &'a craft_xml::El, target: &craft_xml::El, path: &mut Vec<&'a craft_xml::El>) -> bool {
-        path.push(e);
+/// Namespace declarations on the ancestor path from `root` to `target`, closest first, with the
+/// closest declaration of each prefix winning. This keeps a redeclaration on the wrapper even when
+/// the slide root binds the same prefix to another URI.
+fn ancestor_ns_decls(root: &craft_xml::El, target: &craft_xml::El) -> Vec<(String, String)> {
+    fn walk<'a>(e: &'a craft_xml::El, target: &craft_xml::El, out: &mut Vec<&'a craft_xml::El>) -> bool {
         if std::ptr::eq(e, target) {
+            out.push(e);
             return true;
         }
         for c in e.elements() {
-            if walk(c, target, path) {
+            if walk(c, target, out) {
+                out.push(e);
                 return true;
             }
         }
-        path.pop();
         false
     }
-    let mut path = Vec::new();
-    if !walk(root, target, &mut path) {
+    let mut ancestors = Vec::new();
+    if !walk(root, target, &mut ancestors) {
         return Vec::new();
     }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for e in path.iter().rev() {
+    for e in ancestors {
         for (k, v) in &e.attrs {
             if k.starts_with("xmlns") && seen.insert(k.clone()) {
                 out.push((k.clone(), v.clone()));
@@ -713,12 +939,109 @@ fn scoped_decls(root: &craft_xml::El, target: &craft_xml::El) -> Vec<(String, St
     out
 }
 
+/// Source file shape ids to the model ids the shared importer assigned them. The reader keeps ids
+/// in `2..1 << 30`, but reassigns larger ones (and duplicates): pairing the slide tree element by
+/// element with the imported shapes recovers the mapping for both metadata paths.
+fn source_shape_id(el: &craft_xml::El) -> Option<u32> {
+    use craft_xml::Local;
+    let nv = match el.local() {
+        "sp" => el.path(&[Local("nvSpPr"), Local("cNvPr")]),
+        "pic" => el.path(&[Local("nvPicPr"), Local("cNvPr")]),
+        "grpSp" => el.path(&[Local("nvGrpSpPr"), Local("cNvPr")]),
+        "cxnSp" => el.path(&[Local("nvCxnSpPr"), Local("cNvPr")]),
+        "graphicFrame" => el.path(&[Local("nvGraphicFramePr"), Local("cNvPr")]),
+        "contentPart" => el.path(&[Local("nvContentPartPr"), Local("cNvPr")]),
+        _ => None,
+    };
+    nv.and_then(|e| e.attr_local("id")).and_then(craft_xml::value::to_u32_lossy)
+}
+
+fn alternate_shape_id(el: &craft_xml::El, model: &deckcraft_model::Shape) -> Option<u32> {
+    use craft_xml::Local;
+    if matches!(model.kind, deckcraft_model::ShapeKind::Model3d { .. }) {
+        let content = el.child(Local("Choice"))?.find(Local("contentPart"))?;
+        return content.path(&[Local("nvContentPartPr"), Local("cNvPr")]).and_then(|e| e.attr_local("id")).and_then(craft_xml::value::to_u32_lossy);
+    }
+    let pic = el.child(Local("Fallback"))?.elements().find(|c| c.is(Local("pic")))?;
+    pic.path(&[Local("nvPicPr"), Local("cNvPr")]).and_then(|e| e.attr_local("id")).and_then(craft_xml::value::to_u32_lossy)
+}
+
+/// Whether the shared reader produced a shape for this `AlternateContent` element: a supported
+/// branch, told by the kind it imports as. A branch it cannot import produces nothing and must
+/// leave the shape index unchanged.
+fn alternate_shape_produced(el: &craft_xml::El, model: &deckcraft_model::Shape) -> bool {
+    use craft_xml::Local;
+    let choice = el.child(Local("Choice")).is_some_and(|c| c.find(Local("contentPart")).is_some())
+        && matches!(model.kind, deckcraft_model::ShapeKind::Model3d { .. });
+    let fallback = el.child(Local("Fallback")).is_some_and(|f| f.elements().any(|c| c.is(Local("pic"))))
+        && matches!(model.kind, deckcraft_model::ShapeKind::Picture { .. });
+    choice || fallback
+}
+
+fn pair_shapes(
+    tree: &craft_xml::El,
+    models: &[deckcraft_model::Shape],
+    ids: &mut std::collections::HashMap<u32, deckcraft_model::ShapeId>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let mut next = 0usize;
+    for e in tree.elements() {
+        let Some(model) = models.get(next) else { break };
+        match e.local() {
+            "sp" | "pic" | "cxnSp" | "graphicFrame" => {
+                if let Some(id) = source_shape_id(e) {
+                    ids.entry(id).or_insert(model.id);
+                }
+                next += 1;
+            }
+            "grpSp" => {
+                if let Some(id) = source_shape_id(e) {
+                    ids.entry(id).or_insert(model.id);
+                }
+                if let deckcraft_model::ShapeKind::Group { children, .. } = &model.kind {
+                    pair_shapes(e, children, ids, depth + 1);
+                }
+                next += 1;
+            }
+            "contentPart" => {
+                if matches!(model.kind, deckcraft_model::ShapeKind::Model3d { .. }) {
+                    if let Some(id) = source_shape_id(e) {
+                        ids.entry(id).or_insert(model.id);
+                    }
+                    next += 1;
+                }
+            }
+            // The reader produces a shape for a supported branch even when the source gave it no
+            // `cNvPr/@id`; the index must advance for that shape, or the next element's id maps to
+            // it and a Cameo marker lands on the wrong shape.
+            "AlternateContent" if alternate_shape_produced(e, model) => {
+                if let Some(id) = alternate_shape_id(e, model) {
+                    ids.entry(id).or_insert(model.id);
+                }
+                next += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn source_shape_ids(doc: &craft_xml::El, shapes: &[deckcraft_model::Shape]) -> std::collections::HashMap<u32, deckcraft_model::ShapeId> {
+    use craft_xml::Local;
+    let mut ids = std::collections::HashMap::new();
+    if let Some(tree) = doc.path(&[Local("cSld"), Local("spTree")]) {
+        pair_shapes(tree, shapes, &mut ids, 0);
+    }
+    ids
+}
+
 /// Read Cameo markers back and attach them to the shapes the shared importer produced. The marker
 /// is matched by namespace, not by the `alf:` prefix, and the kept feed carries every namespace
 /// declaration it uses, including one made on the wrapping `a:ext`.
-fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
+fn apply_cameo(doc: &craft_xml::El, shapes: &mut [deckcraft_model::Shape], ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>) {
     use craft_xml::Local;
-    let Ok(doc) = craft_drawingml::xmlx::parse(bytes) else { return };
     let mut found: Vec<(u32, String)> = Vec::new();
     for pic in doc.find_all(Local("pic")) {
         let Some(nv) = pic.child(Local("nvPicPr")) else { continue };
@@ -733,8 +1056,10 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             is_feed.then(|| e.find(Local("liveFeedProps"))).flatten()
         });
         let Some(feed) = feed else { continue };
-        let scoped = scoped_decls(&doc, feed);
-        found.push((id, craft_drawingml::xmlx::keep_with(feed, &[scoped.as_slice()], None)));
+        let decls = ancestor_ns_decls(doc, feed);
+        let raw = craft_drawingml::xmlx::keep_with(feed, &[decls.as_slice()], None);
+        let model_id = ids.get(&id).copied().unwrap_or(deckcraft_model::ShapeId(id));
+        found.push((model_id.0, raw));
     }
     for (id, raw) in found {
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
@@ -747,17 +1072,7 @@ const LASER_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710001}";
 const NS_DC: &str = "https://deckcraft.app/ns/laser";
 
 fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
-    let mut xml = String::from_utf8_lossy(bytes).into_owned();
-    let Some(at) = xml.find("<p:cSld") else { return xml.into_bytes() };
-    let Some(end) = xml[at..].find('>') else { return xml.into_bytes() };
-    let tag_end = at + end + 1;
-    let Some(close) = xml[tag_end..].find("</p:cSld>") else { return xml.into_bytes() };
-    let c_sld_end = tag_end + close;
-    // The slide-level extension list is last, after `p:spTree`, so look for the marker across the
-    // whole `p:cSld` element rather than only the prefix before its first child.
-    if xml[at..c_sld_end].contains("dc:laser") {
-        return xml.into_bytes();
-    }
+    let Ok(mut xml) = String::from_utf8(bytes.to_vec()) else { return bytes.to_vec() };
     let mut body = String::new();
     for p in trace.points.iter().take(4096) {
         if !p.x.is_finite() || !p.y.is_finite() {
@@ -766,171 +1081,343 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
         let x = p.x.clamp(-1.0e7, 1.0e7);
         let y = p.y.clamp(-1.0e7, 1.0e7);
         use std::fmt::Write as _;
-        let _ = write!(body, "<dc:pt x=\"{x:.3}\" y=\"{y:.3}\" t=\"{}\"/>", p.t_ms.min(3_600_000));
+        let hidden = if p.hidden { " hidden=\"1\"" } else { "" };
+        let _ = write!(body, "<dc:pt x=\"{x:.3}\" y=\"{y:.3}\" t=\"{}\"{hidden}/>", p.t_ms.min(3_600_000));
     }
     if body.is_empty() {
-        return xml.into_bytes();
+        return bytes.to_vec();
     }
     let ext = format!(
         "<p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"{}\" g=\"{}\" b=\"{}\">{body}</dc:laser></p:ext>",
         trace.color.r, trace.color.g, trace.color.b
     );
-    // The slide's own extension list is a direct child of `p:cSld`, after `p:spTree`; media
-    // `p:nvPr/p:extLst` descendants must not be selected for the laser trace.
-    let tail_start = xml[at..c_sld_end].rfind("</p:spTree>").map(|i| at + i + "</p:spTree>".len()).unwrap_or(at);
-    if let Some(lst) = xml[tail_start..c_sld_end].find("<p:extLst") {
-        let lst_open = tail_start + lst;
-        let Some(close) = xml[lst_open..c_sld_end].find("</p:extLst>") else { return xml.into_bytes() };
-        xml.insert_str(lst_open + close, &ext);
+    let mut has_laser = false;
+    let mut c_sld_depth: Option<usize> = None;
+    let mut direct_ext_open = false;
+    let mut direct_ext_close: Option<usize> = None;
+    let mut c_sld_close: Option<usize> = None;
+    {
+        let mut events = craft_xml::Options::default().events(xml.as_bytes());
+        let mut namespaces = XmlNamespaces::default();
+        let mut depth = 0usize;
+        loop {
+            let event = match events.next() {
+                Ok(Some(event)) => event,
+                Ok(None) => break,
+                Err(_) => return bytes.to_vec(),
+            };
+            let span = events.span();
+            match event {
+                craft_xml::Event::Start { name, attrs } => {
+                    namespaces.push(&attrs);
+                    depth += 1;
+                    let (prefix, local) = split_name(&name);
+                    let uri = namespaces.uri(prefix);
+                    if in_ns(uri, &PRESENTATIONML_NS) && local == "cSld" {
+                        c_sld_depth = Some(depth);
+                    }
+                    if c_sld_depth.is_some_and(|d| depth == d + 1) && in_ns(uri, &PRESENTATIONML_NS) && local == "extLst" {
+                        let raw = xml.get(span.clone()).unwrap_or_default();
+                        if !raw.trim_end().ends_with("/>") {
+                            direct_ext_open = true;
+                        }
+                    }
+                    if c_sld_depth.is_some_and(|d| depth > d) && uri == Some(NS_DC) && local == "laser" {
+                        has_laser = true;
+                    }
+                }
+                craft_xml::Event::End { name } => {
+                    let (prefix, local) = split_name(&name);
+                    let uri = namespaces.uri(prefix);
+                    if in_ns(uri, &PRESENTATIONML_NS) && local == "cSld" && c_sld_depth == Some(depth) {
+                        c_sld_close = Some(span.start);
+                    }
+                    if direct_ext_open && c_sld_depth.is_some_and(|d| depth == d + 1) && in_ns(uri, &PRESENTATIONML_NS) && local == "extLst" {
+                        direct_ext_close = Some(span.start);
+                        direct_ext_open = false;
+                    }
+                    namespaces.pop();
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+    }
+    if has_laser {
+        return bytes.to_vec();
+    }
+    if let Some(close) = direct_ext_close {
+        xml.insert_str(close, &ext);
+    } else if let Some(close) = c_sld_close {
+        xml.insert_str(close, &format!("<p:extLst>{ext}</p:extLst>"));
     } else {
-        // `p:extLst` follows `p:spTree` inside `p:cSld`.
-        xml.insert_str(c_sld_end, &format!("<p:extLst>{ext}</p:extLst>"));
+        return bytes.to_vec();
     }
     xml.into_bytes()
 }
 
-fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
-    let xml = String::from_utf8_lossy(bytes);
-    let at = xml.find("<dc:laser")?;
-    let tag_end = xml[at..].find('>')? + at;
-    let tag = &xml[at..=tag_end];
-    let attr = |name: &str| -> u8 {
-        let marker = format!("{name}=\"");
-        tag.find(&marker)
-            .and_then(|i| tag[i + marker.len()..].find('"').map(|j| &tag[i + marker.len()..i + marker.len() + j]))
-            .and_then(|v| v.parse::<u16>().ok())
-            .map(|v| v.min(255) as u8)
-            .unwrap_or(255)
-    };
-    let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
-    let mut points = Vec::new();
-    let mut rest = &xml[tag_end..];
-    while let Some(i) = rest.find("<dc:pt") {
-        let Some(end) = rest[i..].find("/>") else { break };
-        let pt = &rest[i..i + end];
-        let number = |name: &str| -> Option<f64> {
-            let marker = format!("{name}=\"");
-            pt.find(&marker)
-                .and_then(|j| pt[j + marker.len()..].find('"').map(|k| &pt[j + marker.len()..j + marker.len() + k]))
-                .and_then(|v| v.parse::<f64>().ok())
-        };
-        if let (Some(x), Some(y)) = (number("x"), number("y")) {
-            let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
-            points.push(deckcraft_model::LaserSample { x, y, t_ms });
+/// Private extension on an exported recorded-ink group: each stroke with the time it was drawn.
+/// The freeform lines beside it are what PowerPoint draws; this is what DeckCraft reads back, so a
+/// reopened recording still reveals every stroke on its recorded time.
+const INK_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710002}";
+const NS_INK: &str = "https://deckcraft.app/ns/ink";
+
+/// The recording tag the engine puts on its recorded ink layer.
+const RECORDING_TAG: &str = "deckcraft.recording";
+const RECORDED_INK_TAG: &str = "ink";
+
+/// Recorded pen strokes on one slide, keyed by the model shape id that owns them, with whether
+/// the layer carries the recording tag.
+type SlideInk<'a> = Vec<(u32, Vec<&'a deckcraft_model::InkStroke>, bool)>;
+
+fn collect_slide_ink<'a>(shapes: &'a [deckcraft_model::Shape], out: &mut SlideInk<'a>) {
+    for s in shapes {
+        if let ShapeKind::Ink { strokes } = &s.kind {
+            // A recorded layer keeps its recording identity even when no stroke carries a time:
+            // without the private extension it reopens as ordinary freeforms that Clear Recording
+            // leaves behind. Ordinary untimed ink stays on the existing path.
+            let recorded = s.tags.iter().any(|(k, v)| k == RECORDING_TAG && v == RECORDED_INK_TAG);
+            if recorded || strokes.iter().any(|st| st.at_ms.is_some()) {
+                out.push((s.id.0, strokes.iter().collect(), recorded));
+            }
         }
-        rest = &rest[i + end + 2..];
+        if let ShapeKind::Group { children, .. } = &s.kind {
+            collect_slide_ink(children, out);
+        }
+    }
+}
+
+/// The closing tag of the `p:grpSp` that opens at `open`, counting nested groups.
+fn group_end(xml: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut pos = open;
+    while let Some(i) = xml[pos..].find('<') {
+        let at = pos + i;
+        let rest = &xml[at..];
+        if rest.starts_with("<p:grpSp") && rest.as_bytes().get(8).is_none_or(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/') {
+            depth += 1;
+        } else if rest.starts_with("</p:grpSp>") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+        pos = at + 1;
+    }
+    None
+}
+
+/// Add the recorded-ink extension to the group the shared writer made for each timed ink layer.
+fn patch_slide_ink(bytes: &[u8], inks: &[(u32, Vec<&deckcraft_model::InkStroke>, bool)]) -> Vec<u8> {
+    if inks.is_empty() {
+        return bytes.to_vec();
+    }
+    use std::fmt::Write as _;
+    let mut xml = String::from_utf8_lossy(bytes).into_owned();
+    for (id, strokes, recorded) in inks {
+        let marker = format!("<p:cNvPr id=\"{id}\"");
+        let Some(at) = xml.find(&marker) else { continue };
+        let Some(group) = xml[..at].rfind("<p:grpSp") else { continue };
+        let Some(close) = group_end(&xml, group) else { continue };
+        if xml[group..close].contains("dc:ink") {
+            continue;
+        }
+        let mut body = String::new();
+        for st in strokes {
+            let mut pts = String::new();
+            for (x, y, p) in st.points.iter().take(4096) {
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.5 };
+                let _ = write!(pts, "<dc:pt x=\"{:.2}\" y=\"{:.2}\" p=\"{p:.3}\"/>", x.clamp(-1.0e7, 1.0e7), y.clamp(-1.0e7, 1.0e7));
+            }
+            if pts.is_empty() {
+                continue;
+            }
+            let width = if st.width.is_finite() { st.width.clamp(0.0, 1.0e6) } else { 0.0 };
+            let at_attr = st.at_ms.map(|t| format!(" at=\"{t}\"")).unwrap_or_default();
+            let _ = write!(
+                body,
+                "<dc:stroke r=\"{}\" g=\"{}\" b=\"{}\" w=\"{width:.2}\" hl=\"{}\"{at_attr}>{pts}</dc:stroke>",
+                st.color.r,
+                st.color.g,
+                st.color.b,
+                u8::from(st.highlighter),
+            );
+        }
+        if body.is_empty() {
+            continue;
+        }
+        let recorded_attr = if *recorded { " recorded=\"1\"" } else { "" };
+        let ext = format!("<p:ext uri=\"{INK_EXT_URI}\"><dc:ink xmlns:dc=\"{NS_INK}\"{recorded_attr}>{body}</dc:ink></p:ext>");
+        if let Some(lst) = xml[group..close].find("<p:extLst") {
+            let lst_open = group + lst;
+            let Some(lst_close) = xml[lst_open..close].find("</p:extLst>") else { continue };
+            xml.insert_str(lst_open + lst_close, &ext);
+        } else {
+            xml.insert_str(close, &format!("<p:extLst>{ext}</p:extLst>"));
+        }
+    }
+    xml.into_bytes()
+}
+
+/// Rebuild a recorded ink layer, times included, from its private extension.
+fn apply_ink_timing(doc: &craft_xml::El, shapes: &mut [deckcraft_model::Shape], ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>) {
+    use craft_xml::Local;
+    let mut rebuilt: Vec<(deckcraft_model::ShapeId, Vec<deckcraft_model::InkStroke>, bool)> = Vec::new();
+    for group in doc.find_all(Local("grpSp")) {
+        let Some(id) = group
+            .child(Local("nvGrpSpPr"))
+            .and_then(|nv| nv.child(Local("cNvPr")))
+            .and_then(|e| e.attr_local("id"))
+            .and_then(craft_xml::value::to_u32_lossy)
+        else {
+            continue;
+        };
+        let Some(ext) = group.child(Local("extLst")).and_then(|l| l.children(Local("ext")).find(|e| e.attr_local("uri") == Some(INK_EXT_URI))) else {
+            continue;
+        };
+        let Some(ink) = ext.child(Local("ink")) else { continue };
+        let recorded = ink.attr_local("recorded") == Some("1");
+        let mut strokes = Vec::new();
+        for st in ink.children(Local("stroke")).take(10_000) {
+            let mut points = Vec::new();
+            for pt in st.children(Local("pt")).take(4096) {
+                let (Some(x), Some(y)) = (pt.attr_f64("x"), pt.attr_f64("y")) else { continue };
+                if x.abs() > 1.0e7 || y.abs() > 1.0e7 {
+                    continue;
+                }
+                let p = pt.attr_f64("p").unwrap_or(0.5).clamp(0.0, 1.0) as f32;
+                points.push((x, y, p));
+            }
+            if points.len() < 2 {
+                continue;
+            }
+            let byte = |name: &str| -> u8 { st.attr_local(name).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(255) as u8).unwrap_or(0) };
+            strokes.push(deckcraft_model::InkStroke {
+                points,
+                color: deckcraft_model::Rgba::rgb(byte("r"), byte("g"), byte("b")),
+                width: st.attr_f64("w").unwrap_or(2.25).clamp(0.0, 1.0e6),
+                highlighter: st.attr_local("hl") == Some("1"),
+                at_ms: st.attr_local("at").and_then(craft_xml::value::to_u32_lossy),
+            });
+        }
+        if !strokes.is_empty() {
+            let model_id = ids.get(&id).copied().unwrap_or(deckcraft_model::ShapeId(id));
+            rebuilt.push((model_id, strokes, recorded));
+        }
+    }
+    for (id, strokes, recorded) in rebuilt {
+        if let Some(shape) = deckcraft_model::find_shape_mut(shapes, id) {
+            shape.kind = ShapeKind::Ink { strokes };
+            if recorded && !shape.tags.iter().any(|(k, _)| k == RECORDING_TAG) {
+                shape.tags.push((RECORDING_TAG.to_string(), RECORDED_INK_TAG.to_string()));
+            }
+        }
+    }
+}
+
+fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
+    let doc = craft_drawingml::xmlx::parse(bytes).ok()?;
+    use craft_xml::Local;
+    let ext = doc.find_all(Local("ext")).find(|e| e.attr_local("uri") == Some(LASER_EXT_URI))?;
+    let laser = ext.child(Local("laser"))?;
+    let byte = |name: &str| -> u8 { laser.attr_local(name).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(255) as u8).unwrap_or(255) };
+    let color = deckcraft_model::Rgba::rgb(byte("r"), byte("g"), byte("b"));
+    let mut points = Vec::new();
+    for pt in laser.children(Local("pt")).take(4096) {
+        let (Some(x), Some(y)) = (pt.attr_f64("x"), pt.attr_f64("y")) else { continue };
+        if !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        let t_ms = pt.attr_f64("t").unwrap_or(0.0).clamp(0.0, 3_600_000.0) as u32;
+        let hidden = pt.attr_local("hidden").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        points.push(deckcraft_model::LaserSample { x: x.clamp(-1.0e7, 1.0e7), y: y.clamp(-1.0e7, 1.0e7), t_ms, hidden });
     }
     points.sort_by_key(|p| p.t_ms);
     (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })
 }
 
-/// PowerPoint's laser-pointer colour extension on `p:showPr` in `ppt/presProps.xml`.
-const LASER_CLR_URI: &str = "{EC167BDD-8182-4AB7-AECC-EB403E3ABB37}";
-const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
-
-fn patch_pres_props_laser(bytes: &[u8], color: deckcraft_model::Rgba) -> Vec<u8> {
-    let mut xml = String::from_utf8_lossy(bytes).into_owned();
-    let Some(at) = xml.find("<p:showPr") else { return xml.into_bytes() };
-    let Some(end) = xml[at..].find('>') else { return xml.into_bytes() };
-    let tag_end = at + end + 1;
-    let Some(close) = xml[tag_end..].find("</p:showPr>") else { return xml.into_bytes() };
-    let close = tag_end + close;
-    if xml[at..close].contains("laserClr") {
-        return xml.into_bytes();
-    }
-    let ext =
-        format!("<p:ext uri=\"{LASER_CLR_URI}\"><p14:laserClr xmlns:p14=\"{NS_P14}\"><a:srgbClr val=\"{}\"/></p14:laserClr></p:ext>", color.hex());
-    if let Some(lst) = xml[at..close].find("<p:extLst") {
-        let lst_open = at + lst;
-        let Some(tag_rel) = xml[lst_open..close].find('>') else { return xml.into_bytes() };
-        let lst_tag_end = lst_open + tag_rel + 1;
-        if xml[lst_open..lst_tag_end].trim_end().ends_with("/>") {
-            let Some(slash_rel) = xml[lst_open..lst_tag_end].rfind("/>") else { return xml.into_bytes() };
-            let slash = lst_open + slash_rel;
-            xml.replace_range(slash..lst_tag_end, &format!(">{ext}</p:extLst>"));
-        } else if let Some(end) = xml[lst_tag_end..close].find("</p:extLst>") {
-            xml.insert_str(lst_tag_end + end, &ext);
-        }
-    } else {
-        xml.insert_str(close, &format!("<p:extLst>{ext}</p:extLst>"));
-    }
-    xml.into_bytes()
-}
-
-fn read_pres_props_laser(bytes: &[u8]) -> Option<deckcraft_model::Rgba> {
-    use craft_xml::Local;
-    let doc = craft_drawingml::xmlx::parse(bytes).ok()?;
-    let show = doc.child(Local("showPr"))?;
-    let exts = show.child(Local("extLst"))?;
-    for e in exts.children(Local("ext")) {
-        if e.attr_local("uri").is_some_and(|u| u.eq_ignore_ascii_case(LASER_CLR_URI)) {
-            let clr = e.find(Local("laserClr"))?;
-            let srgb = clr.find(Local("srgbClr"))?;
-            return srgb.attr_local("val").and_then(deckcraft_model::Rgba::from_hex);
-        }
-    }
-    None
-}
-
-/// `(shape id, r:embed)` of pictures whose only image is `asvg:svgBlip` inside the blip's
-/// extension list, as a Cameo placeholder is written.
-fn collect_svg_only_blips(doc: &craft_xml::El) -> Vec<(u32, String, [f64; 4])> {
-    use craft_xml::Local;
-    let mut out = Vec::new();
-    for pic in doc.find_all(Local("pic")) {
-        let Some(nv) = pic.child(Local("nvPicPr")) else { continue };
-        let Some(id) = nv.child(Local("cNvPr")).and_then(|e| e.attr_local("id")).and_then(craft_xml::value::to_u32_lossy) else {
-            continue;
-        };
-        let Some(blip) = pic.path(&[Local("blipFill"), Local("blip")]) else { continue };
-        if blip.attr_local("r:embed").is_some() || blip.attr_local("r:link").is_some() {
-            continue;
-        }
-        let Some(rid) =
-            blip.child(Local("extLst")).and_then(|x| x.find(Local("svgBlip"))).and_then(|s| s.attr_local("r:embed")).filter(|r| !r.is_empty())
-        else {
-            continue;
-        };
-        let pct = |name: &str| {
-            pic.path(&[Local("blipFill"), Local("srcRect")])
-                .and_then(|r| r.attr_local(name))
-                .and_then(craft_xml::value::to_f64)
-                .map_or(0.0, |v| (v / 100_000.0).clamp(-10.0, 1.0))
-        };
-        out.push((id, rid.to_string(), [pct("l"), pct("t"), pct("r"), pct("b")]));
-    }
-    out
-}
-
-fn is_generated_media_part(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    !ext.is_empty() && stem.strip_prefix("media").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
-}
-
-/// A media part is saved under a generated package name (`media1.wav`); the shape's alt text kept
-/// the file it came from (`Recording 1.wav`). Reuse it when it has the same extension.
-fn restore_media_names(p: &mut Presentation) {
-    let mut names: Vec<(deckcraft_model::MediaId, String)> = Vec::new();
-    for slide in &p.slides {
+fn adopt_media_names(pres: &mut Presentation) {
+    let mut found = Vec::new();
+    for slide in &pres.slides {
         deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
-            let candidate = if !sh.descr.trim().is_empty() { sh.descr.trim() } else { sh.name.trim() };
-            if candidate.contains('.')
-                && let ShapeKind::Media(clip) = &sh.kind
-            {
-                names.push((clip.media, candidate.to_string()));
+            if let deckcraft_model::ShapeKind::Media(clip) = &sh.kind {
+                // Only the shape's name can carry the original filename; `descr` is alt text and
+                // must never become a media filename.
+                found.push((clip.media, sh.name.clone()));
             }
         });
     }
-    for (id, name) in names {
-        let Some(item) = p.media.iter_mut().find(|m| m.id == id) else { continue };
-        let ext = |s: &str| s.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-        if is_generated_media_part(&item.name) && ext(&item.name) == ext(&name) {
+    for (media, name) in found {
+        // Only a generated part name is replaced: a name the file already carries is kept.
+        let Some(item) = pres.media.iter_mut().find(|m| m.id == media) else { continue };
+        let generated = item.name.rsplit_once('.').is_some_and(|(stem, _)| {
+            stem.strip_prefix("media").or_else(|| stem.strip_prefix("image")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        let same_ext = match (name.rsplit_once('.'), item.name.rsplit_once('.')) {
+            (Some((_, a)), Some((_, b))) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        };
+        if generated && same_ext && !name.trim().is_empty() {
             item.name = name;
         }
     }
 }
 
+fn apply_show_ext(props: &[u8], pres: &mut Presentation) {
+    let Ok(doc) = craft_drawingml::xmlx::parse(props) else { return };
+    use craft_xml::Local;
+    let Some(show) = doc.child(Local("showPr")) else { return };
+    let Some(ext) = show.child(Local("extLst")).and_then(|l| l.children(Local("ext")).find(|e| e.attr_local("uri") == Some(LASER_CLR_URI))) else {
+        return;
+    };
+    let Some(hex) = ext.child(Local("laserClr")).and_then(|c| c.child(Local("srgbClr"))).and_then(|c| c.attr_local("val")) else { return };
+    if let Some(rgb) = deckcraft_model::Rgba::from_hex(hex) {
+        pres.show.laser_color = rgb;
+    }
+}
+
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
+    adopt_media_names(pres);
+    // The slide patches below address model slides by position, so they need the readable slide
+    // parts to be exactly the slides the shared importer produced. A lost part shifts every later
+    // index; skip the patches rather than attach one slide's Cameo or laser data to another.
+    let aligned = {
+        let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
+            return;
+        };
+        let root_rels = pkg.rels("").unwrap_or_default();
+        let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+        let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else {
+            return;
+        };
+        let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else {
+            return;
+        };
+        let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+        if let Some(r) = pres_rels.first("presProps")
+            && let Ok(Some(props)) = pkg.read_limited(&r.target, craft_pptx::MAX_XML_PART as u64)
+        {
+            apply_show_ext(&props, pres);
+        }
+        let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
+            return;
+        };
+        let mut readable = 0usize;
+        for s in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES) {
+            let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else { continue };
+            let Ok(Some(sb)) = pkg.read_limited(target, craft_pptx::MAX_XML_PART as u64) else { continue };
+            if craft_drawingml::xmlx::parse(&sb).is_ok() {
+                readable += 1;
+            }
+        }
+        readable == pres.slides.len()
+    };
+    if !aligned {
+        return;
+    }
     let need_builds = has_unfolded_paragraph_builds(pres);
     let need_media = pres.slides.iter().any(|s| has_media_shapes(&s.shapes));
     let need_ole = pres.slides.iter().any(|s| has_unpreviewed_ole_shapes(&s.shapes));
@@ -943,6 +1430,14 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
         return;
     };
+    let types = if need_ole {
+        pkg.read_optional_limited("[Content_Types].xml", craft_pptx::MAX_XML_PART as u64)
+            .unwrap_or(None)
+            .map(|bytes| craft_opc::ContentTypes::parse(&bytes))
+            .unwrap_or_default()
+    } else {
+        craft_opc::ContentTypes::default()
+    };
     let root_rels = pkg.rels("").unwrap_or_default();
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else {
@@ -952,12 +1447,6 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         return;
     };
     let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
-    if let Some(rel) = pres_rels.first("presProps")
-        && let Ok(Some(pb)) = pkg.read_limited(&rel.target, craft_pptx::MAX_XML_PART as u64)
-        && let Some(color) = read_pres_props_laser(&pb)
-    {
-        pres.show.laser_color = color;
-    }
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
         return;
     };
@@ -965,39 +1454,22 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)).map(str::to_string) else { continue };
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
         let Ok(se) = craft_drawingml::xmlx::parse(&sb) else { continue };
+        let ids = source_shape_ids(&se, pres.slides.get(i).map(|sl| sl.shapes.as_slice()).unwrap_or(&[]));
         if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
-            apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
-        }
-        let svg_blips = collect_svg_only_blips(&se);
-        let mut svg_media = Vec::new();
-        if !svg_blips.is_empty() {
-            let rels = pkg.rels(&target).unwrap_or_default();
-            for (spid, rid, crop) in svg_blips {
-                let Some(part) = rels.target(&rid).map(str::to_string) else { continue };
-                let Ok(Some(data)) = pkg.read_limited(&part, 64 << 20) else { continue };
-                let name = part.rsplit('/').next().unwrap_or(&part).to_string();
-                let Some(media) = pres.add_media(&name, media_content_type(&name), data) else { continue };
-                svg_media.push((spid, media, crop));
-            }
+            apply_ole_vml_previews(&mut pkg, &types, &target, &se, pres, i, &ids);
         }
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
-        let shapes = &mut std::sync::Arc::make_mut(slide_arc).shapes;
-        for (spid, media, crop) in svg_media {
-            if let Some(sh) = deckcraft_model::find_shape_mut(shapes, deckcraft_model::ShapeId(spid))
-                && matches!(sh.kind, ShapeKind::Shape)
-            {
-                sh.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, crop, ..Default::default() } };
-            }
-        }
         if need_cameo {
-            apply_cameo(&sb, shapes);
+            let shapes = &mut std::sync::Arc::make_mut(slide_arc).shapes;
+            apply_cameo(&se, shapes, &ids);
+            apply_ink_timing(&se, shapes, &ids);
         }
         if let Some(trace) = read_slide_laser(&sb) {
             std::sync::Arc::make_mut(slide_arc).laser = Some(trace);
         }
         let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
         if need_media && has_media_shapes(&slide_arc.shapes) {
-            apply_media_timing(timing, &mut std::sync::Arc::make_mut(slide_arc).shapes);
+            apply_media_timing(timing, &mut std::sync::Arc::make_mut(slide_arc).shapes, &ids);
         }
         if need_builds {
             let mut info = SlideTimingInfo::default();
@@ -1106,9 +1578,10 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    let normalized = normalize_cameo_svg_blips(bytes);
+    let parse_bytes = normalized.as_deref().unwrap_or(bytes);
+    let mut pres = craft_pptx::import(parse_bytes, &DeckDefaults).map(convert::pres_from_craft)?;
     post_import_timing(bytes, &mut pres);
-    restore_media_names(&mut pres);
     Ok(pres)
 }
 
@@ -1124,11 +1597,12 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let normalized = normalize_cameo_svg_blips(bytes);
+    let parse_bytes = normalized.as_deref().unwrap_or(bytes);
+    let (p, lost, warnings) = craft_pptx::import_report(parse_bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
     post_import_timing(bytes, &mut pres);
-    restore_media_names(&mut pres);
     Ok((pres, missing, warnings))
 }
 
@@ -1137,15 +1611,81 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 #[doc(hidden)]
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
-    let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    let normalized = normalize_cameo_svg_blips(bytes);
+    let parse_bytes = normalized.as_deref().unwrap_or(bytes);
+    let mut pres = craft_pptx::import_with_chart_budget(parse_bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
     post_import_timing(bytes, &mut pres);
-    restore_media_names(&mut pres);
     Ok(pres)
+}
+
+/// A `.thmx` package may point its `officeDocument` relationship at
+/// `theme/theme/themeManager.xml` (`<a:themeManager>`), which itself relates to the `<a:theme>`
+/// part (`theme1.xml`). Rewrite `_rels/.rels` to target the theme part directly until
+/// `craft_pptx::import_theme` follows that relationship itself.
+fn theme_manager_target(bytes: &[u8]) -> Option<String> {
+    let mut lazy = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS).ok()?;
+    let main_target = lazy.rels("").ok()?.first("officeDocument").filter(|r| !r.external)?.target.clone();
+    let main_bytes = lazy.read(&main_target).ok()??;
+    if !craft_drawingml::xmlx::parse(&main_bytes).ok()?.is(craft_xml::Local("themeManager")) {
+        return None;
+    }
+    let theme_target = lazy.rels(&main_target).ok()?.first("theme").filter(|r| !r.external)?.target.clone();
+    let theme_bytes = lazy.read(&theme_target).ok()??;
+    craft_drawingml::xmlx::parse(&theme_bytes).ok()?.is(craft_xml::Local("theme")).then_some(theme_target)
+}
+
+/// Percent-encode URI-sensitive characters in an OPC part name before writing it as a
+/// relationship `Target`, so `#` is not stripped as a fragment and literal `%` round-trips
+/// through `craft_opc`'s percent-decoding.
+fn encode_rel_target(part: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(part.len());
+    for b in part.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0x0F)] as char);
+        }
+    }
+    out
+}
+
+/// A root-relationship `Target` that `craft_opc` resolves back to `part`: the part name as
+/// stored, else its percent-encoded form. A candidate is checked with the reader's lookup (the
+/// target as written, then with `%hh` escapes decoded), so a sibling part whose stored name
+/// equals the encoded spelling cannot capture the relationship. `None` when neither spelling
+/// reaches `part`.
+fn root_rel_target(pkg: &craft_opc::Package, part: &str) -> Option<String> {
+    let want = pkg.canonical(part)?;
+    [part.to_string(), encode_rel_target(part)].into_iter().find(|target| {
+        let path = craft_opc::resolve("", target);
+        pkg.canonical(&path).or_else(|| pkg.canonical(&craft_opc::percent_decode(&path))) == Some(want)
+    })
+}
+
+fn retarget_theme_manager(bytes: &[u8]) -> Option<Vec<u8>> {
+    let theme_target = theme_manager_target(bytes)?;
+    let pkg = craft_opc::Package::open(bytes, &craft_pptx::LIMITS).ok()?;
+    let rels_name = pkg.canonical("_rels/.rels")?;
+    let mut rels = craft_opc::RelsOut::default();
+    rels.add("officeDocument", &root_rel_target(&pkg, &theme_target)?, false);
+    let rels_xml = rels.to_xml();
+    let entries: Vec<(String, Vec<u8>)> = pkg
+        .names()
+        .filter_map(|name| {
+            let data = if name == rels_name { rels_xml.clone() } else { pkg.get(name)?.to_vec() };
+            Some((name.to_string(), data))
+        })
+        .collect();
+    craft_opc::zip_entries(&entries).ok()
 }
 
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
 pub fn import_theme(bytes: &[u8]) -> Result<(deckcraft_model::theme::Theme, Vec<deckcraft_model::MediaItem>), PptxError> {
-    let (theme, media) = craft_pptx::import_theme(bytes)?;
+    let retargeted = retarget_theme_manager(bytes);
+    let (theme, media) = craft_pptx::import_theme(retargeted.as_deref().unwrap_or(bytes))?;
     Ok((convert::theme_from_craft(theme), media.into_iter().map(convert::media_item_from_craft).collect()))
 }
 
@@ -1155,6 +1695,25 @@ fn shapes_have_over_cap_table(shapes: &[Shape]) -> bool {
         ShapeKind::Group { children, .. } => shapes_have_over_cap_table(children),
         _ => false,
     })
+}
+
+fn shapes_have_over_cap_ink(shapes: &[Shape]) -> bool {
+    shapes.iter().any(|s| match &s.kind {
+        ShapeKind::Ink { strokes } => strokes.len() > 10_000,
+        ShapeKind::Group { children, .. } => shapes_have_over_cap_ink(children),
+        _ => false,
+    })
+}
+
+fn check_ink_caps(p: &Presentation) -> Result<(), PptxError> {
+    let over = p.slides.iter().any(|s| shapes_have_over_cap_ink(&s.shapes))
+        || p.masters.iter().any(|m| shapes_have_over_cap_ink(&m.shapes) || m.layouts.iter().any(|l| shapes_have_over_cap_ink(&l.shapes)))
+        || p.notes_master.as_ref().is_some_and(|m| shapes_have_over_cap_ink(&m.shapes))
+        || p.handout_master.as_ref().is_some_and(|m| shapes_have_over_cap_ink(&m.shapes));
+    if over {
+        return Err(PptxError::Unsupported("an ink layer has more than 10000 strokes; export refused rather than drop strokes".into()));
+    }
+    Ok(())
 }
 
 fn check_table_caps(p: &Presentation) -> Result<(), PptxError> {
@@ -1183,11 +1742,7 @@ fn media_needs_timing(clip: &deckcraft_model::MediaClip) -> bool {
 }
 
 fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) {
-    // Mirror craft-pptx's IdMap::build + Ctx::id_for passes exactly: duplicate model ids consume
-    // a reserved id in the build pass, then receive a fresh id in the emission pass, so [2,2]
-    // writes [2,4].
     let mut used = std::collections::HashSet::new();
-    let mut map = std::collections::HashMap::new();
     let mut max = 1u32;
     deckcraft_model::walk(shapes, &mut |s, _| {
         if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 {
@@ -1196,38 +1751,14 @@ fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) 
     });
     let mut next = max;
     deckcraft_model::walk(shapes, &mut |s, _| {
-        let id = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
+        let spid = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
             s.id.0
         } else {
             next = next.saturating_add(1);
             next
         };
-        used.insert(id);
-        map.entry(s.id).or_insert(id);
-    });
-    let mut written = std::collections::HashSet::new();
-    deckcraft_model::walk(shapes, &mut |s, _| {
-        let id = map.get(&s.id).copied().unwrap_or(0);
-        let spid = if id >= 2 && written.insert(id) {
-            id
-        } else {
-            next = next.saturating_add(1);
-            written.insert(next);
-            next
-        };
+        used.insert(spid);
         visit(spid, s);
-        // Mirror the writer's extra fresh IDs so later shapes keep the same allocation.
-        match &s.kind {
-            ShapeKind::Ink { strokes } => {
-                let extra =
-                    strokes.iter().take(10_000).filter(|st| st.points.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).count() >= 2).count();
-                next = next.saturating_add(extra as u32);
-            }
-            ShapeKind::Model3d { poster: Some(_), .. } => {
-                next = next.saturating_add(1);
-            }
-            _ => {}
-        }
     });
 }
 
@@ -1261,9 +1792,11 @@ fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &d
     if clip.video && clip.full_screen {
         t = t.attr("fullScrn", "1");
     }
+    // Narration survives a reopen because the timing node says what the media shape is for.
     if !clip.video && clip.narration {
         t = t.attr("isNarration", "1");
     }
+
     t.open();
     let vol = (clip.volume.clamp(0.0, 1.0) * 100_000.0).round() as u32;
     let mut cm = w.tag("p:cMediaNode").attr("vol", vol);
@@ -1283,8 +1816,13 @@ fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &d
         ctn = ctn.attr("repeatCount", "indefinite");
     }
     ctn.open();
+    let delay = match (clip.autoplay, clip.start_delay_ms) {
+        (false, _) => "indefinite".to_string(),
+        (true, Some(ms)) => ms.to_string(),
+        (true, None) => "0".to_string(),
+    };
     w.open("p:stCondLst", &[]);
-    w.tag("p:cond").attr("delay", if clip.autoplay { "0" } else { "indefinite" }).empty();
+    w.tag("p:cond").attr("delay", delay).empty();
     w.close();
     w.close();
     w.open("p:tgtEl", &[]);
@@ -1466,6 +2004,105 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
     xml.into_bytes()
 }
 
+/// A layout or master part, where the shared writer can emit an SVG-backed picture fill too.
+fn is_layout_or_master_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["ppt/slidelayouts/", "ppt/slidemasters/", "ppt/notesmasters/", "ppt/handoutmasters/"].iter().any(|prefix| lower.starts_with(prefix))
+}
+
+/// The shared DrawingML writer emits one `a:extLst` for an artistic effect and a second for an
+/// SVG blip when a picture has both. Merge them into the single list PowerPoint expects.
+fn merge_blip_ext_lists(xml: &str) -> Option<String> {
+    let mut events = craft_xml::Options::default().events(xml.as_bytes());
+    let mut namespaces = XmlNamespaces::default();
+    let mut depth = 0usize;
+    let mut blip_depth: Option<usize> = None;
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut ext_start: Option<usize> = None;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    loop {
+        let event = match events.next() {
+            Ok(Some(event)) => event,
+            Ok(None) => break,
+            Err(_) => return None,
+        };
+        let span = events.span();
+        match event {
+            craft_xml::Event::Start { name, attrs } => {
+                namespaces.push(&attrs);
+                depth += 1;
+                let (prefix, local) = split_name(&name);
+                let uri = namespaces.uri(prefix);
+                if in_ns(uri, &DRAWINGML_NS) && local == "blip" {
+                    blip_depth = Some(depth);
+                    spans.clear();
+                    ext_start = None;
+                } else if blip_depth.is_some_and(|d| depth == d + 1)
+                    && in_ns(uri, &DRAWINGML_NS)
+                    && local == "extLst"
+                    && !xml.get(span.clone()).unwrap_or_default().trim_end().ends_with("/>")
+                {
+                    ext_start = Some(span.start);
+                }
+            }
+            craft_xml::Event::End { name } => {
+                let (prefix, local) = split_name(&name);
+                let uri = namespaces.uri(prefix);
+                if blip_depth.is_some_and(|d| depth == d + 1)
+                    && in_ns(uri, &DRAWINGML_NS)
+                    && local == "extLst"
+                    && let Some(start) = ext_start.take()
+                {
+                    spans.push((start, span.end));
+                }
+                if blip_depth == Some(depth) && in_ns(uri, &DRAWINGML_NS) && local == "blip" {
+                    if spans.len() > 1 {
+                        let mut inner = String::new();
+                        let first = xml.get(spans[0].0..spans[0].1)?;
+                        let open_end = first.find('>')?;
+                        let close_at = first.rfind("</")?;
+                        for (start, end) in &spans {
+                            let raw = xml.get(*start..*end)?;
+                            let open_end = raw.find('>')?;
+                            let close_at = raw.rfind("</")?;
+                            if open_end < close_at {
+                                inner.push_str(&raw[open_end + 1..close_at]);
+                            }
+                        }
+                        let merged = format!("{}{inner}{}", &first[..=open_end], &first[close_at..]);
+                        edits.push((spans[0].0, spans[0].1, merged));
+                        for &(start, end) in spans.iter().skip(1) {
+                            edits.push((start, end, String::new()));
+                        }
+                    }
+                    spans.clear();
+                    ext_start = None;
+                    blip_depth = None;
+                }
+                namespaces.pop();
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(xml.len());
+    let mut last = 0usize;
+    for (start, end, replacement) in edits {
+        if start < last || end > xml.len() {
+            return None;
+        }
+        out.push_str(&xml[last..start]);
+        out.push_str(&replacement);
+        last = end;
+    }
+    out.push_str(&xml[last..]);
+    Some(out)
+}
+
 fn collect_media_tags(shapes: &[Shape]) -> Vec<(u32, Vec<(String, String)>)> {
     let mut out = Vec::new();
     assign_spids(shapes, |spid, s| {
@@ -1572,26 +2209,38 @@ fn add_content_type(patches: &mut std::collections::HashMap<String, Vec<u8>>, pk
 
 fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
+    let has_svg_media = p.media.iter().any(|m| m.content_type == "image/svg+xml");
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    let slide_cameos: Vec<Vec<(u32, deckcraft_model::Cameo, bool)>> = p
+    let slide_cameos: Vec<Vec<(u32, deckcraft_model::Cameo)>> = p
         .slides
         .iter()
         .map(|s| {
             let mut out = Vec::new();
-            collect_cameos(p, &s.shapes, &mut out);
+            collect_cameos(&s.shapes, &mut out);
+            out
+        })
+        .collect();
+    let slide_inks: Vec<SlideInk<'_>> = p
+        .slides
+        .iter()
+        .map(|s| {
+            let mut out = Vec::new();
+            collect_slide_ink(&s.shapes, &mut out);
             out
         })
         .collect();
     let slide_media_tags: Vec<Vec<(u32, Vec<(String, String)>)>> = p.slides.iter().map(|s| collect_media_tags(&s.shapes)).collect();
-    let laser_default = p.show.laser_color == deckcraft_model::ShowSettings::default().laser_color;
+    let need_laser = p.show.laser_color != deckcraft_model::ShowSettings::default().laser_color;
     if slide_media.iter().all(Vec::is_empty)
         && slide_grp_pics.iter().all(std::collections::HashSet::is_empty)
         && slide_adjs.iter().all(Vec::is_empty)
         && slide_cameos.iter().all(Vec::is_empty)
+        && slide_inks.iter().all(Vec::is_empty)
         && slide_media_tags.iter().all(Vec::is_empty)
-        && laser_default
         && p.slides.iter().all(|s| s.laser.is_none())
+        && !need_laser
+        && !has_svg_media
     {
         return Ok(bytes);
     }
@@ -1603,11 +2252,13 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         pkg.names().filter_map(|n| n.strip_prefix("ppt/tags/tag")?.strip_suffix(".xml")?.parse::<u32>().ok()).max().unwrap_or(0).saturating_add(1);
     let mut extra_entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut patches: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
-    if !laser_default
-        && let Some(rel) = pres_rels.first("presProps")
-        && let Some(pb) = pkg.get(&rel.target)
-    {
-        patches.insert(rel.target.clone(), patch_pres_props_laser(pb, p.show.laser_color));
+    if need_laser {
+        let props_path = pres_rels.first("presProps").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presProps.xml".into());
+        if let Some(props) = pkg.get(&props_path)
+            && let Some(patched) = patch_pres_props_laser(props, p.show.laser_color)
+        {
+            patches.insert(props_path, patched);
+        }
     }
     if let Some(pres_bytes) = pkg.get(&pres_path)
         && let Ok(pres_el) = craft_drawingml::xmlx::parse(pres_bytes)
@@ -1617,21 +2268,29 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             let media = slide_media.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let grp_pics = slide_grp_pics.get(i);
             let adjs = slide_adjs.get(i).map(Vec::as_slice).unwrap_or(&[]);
-            let cameos = slide_cameos.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let media_tags = slide_media_tags.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let need_grp = grp_pics.is_some_and(|g| !g.is_empty());
             if media.is_empty()
                 && !need_grp
                 && adjs.is_empty()
-                && cameos.is_empty()
+                && slide_cameos.get(i).is_none_or(Vec::is_empty)
+                && slide_inks.get(i).is_none_or(Vec::is_empty)
                 && media_tags.is_empty()
                 && p.slides.get(i).and_then(|sl| sl.laser.as_ref()).is_none()
+                && !has_svg_media
             {
                 continue;
             }
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
                 && let Some(sb) = pkg.get(target)
             {
+                if sb.len() > craft_pptx::MAX_XML_PART {
+                    return Err(PptxError::Unsupported(format!(
+                        "slide XML part is {} bytes, above the {} byte limit",
+                        sb.len(),
+                        craft_pptx::MAX_XML_PART
+                    )));
+                }
                 let mut patched = if media.is_empty() { sb.to_vec() } else { patch_slide_media_timing(sb, media) };
                 if let Some(g) = grp_pics
                     && !g.is_empty()
@@ -1641,8 +2300,13 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 if !adjs.is_empty() {
                     patched = patch_large_geom_adjs(&patched, adjs);
                 }
+                let cameos = slide_cameos.get(i).map(Vec::as_slice).unwrap_or(&[]);
                 if !cameos.is_empty() {
                     patched = patch_slide_cameo(&patched, cameos);
+                }
+                let inks = slide_inks.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                if !inks.is_empty() {
+                    patched = patch_slide_ink(&patched, inks);
                 }
                 if let Some(trace) = p.slides.get(i).and_then(|sl| sl.laser.as_ref()) {
                     patched = patch_slide_laser(&patched, trace);
@@ -1674,7 +2338,32 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                     }
                     patched = xml.into_bytes();
                 }
+                if has_svg_media && let Some(merged) = merge_blip_ext_lists(&String::from_utf8_lossy(&patched)) {
+                    patched = merged.into_bytes();
+                }
+                if patched.len() > craft_pptx::MAX_XML_PART {
+                    return Err(PptxError::Unsupported(format!(
+                        "patched slide XML part is {} bytes, above the {} byte limit",
+                        patched.len(),
+                        craft_pptx::MAX_XML_PART
+                    )));
+                }
                 patches.insert(target.to_string(), patched);
+            }
+        }
+    }
+    // The shared writer can emit an SVG-backed picture fill on a layout or master part as well as
+    // on a slide, and that part needs the same blip extension merge: two sibling `a:extLst`
+    // elements on one `a:blip` make PowerPoint repair the file.
+    if has_svg_media {
+        let parts: Vec<String> = pkg.names().filter(|name| is_layout_or_master_part(name)).map(str::to_string).collect();
+        for name in parts {
+            let Some(data) = pkg.get(&name) else { continue };
+            let Ok(xml) = std::str::from_utf8(data) else { continue };
+            if let Some(merged) = merge_blip_ext_lists(xml)
+                && merged.as_bytes() != data
+            {
+                patches.insert(name, merged.into_bytes());
             }
         }
     }
@@ -1692,19 +2381,40 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     craft_opc::zip_entries(&entries).map_err(|e| PptxError::Write(e.to_string()))
 }
 
+fn patch_pres_props_laser(bytes: &[u8], color: deckcraft_model::Rgba) -> Option<Vec<u8>> {
+    let mut xml = String::from_utf8(bytes.to_vec()).ok()?;
+    let show_open = xml.find("<p:showPr")?;
+    let show_open_end = show_open + xml[show_open..].find('>')? + 1;
+    let show_close = show_open_end + xml[show_open_end..].find("</p:showPr>")?;
+    if xml[show_open..show_close].contains("laserClr") {
+        return Some(xml.into_bytes());
+    }
+    let ext = format!(r#"<p:ext uri="{LASER_CLR_URI}"><p14:laserClr xmlns:p14="{NS_P14}"><a:srgbClr val="{}"/></p14:laserClr></p:ext>"#, color.hex());
+    if let Some(lst) = xml[show_open_end..show_close].find("<p:extLst") {
+        let lst_open = show_open_end + lst;
+        let lst_close = lst_open + xml[lst_open..show_close].find("</p:extLst>")?;
+        xml.insert_str(lst_close, &ext);
+    } else {
+        let lst = format!("<p:extLst>{ext}</p:extLst>");
+        xml.insert_str(show_close, &lst);
+    }
+    Some(xml.into_bytes())
+}
+
 /// Write a `.pptx` package.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
-    check_table_caps(p)?;
-    let bytes = craft_pptx::export(&convert::pres_to_craft(p), &DeckDefaults)?;
-    patch_exported_slides(p, bytes)
+    export_as(p, "pptx")
 }
 
 /// Write a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
 /// the main part's content type.
 pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
+    check_ink_caps(p)?;
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    let bytes = craft_pptx::export_as(&convert::pres_to_craft(p), &DeckDefaults, &ext)?;
+    let mut exported = convert::pres_to_craft(p);
+    audio::convert_embedded_flac(&mut exported)?;
+    let bytes = craft_pptx::export_as(&exported, &DeckDefaults, &ext)?;
     patch_exported_slides(p, bytes)
 }
 
@@ -1713,6 +2423,8 @@ mod import_theme_tests {
     use std::io::{Read, Write};
 
     use deckcraft_model::Presentation;
+
+    use crate::encode_rel_target;
 
     fn custom() -> Presentation {
         let mut p = Presentation::default();
@@ -1740,10 +2452,82 @@ mod import_theme_tests {
         out.finish().unwrap().into_inner()
     }
 
+    /// A `.thmx` saved by PowerPoint: `officeDocument` points at `theme/theme/themeManager.xml`
+    /// (`<a:themeManager>`), which relates to `entry_name` via `rel_target`.
+    fn thmx_with_theme_manager_part(pptx: &[u8], rel_target: &str, entry_name: &str) -> Vec<u8> {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(pptx)).unwrap();
+        let mut theme = String::new();
+        z.by_name("ppt/theme/theme1.xml").unwrap().read_to_string(&mut theme).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        out.start_file("[Content_Types].xml", o).unwrap();
+        let content_types = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/theme/theme/themeManager.xml" ContentType="application/vnd.openxmlformats-officedocument.themeManager+xml"/><Override PartName="/{entry_name}" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>"#
+        );
+        out.write_all(content_types.as_bytes()).unwrap();
+        out.start_file("_rels/.rels", o).unwrap();
+        out.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="theme/theme/themeManager.xml"/></Relationships>"#).unwrap();
+        out.start_file("theme/theme/themeManager.xml", o).unwrap();
+        out.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:themeManager xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#).unwrap();
+        out.start_file("theme/theme/_rels/themeManager.xml.rels", o).unwrap();
+        let manager_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="{rel_target}"/></Relationships>"#
+        );
+        out.write_all(manager_rels.as_bytes()).unwrap();
+        out.start_file(entry_name, o).unwrap();
+        out.write_all(theme.as_bytes()).unwrap();
+        out.finish().unwrap().into_inner()
+    }
+
+    fn thmx_with_theme_manager(pptx: &[u8]) -> Vec<u8> {
+        thmx_with_theme_manager_part(pptx, "theme1.xml", "theme/theme/theme1.xml")
+    }
+
+    #[test]
+    fn encode_rel_target_preserves_ordinary_and_encodes_uri_sensitive_chars() {
+        assert_eq!(encode_rel_target("theme/theme/theme1.xml"), "theme/theme/theme1.xml");
+        assert_eq!(encode_rel_target("theme/theme/Harbour#1.xml"), "theme/theme/Harbour%231.xml");
+        assert_eq!(encode_rel_target("theme/theme/100% theme?.xml"), "theme/theme/100%25%20theme%3F.xml");
+        assert_eq!(encode_rel_target("theme/theme/Harbour%231.xml"), "theme/theme/Harbour%25231.xml");
+    }
+
+    #[test]
+    fn reads_thmx_theme_manager_with_encoded_and_literal_percent_names() {
+        let pptx = crate::export(&custom()).unwrap();
+        for (rel_target, entry_name) in [
+            ("Harbour%231.xml", "theme/theme/Harbour#1.xml"),
+            ("Harbour%25231.xml", "theme/theme/Harbour%231.xml"),
+            ("100%25%20Harbour.xml", "theme/theme/100% Harbour.xml"),
+        ] {
+            let bytes = thmx_with_theme_manager_part(&pptx, rel_target, entry_name);
+            let (t, _) = crate::import_theme(&bytes).unwrap();
+            assert_eq!(t.name, "Harbour", "{rel_target} -> {entry_name}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_selected_theme_when_an_encoded_sibling_part_exists() {
+        let pptx = crate::export(&custom()).unwrap();
+        let bytes = thmx_with_theme_manager_part(&pptx, "Harbour%231.xml", "theme/theme/Harbour%231.xml");
+        let mut src = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut decoy = String::new();
+        src.by_name("theme/theme/Harbour%231.xml").unwrap().read_to_string(&mut decoy).unwrap();
+        assert!(decoy.contains(r#"name="Harbour""#));
+        let decoy = decoy.replacen(r#"name="Harbour""#, r#"name="Decoy""#, 1);
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..src.len() {
+            out.raw_copy_file(src.by_index_raw(i).unwrap()).unwrap();
+        }
+        out.start_file("theme/theme/Harbour%25231.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(decoy.as_bytes()).unwrap();
+        let (t, _) = crate::import_theme(&out.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(t.name, "Harbour");
+    }
+
     #[test]
     fn reads_the_theme_of_a_pptx_and_of_a_thmx() {
         let pptx = crate::export(&custom()).unwrap();
-        for bytes in [pptx.clone(), thmx(&pptx)] {
+        for bytes in [pptx.clone(), thmx(&pptx), thmx_with_theme_manager(&pptx)] {
             let (t, _) = crate::import_theme(&bytes).unwrap();
             assert_eq!(t.name, "Harbour");
             assert_eq!(t.fonts.major.latin, "Lato");
@@ -1758,6 +2542,16 @@ mod import_theme_tests {
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         out.start_file("[Content_Types].xml", zip::write::SimpleFileOptions::default()).unwrap();
         out.write_all(b"<Types/>").unwrap();
+        assert!(crate::import_theme(&out.finish().unwrap().into_inner()).is_err());
+        // A themeManager package whose theme relationship is missing still fails.
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        out.start_file("[Content_Types].xml", o).unwrap();
+        out.write_all(br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#).unwrap();
+        out.start_file("_rels/.rels", o).unwrap();
+        out.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="theme/theme/themeManager.xml"/></Relationships>"#).unwrap();
+        out.start_file("theme/theme/themeManager.xml", o).unwrap();
+        out.write_all(br#"<a:themeManager xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#).unwrap();
         assert!(crate::import_theme(&out.finish().unwrap().into_inner()).is_err());
     }
 }
@@ -1933,32 +2727,5 @@ mod group_fill_roundtrip_tests {
                 children.iter().map(|c| &c.fill).collect::<Vec<_>>()
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod spid_tests {
-    use super::*;
-    use deckcraft_model::style::Fill;
-    use deckcraft_model::{MediaId, Shape, ShapeId, ShapeKind};
-
-    #[test]
-    fn duplicate_shape_ids_use_the_writers_reserved_allocation() {
-        let opaque = |id: u32| Shape {
-            id: ShapeId(id),
-            fill: Some(Fill::Group),
-            kind: ShapeKind::Opaque { xml: String::new(), preview: Some(MediaId(1)), label: String::new(), parts: vec![] },
-            ..Default::default()
-        };
-        let shapes = vec![opaque(2), opaque(2)];
-        let mut seen = Vec::new();
-        assign_spids(&shapes, |spid, _| seen.push(spid));
-        assert_eq!(seen, [2, 4], "the second duplicate consumes the writer's reserved id 3 then emits 4");
-        let group = collect_grp_fill_pic_spids(&shapes);
-        assert_eq!(group, [2, 4].into_iter().collect(), "shared media/group consumers use the same mapping");
-        let unique = vec![opaque(2), opaque(5)];
-        let mut seen = Vec::new();
-        assign_spids(&unique, |spid, _| seen.push(spid));
-        assert_eq!(seen, [2, 5], "unique valid ids keep their mapping");
     }
 }

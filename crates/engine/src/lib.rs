@@ -231,11 +231,19 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
+    pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
+    /// The order of the last host confirmation applied to this document ([`Session::confirm_saved`]).
+    pub confirmed_order: u64,
+    /// The themes read when this document opened, keyed by its original masters.
+    opened_themes: Vec<cmd::design::OpenedTheme>,
     pub interaction: Option<Interaction>,
     pub uid: u64,
     pub title: String,
+    /// The detected format of a retained opened path, for Save's copy suggestion.
+    pub opened_format: Option<cmd::file::OpenedFileFormat>,
     /// Fonts the file's text uses that aren't installed, found when it was opened (empty for new
     /// documents); the app mentions them once.
     pub missing_fonts: Vec<String>,
@@ -271,14 +279,18 @@ impl DocState {
         let doc = Arc::new(doc);
         DocState {
             saved_doc: doc.clone(),
+            confirmed_order: 0,
+            opened_themes: Vec::new(),
             doc,
             selection: Selection::default(),
             history: History { limit: 500, ..Default::default() },
             path,
+            powerpoint_source_directory: None,
             revision: 1,
             interaction: None,
             uid: next_uid(),
             title,
+            opened_format: None,
             missing_fonts: Vec::new(),
             composition: None,
             compare: None,
@@ -468,11 +480,14 @@ pub enum UiRequest {
         purpose: String,
     },
     /// Media playback for the UI host (`media.play` / `pause` / `stop` / `seek`): `action` is
-    /// `play`, `pause`, `toggle`, `stop` or `seek`; `ms` the media time to start from / seek to.
+    /// `play`, `pause`, `toggle`, `stop` or `seek`; `ms` the media time to start from / seek to;
+    /// `selection` the editor's selection when the command ran: its slide is where `shape` was
+    /// resolved.
     Media {
         action: String,
         shape: ShapeId,
         ms: Option<u64>,
+        selection: Selection,
     },
     /// Camera Format ▸ Camera ▸ Preview (`cameo.preview`). The UI host owns the camera source;
     /// `on` is `Some` for an explicit start/stop and `None` for a toggle, and `device` names the
@@ -840,6 +855,36 @@ impl Session {
             }
         }
     }
+    /// Makes `path` the file document `uid` saves to, because the page hosting the app took its
+    /// bytes: the next Save writes there. The document is not marked saved by this; the page's
+    /// confirmation does that ([`Session::confirm_saved`]). False when the document is gone.
+    pub fn set_saved_path(&mut self, uid: u64, path: String) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        st.path = Some(path);
+        st.opened_format = None;
+        st.revision += 1;
+        true
+    }
+    /// Marks document `uid` saved as `snapshot`, which the page hosting the app confirmed it stored
+    /// for the save with request id `order`. Edits made since the snapshot keep the document dirty.
+    /// Returns false, and changes nothing, when the document is gone or `order` is not newer than
+    /// the last confirmation applied: a late answer to an older save must not replace a newer
+    /// saved state.
+    pub fn confirm_saved(&mut self, uid: u64, snapshot: Arc<Presentation>, order: u64) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        if order <= st.confirmed_order {
+            return false;
+        }
+        st.confirmed_order = order;
+        st.saved_doc = snapshot;
+        st.revision += 1;
+        if !st.is_dirty()
+            && let Some(dir) = &self.recovery_dir
+        {
+            crate::recovery::discard(dir, uid);
+        }
+        true
+    }
     pub fn next_untitled(&mut self) -> String {
         self.untitled += 1;
         format!("Presentation{}", self.untitled)
@@ -856,6 +901,14 @@ impl Session {
     fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         if self.depth == 0 {
+            // A refused Save must not settle preedit or change the text/Undo boundary.
+            if self.active().is_some() && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate") {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| if id == "file.save" { self.active().and_then(|st| st.path.as_deref()) } else { None });
+                cmd::file::validate_presentation_save(path, params.get("format").and_then(Value::as_str))?;
+            }
             let text_input = matches!(
                 id,
                 "text.edit"
@@ -907,11 +960,14 @@ impl Session {
                 if outer
                     && let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
                     && st.uid == uid
-                    && !Arc::ptr_eq(&old, &st.doc)
                 {
-                    st.doc = old;
-                    st.selection = sel;
-                    st.revision += 1;
+                    let doc_changed = !Arc::ptr_eq(&old, &st.doc);
+                    let selection_changed = st.selection != sel;
+                    if doc_changed || selection_changed {
+                        st.doc = old;
+                        st.selection = sel;
+                        st.revision += 1;
+                    }
                 }
                 if outer {
                     self.tool.vertex_kind = vertex_kind;
@@ -993,12 +1049,23 @@ impl Session {
 
     /// Mutate the active presentation (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>) -> Result<T> {
+        self.edit_with_reroute_selection(None, f)
+    }
+
+    /// Edit the active presentation while optionally routing connectors on a target selection.
+    /// The target is kept separate from the visible selection so off-screen edits can update their
+    /// glued connectors without changing the current view.
+    pub(crate) fn edit_with_reroute_selection<T>(
+        &mut self,
+        reroute_selection: Option<&Selection>,
+        f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>,
+    ) -> Result<T> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
         cmd::arrange::refit_groups(&st.doc, &mut doc);
-        connect::reroute(&mut doc, &sel);
+        connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.revision += 1;
@@ -1094,6 +1161,11 @@ fn clamp_selection(st: &mut DocState) {
             st.selection.target = Target::Slides
         }
         _ => {}
+    }
+    if let Some((id, ..)) = st.selection.cells
+        && (st.selection.shapes != [id] || !matches!(st.shape(id).map(|sh| &sh.kind), Some(deckcraft_model::ShapeKind::Table(_))))
+    {
+        st.selection.cells = None;
     }
 }
 

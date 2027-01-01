@@ -4,7 +4,9 @@ use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, TooltipSpec};
+use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
+use craft::ui::style::TypeRole;
 
 /// Opens the slide show's start, setup, rehearsal and playback controls.
 pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
@@ -19,11 +21,13 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .label(crate::i18n::t_flat("Play from Current Slide"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        ToggleButton::command("show.presenter")
-            .icon(Icon::PresenterView.id())
-            .label(tl!("Presenter View"))
-            .arrangement(Arrangement::Stacked)
-            .show(ui);
+        if !app.presenter_disabled {
+            ToggleButton::command("show.presenter")
+                .icon(Icon::PresenterView.id())
+                .label(tl!("Presenter View"))
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
+        }
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "customShow"})))
             .icon(Icon::CustomShow.id())
             .label(crate::i18n::t_flat("Custom Show"))
@@ -72,7 +76,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
 }
 
-/// Opens rehearsal recording and its help link.
+/// Opens rehearsal controls, recording status and the help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
         // The Record tab's Screen Recording action opens the picker (source, region, frame rate)
@@ -85,31 +89,61 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         if screen.clicked() {
             crate::screen::pick(app);
         }
-        let audio = Button::new(tl!("Record Audio"))
-            .icon(Icon::Audio.id())
-            .arrangement(Arrangement::Stacked)
-            .tooltip(TooltipSpec::new(tl!("Record Audio")))
-            .show(ui);
-        if audio.clicked() {
-            let _ = app.start_audio_recording();
-        }
-        Button::new(tl!("Cameo"))
+        let busy = app.audio_recording();
+        let reason = tl!("Stop or cancel the audio recording first: it owns the microphone");
+        Button::new(tl!("Camera"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
             .enabled(false)
-            .tooltip(TooltipSpec::new(tl!("Cameo")).disabled_text(tl!("Camera capture is not available yet")))
+            .tooltip(TooltipSpec::new(tl!("Camera")).disabled_text(tl!("Camera capture is not available yet")))
             .show(ui);
-        Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
+        Button::command(CommandRef::with_params("show.record", json!({"from": app.show_start_index()})))
             .icon(Icon::PlayFromStart.id())
             .label(crate::i18n::t_flat("From Beginning"))
             .arrangement(Arrangement::Stacked)
+            .enabled(!busy)
+            .tooltip(TooltipSpec::new(crate::i18n::t_flat("From Beginning")).disabled_text(reason))
             .show(ui);
         let from = app.session.active().map_or(0, |d| d.selection.slide);
-        Button::command(CommandRef::with_params("show.start", json!({"from": from, "rehearse": true})))
+        Button::command(CommandRef::with_params("show.record", json!({"from": from})))
             .icon(Icon::PlayFromCurrent.id())
             .label(crate::i18n::t_flat("From Current Slide"))
             .arrangement(Arrangement::Stacked)
+            .enabled(!busy)
+            .tooltip(TooltipSpec::new(crate::i18n::t_flat("From Current Slide")).disabled_text(reason))
             .show(ui);
+        Button::command("audio.record").icon(Icon::Audio.id()).label(crate::i18n::t_flat("Record Audio")).arrangement(Arrangement::Stacked).show(ui);
+    });
+    row.group(RibbonGroup::new("record.export", "Export", Icon::Export.id().into()), |ui| {
+        Button::command("app.saveAsShowDialog")
+            .icon(Icon::SaveAs.id())
+            .label(crate::i18n::t_flat("Save as Show"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("record.edit", "Edit", Icon::ClearFormatting.id().into()), |ui| {
+        Button::command("show.clearRecording")
+            .icon(Icon::ClearFormatting.id())
+            .label(tl!("Clear Recording"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::command(CommandRef::with_params("show.clearRecording", json!({"scope": "all"})))
+            .icon(Icon::ClearFormatting.id())
+            .label(tl!("Clear All Recording"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::command("show.resetCameo").icon(Icon::Cameo.id()).label(tl!("Reset to Cameo")).arrangement(Arrangement::Stacked).show(ui);
+        Button::command(CommandRef::with_params("show.resetCameo", json!({"scope": "all"})))
+            .icon(Icon::Cameo.id())
+            .label(tl!("Reset All Cameos"))
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("record.status", "Status", Icon::Record.id().into()), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            Text::new(tl!("Slide recording is not supported yet.")).role(TypeRole::BodyStrong).show(ui);
+            Text::new(tl!("Use From Beginning or From Current Slide to rehearse timings.")).shade(Shade::Muted).show(ui);
+        });
     });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
         if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {

@@ -8,21 +8,19 @@ use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
+use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
 use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
+use deckcraft_media::MicIn;
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
-use std::sync::Arc;
-
-/// The recorded slide identity for `id` in `doc`: the id and the instance of the slide it
-/// names now, so a take can tell it from a replacement that reuses the id.
-fn recorded_slide(doc: &Presentation, id: deckcraft_model::SlideId) -> super::RecordedSlide {
-    super::RecordedSlide::from_id(doc, id).expect("the slide is in the presentation")
-}
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// #1005: shapes stacked above a playing video must be drawn over its frame; the video, what
 /// is below it and other videos stay out of that overlay.
@@ -46,6 +44,56 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     assert!(below_playing_video(&doc, 0, &[ids[1]]).is_empty());
     // No video playing.
     assert!(below_playing_video(&doc, 0, &[]).is_empty());
+}
+
+/// #1668: live video inside nested groups must not cover its later siblings or a caption above
+/// the group. The overlay must keep group transforms and inherited fills, but not redraw lower siblings.
+#[test]
+fn grouped_video_preserves_caption_and_sibling_pixels() {
+    use deckcraft_color::Rgba;
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::style::{ColorRef, Fill};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let rect = |id, x, y, w, h, fill| Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(x, y, w, h)), fill: Some(fill), ..Default::default() };
+    let solid = |r, g, b| Fill::solid(ColorRef::rgb(Rgba::rgb(r, g, b)));
+    let below = rect(7000, 0.0, 0.0, 80.0, 40.0, solid(220, 0, 0));
+    let video = Shape {
+        id: ShapeId(7001),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() }),
+        ..Default::default()
+    };
+    let sibling = rect(7002, 10.0, 10.0, 10.0, 10.0, Fill::Group);
+    let inner = Shape {
+        id: ShapeId(7003),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Group { children: vec![below, video, sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let outer_sibling = rect(7004, 30.0, 10.0, 10.0, 10.0, solid(0, 0, 220));
+    let outer = Shape {
+        id: ShapeId(7005),
+        xfrm: Some(Xfrm::new(20.0, 20.0, 160.0, 80.0)),
+        fill: Some(solid(0, 180, 0)),
+        kind: ShapeKind::Group { children: vec![inner, outer_sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let caption = rect(7006, 120.0, 40.0, 20.0, 20.0, solid(220, 180, 0));
+    let mut doc = Presentation { slide_size: deckcraft_geom::Size::new(200.0, 120.0), ..Default::default() };
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![outer, caption];
+    let skip = below_playing_video(&doc, 0, &[ShapeId(7001)]);
+    assert!(skip.contains(&ShapeId(7000)) && skip.contains(&ShapeId(7001)), "lower sibling and video stay below the overlay");
+    assert!(!skip.contains(&ShapeId(7003)) && !skip.contains(&ShapeId(7005)), "ancestors must retain their later descendants");
+    let overlay = super::render::render_overlay(&doc, 0, Timeline::default(), 0, 0.0, (200, 120), vec![], &skip, &[], 0, &[], &[], None);
+    let pixel = |x, y| overlay.pixels[y * overlay.size[0] + x];
+    assert_eq!(pixel(30, 30).a(), 0, "the lower sibling must not be redrawn over the video");
+    let green = pixel(50, 50);
+    assert!(green.g() > green.r() && green.g() > green.b() && green.a() > 0, "inner sibling retains the group's fill and scale: {green:?}");
+    let blue = pixel(90, 50);
+    assert!(blue.b() > blue.r() && blue.b() > blue.g() && blue.a() > 0, "outer sibling stays above the video: {blue:?}");
+    let caption = pixel(130, 50);
+    assert!(caption.r() > caption.b() && caption.g() > caption.b() && caption.a() > 0, "caption above the group stays visible: {caption:?}");
 }
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
@@ -198,6 +246,59 @@ fn presenter_all_slides_does_not_cover_the_audience_screen() {
     assert!(!harness.state().show.as_ref().unwrap().presenter_grid, "G again closes it");
 }
 
+/// #3360: with All slides open in the Presenter View, the buttons that don't need the slide still work, and the
+/// others are disabled instead of doing nothing.
+#[test]
+fn presenter_buttons_work_or_are_disabled_while_all_slides_is_open() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.first", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut h = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().show = Some(Show::new(&doc, 0, false, true));
+    h.run_steps(2);
+    // The audience's own bar has buttons of the same names.
+    fn button<'h>(h: &'h egui_kittest::Harness<'_, SlideApp>, label: &'h str) -> egui_kittest::Node<'h> {
+        let presenter = h.get_by(|node| node.role() == Role::Dialog && node.label().is_some_and(|l| l.contains("Presenter View")));
+        presenter.get_by_role_and_label(Role::Button, label)
+    }
+    let click = |h: &mut egui_kittest::Harness<'_, SlideApp>, label: &str| {
+        button(h, label).click();
+        h.run_steps(2);
+    };
+    let blocked =
+        |h: &egui_kittest::Harness<'_, SlideApp>| ["◀ Previous", "Next ▶", "Zoom"].map(|label| button(h, label).accesskit_node().is_disabled());
+    assert_eq!(blocked(&h), [false; 3], "every button works over the slide");
+    click(&mut h, "All slides");
+    assert_eq!(blocked(&h), [true; 3], "these need the slide");
+    click(&mut h, "Pause");
+    assert!(h.state().show.as_ref().unwrap().timer.paused(), "Pause");
+    click(&mut h, "Reset");
+    assert_eq!(h.state().show.as_ref().unwrap().timer.elapsed(h.ctx.input(|i| i.time)), 0.0, "Reset");
+    click(&mut h, "Resume");
+    assert!(!h.state().show.as_ref().unwrap().timer.paused(), "Resume");
+    for (label, blank) in [("Black", Blank::Black), ("White", Blank::White)] {
+        click(&mut h, label);
+        assert_eq!(h.state().show.as_ref().unwrap().blank, Some(blank), "{label}");
+    }
+    let page_down = |h: &mut egui_kittest::Harness<'_, SlideApp>| {
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(2);
+        h.state().session.active().unwrap().selection.slide
+    };
+    assert_eq!(page_down(&mut h), 0, "the editor behind the show takes no keys");
+    assert!(h.state().show.as_ref().unwrap().presenter_grid, "none of them closes the grid");
+    click(&mut h, "All slides");
+    assert_eq!(blocked(&h), [false; 3], "back with the slide");
+    click(&mut h, "All slides");
+    click(&mut h, "End Show");
+    assert!(h.state().show.is_none(), "End Show");
+    assert_eq!(page_down(&mut h), 1, "the editor takes the key without the show");
+}
+
 /// The All slides cells the control channel reports are the tiles the sheet draws, padding and heading included, so a
 /// driver's click on a reported cell lands on its slide.
 #[test]
@@ -227,19 +328,6 @@ fn the_reported_grid_cells_are_the_drawn_tiles() {
     }
 }
 
-/// The arrow pointer puts both pointers away: a laser dot left on after Arrow is drawn over the
-/// slide the user is pointing at, and the arrow's own comment promises no dot.
-#[test]
-fn the_arrow_pointer_turns_the_laser_off() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.set_laser(true);
-    show.arrow();
-    assert!(!show.laser, "the arrow pointer leaves no laser dot");
-    assert!(!show.pen, "and no pen");
-}
-
 /// A silent mono 8 kHz WAV, so the clip has a real duration to seek in.
 fn silent_wav(secs: u32) -> Vec<u8> {
     let rate = 8_000u32;
@@ -259,6 +347,131 @@ fn silent_wav(secs: u32) -> Vec<u8> {
     b.extend_from_slice(&(data.len() as u32).to_le_bytes());
     b.extend_from_slice(&data);
     b
+}
+
+/// Generate and import the three-slide timing control with original, synthesized silence.
+fn show_with_imported_audio_timing(with_stop: bool) -> (egui_kittest::Harness<'static, SlideApp>, ShapeId) {
+    let mut session = deckcraft_engine::Session::with_new();
+    let audio = deckcraft_engine::cmd::base64_encode(&silent_wav(3));
+    let inserted = session.execute("insert.audio", &json!({"name": "silence.wav", "data": audio})).unwrap();
+    session
+        .execute("animation.add", &json!({"effect": "play", "class": "media", "ids": [inserted["id"]], "start": "withPrevious", "duration": 3000}))
+        .unwrap();
+    for index in 0..2 {
+        session.execute("transition.timing", &json!({"index": index, "after": 1000, "onClick": false})).unwrap();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    }
+    let saved = session.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+    session.execute("file.openBytes", &json!({"name": "audio-timing.pptx", "data": saved["data"]})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let clips = crate::media::slide_media(doc, 0);
+    let [(id, _, clip)] = clips.as_slice() else { panic!("expected one imported audio clip") };
+    let id = *id;
+    assert!(!clip.video);
+    assert!(doc.slides[0].animations.iter().any(|anim| anim.shape == id && anim.effect == "play"));
+    assert_eq!(ShowState::start_at(doc, 0).advance_after(doc), Some(1.0));
+    assert!(crate::media::slide_media(doc, 1).is_empty());
+    if with_stop {
+        session.execute("animation.add", &json!({"effect": "stop", "class": "media", "ids": [id.0], "start": "onClick", "delay": 500})).unwrap();
+    }
+
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, true);
+    harness.run_steps(2);
+    assert!(harness.state().media.wait_for_audio(id), "the embedded PCM decodes");
+    assert_eq!(harness.state().media.status(id).unwrap().state, deckcraft_media::PlayState::Playing);
+    (harness, id)
+}
+
+#[test]
+fn imported_audio_timing_waits_until_playback_ends() {
+    use deckcraft_media::PlayState;
+
+    let (mut harness, id) = show_with_imported_audio_timing(false);
+    let app = harness.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let show = app.show.as_mut().unwrap();
+    assert!(!show.state.playing, "the media cue has completed its animation step");
+    let idle_start = show.step_end.max(show.slide_start);
+    let media_start = app.clock.now();
+    assert_eq!(show.next_wake(&doc, &app.media, idle_start + 0.5), Some(idle_start + 1.0), "the future After wake stays scheduled");
+
+    // Advance the real, device-free player in the same intervals as the show clock.
+    for step in 1..=5 {
+        app.media.tick_clock(media_start + f64::from(step) * 0.25);
+    }
+    assert_eq!(app.media.status(id).unwrap().state, PlayState::Playing);
+    let held_at = idle_start + 1.25;
+    assert!(show.advance_hidden(&mut None, &app.media, &doc, held_at));
+    assert_eq!(show.state.slide, 0, "the After timing elapsed while the audio was still playing");
+    assert!(show.next_wake(&doc, &app.media, held_at).is_none_or(|deadline| deadline > held_at), "the expired After wake does not spin");
+    assert!(app.media.publish_status(&mut app.session), "the media clock still schedules its wake");
+
+    for step in 6..=13 {
+        let elapsed = f64::from(step) * 0.25;
+        app.media.tick_clock(media_start + elapsed);
+        let ended = app.media.status(id).is_none_or(|status| status.state == PlayState::Ended);
+        if ended {
+            assert_eq!(show.next_wake(&doc, &app.media, idle_start + elapsed), Some(idle_start + elapsed));
+        }
+        assert!(show.advance_hidden(&mut None, &app.media, &doc, idle_start + elapsed));
+        assert_eq!(show.state.slide, if ended { 1 } else { 0 }, "the elapsed timing advances on the first tick at playback end");
+        if ended {
+            break;
+        }
+    }
+    assert_eq!(show.state.slide, 1);
+    let no_media_start = show.slide_start;
+    assert!(show.advance_hidden(&mut None, &app.media, &doc, no_media_start + 0.75));
+    assert_eq!(show.state.slide, 1, "the no-media slide still gets its own full delay");
+    assert!(show.advance_hidden(&mut None, &app.media, &doc, no_media_start + 1.0));
+    assert_eq!(show.state.slide, 2, "the no-media slide advances at its authored time");
+}
+
+#[test]
+fn imported_audio_timing_keeps_manual_next_available() {
+    let (mut harness, id) = show_with_imported_audio_timing(false);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+    assert!(harness.state().media.status(id).is_none(), "manual departure still stops the slide's audio");
+}
+
+#[test]
+fn hidden_show_applies_authored_stop_before_timed_departure() {
+    let (mut harness, id) = show_with_imported_audio_timing(true);
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let show = app.show.as_mut().unwrap();
+    let idle_start = show.step_end.max(show.slide_start);
+    let anchor = web_time::Instant::now();
+    show.observe_visible_frame(idle_start, anchor);
+    assert_eq!(show.next_wake(&doc, &app.media, idle_start + 1.0), Some(idle_start + 1.0), "the pending authored step still wakes immediately");
+
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { minimized: Some(true), occluded: Some(false), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let tick = |app: &mut SlideApp, ms| {
+        let _ = ctx.run_logic(&raw, |ctx| app.tick_hidden_show(ctx, anchor + std::time::Duration::from_millis(ms)));
+    };
+    tick(app, 1000);
+    assert!(app.show.as_ref().unwrap().state.playing, "After starts the next authored step");
+    tick(app, 1250);
+    assert!(app.media.is_playing(id), "the delayed Stop is not applied early");
+    tick(app, 1500);
+    assert!(app.media.status(id).is_none(), "the hidden step applies the authored Stop");
+    assert!(app.show.as_ref().unwrap().media_cues.is_empty(), "the cue was consumed in the hidden pass");
+    assert!(!app.media.publish_status(&mut app.session), "stopped audio no longer needs a wake");
+    tick(app, 2250);
+    assert_eq!(app.show.as_ref().unwrap().state.slide, 0, "After still gives the completed step its normal delay");
+    tick(app, 2500);
+    assert_eq!(app.show.as_ref().unwrap().state.slide, 1, "the elapsed timer advances before natural audio completion");
 }
 
 /// A running show with a seekable clip and a point on its seek track.
@@ -286,7 +499,7 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
     let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
-    let bar = slide_media_bars(view, &doc, 0, height)[0].3;
+    let bar = slide_media_bars(view, &doc, 0, height, &[])[0].3;
     let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
     (harness, id, track)
 }
@@ -567,7 +780,7 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back), None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back));
     let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
@@ -632,7 +845,7 @@ fn animations_start_after_the_slides_transition() {
     assert!(at(10.6).visible && at(10.6).opacity < 1.0, "fading in after it");
     // The step is not cut short by the time the transition took.
     let mut actions = Vec::new();
-    assert!(show.queue_clock_actions(&doc, 10.8, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &crate::media::MediaHost::new(None), 10.8, &mut actions));
     assert!(actions.is_empty(), "0.4 s into a 0.5 s step: still playing");
 
     // Without a transition the step starts at once, as before.
@@ -680,38 +893,217 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     // transition's duration showed the next slide with no transition at all.
     let mut s = deckcraft_engine::Session::with_new();
     s.execute("slide.new", &json!({})).unwrap();
-    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    let duration_ms = 500;
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": duration_ms})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
-    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let keypress = 10.0;
+    let duration = f64::from(duration_ms) / 1000.0;
+    assert!(show.apply(ShowAction::Slide(1), &doc, keypress));
     let tr = show.trans.as_mut().expect("the fade plays");
-    assert!((tr.dur - 0.5).abs() < 1e-9);
-    // The first frame renders for two seconds; it still shows the start of the transition.
-    assert_eq!(tr.progress(10.0), 0.0);
-    // The frame after it starts the clock.
-    assert_eq!(tr.progress(12.0), 0.0);
-    assert!((tr.progress(12.25) - 0.5).abs() < 1e-9);
-    assert_eq!(tr.progress(12.5), 1.0);
-    assert_eq!(tr.progress(20.0), 1.0);
+    assert!((tr.dur - duration).abs() < 1e-9);
+    // Rendering the first frame takes longer than the entire fade.
+    let next_frame = keypress + duration * 4.0;
+    assert_eq!(tr.progress(keypress), 0.0);
+    assert_eq!(tr.progress(next_frame), 0.0);
+    let early = tr.progress(next_frame + duration * 0.25);
+    let late = tr.progress(next_frame + duration * 0.75);
+    assert!(0.0 < early && early < late && late < 1.0);
+    assert_eq!(tr.progress(next_frame + duration), 1.0);
+    assert_eq!(tr.progress(next_frame + duration * 2.0), 1.0);
     // A hidden show still expires it from the key press.
     assert_eq!(tr.start, 10.0);
 }
 
-/// The Record canvas fit keeps a valid portrait slide's real ratio instead of clamping it to
-/// landscape; only invalid dimensions fall back to 16:9.
 #[test]
-fn fitting_the_record_canvas_keeps_a_valid_portrait_aspect() {
-    let s = deckcraft_engine::Session::with_new();
-    let mut doc = (*s.active().unwrap().doc).clone();
-    let room = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 600.0));
-    doc.slide_size = deckcraft_model::Size::new(72.0, 4032.0);
-    let fit = super::render::fit(room, &doc);
-    let expected = 72.0 / 4032.0;
-    assert!((fit.width() / fit.height() - expected).abs() < 1e-4, "portrait aspect kept: {fit:?}");
-    assert!(fit.width() <= room.width() + 1e-6 && fit.height() <= room.height() + 1e-6);
-    doc.slide_size = deckcraft_model::Size::new(0.0, 0.0);
-    let fallback = super::render::fit(room, &doc);
-    assert!((fallback.width() / fallback.height() - 16.0 / 9.0).abs() < 1e-4, "invalid dimensions fall back to 16:9");
+fn the_timed_fade_frame_defers_entrance_and_media_until_natural_completion() {
+    use deckcraft_model::{AnimClass, Animation, MediaClip, Shape, ShapeKind, anim::AnimStart};
+
+    let mut doc = deck_with_first_animation(AnimStart::AfterPrevious);
+    let sound = ShapeId(doc.alloc_id().unwrap());
+    let slide = Arc::make_mut(&mut doc.slides[1]);
+    let id = slide.animations[0].shape;
+    slide.transition = Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    slide.animations[0] = Animation {
+        shape: id,
+        class: AnimClass::Entrance,
+        effect: "fade".into(),
+        start: AnimStart::AfterPrevious,
+        duration_ms: 500,
+        delay_ms: 250,
+        ..Default::default()
+    };
+    slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+    slide.animations.push(Animation {
+        shape: sound,
+        class: AnimClass::Media,
+        effect: "play".into(),
+        start: AnimStart::WithPrevious,
+        duration_ms: 5000,
+        ..Default::default()
+    });
+
+    let doc = Arc::new(doc);
+    let h = harness(deckcraft_engine::Session::with_new(), Services::default());
+    let ctx = &h.ctx;
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let wall = web_time::Instant::now();
+    let frame = |show: &mut Show, now: f64| {
+        show.observe_visible_frame(now, wall);
+        let mut actions = Vec::new();
+        assert!(show.queue_clock_actions(&doc, &media, now, &mut actions));
+        assert!(actions.is_empty(), "the first entrance must still be playing at {now}, queued {actions:?}");
+        let elapsed = now - show.step_start;
+        show.cue_media(&doc, show.state.step, elapsed);
+        let _ = prepare(show, &doc, &media, ctx, now, &[], room);
+        elapsed
+    };
+    let timeline = ShowState::timeline(&doc, 1);
+    let at = |elapsed| state_for(&timeline, id, 0, elapsed, &[], &[]);
+
+    for (first_draw, first_timed) in [(0.0, 0.0), (0.195, 0.2), (1.95, 2.0)] {
+        let mut show = Show::new(&doc, 0, false, false);
+        initialize_inline_frames(&mut show, ctx, &h.state().host);
+        let enter = show.state.next(&doc);
+        assert_eq!(enter, ShowAction::Slide(1));
+        assert!(show.apply(enter, &doc, 0.0));
+
+        assert!(!at(frame(&mut show, first_draw)).visible);
+        let trans = show.trans.as_ref().unwrap();
+        assert!(trans.primed && trans.clock.is_none(), "the first draw does not start the Fade clock");
+        assert!(!at(frame(&mut show, first_timed)).visible);
+        assert_eq!(show.trans.as_ref().unwrap().clock, Some(first_timed));
+
+        let fade_end = first_timed + 0.5;
+        assert!(!at(frame(&mut show, fade_end - 0.2)).visible, "the entrance stays hidden at 60% Fade");
+        assert!(show.media_cues.is_empty(), "no cue runs under the Fade");
+        assert_eq!(show.slide_start, 0.0);
+        assert_eq!(frame(&mut show, fade_end), 0.0);
+        assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "play".to_string())], "the Play cue runs once at Fade completion");
+        assert!(!at(frame(&mut show, fade_end + 0.125)).visible, "the authored entrance delay still applies");
+        let partial = at(frame(&mut show, fade_end + 0.375));
+        assert!(partial.visible && (0.0..1.0).contains(&partial.opacity), "the entrance is now fading in");
+        assert!(show.media_cues.is_empty(), "later frames do not replay the cue");
+    }
+}
+
+#[test]
+fn a_hidden_show_keeps_the_press_deadline_before_the_first_timed_frame() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 10.0));
+    show.observe_visible_frame(11.95, web_time::Instant::now());
+    show.trans.as_mut().unwrap().progress(11.95);
+    assert!(show.step_start > 12.0, "the untimed visible draw still holds the entrance");
+
+    assert!(show.advance_hidden(&mut None, &crate::media::MediaHost::default(), &doc, 12.0));
+    assert!(show.trans.is_none());
+    assert_eq!(show.step_start, 10.5, "without a timed draw, hidden playback uses the press deadline");
+    assert!(show.state.playing);
+}
+
+#[test]
+fn a_bound_fade_keeps_its_deadline_when_the_show_is_hidden() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+
+    let wall = web_time::Instant::now();
+    show.observe_visible_frame(1.95, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(1.95), 0.0);
+    show.observe_visible_frame(2.0, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(2.0), 0.0);
+
+    let deadline = show.step_start;
+    assert_eq!(deadline, 2.5);
+    assert!(show.advance_hidden(&mut None, &crate::media::MediaHost::default(), &doc, 2.1));
+    assert_eq!(show.trans.as_ref().expect("hidden tick keeps the bound Fade").clock, Some(2.0));
+    assert_eq!(show.step_start, deadline);
+
+    show.observe_visible_frame(2.25, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(2.25), 0.5, "the visible Fade resumes from its bound clock");
+    assert!(show.advance_hidden(&mut None, &crate::media::MediaHost::default(), &doc, deadline - 0.01));
+    assert!(show.trans.is_some());
+    assert!(show.advance_hidden(&mut None, &crate::media::MediaHost::default(), &doc, deadline));
+    assert!(show.trans.is_none(), "the hidden tick settles the Fade at the bound deadline");
+    assert_eq!(show.step_start, deadline);
+}
+
+#[test]
+fn a_late_drawn_fade_can_still_be_finished() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    // The input comes long after the press, before and after the Fade's clock is bound.
+    for first_timed in [None, Some(2.0)] {
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert!(show.apply(enter, &doc, 0.0));
+        show.trans.as_mut().unwrap().progress(1.95);
+        if let Some(now) = first_timed {
+            show.observe_visible_frame(now, web_time::Instant::now());
+        }
+        assert!(show.finish_transition(2.1), "the Fade is still on screen with its clock at {first_timed:?}");
+        assert!(show.trans.is_none());
+    }
+}
+
+#[test]
+fn a_subminimum_fade_queues_pause_once_when_the_show_becomes_visible() {
+    use deckcraft_model::{
+        AnimClass, Animation, MediaClip, Shape, ShapeKind,
+        anim::{AnimStart, Transition},
+    };
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    let sound = ShapeId(doc.alloc_id().unwrap());
+    let slide = Arc::make_mut(&mut doc.slides[1]);
+    slide.transition = Some(Transition { kind: "fade".into(), duration_ms: 5, ..Default::default() });
+    slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+    slide.animations.push(Animation {
+        shape: sound,
+        class: AnimClass::Media,
+        effect: "pause".into(),
+        start: AnimStart::WithPrevious,
+        ..Default::default()
+    });
+
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+    let initial_deadline = show.step_start;
+    assert!(show.advance_hidden(&mut None, &crate::media::MediaHost::default(), &doc, 0.006));
+    assert!(show.trans.is_some());
+    assert!(show.media_cues.is_empty(), "a hidden tick past the authored duration is still under the Fade");
+    assert_eq!(initial_deadline, 0.01);
+    assert_eq!(show.step_start, initial_deadline);
+
+    let wall = web_time::Instant::now();
+    let first_timed = 0.008;
+    for now in [0.007, first_timed] {
+        show.observe_visible_frame(now, wall);
+        show.cue_media(&doc, show.state.step, now - show.step_start);
+        assert_eq!(show.trans.as_mut().unwrap().progress(now), 0.0);
+        assert!(show.media_cues.is_empty());
+    }
+    assert_eq!(show.trans.as_ref().unwrap().clock, Some(first_timed));
+
+    let fade_end = first_timed + 0.01;
+    show.observe_visible_frame(fade_end, wall);
+    show.cue_media(&doc, show.state.step, fade_end - show.step_start);
+    assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "pause".to_string())]);
+    show.cue_media(&doc, show.state.step, fade_end + 0.001 - show.step_start);
+    assert!(show.media_cues.is_empty(), "later frames must not toggle Pause again");
 }
 
 #[test]
@@ -837,6 +1229,59 @@ fn a_first_animation_after_or_with_previous_plays_when_the_slide_appears() {
     show.after_enter(&doc, 5.0);
     assert_eq!((show.state.step, show.state.playing), (0, false));
     assert!(matches!(show.state.next(&doc), ShowAction::PlayStep(0)));
+}
+
+#[test]
+fn cutting_a_transition_starts_the_deferred_entrance_and_media_clock() {
+    use deckcraft_model::{AnimClass, Animation, MediaClip, Shape, ShapeKind, anim::AnimStart};
+
+    let entered = 10.0;
+    let cut = 10.5;
+    for (start, delay_ms) in [(AnimStart::WithPrevious, 0), (AnimStart::AfterPrevious, 250)] {
+        let mut doc = deck_with_first_animation(start);
+        let sound = ShapeId(doc.alloc_id().unwrap());
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        slide.transition = Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 3000, ..Default::default() });
+        let id = slide.animations[0].shape;
+        slide.animations[0] =
+            Animation { shape: id, class: AnimClass::Entrance, effect: "fade".into(), start, duration_ms: 500, delay_ms, ..Default::default() };
+        slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+        slide.animations.push(Animation {
+            shape: sound,
+            class: AnimClass::Media,
+            effect: "play".into(),
+            start: AnimStart::WithPrevious,
+            duration_ms: 5000,
+            ..Default::default()
+        });
+
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert_eq!(enter, ShowAction::Slide(1));
+        assert!(show.apply(enter, &doc, entered));
+        assert_eq!(show.step_start, 13.0);
+        show.cue_media(&doc, 0, 10.25 - show.step_start);
+        assert!(show.media_cues.is_empty(), "the cue waits while the transition plays");
+
+        assert!(show.finish_transition(cut));
+        assert!(show.trans.is_none(), "the slide is revealed in the cut pass");
+        assert_eq!((show.state.slide, show.state.step, show.state.playing), (1, 0, true));
+        assert_eq!(show.step_start, cut);
+        assert_eq!(show.slide_start, entered);
+        show.cue_media(&doc, 0, cut - show.step_start);
+        assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "play".to_string())], "the due cue fires in the cut pass");
+
+        let tl = ShowState::timeline(&doc, 1);
+        let at = |now: f64| state_for(&tl, id, show.state.step, now - show.step_start, &[], &[]);
+        let starts_at = cut + f64::from(delay_ms) / 1000.0;
+        assert!(!at(starts_at - 0.125).visible, "the authored delay still belongs to this step");
+        let partial = at(starts_at + 0.125);
+        assert!(partial.visible && (0.0..1.0).contains(&partial.opacity), "the entrance is in progress before the original deadline");
+        let done = show.state.step_done(&doc);
+        assert!(show.apply(done, &doc, starts_at + 0.5));
+        assert!(show.media_cues.is_empty(), "reaching the end of the step does not replay the cue");
+        assert!(!show.state.playing);
+    }
 }
 
 /// A running show on the first of three slides, with presenter view off.
@@ -1216,22 +1661,13 @@ fn show_keys_move_the_show_state_in_order() {
         .with_hundred(view.zoom * f64::from(pixels_per_point));
     let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point, scheme: &scheme };
     let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
-    let mut mic: super::MicSlot = None;
     for presenter in [false, true] {
         for (name, before, command, after, keep) in &rows {
             let mut show = Show::new(&doc, before.slide, false, true);
             show.view = view;
             for digit in before.typed.chars() {
                 let command = digits[digit.to_digit(10).unwrap() as usize];
-                assert!(run_command(
-                    &mut show,
-                    &doc,
-                    0.0,
-                    command,
-                    if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
-                    &zoom,
-                    &mut mic
-                ));
+                assert!(run_command(&mut show, &doc, 0.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
             }
             if before.zoomed {
                 show.zoom_at(view.center, &zoom);
@@ -1254,14 +1690,15 @@ fn show_keys_move_the_show_state_in_order() {
             assert_eq!(read(&show), *before, "{name}, presenter={presenter}: premise");
             let mut out = Out { keep: true, actions: vec![] };
             let mut cx = ToolContext::new(view.rect, None);
-            let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out };
+            let mut mic = None;
+            let mut tool = ShowTool { show: &mut show, doc: &doc, mic: &mut mic, under: None, out: &mut out };
             for key in [ToolKey::Submit, ToolKey::Cancel, ToolKey::delete(false)] {
                 assert!(!tool.key(&key, &mut cx), "the show scope owns {key:?}");
             }
             assert!(out.keep && out.actions.is_empty(), "tool keys cannot enqueue navigation beside the scope's command");
             assert_eq!(read(&show), *before, "tool keys leave command state alone");
             assert_eq!(
-                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom, &mut mic),
+                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom),
                 *keep,
                 "{name}, presenter={presenter}"
             );
@@ -1269,15 +1706,7 @@ fn show_keys_move_the_show_state_in_order() {
         }
         for (number, command) in digits.into_iter().enumerate() {
             let mut show = Show::new(&doc, 0, false, true);
-            assert!(run_command(
-                &mut show,
-                &doc,
-                1.0,
-                command,
-                if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
-                &zoom,
-                &mut mic
-            ));
+            assert!(run_command(&mut show, &doc, 1.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
             assert_eq!(show.goto.parse::<usize>().unwrap(), number, "digit command in either window");
         }
         typed_digits_go_to_a_slide(presenter);
@@ -1462,64 +1891,97 @@ fn step_until(h: &mut egui_kittest::Harness<'static, SlideApp>, done: impl Fn() 
     }
 }
 
+#[derive(Default)]
+struct PresenterBridge {
+    opens: usize,
+    closes: usize,
+    commands: Vec<Command>,
+    last: Option<Snapshot>,
+    posts: Vec<(bool, bool, bool, bool, bool)>,
+    gone: bool,
+    ready: bool,
+}
+struct MockPresenterWindow(Rc<RefCell<PresenterBridge>>);
+impl WindowLink for MockPresenterWindow {
+    fn open(&mut self) -> Result<(), LinkError> {
+        let mut bridge = self.0.borrow_mut();
+        bridge.opens += 1;
+        bridge.gone = false;
+        bridge.ready = true;
+        Ok(())
+    }
+    fn state(&self) -> LinkState {
+        if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
+    }
+    fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
+    }
+    fn take_ready(&mut self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().ready)
+    }
+    fn post(&mut self, payload: &str) -> Result<(), LinkError> {
+        let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
+        let mut bridge = self.0.borrow_mut();
+        bridge.posts.push((
+            delta.snapshot.grid,
+            delta.current_changed,
+            delta.next_changed,
+            delta.snapshot.current.is_some(),
+            delta.snapshot.next.is_some(),
+        ));
+        bridge.last = Some(merge(bridge.last.take(), delta));
+        Ok(())
+    }
+    fn close(&mut self) {
+        let mut bridge = self.0.borrow_mut();
+        bridge.closes += 1;
+        bridge.gone = true;
+    }
+}
+
+#[test]
+fn disabling_presenter_view_keeps_the_audience_show_available() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut embedded = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    embedded.state_mut().services.presenter = Some(Box::new(MockPresenterWindow(bridge.clone())));
+    embedded.state_mut().ui.presenter_view = true;
+    embedded.state_mut().disable_presenter_view();
+    embedded.state_mut().ui.tab = "Slide Show".into();
+    embedded.run_steps(3);
+    assert!(embedded.query_by_label("Play from Start").is_some());
+    assert!(embedded.query_by_label("Presenter View").is_none());
+    let result = embedded.state_mut().run("show.presenter", json!({"on": true})).unwrap();
+    assert_eq!(result, json!({"on": false, "window": false}));
+
+    for forced in [false, true] {
+        if forced {
+            embedded.state_mut().try_start_show_with(0, false, super::PresenterStart::Forced).unwrap();
+        } else {
+            embedded.state_mut().start_show(0, false);
+        }
+        embedded.run_steps(2);
+        let show = embedded.state().show.as_ref().unwrap();
+        assert!(!show.presenter && show.presenter_viewport.is_none());
+        assert_eq!(bridge.borrow().opens, 0);
+        assert!(embedded.query_by_label("Open presenter window").is_none());
+        embedded.key_press(egui::Key::ArrowRight);
+        embedded.run_steps(2);
+        assert_eq!(embedded.state().show.as_ref().unwrap().state.slide, 1);
+    }
+}
+
 #[test]
 fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
-    use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
     use craft::ui::runtime::commands::CommandSet;
-    use craft::web_host::link::{LinkError, LinkState, WindowLink};
-    use std::{cell::RefCell, rc::Rc};
-    #[derive(Default)]
-    struct Bridge {
-        opens: usize,
-        closes: usize,
-        commands: Vec<Command>,
-        last: Option<Snapshot>,
-        posts: Vec<(bool, bool, bool, bool, bool)>,
-        gone: bool,
-        ready: bool,
-    }
-    struct Mock(Rc<RefCell<Bridge>>);
-    impl WindowLink for Mock {
-        fn open(&mut self) -> Result<(), LinkError> {
-            let mut bridge = self.0.borrow_mut();
-            bridge.opens += 1;
-            bridge.gone = false;
-            bridge.ready = true;
-            Ok(())
-        }
-        fn state(&self) -> LinkState {
-            if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
-        }
-        fn take(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
-        }
-        fn take_ready(&mut self) -> bool {
-            std::mem::take(&mut self.0.borrow_mut().ready)
-        }
-        fn post(&mut self, payload: &str) -> Result<(), LinkError> {
-            let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
-            let mut bridge = self.0.borrow_mut();
-            bridge.posts.push((
-                delta.snapshot.grid,
-                delta.current_changed,
-                delta.next_changed,
-                delta.snapshot.current.is_some(),
-                delta.snapshot.next.is_some(),
-            ));
-            bridge.last = Some(merge(bridge.last.as_ref(), delta));
-            Ok(())
-        }
-        fn close(&mut self) {
-            let mut bridge = self.0.borrow_mut();
-            bridge.closes += 1;
-            bridge.gone = true;
-        }
-    }
-    let bridge = Rc::new(RefCell::new(Bridge::default()));
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))), mic: None, camera: None, screen_in: None };
+    let services = Services { presenter: Some(Box::new(MockPresenterWindow(bridge.clone()))), mic: None, camera: None };
     let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     h.state_mut().ui.presenter_view = true;
     h.run_steps(3);
@@ -1665,7 +2127,7 @@ fn the_next_preview_shows_the_shapes_that_build_in() {
         let (x, y) = ((200.0 / doc.slide_size.width * w as f64) as usize, (150.0 / doc.slide_size.height * h as f64) as usize);
         image.pixels[y * image.size[0] + x]
     };
-    let entry = super::render::prefetch_job(doc.clone(), 1, (w as u32, h as u32))(&craft::host::queue::Cancel::default());
+    let entry = super::render::prefetch_job(doc.clone(), 1, (w as u32, h as u32), None)(&craft::host::queue::Cancel::default());
     assert_eq!(inside(&entry), entry.pixels[0], "the slide enters without its shape");
     assert_ne!(inside(&preview), preview.pixels[0], "the preview shows the shape that builds in");
 }
@@ -1702,6 +2164,386 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.kind, "fade");
     assert_eq!(tr.from, None, "slide 0 transitions from black (None)");
     assert_eq!(tr.dur, 0.5);
+}
+
+/// #1655: both transition galleries start a transition-only preview.
+#[test]
+fn selecting_transition_in_gallery_auto_previews_when_enabled() {
+    use egui::accesskit::Role;
+
+    for expanded in [false, true] {
+        let mut s = deckcraft_engine::Session::with_new();
+        s.execute("slide.new", &json!({})).unwrap();
+        let mut h = harness(s, Services::default());
+        h.state_mut().ui.tab = "Transitions".into();
+        h.run_steps(3);
+        if expanded {
+            let tile = h.get_by_role_and_label(Role::RadioButton, "Push").rect();
+            h.query_all_by_role_and_label(Role::Button, "More")
+                .min_by(|a, b| {
+                    let distance = |n: &egui_kittest::Node<'_>| (n.rect().center().y - tile.center().y).abs();
+                    distance(a).total_cmp(&distance(b))
+                })
+                .expect("the transition gallery has a More button")
+                .click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::ListItem, "Push").click();
+        } else {
+            h.get_by_role_and_label(Role::RadioButton, "Push").click();
+        }
+        h.run_steps(2);
+        let show = h.state().show.as_ref().expect("auto-preview started show");
+        assert!(show.preview_only);
+        assert_eq!(show.trans.as_ref().expect("transition preview is playing").kind, "push");
+    }
+}
+
+/// #1655 review: an automatic preview leaves the editor as it was. With slides 1 and 2 selected,
+/// picking a transition (applied to both) previews it and, once the preview has played out, the
+/// two slides are still selected, so the next Effect Options change still reaches both. And a
+/// preview never auto-advances, whatever "After" timing the slide carries.
+#[test]
+fn auto_preview_keeps_the_slide_selection_and_never_auto_advances() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.go", &json!({"index": 0})).unwrap();
+    s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).unwrap();
+    // A 50 ms "After" timing on both: a real show would advance almost at once.
+    s.execute("transition.timing", &json!({"after": 50})).unwrap();
+    let id = s.active().unwrap().doc.slides[0].shapes[0].id;
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "onClick", "duration": 500})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.tab = "Transitions".into();
+    h.run_steps(3);
+    let start = h.state().session.active().unwrap().selection.slide;
+    h.get_by_label("Push").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("auto-preview started");
+    assert!(show.preview_only, "a preview, not a show");
+    assert_eq!(show.state.slide, start, "previewed on the current slide");
+    // Let the preview run well past the transition and the 50 ms timing.
+    let mut advanced = false;
+    for _ in 0..240 {
+        h.step();
+        if let Some(show) = h.state().show.as_ref() {
+            advanced |= show.state.slide != start;
+        } else {
+            break;
+        }
+    }
+    assert!(!advanced, "a preview never auto-advances");
+    assert!(h.state().show.is_none(), "the preview exited on its own");
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.selection.slide, start, "the current slide is unchanged");
+    assert_eq!(st.selection.slides.len(), 2, "both slides are still selected: {:?}", st.selection.slides);
+    // The real Effect Options popup must preview again without reducing the selection.
+    h.run_steps(2);
+    h.get_by_label("Effect Options").click();
+    h.run_steps(3);
+    h.get_by_label("From Right").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("effect option starts another preview");
+    assert!(show.preview_only);
+    assert_eq!(show.state.slide, start);
+    assert_eq!(show.trans.as_ref().expect("the option preview is playing").option, "l");
+    let st = h.state().session.active().unwrap();
+    assert!(
+        st.doc.slides[..2].iter().all(|sl| sl.transition.as_ref().is_some_and(|t| t.kind == "push" && t.option == "l")),
+        "both slides took the option"
+    );
+}
+
+/// #1655: when auto_preview_transitions is disabled, selecting a transition does not play preview.
+#[test]
+fn selecting_transition_does_not_auto_preview_when_disabled() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.tab = "Transitions".into();
+    h.state_mut().open_dialog("preferences", json!({}));
+    h.run_steps(3);
+    h.get_by_label("Automatically preview transitions when selecting them").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.auto_preview_transitions);
+
+    // Click "Push" in the transitions gallery.
+    h.get_by_label("Push").click();
+    h.run_steps(2);
+
+    // Transition is set on the slide, but show is NOT started.
+    assert!(h.state().show.is_none());
+    let doc = h.state().session.active().unwrap().current_slide().unwrap();
+    assert_eq!(doc.transition.as_ref().unwrap().kind, "push");
+    h.get_by_label("Effect Options").click();
+    h.run_steps(3);
+    h.get_by_label("From Right").click();
+    h.run_steps(2);
+    assert!(h.state().show.is_none(), "effect options respect the disabled preference too");
+    assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().transition.as_ref().unwrap().option, "l");
+}
+
+/// #1655: a transition preview ends when the transition does, even if the slide has an animation
+/// waiting for a click or still playing; a normal show keeps the slide's click sequence.
+#[test]
+fn transition_preview_closes_with_pending_or_playing_animation_steps() {
+    for start in ["onClick", "withPrevious"] {
+        let mut s = deckcraft_engine::Session::with_new();
+        let id = s.active().unwrap().doc.slides[0].shapes[0].id;
+        s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": start, "duration": 10000})).unwrap();
+        s.execute("transition.set", &json!({"kind": "push", "duration": 1000})).unwrap();
+        let doc = s.active().unwrap().doc.clone();
+        let mut show = Show::new(&doc, 0, true, false);
+        show.start_transition_preview(&doc, 10.0);
+        let media = crate::media::MediaHost::default();
+        assert!(show.advance_hidden(&mut None, &media, &doc, 10.5), "the transition is still playing");
+        assert!(!show.advance_hidden(&mut None, &media, &doc, 11.1), "pending or long-running animations must not hold the preview");
+        assert_eq!(show.state.slide, 0);
+
+        let mut normal = Show::new(&doc, 0, true, false);
+        assert!(normal.advance_hidden(&mut None, &media, &doc, 1.1), "normal shows retain their click sequence");
+        assert_eq!(normal.state.slide, 0);
+    }
+}
+
+/// Reading previews must request the next frame themselves when drawing clears the transition.
+#[test]
+fn reading_transition_completion_schedules_its_exit_frame() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("transition.set", &json!({"kind": "push", "duration": 1000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut h = harness(s, Services::default());
+    let ctx = h.ctx.clone();
+    let host = h.state().host.clone();
+    let mut show = Show::new(&doc, 0, true, false);
+    show.start_transition_preview(&doc, 0.0);
+    initialize_inline_frames(&mut show, &ctx, &host);
+    h.state_mut().show = Some(show);
+    let mut frame = |time| {
+        let output = ctx.run_ui(
+            egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() },
+            |ui| h.state_mut().ui(ui),
+        );
+        if let Some(show) = h.state_mut().show.as_mut() {
+            show.frames.run_inline(16);
+        }
+        output
+    };
+    for time in [0.0, 0.1, 0.2, 0.3] {
+        frame(time).textures_delta.clear();
+    }
+    let completed = frame(1.1);
+    assert_eq!(completed.viewport_output[&egui::ViewportId::ROOT].repaint_delay, std::time::Duration::ZERO);
+    assert!(h.state().show.as_ref().is_some_and(|show| show.trans.is_none()), "drawing cleared the transition");
+    ctx.run_ui(egui::RawInput { time: Some(1.2), ..Default::default() }, |ui| h.state_mut().ui(ui)).textures_delta.clear();
+    assert!(h.state().show.is_none(), "the requested next frame closes the preview without input");
+}
+
+/// Transition-only previews play their sound, never slide autoplay or queued animation media effects.
+#[test]
+fn transition_preview_suppresses_slide_media_but_keeps_transition_sound() {
+    use super::media::TRANSITION_SOUND;
+    use deckcraft_model::{MediaClip, Shape, ShapeKind};
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("transition.set", &json!({"kind": "push", "duration": 1000})).unwrap();
+    let autoplay = ShapeId(4000);
+    let cued = ShapeId(4001);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("preview.wav", "audio/wav", silent_wav(2)).unwrap();
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.transition.as_mut().unwrap().sound = Some(media);
+            for (id, auto) in [(autoplay, true), (cued, false)] {
+                slide.shapes.push(Shape {
+                    id,
+                    xfrm: Some(deckcraft_geom::Xfrm::new(20.0, 20.0, 100.0, 100.0)),
+                    kind: ShapeKind::Media(MediaClip { media, autoplay: auto, volume: 1.0, duration_ms: 2000, ..Default::default() }),
+                    ..Default::default()
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut h = harness(session, Services::default());
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let uid = h.state().session.active().unwrap().uid;
+    for (preview, autoplay_steps) in [(true, false), (false, false), (true, true)] {
+        let mut show = Show::new(&doc, 0, true, false);
+        if preview {
+            show.start_transition_preview(&doc, 0.0);
+        }
+        show.autoplay = autoplay_steps;
+        show.media_cues.push((cued, "play".into()));
+        show.sync_media(&mut h.state_mut().media, uid, &doc, 0.0);
+        assert!(h.state().media.clip(TRANSITION_SOUND).is_some(), "transition sound stays available");
+        assert!(show.media_cues.is_empty(), "cues are consumed, not deferred until after preview");
+        let slide_media_expected = !preview || autoplay_steps;
+        assert_eq!(h.state().media.clip(autoplay).is_some(), slide_media_expected);
+        assert_eq!(h.state().media.clip(cued).is_some(), slide_media_expected);
+        h.state_mut().media.stop_owned(crate::media::Owner::Show);
+    }
+}
+
+/// #1659: an audio clip with "Hide during show" is hidden during the presentation,
+/// does not show a playback bar on hover, and stays hidden in presenter view previews.
+#[test]
+fn audio_with_hide_during_show_stays_hidden_in_presentation_mode() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(5000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("audio.wav", "audio/wav", silent_wav(5)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: false,
+                hide_while_not_playing: true,
+                autoplay: true,
+                loop_play: true,
+                volume: 1.0,
+                duration_ms: 5000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.4, h * 0.4, 48.0, 48.0);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.push(deckcraft_model::Shape { id, xfrm: Some(xfrm), kind: deckcraft_model::ShapeKind::Media(clip), ..Default::default() });
+            let grouped = deckcraft_model::Shape {
+                id: ShapeId(5001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0)),
+                kind: slide.shapes.last().unwrap().kind.clone(),
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(5002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![grouped], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).expect("frame rendered");
+    assert!(hidden.contains(&id), "audio clip must be hidden in the frame key");
+    assert!(hidden.contains(&ShapeId(5001)), "grouped audio must be hidden too");
+    assert!(harness.state().media.is_playing(id), "autoplay audio is playing while hidden");
+    assert!(harness.state().media.is_playing(ShapeId(5001)), "grouped autoplay audio is playing while hidden");
+
+    let shape_pos = pos2(size.x * 0.4 + 24.0, size.y * 0.4 + 24.0);
+    harness.hover_at(shape_pos);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    let at = show.view.to_doc(shape_pos);
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    assert!(super::media::media_bar_target(&doc, show, show.view, at, height).is_none(), "hidden audio has no active media bar under the cursor");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "hidden audio cannot intercept media clicks");
+    let now = harness.ctx.input(|input| input.time);
+    let show = harness.state_mut().show.as_mut().unwrap();
+    let under = super::media::shapes_under_pointer(show, &doc, at, now).unwrap();
+    assert!(!under.visible(id) && !under.visible(ShapeId(5001)), "hidden audio must not be visible in ordinary shape hit-testing");
+    let preview = super::render::preview_job(doc.clone(), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.size, [480, 270]);
+    let mut without_audio = (*doc).clone();
+    std::sync::Arc::make_mut(&mut without_audio.slides[0]).shapes.retain(|shape| shape.id != id && shape.id != ShapeId(5002));
+    let no_audio_preview = super::render::preview_job(Arc::new(without_audio), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.pixels, no_audio_preview.pixels, "hidden audio must not paint the presenter preview");
+}
+
+/// Paused video with "hide while not playing" stays visible and targetable so it can be resumed.
+#[test]
+fn paused_video_with_hide_stays_targetable() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(6000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("clip.wav", "audio/wav", silent_wav(10)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: true,
+                hide_while_not_playing: true,
+                volume: 1.0,
+                duration_ms: 10_000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let video = deckcraft_model::Shape {
+                id,
+                xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 30.0, 30.0)),
+                kind: deckcraft_model::ShapeKind::Media(clip),
+                ..Default::default()
+            };
+            let inner = deckcraft_model::Shape {
+                id: ShapeId(6001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![video], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(6002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![inner], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    // Unstarted: video is hidden.
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id));
+
+    // Simulate paused state (mid-playback).
+    let doc_uid = harness.state().session.active().unwrap().uid;
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let clip = crate::media::find_clip(&doc, id, Some(0)).unwrap();
+    harness.state_mut().media.play(doc_uid, &doc, id, &clip, Some(2.0), crate::media::Owner::Show);
+    harness.state_mut().media.pause(id);
+    harness.hover_at(pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+
+    // Paused: video is not hidden, can be targeted and resumed.
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).unwrap();
+    assert!(!hidden.contains(&id));
+    let at = show.view.to_doc(pos2(size.x * 0.5, size.y * 0.5));
+    assert!(
+        super::media::media_hit(&doc, show, at).is_some_and(|(hit_id, _)| hit_id == id),
+        "paused video must remain targetable to resume playback"
+    );
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let bars = slide_media_bars(show.view, &doc, 0, height, hidden);
+    assert!(
+        bars.iter().any(|(bar_id, _, shape, _)| *bar_id == id && shape.contains(pos2(size.x * 0.5, size.y * 0.5))),
+        "paused grouped video keeps its playback bar in slide coordinates"
+    );
+    click_at(&mut harness, pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(id), "clicking the paused grouped video resumes playback");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "resume must not advance the slide");
+    harness.state_mut().media.stop(id);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id), "stopped grouped video is hidden again");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "stopped video is no longer targetable");
 }
 
 /// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
@@ -1783,1538 +2625,613 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     let show = harness.state_mut().show.as_mut().unwrap();
     let now = show.trans.as_ref().unwrap().start + 1.0;
     assert!(show.finish_transition(now));
+    let media = crate::media::MediaHost::new(None);
     let mut actions = Vec::new();
-    assert!(show.queue_clock_actions(&doc, now, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &media, now, &mut actions));
     assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
-    assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &media, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
 
-/// A hidden show's final slide duration comes from the advanced hidden clock, not the last
-/// visible frame time; a visible frame re-anchors it.
-#[test]
-fn a_hidden_show_ends_at_its_advanced_clock() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.started = true;
-    show.step_start = 1.0;
-    show.slide_start = 1.0;
-    show.step_end = 1.0;
-    show.show_start = 1.0;
-    show.last_move = 1.0;
-    show.timer = PresenterTimer::start(1.0);
-    let at = web_time::Instant::now();
-    show.last_now = 1.0;
-    show.observe_visible_frame(1.0, at);
-    assert!((show.end_time_at(at) - 1.0).abs() < 1e-6, "a visible show ends at its drawn frame");
-    let mut mic: super::MicSlot = None;
-    show.advance_hidden(&doc, 1.0, &mut mic);
-    let end = show.end_time_at(at + std::time::Duration::from_secs(4));
-    assert!((end - 5.0).abs() < 1e-3, "the hidden interval is counted: {end}");
-    show.observe_visible_frame(6.0, at + std::time::Duration::from_secs(4));
-    show.last_now = 6.0;
-    assert!((show.end_time_at(at + std::time::Duration::from_secs(4)) - 6.0).abs() < 1e-6, "a visible frame re-anchors");
-}
-
-struct TestMic {
+struct ScriptedMic {
     rate: u32,
     samples: Vec<f32>,
-    started: bool,
-    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl TestMic {
-    fn new(rate: u32, samples: Vec<f32>) -> (Self, std::sync::Arc<std::sync::atomic::AtomicBool>) {
-        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        (TestMic { rate, samples, started: false, stopped: stopped.clone() }, stopped)
-    }
-}
-
-impl deckcraft_media::MicIn for TestMic {
+impl MicIn for ScriptedMic {
     fn start(&mut self) -> Result<(), String> {
-        self.started = true;
         Ok(())
     }
     fn take(&mut self) -> (u32, Vec<f32>) {
-        if !self.started {
-            return (0, Vec::new());
-        }
         (self.rate, std::mem::take(&mut self.samples))
     }
-    fn stop(&mut self) {
-        self.started = false;
-        self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
+    fn stop(&mut self) {}
 }
 
-/// A failure remembered at the start of a take survives a successful retry and is cleared only
-/// when the next take begins.
+/// A microphone toggled off and on again keeps every later segment at its recording-clock
+/// position: the muted stretch is silence, not a removed gap.
 #[test]
-fn a_microphone_failure_stays_remembered_for_the_whole_take() {
+fn narration_pads_microphone_off_gaps_on_the_recording_clock() {
     let session = deckcraft_engine::Session::with_new();
     let doc = session.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.note_mic_failure("the device was unplugged".into());
-    let (mut mic, _) = TestMic::new(8_000, vec![]);
-    show.mic_tried = false;
-    show.open_mic(Some(&mut mic));
-    assert!(show.mic_ok, "the retry opened the microphone");
-    assert!(show.mic_error.is_none(), "the current device error clears after a successful retry");
-    assert_eq!(show.mic_take_error.as_deref(), Some("the device was unplugged"), "the take still remembers the gap");
-    show.begin_recording(1.0);
-    assert!(show.mic_take_error.is_none(), "a new take starts with no failure history");
-}
-
-/// Narration enabled mid-slide keeps its slide-relative offset: leading and intervening
-/// microphone-off intervals are padded with silence, and a late device start is not counted as
-/// speech at zero.
-#[test]
-fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let rate = 8_000u32;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.slide_visit = 1;
-    show.mic_ok = true;
-    show.slide_start = 10.0;
-    // A device that started 2.5 s after the open request: draining 3 s of samples at 15.5 s puts
-    // the buffer's first sample at 2.5 s into the slide.
-    let first = vec![0.25f32; 3 * rate as usize];
-    let (mut mic, _) = TestMic::new(rate, first.clone());
-    deckcraft_media::MicIn::start(&mut mic).unwrap();
-    super::take_narration(Some(&mut mic), &mut show, 15.5);
-    let kept = &show.narration[0].samples;
-    assert_eq!(kept.len(), (2.5 * f64::from(rate)) as usize + first.len(), "leading silence is kept");
-    assert!(kept[..(2.5 * f64::from(rate)) as usize].iter().all(|&s| s == 0.0));
-    assert_eq!(&kept[(2.5 * f64::from(rate)) as usize..], &first[..]);
-
-    // Microphone off for an interval, then back on: its buffer begins 7.5 s into the slide and
-    // the silent gap from 5.5 s to 7.5 s is filled.
-    let second = vec![-0.5f32; rate as usize];
-    let (mut mic, _) = TestMic::new(rate, second.clone());
-    deckcraft_media::MicIn::start(&mut mic).unwrap();
-    super::take_narration(Some(&mut mic), &mut show, 18.5);
-    let kept = &show.narration[0].samples;
-    let gap_start = (2.5 * f64::from(rate)) as usize + first.len();
-    let gap_end = (7.5 * f64::from(rate)) as usize;
-    assert_eq!(kept.len(), gap_end + second.len(), "the intervening gap is padded up to the second buffer's start");
-    assert!(kept[gap_start..gap_end].iter().all(|&s| s == 0.0), "the microphone-off gap is silent");
-    assert_eq!(&kept[gap_end..], &second[..]);
-
-    // A paused recording's clock stops: resume shifts slide_start so the offset excludes it.
-    show.pause_recording(19.0);
-    show.resume_recording(24.0);
-    let third = vec![0.1f32; rate as usize];
-    let (mut mic, _) = TestMic::new(rate, third.clone());
-    deckcraft_media::MicIn::start(&mut mic).unwrap();
-    super::take_narration(Some(&mut mic), &mut show, 25.0);
-    let kept = &show.narration[0].samples;
-    let start = (9.0 * f64::from(rate)) as usize;
-    assert_eq!(kept.len(), start + third.len(), "paused time is not counted in the buffer offset");
-    assert_eq!(&kept[start..], &third[..]);
-
-    // A later visit to the same slide replaces the earlier visit's samples at the new offset.
-    show.slide_visit = 2;
-    let revisit = vec![0.75f32; rate as usize];
-    let (mut mic, _) = TestMic::new(rate, revisit.clone());
-    deckcraft_media::MicIn::start(&mut mic).unwrap();
-    show.slide_start = 30.0;
-    super::take_narration(Some(&mut mic), &mut show, 31.0);
-    let entry = &show.narration[0];
-    assert_eq!(entry.visit, 2);
-    assert_eq!(entry.samples, revisit, "the new visit replaces the old narration");
-}
-
-/// A preview's ink cutoff is the latest reveal already due, and the next reveal becomes the
-/// frame's wake deadline; untimed slides never filter ink.
-#[test]
-fn a_preview_reveal_cutoff_tracks_recorded_stroke_times() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]], "at": 5000})).unwrap();
-    let doc = s.active().unwrap().doc.clone();
-    let slide = &doc.slides[0];
-    assert_eq!(super::frames::ink_reveal(slide, 1000), (Some(0), Some(5000)));
-    assert_eq!(super::frames::ink_reveal(slide, 5000), (Some(5000), None));
-    let mut plain = deckcraft_engine::Session::with_new();
-    plain.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]]})).unwrap();
-    let plain_doc = plain.active().unwrap().doc.clone();
-    assert_eq!(super::frames::ink_reveal(&plain_doc.slides[0], 1000), (None, None), "untimed ink is never filtered");
-}
-
-/// An audible short segment followed by a longer captured segment counts every captured sample
-/// toward the minimum duration before the narration is accepted.
-#[test]
-fn an_audible_short_segment_keeps_the_whole_captured_duration_checked() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let rate = 8_000u32;
-    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, rate);
-    let mut cut = false;
-    super::push_narration(&mut entry, 0, vec![0.05f32; rate as usize / 10], &mut cut);
-    let paused_at = entry.samples.len();
-    super::push_narration(&mut entry, paused_at, vec![0.0f32; rate as usize], &mut cut);
-    assert!(super::narration_wav(&entry).is_some(), "the total captured duration passes the minimum even after an audible first window");
-}
-
-/// Captured microphone silence after audible speech must not dilute the RMS below the threshold.
-#[test]
-fn captured_silence_after_speech_does_not_discard_the_narration() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let rate = 8_000u32;
-    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, rate);
-    let mut speech = vec![0.05f32; rate as usize];
-    speech.extend(vec![0.0f32; 59 * rate as usize]);
-    let mut cut = false;
-    super::push_narration(&mut entry, 0, speech, &mut cut);
-    assert!(!cut);
-    assert!(super::narration_wav(&entry).is_some(), "the one second of speech stays audible beside 59 s of silence");
-}
-
-/// Pause/Stop segments of one slide visit are one laser trace; a new visit keeps its own entry
-/// so `show.laser` replaces the earlier visit's trace.
-#[test]
-fn laser_segments_of_one_visit_combine() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.begin_recording(0.0);
-    show.laser_live = vec![(1.0, 1.0, 0)];
-    show.stash_laser(&doc, true);
-    show.laser_live = vec![(2.0, 2.0, 100)];
-    show.stash_laser(&doc, true);
-    assert_eq!(show.laser_saved.len(), 1, "two segments in one visit make one trace");
-    assert_eq!(show.laser_saved[0].points.len(), 2);
-    show.slide_visit = show.slide_visit.wrapping_add(1);
-    show.laser_live = vec![(3.0, 3.0, 200)];
-    show.stash_laser(&doc, true);
-    assert_eq!(show.laser_saved.len(), 2, "a later visit is a separate entry that replaces the earlier trace");
-
-    // A merged visit larger than the parser's 4096-sample limit is downsampled, not truncated
-    // to the first segment.
-    let mut big = Show::new(&doc, 0, false, false);
-    big.slide = Some(recorded_slide(&doc, slide));
-    big.begin_recording(0.0);
-    big.laser_live = (0..4096).map(|i| (i as f64, 0.0, i as u32)).collect();
-    big.stash_laser(&doc, true);
-    big.laser_live = (0..100).map(|i| (5000.0 + i as f64, 0.0, 5000 + i as u32)).collect();
-    big.stash_laser(&doc, true);
-    assert_eq!(big.laser_saved[0].points.len(), 4096, "the merged trace stays within the parser limit");
-    assert_eq!(big.laser_saved[0].points.last().map(|p| p.2), Some(5000 + 99), "the last sample of the visit survives the downsample");
-}
-
-/// A recorded ink stroke longer than the parser's 4096-point limit is downsampled across the
-/// whole run preserving both endpoints and its capture time instead of losing its tail.
-#[test]
-fn an_oversized_ink_stroke_is_downsampled_with_its_endpoints_and_time() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.set_ink_mode(super::InkMode::Pen);
-    let n = 5_000usize;
-    let stroke = super::LiveStroke {
-        points: (0..n).map(|i| Point::new(i as f64, 3.0)).collect(),
-        in_take: vec![true; n],
-        at_ms: (0..n).map(|i| 1_000 + i as u32).collect(),
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::rgb(0, 0, 255),
-        width: 2.0,
-    };
-    show.record_live_stroke(&doc, &stroke, 1.0);
-    assert_eq!(show.ink_strokes.len(), 1);
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    show.doc_uid = Some(app.session.active().unwrap().uid);
-    show.record_view.status = super::record::RecordStatus::Recording;
-    assert!(matches!(super::save_take(&mut app, &mut show, 6.0), super::SaveOutcome::Saved));
-    let doc = app.session.active().unwrap().doc.clone();
-    let saved: Vec<_> = doc.slides[0]
-        .shapes
-        .iter()
-        .filter_map(|sh| match &sh.kind {
-            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let ink = saved.iter().find(|st| st.at_ms == Some(1_000)).expect("the recorded stroke is saved");
-    assert_eq!(ink.points.len(), 4096, "the stroke is downsampled to the parser limit, not truncated");
-    let first = ink.points.first().unwrap();
-    let last = ink.points.last().unwrap();
-    assert!(first.0.abs() < 1e-4 && (first.1 - 3.0).abs() < 1e-4, "the first point survives: {first:?}");
-    assert!((last.0 - 4_999.0).abs() < 1e-3 && (last.1 - 3.0).abs() < 1e-4, "the last point survives: {last:?}");
-    assert_eq!(ink.at_ms, Some(1_000), "the stroke keeps the capture time of its first point");
-}
-
-/// A pen drag spanning a stop and restart only records the points collected after the restart.
-#[test]
-fn restarting_a_take_clears_captured_flags_on_live_strokes() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.record = true;
-    show.begin_recording(0.0);
-    show.strokes.push(super::LiveStroke {
-        points: vec![craft::behavior::kurbo::Point::new(1.0, 1.0), craft::behavior::kurbo::Point::new(2.0, 2.0)],
-        in_take: vec![true, true],
-        at_ms: vec![0, 0],
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::BLACK,
-        width: 2.0,
-    });
-    show.begin_recording(1.0);
-    assert!(show.strokes[0].in_take.iter().all(|captured| !captured), "the previous take's captured points are cleared");
-}
-
-/// Microphone-off silence padding does not hide quiet captured speech from the audibility check.
-#[test]
-fn narration_padding_does_not_hide_captured_speech() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let rate = 8_000u32;
-    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, rate);
-    let pad = 50 * rate as usize;
-    let speech = vec![0.05f32; rate as usize / 2];
-    let mut cut = false;
-    super::push_narration(&mut entry, pad, speech, &mut cut);
-    assert!(!cut);
-    let wav = super::narration_wav(&entry).expect("quiet speech after long padding is audible");
-    assert!(wav.wav.len() > pad * 2, "the zeros are kept in the WAV for alignment");
-    let mut silent = super::NarrationTake::new(recorded_slide(&doc, slide), 2, rate);
-    super::push_narration(&mut silent, pad, vec![0.0f32; rate as usize * 2], &mut cut);
-    assert!(super::narration_wav(&silent).is_none(), "pure silence is skipped");
-}
-
-/// A stopped take cannot be committed into the deck by synthetic input or automation; the shared
-/// commit boundary refuses before finalizing buffers or touching the document.
-#[test]
-fn save_take_requires_window_authority_before_committing_a_stopped_take() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.record_view.captured = true;
-    show.record_view.status = super::record::RecordStatus::Idle;
-    show.timings.push((recorded_slide(&doc, slide), 1.5));
-    let before = app.session.active().unwrap().doc.clone();
-    let problem = match super::save_take(&mut app, &mut show, 2.0) {
-        super::SaveOutcome::Retry(problem) => problem,
-        _ => panic!("synthetic input cannot commit a stopped take"),
-    };
-    assert!(problem.contains("DeckCraft window"), "{problem}");
-    assert!(!show.capture_finalized, "the refusal happens before finalizing the take");
-    assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "the deck is unchanged");
-    assert!(show.record_view.captured, "the take remains available for the window");
-    app.session.set_ui_caller(true);
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
-    assert_eq!(
-        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
-        Some(1500),
-        "the window saves the take after the refused synthetic exit"
-    );
-}
-
-/// Saving a take into its own presentation while the user is typing in another one keeps that
-/// document's open text-edit boundary: Cancel Text still restores the text they typed over.
-#[test]
-fn save_take_preserves_another_documents_text_edit_session() {
-    let mut session = deckcraft_engine::Session::new();
-    session.execute("file.new", &json!({})).unwrap();
-    let doc_a = session.active().unwrap().uid;
-    let slide_a = session.active().unwrap().doc.slides[0].id;
-    let doc_a_doc = session.active().unwrap().doc.clone();
-    session.execute("file.new", &json!({})).unwrap();
-    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
-    let doc_b = session.active().unwrap().uid;
-    let shape =
-        session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"})).unwrap()["id"].as_u64().unwrap();
-    let text = |session: &deckcraft_engine::Session| {
-        session
-            .active()
-            .unwrap()
-            .shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap()))
-            .and_then(|sh| sh.text.as_ref())
-            .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
-            .unwrap_or_default()
-    };
-    session.execute("text.edit", &json!({"id": shape})).unwrap();
-    session.execute("text.selectAll", &json!({})).unwrap();
-    session.execute("text.insert", &json!({"text": "changed"})).unwrap();
-    let mut show = Show::new(&doc_a_doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.record_view.captured = true;
-    show.doc_uid = Some(doc_a);
-    show.slide = Some(recorded_slide(&doc_a_doc, slide_a));
-    show.timings.push((recorded_slide(&doc_a_doc, slide_a), 2.0));
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    assert_eq!(app.session.active().unwrap().uid, doc_b, "the user is editing document B");
-    super::ui::finish(&mut app, show, 2.0, false);
-    assert!(app.show.is_none(), "the show closed");
-    assert_eq!(app.session.active().unwrap().uid, doc_b, "the user stays in their document");
-    assert_eq!(text(&app.session), "changed", "the typed text stays until Cancel Text");
-    app.session.finish_text_edit_session(true).unwrap();
-    assert_eq!(text(&app.session), "orig", "Cancel Text still restores the text the user was editing");
-    let a = app.session.documents().iter().find(|d| d.uid == doc_a).unwrap();
-    assert_eq!(a.doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(2_000), "the take's timing landed in its own document");
-}
-
-/// A rejected take stays in the show so ending it again can save it; a successful retry consumes
-/// it and reports the microphone failure history that a retry had cleared from the device error.
-#[test]
-fn a_rejected_take_is_kept_for_a_retry() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.timings.push((recorded_slide(&doc, slide), 1.5));
-    show.recorded.push(super::RecordedStroke {
-        slide: recorded_slide(&doc, slide),
-        visit: 0,
-        points: vec![(f64::NAN, 1.0), (2.0, 3.0)],
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::rgb(255, 0, 0),
-        width: 2.0,
-        at_ms: 0,
-    });
-    let problem = match super::save_take(&mut app, &mut show, 2.0) {
-        super::SaveOutcome::Retry(problem) => problem,
-        _ => panic!("the bad stroke rejects the take"),
-    };
-    assert!(problem.contains("could not be saved") && problem.contains("retry"), "{problem}");
-    assert!(
-        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
-        "a rejected save rolls back the parts its batch applied (the timing)"
-    );
-    assert!(show.record_view.captured, "the take is still marked for saving");
-    assert!(show.record_view.awaiting_retry, "the rejected take awaits retry instead of ordinary Idle");
-    assert!(show.record, "the show stays a recording");
-    assert_eq!(show.recorded.len(), 1, "the recorded strokes are kept");
-    assert_eq!(show.timings.len(), 1, "the timings are kept");
-    assert!(!show.capturing, "the capture has ended while waiting for a retry");
-    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("could not be saved")), "{:?}", app.status);
-
-    // The cause is corrected; the take's history now has a cleared current device error but the
-    // remembered take failure, and the retry saves everything.
-    show.note_mic_failure("the device was unplugged".into());
-    show.mic_error = None;
-    show.recorded[0].points = vec![(1.0, 1.0), (2.0, 2.0)];
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "the retry saves the take");
-    assert!(!show.record_view.captured && !show.record && !show.record_view.awaiting_retry, "the saved take is consumed");
-    assert!(show.recorded.is_empty() && show.timings.is_empty());
-    let doc = app.session.active().unwrap().doc.clone();
-    let ink: Vec<_> = doc.slides[0]
-        .shapes
-        .iter()
-        .filter(|sh| deckcraft_engine::cmd::is_recorded_ink(sh))
-        .filter_map(|sh| match &sh.kind {
-            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.len()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ink, vec![1], "the retried stroke is saved once");
-    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(1_500));
-    let status = app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
-    assert!(status.contains("Recording saved") && status.contains("microphone stopped: the device was unplugged"), "{status}");
-}
-
-/// A deck reorder during a take is refused: the take records against the slide's identity,
-/// while the canvas reads the playback index, so a reorder would send the ink and narration
-/// of one slide to another (thread `show.rs:1058`).
-#[test]
-fn a_slide_move_during_a_take_is_refused() {
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let first = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, first));
-    app.show = Some(show);
-    let err = app.run("slide.move", json!({"from": 0, "to": 1})).unwrap_err();
-    assert!(err.contains("before moving slides"), "{err}");
-    let doc = app.session.active().unwrap().doc.clone();
-    assert_eq!(doc.slides[0].id, first, "the order is unchanged");
-}
-
-/// Capture is bound to slide identity, not index: a slide moved during the show gets its own
-/// timing after the save resolves the identity against the current order.
-#[test]
-fn a_take_targets_the_slide_it_recorded_after_a_slide_move() {
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let recorded = doc.slides[0].id;
-    let other = doc.slides[1].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, recorded));
-    show.slide_start = 0.0;
-    show.timings.push((recorded_slide(&doc, recorded), 3.0));
-    app.session.execute("slide.move", &json!({"from": 0, "to": 1})).unwrap();
-    let moved_to = app.session.active().unwrap().doc.slide_index(recorded).unwrap();
-    assert_eq!(moved_to, 1, "the recorded slide is now second");
-    assert!(matches!(super::save_take(&mut app, &mut show, 4.0), super::SaveOutcome::Saved));
-    let doc = app.session.active().unwrap().doc.clone();
-    assert_eq!(doc.slides[moved_to].id, recorded);
-    assert_eq!(doc.slides[moved_to].transition.as_ref().and_then(|t| t.advance_after_ms), Some(3_000), "the timing follows its slide");
-    assert_eq!(doc.slides[0].id, other);
-    assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), None, "the other slide gets no timing");
-}
-
-/// Rejecting a take because its destination document closed still stops the microphone.
-#[test]
-fn a_closed_destination_stops_the_microphone() {
-    let session = deckcraft_engine::Session::with_new();
-    let (mic, stopped) = TestMic::new(8_000, vec![0.25; 100]);
-    let mut app = crate::test_harness::test_app(session, Services { mic: Some(Box::new(mic)), ..Default::default() });
-    app.session.set_ui_caller(true);
-    let doc = app.session.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.doc_uid = Some(999_999);
-    show.record = true;
-    show.record_view.captured = true;
-    show.mic_tried = true;
-    show.mic_ok = true;
-    assert!(matches!(super::save_take(&mut app, &mut show, 1.0), super::SaveOutcome::Failed(_)), "a closed destination consumes the take");
-    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst), "the microphone was stopped");
-    assert!(!show.mic_ok && !show.record_view.captured && !show.record);
-}
-
-/// A slide deleted during the take is reported before its material is consumed, and the take
-/// stays in the show so restoring the slide and ending again can save it.
-#[test]
-fn a_deleted_slide_is_reported_before_the_take_is_consumed() {
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let gone = doc.slides[1].id;
-    let mut show = Show::new(&doc, 1, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, gone));
-    show.timings.push((recorded_slide(&doc, gone), 2.0));
-    app.session.execute("slide.delete", &json!({"index": 1})).unwrap();
-    let problem = match super::save_take(&mut app, &mut show, 2.0) {
-        super::SaveOutcome::Retry(problem) => problem,
-        _ => panic!("a deleted slide rejects the save"),
-    };
-    assert!(problem.contains("no longer in the presentation"), "{problem}");
-    assert!(show.record_view.captured && show.record, "the take stays for a retry");
-    assert_eq!(show.timings.len(), 1, "the timing is kept for the missing slide");
-    assert!(show.record_view.awaiting_retry);
-    app.session.execute("edit.undo", &json!({})).unwrap();
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "restoring the slide lets the retry save");
-}
-
-/// A slide replaced by another one that reuses its id is reported before the take is consumed,
-/// so its material is not written into the replacement.
-#[test]
-fn a_replaced_slide_with_the_same_id_is_reported_before_the_take_is_consumed() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.timings.push((recorded_slide(&doc, slide), 2.0));
-    {
-        let st = app.session.active_mut().unwrap();
-        let doc = Arc::make_mut(&mut st.doc);
-        doc.slides[0] = Arc::new(deckcraft_model::Slide { id: slide, ..Default::default() });
-    }
-    let problem = match super::save_take(&mut app, &mut show, 3.0) {
-        super::SaveOutcome::Retry(problem) => problem,
-        _ => panic!("a replaced slide rejects the save"),
-    };
-    assert!(problem.contains("replaced"), "{problem}");
-    assert!(show.record_view.awaiting_retry, "the take is kept for a retry");
-    assert!(
-        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
-        "the replacement slide did not receive the old take's timing"
-    );
-}
-
-/// A rehearsal refused by a missing slide keeps the timing it sampled on the first end; restoring
-/// the slide and retrying writes that frozen timing instead of sampling the clock again.
-#[test]
-fn a_retried_rehearsal_keeps_its_frozen_timings() {
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let second = doc.slides[1].id;
-    let mut show = Show::new(&doc, 1, false, false);
-    show.doc_uid = Some(uid);
-    show.rehearse = true;
-    show.slide = Some(recorded_slide(&doc, second));
-    show.slide_start = 0.0;
-    app.session.execute("slide.delete", &json!({"index": 1})).unwrap();
-    assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Retry(_)));
-    assert_eq!(show.timings, vec![(recorded_slide(&doc, second), 5.0)], "the first end samples the timing once");
-    app.session.execute("edit.undo", &json!({})).unwrap();
-    assert!(matches!(super::save_take(&mut app, &mut show, 15.0), super::SaveOutcome::Saved), "the retry saves after restoring the slide");
-    let doc = app.session.active().unwrap().doc.clone();
-    assert_eq!(doc.slides[1].transition.as_ref().and_then(|t| t.advance_after_ms), Some(5_000), "the frozen timing is written");
-    assert!(show.timings.is_empty(), "the saved take is consumed");
-}
-
-/// `show.start` validates its destination before finalizing the open take: an invalid from or
-/// custom show leaves the recording running and writes nothing.
-#[test]
-fn an_invalid_show_start_keeps_the_recording_take_running() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    app.start_show(0, false);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    {
-        let show = app.show.as_mut().unwrap();
-        show.begin_recording(0.0);
-        show.doc_uid = Some(uid);
-        show.record = true;
-        show.record_view.captured = true;
-        show.slide = Some(recorded_slide(&doc, slide));
-        show.timings.push((recorded_slide(&doc, slide), 2.0));
-    }
-    assert!(app.run("show.start", json!({"from": -1})).is_err());
-    {
-        let show = app.show.as_ref().expect("the take's show stays open");
-        assert!(show.record && show.capturing && show.record_view.captured, "the take was not finalized");
-        assert_eq!(show.timings.len(), 1, "its buffers are kept");
-    }
-    assert_eq!(app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), None, "nothing was written");
-    assert!(app.run("show.start", json!({"custom": "Missing"})).is_err());
-    assert!(app.show.as_ref().is_some_and(|s| s.record && s.capturing && s.record_view.captured), "an invalid custom show leaves the take open");
-}
-
-/// Starting playback never finalizes an open take: the new show is refused and the take's
-/// buffers and presenter link stay untouched.
-#[test]
-fn a_replacement_start_does_not_finalize_an_open_take() {
-    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
-    app.session.set_ui_caller(true);
-    app.start_show(0, false);
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    {
-        let show = app.show.as_mut().unwrap();
-        show.begin_recording(0.0);
-        show.doc_uid = Some(app.session.active().unwrap().uid);
-        show.record = true;
-        show.record_view.captured = true;
-        show.slide = Some(recorded_slide(&doc, slide));
-        show.timings.push((recorded_slide(&doc, slide), 1.0));
-    }
-    app.start_show(0, false);
-    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the refusal is reported: {:?}", app.status);
-    let show = app.show.as_ref().expect("the open take's show stays");
-    assert!(show.record && show.record_view.captured, "the take stays owned by its show");
-    assert_eq!(show.timings, vec![(recorded_slide(&doc, slide), 1.0)], "the take's buffers are untouched");
-    assert!(
-        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
-        "starting playback did not commit the take to the deck"
-    );
-}
-
-/// A show stays bound to its own deck while capturing: switching the active tab to another
-/// presentation and navigating records the show's slide, not the active deck's slide.
-#[test]
-fn a_show_keeps_capturing_its_own_deck_after_a_tab_switch() {
-    use egui_kittest::kittest::Queryable;
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    let a_first = session.active().unwrap().doc.slides[0].id;
-    session.execute("file.new", &json!({})).unwrap();
-    let b_index = session.active_index().unwrap();
-    session.set_active(0);
-    let mut h =
-        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.05), |_| {});
-    h.state_mut().ui.presenter_view = false;
-    h.run_steps(2);
-    h.state_mut().start_show(0, false);
-    h.run_steps(2);
-    {
-        let show = h.state_mut().show.as_mut().expect("show started");
-        show.begin_recording(0.0);
-        show.record = true;
-        show.record_view.captured = true;
-    }
-    h.state_mut().session.set_active(b_index);
-    h.run_steps(2);
-    h.get_by_label("Next slide").click();
-    h.run_steps(2);
-    let show = h.state().show.as_ref().expect("the show stays on its own deck");
-    assert_eq!(show.state.slide, 1, "navigation uses the show's two-slide deck, not the active single-slide deck");
-    assert_eq!(show.timings.first().map(|(id, _)| id.id), Some(a_first), "the timing belongs to the show's slide");
-    assert_eq!(h.state().session.active_index(), Some(b_index), "the user's active tab is not changed");
-}
-
-/// A pen stroke drawn on the Record canvas is captured with its tool and saved on Stop.
-#[test]
-fn a_pen_drag_is_recorded_and_saved() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.slide = Some(recorded_slide(&doc, doc.slides[0].id));
-    show.set_ink_mode(super::InkMode::Pen);
-    let stroke = [craft::behavior::kurbo::Point::new(10.0, 10.0), craft::behavior::kurbo::Point::new(80.0, 60.0)];
-    show.record_ink(&doc, &stroke, 1.0);
-    assert_eq!(show.ink_strokes.len(), 1, "the completed stroke enters the save buffer");
-    assert!(show.ink_strokes[0].in_take && show.ink_strokes[0].mode == super::InkMode::Pen);
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    show.doc_uid = Some(app.session.active().unwrap().uid);
-    show.record_view.captured = true;
-    show.record_view.status = super::record::RecordStatus::Recording;
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
-    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
-    assert!(saved, "the recorded pen stroke is saved");
-}
-
-/// The ink of a superseded visit is replaced, not duplicated: a slide visited twice keeps the
-/// strokes of the last visit only, so the saved ink layer matches the saved timing (thread
-/// `show.rs:1371`).
-#[test]
-fn a_later_visit_replaces_the_ink_of_an_earlier_one() {
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.record_view.status = super::record::RecordStatus::Recording;
-    show.set_ink_mode(super::InkMode::Pen);
-    show.apply(ShowAction::Slide(0), &doc, 0.0);
-    show.record_ink(&doc, &[craft::behavior::kurbo::Point::new(10.0, 10.0), craft::behavior::kurbo::Point::new(80.0, 60.0)], 1.0);
-    show.apply(ShowAction::Slide(1), &doc, 2.0);
-    show.apply(ShowAction::Slide(0), &doc, 3.0);
-    show.record_ink(&doc, &[craft::behavior::kurbo::Point::new(30.0, 30.0), craft::behavior::kurbo::Point::new(90.0, 70.0)], 4.0);
-    assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Saved));
-    let doc = app.session.active().unwrap().doc.clone();
-    let strokes: Vec<usize> = doc.slides[0]
-        .shapes
-        .iter()
-        .filter_map(|sh| match &sh.kind {
-            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.len()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(strokes, vec![1], "the ink layer holds the last visit's stroke only");
-    let first_point = doc.slides[0]
-        .shapes
-        .iter()
-        .filter_map(|sh| match &sh.kind {
-            deckcraft_model::ShapeKind::Ink { strokes } => strokes.first().and_then(|s| s.points.first()).map(|p| p.0),
-            _ => None,
-        })
-        .next()
-        .expect("the saved stroke");
-    assert!((first_point - 30.0).abs() < 1e-6, "the saved stroke is the later visit's: {first_point}");
-}
-
-/// The Morph ink filter walks group children, not only top-level ink shapes.
-#[test]
-fn morph_ink_filter_walks_group_children() {
-    let stroke = deckcraft_model::InkStroke {
-        points: vec![(0.0, 0.0, 0.5), (1.0, 1.0, 0.5)],
-        color: deckcraft_model::Rgba::rgb(0, 0, 0),
-        width: 2.0,
-        highlighter: false,
-        at_ms: Some(5_000),
-    };
-    let mut shape = deckcraft_model::Shape {
-        id: ShapeId(1),
-        kind: deckcraft_model::ShapeKind::Group {
-            children: vec![deckcraft_model::Shape {
-                id: ShapeId(2),
-                kind: deckcraft_model::ShapeKind::Ink { strokes: vec![stroke] },
-                ..Default::default()
-            }],
-            child: deckcraft_model::Xfrm::default(),
-        },
-        ..Default::default()
-    };
-    super::frames::filter_ink_recursive(&mut shape, Some(0));
-    let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind else { panic!("group") };
-    let deckcraft_model::ShapeKind::Ink { strokes } = &children[0].kind else { panic!("ink") };
-    assert!(strokes.is_empty(), "a future stroke inside a group is hidden by the side cutoff");
-}
-
-/// A window close saves an open take before dropping the show or opening the quit guard; the
-/// saved take makes the deck dirty and keeps the close held for the dialog.
-#[test]
-fn a_close_decision_saves_the_open_take_before_the_quit_guard() {
-    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
-    app.session.set_ui_caller(true);
-    app.start_show(0, false);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    {
-        let show = app.show.as_mut().unwrap();
-        show.begin_recording(0.0);
-        show.doc_uid = Some(uid);
-        show.record = true;
-        show.record_view.captured = true;
-        show.slide = Some(recorded_slide(&doc, slide));
-        show.timings.push((recorded_slide(&doc, slide), 2.0));
-    }
-    assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold), "the dirty saved deck holds for the dialog");
-    assert!(
-        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_some_and(|ms| ms == 2_000),
-        "the take was saved before the close guard"
-    );
-}
-
-/// A retryable close save keeps the show and holds the close until the take is saved or discarded.
-#[test]
-fn a_rejected_close_save_keeps_the_show_for_a_retry() {
-    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
-    app.session.set_ui_caller(true);
-    app.start_show(0, false);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    {
-        let show = app.show.as_mut().unwrap();
-        show.begin_recording(0.0);
-        show.doc_uid = Some(uid);
-        show.record = true;
-        show.record_view.captured = true;
-        show.slide = Some(recorded_slide(&doc, slide));
-        show.recorded.push(super::RecordedStroke {
-            slide: recorded_slide(&doc, slide),
-            visit: 0,
-            points: vec![(f64::NAN, 1.0)],
-            mode: super::InkMode::Pen,
-            color: deckcraft_color::Rgba::BLACK,
-            width: 2.0,
-            at_ms: 0,
-        });
-    }
-    assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold));
-    let show = app.show.as_ref().expect("the refused take's show stays");
-    assert!(show.record_view.awaiting_retry, "the take stays retained for retry");
-    // The user restores the bad stroke and requests close again: the fresh request retries.
-    {
-        let show = app.show.as_mut().unwrap();
-        show.recorded[0].points = vec![(1.0, 1.0), (2.0, 2.0)];
-        app.close_take_refused = false;
-    }
-    assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold), "the saved deck holds for the quit dialog");
-    assert!(app.show.is_none(), "the retried close saved and dropped the show");
-    assert!(
-        app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink),
-        "the retried save committed the take"
-    );
-}
-
-/// Even a rejected take is never replaced or re-saved by a playback start: the open show and its
-/// buffers stay exactly as they were, for an explicit end/retry or discard.
-#[test]
-fn starting_another_show_never_finalizes_an_open_take() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    app.start_show(0, false);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let show = app.show.as_mut().unwrap();
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.recorded.push(super::RecordedStroke {
-        slide: recorded_slide(&doc, slide),
-        visit: 0,
-        points: vec![(f64::NAN, 1.0)],
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::BLACK,
-        width: 2.0,
-        at_ms: 0,
-    });
-    app.start_show(0, false);
-    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the playback start is refused: {:?}", app.status);
-    let show = app.show.as_ref().unwrap();
-    assert!(show.record && show.record_view.captured, "the open take stays in its show");
-    assert_eq!(show.recorded.len(), 1, "its buffers are untouched");
-    assert!(
-        app.session.active().unwrap().doc.slides[0].shapes.iter().all(|sh| !deckcraft_engine::cmd::is_recorded_ink(sh)),
-        "nothing was written to the deck by the refused playback start"
-    );
-}
-
-/// A capped microphone buffer's real duration aligns its retained samples at the slide start
-/// instead of inferring a 601 s offset that consumes the narration budget and drops the speech.
-#[test]
-fn a_capped_microphone_buffer_keeps_its_real_slide_offset() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let rate = 8_000u32;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.slide_visit = 1;
     show.mic_ok = true;
     show.slide_start = 0.0;
-    struct CappedMic {
-        rate: u32,
-        samples: Vec<f32>,
-        span: f64,
+    let mut mic = ScriptedMic { rate: 8_000, samples: vec![0.25; 16_000] };
+    super::take_narration(Some(&mut mic), &mut show, 0, 2.0);
+    assert_eq!(show.narration.len(), 1);
+    assert_eq!(show.narration[0].2.len(), 16_000, "the first two seconds are kept");
+
+    // Microphone was off from 2 s to 7 s, then captures two more seconds.
+    mic.samples = vec![0.75; 16_000];
+    super::take_narration(Some(&mut mic), &mut show, 0, 9.0);
+    let (_, rate, samples) = &show.narration[0];
+    assert_eq!(*rate, 8_000);
+    assert_eq!(samples.len(), 72_000, "the second segment stays at 7–9 s");
+    assert!(samples[..16_000].iter().all(|s| *s == 0.25), "first speech segment");
+    assert!(samples[16_000..56_000].iter().all(|s| *s == 0.0), "muted interval is silence");
+    assert!(samples[56_000..].iter().all(|s| *s == 0.75), "second speech segment");
+
+    // A take that starts with the microphone already off also begins at the right clock time.
+    let mut first_off = Show::new(&doc, 0, false, false);
+    first_off.mic_ok = true;
+    first_off.slide_start = 0.0;
+    let mut mic = ScriptedMic { rate: 8_000, samples: vec![0.5; 16_000] };
+    super::take_narration(Some(&mut mic), &mut first_off, 0, 9.0);
+    let samples = &first_off.narration[0].2;
+    assert_eq!(samples.len(), 72_000);
+    assert!(samples[..56_000].iter().all(|s| *s == 0.0));
+    assert!(samples[56_000..].iter().all(|s| *s == 0.5));
+}
+
+/// Recording Preview hides recorded ink until its slide-relative timestamp is reached, changes
+/// its cache key when the next stroke becomes due, and schedules a wakeup for it.
+#[test]
+fn preview_ink_cutoff_changes_the_frame_and_schedules_a_wakeup() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session
+        .execute("ink.stroke", &json!({"index": 0, "points": [[10.0, 10.0], [80.0, 80.0]], "width": 8.0, "color": [220, 0, 0], "at": 5000}))
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    assert_eq!(super::preview_ink_until_ms(&doc, 0, 0), 0);
+    assert_eq!(super::preview_ink_until_ms(&doc, 0, 5_000), 5_000);
+    assert_eq!(super::preview_next_ink_ms(&doc, 0, 0), Some(5_000));
+    assert_eq!(super::preview_next_ink_ms(&doc, 0, 5_000), None);
+
+    let tl = ShowState::timeline(&doc, 0);
+    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, (96, 54), vec![], &[], 0, &[], &[], Some(0), None);
+    let due = render_frame(&doc, 0, tl, 0, 0.0, (96, 54), vec![], &[], 0, &[], &[], Some(5_000), None);
+    assert_ne!(early.pixels, due.pixels, "the due stroke changes the rendered frame");
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert_eq!(show.next_wake(&doc, &crate::media::MediaHost::default(), 4.0), Some(5.0), "the preview wakes when the stroke is drawn");
+
+    let harness = harness(session, Services::default());
+    let ctx = harness.ctx.clone();
+    let host = harness.state().host.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    initialize_inline_frames(&mut show, &ctx, &host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &ctx, 0.0, &[], room);
+    show.frames.run_inline(16);
+    let early_frame = show.frames.current_source(&ctx).expect("early preview frame").image.clone();
+    let _ = prepare(&mut show, &doc, &media, &ctx, 5.1, &[], room);
+    show.frames.run_inline(16);
+    let due_frame = show.frames.current_source(&ctx).expect("due preview frame").image.clone();
+    assert_ne!(early_frame.pixels, due_frame.pixels, "the preview cache key notices the new ink cutoff");
+}
+
+/// A forward wheel notch and Next in one kept frame both advance (A to C); A's dwell stays on A.
+#[test]
+fn a_wheel_notch_and_next_in_one_frame_advance_twice() {
+    let mut h = show_of_three();
+    {
+        let now = h.ctx.input(|i| i.time);
+        let show = h.state_mut().show.as_mut().unwrap();
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(now);
     }
-    impl deckcraft_media::MicIn for CappedMic {
+    h.run_steps(3);
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::ArrowRight,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("showing");
+    assert_eq!(show.state.slide, 2, "both inputs advanced from A to C");
+    assert!(show.timings.iter().any(|(i, secs)| *i == 0 && *secs > 0.0), "A's dwell stays on slide A: {:?}", show.timings);
+    assert!(
+        show.timings.iter().filter(|(i, _)| *i == 1).all(|(_, secs)| *secs < 0.5),
+        "the second slide does not inherit A's dwell: {:?}",
+        show.timings
+    );
+}
+
+/// Clicking an empty slide with the eraser does not advance the show.
+#[test]
+fn clicking_with_the_eraser_does_not_advance_the_slide() {
+    let mut h = show_of_three();
+    h.state_mut().show.as_mut().unwrap().set_ink_mode(super::InkMode::Eraser);
+    h.run_steps(2);
+    click_at(&mut h, pos2(500.0, 350.0));
+    h.run_steps(2);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0, "an eraser tap does not navigate");
+}
+
+/// The show eraser removes whole strokes touching the pointer and leaves distant ones.
+#[test]
+fn the_eraser_removes_strokes_near_the_pointer() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let (w, hgt) = (doc.slide_size.width, doc.slide_size.height);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.set_ink_mode(super::InkMode::Eraser);
+    assert!(!show.pen, "the eraser is not the pen capture path");
+    show.strokes.push(crate::show::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(100.0, 10.0)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+    });
+    show.strokes.push(crate::show::LiveStroke {
+        points: vec![Point::new(10.0, 200.0), Point::new(100.0, 200.0)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+    });
+    show.ink_strokes.push(crate::show::InkStroke {
+        points: vec![pos2((10.0 / w) as f32, (10.0 / hgt) as f32), pos2((100.0 / w) as f32, (10.0 / hgt) as f32)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: Some(0),
+        in_take: true,
+    });
+    assert!(show.erase_ink_at(&doc, Point::new(50.0, 11.0), 6.0), "the near stroke is erased");
+    assert_eq!(show.strokes.len(), 1, "the whole near stroke is gone, the far one stays");
+    assert!(show.ink_strokes.is_empty(), "the recorded copy is gone too");
+    assert!(!show.erase_ink_at(&doc, Point::new(50.0, 50.0), 6.0), "nothing is near an empty spot");
+}
+
+/// Preview hides the laser at an off event and wakes at it, then shows a later visible sample.
+#[test]
+fn preview_hides_the_laser_at_an_off_event() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("show.laser", &json!({"index": 0, "points": [[10.0, 20.0, 1000], [0.0, 0.0, 2000, true], [30.0, 40.0, 3000]]})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert!(show.preview_laser(&doc, 1.5).is_some());
+    assert!(show.preview_laser(&doc, 2.5).is_none(), "the dot is hidden after its off event");
+    assert!(show.preview_laser(&doc, 3.5).is_some(), "a later visible sample shows again");
+    assert_eq!(show.next_wake(&doc, &crate::media::MediaHost::default(), 1.5), Some(2.0), "Preview wakes when the dot disappears");
+}
+
+/// Record Preview replays the saved laser trace at its slide-relative times, independent of the
+/// live pointer toggle, and wakes when the active trace sample changes.
+#[test]
+fn preview_replays_saved_laser_with_sample_wakeups() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("show.laser", &json!({"index": 0, "points": [[100.0, 120.0, 1500], [200.0, 240.0, 5000]], "color": [10, 20, 30]})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert!(show.preview_laser(&doc, 1.0).is_none(), "no sample before its timestamp");
+    let (x, y, color) = show.preview_laser(&doc, 2.0).expect("first sample is active");
+    assert_eq!((x, y), (100.0, 120.0));
+    assert_eq!((color.r, color.g, color.b), (10, 20, 30));
+    let (x, y, _) = show.preview_laser(&doc, 6.0).expect("second sample replaces the first");
+    assert_eq!((x, y), (200.0, 240.0));
+    show.laser = true;
+    assert!(show.preview_laser(&doc, 2.0).is_some(), "the live laser toggle is independent");
+    show.laser = false;
+    assert!(show.preview_laser(&doc, 2.0).is_some(), "the saved trace replays with the live laser off");
+    assert_eq!(show.next_wake(&doc, &crate::media::MediaHost::default(), 1.0), Some(1.5));
+    assert_eq!(show.next_wake(&doc, &crate::media::MediaHost::default(), 2.0), Some(5.0));
+    assert_eq!(show.next_wake(&doc, &crate::media::MediaHost::default(), 6.0), None, "no wakeup remains after the last sample");
+
+    show.recording_preview = false;
+    assert!(show.preview_laser(&doc, 2.0).is_none(), "ordinary playback does not replay the trace");
+}
+
+/// Erasing a captured stroke while the take is paused marks the take unsaved, so finalizing it
+/// writes the deletion instead of dropping it as an unchanged checkpoint.
+#[test]
+fn erasing_captured_ink_while_paused_marks_the_take_unsaved() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.begin_recording(10.0);
+    show.recorded.push((0, vec![(w * 0.1, h * 0.1), (w * 0.5, h * 0.1)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(0, 0, 0), 2.0, 0));
+    show.pause_recording(11.0);
+    show.committed_version = Some(show.capture_version);
+    show.committed_at = Some(11.0);
+    assert!(!show.has_unsaved_take(), "the checkpointed take is not dirty");
+
+    assert!(show.erase_ink_at(&doc, Point::new(w * 0.3, h * 0.1), 6.0), "the captured stroke is erased");
+    assert!(show.recorded.is_empty(), "the erased stroke is gone from the take");
+    assert!(show.has_unsaved_take(), "the deletion marks the paused take unsaved");
+}
+
+/// A folder-confined agent request cannot open the show microphone; the person's app still can.
+#[test]
+fn a_confined_agent_cannot_start_the_show_microphone() {
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct SpyMic(Rc<Cell<bool>>);
+    impl MicIn for SpyMic {
         fn start(&mut self) -> Result<(), String> {
+            self.0.set(true);
             Ok(())
         }
         fn take(&mut self) -> (u32, Vec<f32>) {
-            (self.rate, std::mem::take(&mut self.samples))
-        }
-        fn dropped(&self) -> bool {
-            true
-        }
-        fn buffered_seconds(&self) -> Option<f64> {
-            Some(self.span)
+            (8_000, Vec::new())
         }
         fn stop(&mut self) {}
     }
-    // One untimed slide for 1201 s: the device kept the first 600 s and dropped the tail.
-    let retained = vec![0.25f32; rate as usize * 600];
-    let mut mic = CappedMic { rate, samples: retained, span: 1201.0 };
-    super::take_narration(Some(&mut mic), &mut show, 1201.0);
-    let entry = &show.narration[0];
-    assert_eq!(entry.samples.len(), rate as usize * 600, "no 601 s leading silence consumes the budget");
-    assert!(entry.samples.iter().all(|s| *s == 0.25), "the retained speech stays at the slide start");
-    assert!(show.narration_cut, "dropping the capped tail is reported");
-    assert!(super::narration_wav(entry).is_some(), "the retained speech still saves as narration");
-}
 
-/// A new visit to a slide supersedes its earlier pending narration even when the new visit has
-/// no microphone samples; the deck receives no stale narration timed for the later visit.
-#[test]
-fn a_new_visit_without_samples_supersedes_the_earlier_pending_narration() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-agent-show-mic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in")).expect("temp folder");
+    let roots = AutomationRoots::new(&[dir.join("in")], &[]).expect("roots").expect("some roots");
     let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let first = doc.slides[0].id;
-    let second = doc.slides[1].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, first));
-    show.slide_visit = 1;
-    let mut entry = super::NarrationTake::new(recorded_slide(&doc, first), 1, 8_000);
-    let mut cut = false;
-    super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
-    show.narration.push(entry);
-    let mut mic: super::MicSlot = None;
-    let to_second = show.state.goto(&doc, 1);
-    assert!(show.apply_with_mic(to_second, &doc, 1.0, &mut mic));
-    let to_first = show.state.goto(&doc, 0);
-    assert!(show.apply_with_mic(to_first, &doc, 3.0, &mut mic));
-    show.slide_start = 3.0;
-    assert!(show.narration.iter().all(|n| n.slide.id != first), "the earlier visit's pending narration is gone");
-    assert_eq!(show.timings.iter().map(|(id, _)| id.id).collect::<Vec<_>>(), vec![first, second], "timings stay bound to their slides");
-    assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Saved));
-    let doc = app.session.active().unwrap().doc.clone();
-    assert!(
-        !doc.slides[0].shapes.iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Media(c) if c.narration)),
-        "no stale narration is written"
-    );
-}
-
-/// Pausing on a slide, visiting another and returning to the same slide before resuming is a new
-/// visit: resume resets the slide clock and supersedes the paused visit's pending narration.
-#[test]
-fn returning_to_the_same_slide_during_a_pause_counts_as_a_new_visit_on_resume() {
-    let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let doc = session.active().unwrap().doc.clone();
-    let first = doc.slides[0].id;
     let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
     show.record = true;
-    show.slide = Some(recorded_slide(&doc, first));
-    show.slide_visit = 1;
+    show.begin_recording(1.0);
+    show.mic_tried = false;
+
+    let started = Rc::new(Cell::new(false));
+    let mut mic: super::MicSlot = Some(Box::new(SpyMic(started.clone())));
+    file_access::confine(Some(&roots), || super::start_show_mic(&mut mic, &mut show));
+    assert!(!started.get(), "a folder-confined agent request did not open the microphone");
+    assert!(!show.mic_ok, "the microphone is not marked live");
+    assert!(show.mic_tried, "the refusal is recorded so a later frame does not retry it");
+    assert!(show.mic_error.as_deref().is_some_and(|e| e.contains("agent requests")), "{:?}", show.mic_error);
+
+    // The person's own app (unconfined) still starts it.
+    let started = Rc::new(Cell::new(false));
+    let mut mic: super::MicSlot = Some(Box::new(SpyMic(started.clone())));
+    show.mic_tried = false;
+    super::start_show_mic(&mut mic, &mut show);
+    assert!(started.get() && show.mic_ok, "the person can still start the microphone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An unsaved take refuses slide-order changes that arrive as children of an engine batch, whether
+/// direct or nested, while saving the take itself still runs.
+#[test]
+fn an_unsaved_take_refuses_slide_order_changes_inside_a_batch() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    let order = |app: &SlideApp| app.session.active().unwrap().doc.slides.iter().map(|s| s.id).collect::<Vec<_>>();
+    let before = order(&app);
+    for commands in [
+        vec![json!({"id": "slide.move", "params": {"from": 0, "to": 1}})],
+        vec![json!({"id": "slide.delete", "params": {"index": 2}})],
+        vec![json!({"id": "slide.new", "params": {"layout": "blank"}})],
+        vec![json!({"id": "edit.batch", "params": {"commands": [{"id": "slide.move", "params": {"from": 0, "to": 1}}]}})],
+    ] {
+        let err = app.run("edit.batch", json!({"commands": commands, "atomic": true})).unwrap_err();
+        assert!(err.contains("changing the slide order"), "{err}");
+        assert_eq!(order(&app), before, "the deck order is unchanged");
+    }
+    app.run("show.end", json!({})).expect("show.end saves the take");
+    assert!(app.show.is_none(), "the take was saved and the show closed");
+    assert_eq!(order(&app), before);
+}
+
+/// The take guard only covers the presentation that owns the take: another tab stays editable.
+#[test]
+fn an_unsaved_take_guard_does_not_block_another_document() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let owner = session.active().unwrap().uid;
+    session.execute("file.new", &json!({})).unwrap();
+    let other = session.active().unwrap().uid;
+    session.set_active(0);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    app.session.set_active(1);
+    assert_eq!(app.session.active().unwrap().uid, other);
+    app.run("slide.new", json!({"layout": "blank"})).expect("the other tab stays editable");
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().uid, owner);
+    let err = app.run("slide.new", json!({"layout": "blank"})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+}
+
+/// Reuse Slides is blocked only for the deck that owns the unsaved take, not another tab.
+#[test]
+fn reuse_slides_is_not_blocked_by_another_documents_take() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let owner = session.active().unwrap().uid;
+    session.execute("file.new", &json!({})).unwrap();
+    let other = session.active().unwrap().uid;
+    session.set_active(0);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    app.session.set_active(1);
+    assert_eq!(app.session.active().unwrap().uid, other);
+    let err = app.reuse_slides(&json!({}), false, &[0]).unwrap_err();
+    assert!(!err.contains("finish the recording"), "the other deck may reuse slides: {err}");
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().uid, owner);
+    let err = app.reuse_slides(&json!({}), false, &[0]).unwrap_err();
+    assert!(err.contains("finish the recording"), "the take owner is still protected: {err}");
+}
+
+/// A Record preview replays the recorded After timing even when the deck turns Use Timings off;
+/// ordinary playback still honours the deck setting.
+#[test]
+fn record_preview_replays_recorded_timings_with_use_timings_off() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("transition.timing", &json!({"index": 0, "after": 1000})).unwrap();
+    session.execute("show.setup", &json!({"useTimings": false})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
     show.slide_start = 0.0;
-    let mut entry = super::NarrationTake::new(recorded_slide(&doc, first), 1, 8_000);
-    let mut cut = false;
-    super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
-    show.narration.push(entry);
-    show.pause_recording(5.0);
-    let mut mic: super::MicSlot = None;
-    let to_second = show.state.goto(&doc, 1);
-    assert!(show.apply_with_mic(to_second, &doc, 6.0, &mut mic));
-    let to_first = show.state.goto(&doc, 0);
-    assert!(show.apply_with_mic(to_first, &doc, 8.0, &mut mic));
-    show.resume_recording(10.0);
-    assert!((show.slide_start - 10.0).abs() < 1e-9, "a new visit resets the slide clock even on the same slide index");
-    assert!(show.narration.iter().all(|n| n.slide.id != first), "the paused visit's pending narration is superseded");
-    show.end_take_timing(12.0);
-    let (slide, secs) = *show.timings.last().expect("the resumed visit records a timing");
-    assert_eq!(slide.id, first);
-    assert!((secs - 2.0).abs() < 1e-9, "the timing is measured from resume, not negative: {secs}");
+    show.last_move = -100.0;
+    assert_eq!(show.next_wake(&doc, &crate::media::MediaHost::default(), 0.5), Some(1.0), "the preview wakes at the recorded timing");
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, &crate::media::MediaHost::default(), 1.1, &mut actions));
+    assert!(!actions.is_empty(), "the preview advances at the recorded timing");
+
+    // Ordinary playback keeps the deck's Use Timings setting.
+    let mut ordinary = Show::new(&doc, 0, false, false);
+    ordinary.slide_start = 0.0;
+    ordinary.last_move = -100.0;
+    assert_eq!(ordinary.next_wake(&doc, &crate::media::MediaHost::default(), 0.5), None, "Use Timings off keeps ordinary playback manual");
 }
 
-/// Stopping after entering a slide during a pause resets that new slide's origins to the Stop
-/// instant instead of shifting them by the whole pause again; an unchanged visit keeps the shift.
+/// An unsaved take refuses slide deletion through resolved commands (`edit.delete`/`edit.cut`
+/// with slide scope, nested batches), structural review acceptance and slide-clipboard paste,
+/// while shape-only Cut/Delete stay allowed; Undo/Redo are refused because they can move the recorded slide.
 #[test]
-fn stopping_after_a_paused_slide_change_rebases_the_new_slide_to_stop() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &json!({})).unwrap();
-    let doc = s.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    show.pause_recording(10.0);
-    assert!(show.apply(ShowAction::Slide(1), &doc, 12.0));
-    show.media_slide = Some(1);
-    show.pending_media.push((doc.slides[1].shapes[0].id, 14.0));
-    show.stop_recording_at(20.0);
-    assert_eq!(show.step_start, 20.0, "the slide entered during pause is rebased to Stop, not shifted twice");
-    assert_eq!(show.slide_start, 20.0);
-    assert_eq!(show.media_slide, None, "the next dispatch rebuilds the new slide's delayed media");
-    assert!(show.pending_media.is_empty(), "the paused slide's stale pending media is discarded");
-
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    show.pause_recording(12.0);
-    show.pending_media.push((doc.slides[0].shapes[0].id, 14.0));
-    show.stop_recording_at(20.0);
-    assert!((show.step_start - 18.0).abs() < 1e-9, "an unchanged visit keeps the full-pause shift");
-    assert!((show.pending_media[0].1 - 22.0).abs() < 1e-9, "its delayed media shifts by the pause");
-
-    // A slide entered during the pause with a five-second transition has its animation clock
-    // delayed by that transition; Stop keeps the delay while rebasing the slide origin.
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &json!({})).unwrap();
-    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 5000})).unwrap();
-    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
-    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
-    let doc = s.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    show.pause_recording(10.0);
-    let action = show.state.next(&doc);
-    assert_eq!(action, ShowAction::Slide(1));
-    assert!(show.apply(action, &doc, 12.0));
-    assert!((show.step_start - 17.0).abs() < 1e-9, "the entry animation waits for the five-second transition");
-    show.stop_recording_at(14.0);
-    assert!((show.slide_start - 14.0).abs() < 1e-9, "the slide origin rebases to Stop");
-    assert!((show.step_start - 19.0).abs() < 1e-9, "the animation clock keeps its five-second delay after rebasing: {}", show.step_start);
-    assert!(
-        show.trans.as_ref().is_some_and(|trans| (trans.start - 14.0).abs() < 1e-9 && (trans.start + trans.dur - 19.0).abs() < 1e-9),
-        "the rebased transition stays aligned with the animation clock"
-    );
-
-    let mut skipped = Show::new(&doc, 0, false, false);
-    skipped.begin_recording(10.0);
-    skipped.pause_recording(10.0);
-    let action = skipped.state.next(&doc);
-    assert_eq!(action, ShowAction::Slide(1));
-    assert!(skipped.apply(action, &doc, 12.0));
-    assert!((skipped.step_start - 17.0).abs() < 1e-9);
-    assert!(skipped.finish_transition(13.0), "Next skips the playing transition");
-    assert!(skipped.trans.is_none());
-    skipped.stop_recording_at(14.0);
-    assert!((skipped.step_start - 14.0).abs() < 1e-9, "a skipped transition no longer delays the animation: {}", skipped.step_start);
-}
-
-/// Transition scheduling origins and initialized render clocks stay aligned across pause
-/// resume/stop, preserving held progress instead of jumping when wall time resumes.
-#[test]
-fn transition_clocks_rebase_with_held_progress_across_pause_resume_and_stop() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &json!({})).unwrap();
-    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 5000})).unwrap();
-    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
-    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
-    let doc = s.active().unwrap().doc.clone();
-    let enter = |show: &mut Show, now: f64| {
-        let action = show.state.next(&doc);
-        assert_eq!(action, ShowAction::Slide(1));
-        assert!(show.apply(action, &doc, now));
-    };
-    let prime = |show: &mut Show, playback: f64| {
-        let trans = show.trans.as_mut().expect("transition");
-        assert_eq!(trans.progress(playback), 0.0, "the first render primes the transition");
-        assert_eq!(trans.progress(playback), 0.0, "the next render starts its clock at held playback");
-    };
-
-    // Unchanged visit Resume: paused at 12 after 2 s of a 5 s transition; resume at 20 keeps 40%.
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    enter(&mut show, 10.0);
-    prime(&mut show, 10.0);
-    show.pause_recording(12.0);
-    show.resume_recording(20.0);
-    assert!((show.slide_start - 18.0).abs() < 1e-9);
-    assert!((show.step_start - 23.0).abs() < 1e-9);
-    let trans = show.trans.as_mut().expect("transition");
-    assert!((trans.start - 18.0).abs() < 1e-9);
-    assert!(trans.clock.is_some_and(|clock| (clock - 18.0).abs() < 1e-9));
-    assert!((trans.progress(20.0) - 0.4).abs() < 1e-9, "Resume preserves the held 40% progress");
-
-    // Unchanged visit Stop: paused at 12, stopped at 20 keeps 40% and keeps step_start aligned.
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    enter(&mut show, 10.0);
-    prime(&mut show, 10.0);
-    show.pause_recording(12.0);
-    show.stop_recording_at(20.0);
-    assert!((show.slide_start - 18.0).abs() < 1e-9);
-    assert!((show.step_start - 23.0).abs() < 1e-9);
-    let trans = show.trans.as_mut().expect("transition");
-    assert!((trans.start - 18.0).abs() < 1e-9);
-    assert!(trans.clock.is_some_and(|clock| (clock - 18.0).abs() < 1e-9));
-    assert!((trans.progress(20.0) - 0.4).abs() < 1e-9);
-
-    // Moved-slide Resume: pause at 12, enter B at 14, resume at 20 with the held transition at 0%.
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    show.pause_recording(12.0);
-    enter(&mut show, 14.0);
-    prime(&mut show, 12.0);
-    show.resume_recording(20.0);
-    assert!((show.slide_start - 20.0).abs() < 1e-9);
-    assert!((show.step_start - 25.0).abs() < 1e-9);
-    let trans = show.trans.as_mut().expect("transition");
-    assert!((trans.start - 20.0).abs() < 1e-9);
-    assert!(trans.clock.is_some_and(|clock| (clock - 20.0).abs() < 1e-9));
-    assert_eq!(trans.progress(20.0), 0.0, "the held transition resumes at its preserved progress");
-
-    // Moved-slide Stop: wall time went to 20 while held at 10; the transition must not look
-    // finished just because paused wall time passed.
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    show.pause_recording(10.0);
-    enter(&mut show, 12.0);
-    prime(&mut show, 10.0);
-    show.stop_recording_at(20.0);
-    assert!((show.slide_start - 20.0).abs() < 1e-9);
-    assert!((show.step_start - 25.0).abs() < 1e-9);
-    let trans = show.trans.as_mut().expect("the held transition survives Stop");
-    assert!((trans.start - 20.0).abs() < 1e-9);
-    assert!(trans.clock.is_some_and(|clock| (clock - 20.0).abs() < 1e-9));
-    assert_eq!(trans.progress(20.0), 0.0);
-
-    // Slow render: clock starts at 12 after scheduling start 10. Paused at 15.5 the visible
-    // transition is 70% complete (clock 12, dur 5), not finished at start + dur = 15.
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    enter(&mut show, 10.0);
-    let trans = show.trans.as_mut().expect("transition");
-    assert_eq!(trans.progress(10.0), 0.0, "the first render primes the transition");
-    assert_eq!(trans.progress(12.0), 0.0, "the slow render starts the clock at 12");
-    show.pause_recording(15.5);
-    show.resume_recording(20.0);
-    let trans = show.trans.as_mut().expect("the unfinished transition survives Resume");
-    assert!((trans.start - 14.5).abs() < 1e-9);
-    assert!(trans.clock.is_some_and(|clock| (clock - 16.5).abs() < 1e-9));
-    assert!((trans.progress(20.0) - 0.7).abs() < 1e-9, "the delayed render clock preserves 70% progress");
-}
-
-/// Visible transition progress updates the delayed entry animation when the render clock starts,
-/// clears the transition once rendered duration completes, and Next uses the same clock.
-#[test]
-fn visible_transition_progress_syncs_animation_and_uses_the_render_clock() {
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("slide.new", &json!({})).unwrap();
-    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 5000})).unwrap();
-    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
-    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
-    let doc = s.active().unwrap().doc.clone();
-    let enter = |show: &mut Show, now: f64| {
-        let action = show.state.next(&doc);
-        assert_eq!(action, ShowAction::Slide(1));
-        assert!(show.apply(action, &doc, now));
-    };
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    enter(&mut show, 10.0);
-    assert!((show.step_start - 15.0).abs() < 1e-9);
-    assert_eq!(show.advance_transition_frame(10.0), Some(0.0), "first visible frame primes the transition");
-    assert_eq!(show.advance_transition_frame(12.0), Some(0.0), "slow render starts the clock at 12");
-    assert!((show.step_start - 17.0).abs() < 1e-9, "entry animation starts at the rendered transition end");
-    assert!(show.transition_active(15.5), "rendered clock keeps the transition active past start + dur");
-    assert!(show.finish_transition(15.5), "Next uses the rendered clock activity check");
-    assert!(show.trans.is_none());
-
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(10.0);
-    enter(&mut show, 10.0);
-    assert_eq!(show.advance_transition_frame(10.0), Some(0.0));
-    assert_eq!(show.advance_transition_frame(12.0), Some(0.0));
-    assert_eq!(show.advance_transition_frame(17.0), None, "rendered duration completed");
-    assert!(show.trans.is_none(), "the completed transition is not retained");
-
-    let mut show = Show::new(&doc, 0, false, false);
-    show.started = true;
-    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
-    let trans = show.trans.as_mut().expect("transition");
-    assert_eq!(trans.progress(10.0), 0.0);
-    assert_eq!(trans.progress(12.0), 0.0, "the render clock is 12");
-    let mut mic: super::MicSlot = None;
-    assert!(show.advance_hidden(&doc, 15.5, &mut mic));
-    assert!(show.trans.is_some(), "hidden logic keeps a transition active until its rendered clock ends");
-    show.advance_hidden(&doc, 17.0, &mut mic);
-    assert!(show.trans.is_none(), "hidden logic expires a transition on its rendered clock");
-}
-
-/// A pen drag still held when the slide changes is flushed into the take for the outgoing slide
-/// before live ink is cleared.
-#[test]
-fn leaving_a_slide_flushes_the_active_captured_stroke() {
+fn an_unsaved_take_refuses_slide_mutations_but_allows_shape_edits() {
     let mut session = deckcraft_engine::Session::with_new();
-    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let shape1 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let shape2 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let shape3 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [150.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    let slides = |app: &SlideApp| app.session.active().unwrap().doc.slides.len();
+    let before = slides(&app);
+    let refused = |app: &mut SlideApp, id: &str, params: serde_json::Value| {
+        let err = app.run(id, params).unwrap_err();
+        assert!(err.contains("changing the slide order"), "{id}: {err}");
+    };
+    refused(&mut app, "edit.delete", json!({"scope": "slides"}));
+    refused(&mut app, "edit.cut", json!({"scope": "slides"}));
+    refused(&mut app, "edit.batch", json!({"commands": [{"id": "edit.delete", "params": {"scope": "slides"}}]}));
+    refused(
+        &mut app,
+        "edit.batch",
+        json!({"commands": [{"id": "edit.batch", "params": {"commands": [{"id": "edit.cut", "params": {"scope": "slides"}}]}}]}),
+    );
+    // A child that changes the selection first resolves the next child against that selection.
+    refused(&mut app, "edit.batch", json!({"commands": [{"id": "edit.selectAll", "params": {"scope": "slides"}}, {"id": "edit.delete"}]}));
+    assert_eq!(slides(&app), before, "no slide was deleted");
+
+    // A slide clipboard paste would insert slides into the take.
+    app.run("edit.copy", json!({"scope": "slides"})).expect("copy slides");
+    refused(&mut app, "edit.paste", json!({}));
+    refused(&mut app, "edit.pasteSpecial", json!({"as": "destinationTheme"}));
+
+    // A structural review acceptance can add or delete slides.
+    {
+        let revised = (*app.session.active().unwrap().doc).clone();
+        app.session.active_mut().unwrap().compare = Some(deckcraft_engine::compare::Compare {
+            name: "revised".into(),
+            revised: std::sync::Arc::new(revised),
+            by_position: true,
+            rejected: Default::default(),
+        });
+    }
+    refused(&mut app, "review.accept", json!({"all": true}));
+    refused(
+        &mut app,
+        "edit.batch",
+        json!({"commands": [{"id": "edit.selectAll", "params": {"scope": "slides"}}, {"id": "edit.copy"}, {"id": "edit.paste"}]}),
+    );
+    // A toggle that leaves the slide selected, and notes deselection, still resolve to slides.
+    app.run("edit.select", json!({"ids": [shape3]})).expect("select shape");
+    refused(&mut app, "edit.batch", json!({"commands": [{"id": "edit.select", "params": {"id": shape3, "toggle": true}}, {"id": "edit.delete"}]}));
+    app.run("edit.selectAll", json!({"scope": "slides"})).expect("select slides");
+    refused(
+        &mut app,
+        "edit.batch",
+        json!({"commands": [{"id": "text.edit", "params": {"notes": true}}, {"id": "edit.deselect"}, {"id": "edit.delete"}]}),
+    );
+    // Shape text editing keeps the shape selected, so deleting it is not a slide change.
+    app.run("edit.batch", json!({"commands": [{"id": "text.edit", "params": {"id": shape3}}, {"id": "text.exit"}, {"id": "edit.delete"}]}))
+        .expect("shape-only text batch");
+
+    // Shape-only Delete and Cut still work; Undo can move the recorded slide, so the take refuses it.
+    app.run("edit.batch", json!({"commands": [{"id": "edit.select", "params": {"ids": [shape1]}}, {"id": "edit.delete"}]}))
+        .expect("shape-only batch");
+    app.run("edit.select", json!({"ids": [shape2]})).expect("select shape");
+    app.run("edit.cut", json!({})).expect("shape-only cut");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(
+        doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32 && s.id.0 != shape3 as u32),
+        "the shapes were removed"
+    );
+    refused(&mut app, "edit.undo", json!({}));
+}
+
+/// Batch resolution follows the selection and clipboard the engine will see, not only the state at
+/// preflight: navigation, blank-slide select-all, and copied slide titles are resolved in order.
+#[test]
+fn batch_resolution_tracks_navigation_and_copied_slide_text() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let titles: Vec<String> = session.active().unwrap().doc.slides.iter().map(|slide| slide.title()).collect();
+    session.clipboard.plain = "a previous clipboard".into();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    // Navigation clears the shape selection and selects the target slide.
+    app.session.active_mut().unwrap().selection.slide = 1;
+    app.session.active_mut().unwrap().selection.shapes.clear();
+    let err = app.run("edit.batch", json!({"commands": [{"id": "slide.go", "params": {"index": 0}}, {"id": "edit.delete"}]})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    // A blank slide's select-all leaves no shape selected, so Delete is a slide deletion.
+    let blank = app.session.active().unwrap().doc.slides[1].id;
+    let err = app
+        .run("edit.batch", json!({"commands": [{"id": "slide.go", "params": {"id": blank}}, {"id": "edit.selectAll"}, {"id": "edit.delete"}]}))
+        .unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    // Copying slides inside the batch changes the clipboard plain text Paste compares against.
+    app.run("edit.selectAll", json!({"scope": "slides"})).expect("select every slide");
+    let copied = titles.join("\n");
+    let err = app
+        .run(
+            "edit.batch",
+            json!({"commands": [
+                {"id": "edit.copy", "params": {"scope": "slides"}},
+                {"id": "edit.paste", "params": {"text": copied}}
+            ]}),
+        )
+        .unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+}
+
+/// A take starts with a fresh slide-id map: a reorder done while the Record view was idle must not
+/// make the slide now at index 0 inherit the earlier slide's identity.
+#[test]
+fn a_new_take_seeds_slide_identity_from_the_slide_it_starts_on() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.remember_slide(&doc, 0);
     let first = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
+    assert_eq!(show.take_slide_ids.get(&0), Some(&first));
+    // Move the original slide after the other one while the Record view is idle.
+    let mut moved = (*doc).clone();
+    moved.slides.swap(0, 1);
     show.begin_recording(0.0);
-    show.record = true;
-    show.slide = Some(recorded_slide(&doc, first));
-    show.set_ink_mode(super::InkMode::Pen);
-    show.strokes.push(super::LiveStroke {
-        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
-        in_take: vec![true, true, true],
-        at_ms: vec![100, 200, 300],
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::BLACK,
-        width: 2.0,
-    });
-    assert!(show.apply(super::ShowAction::Slide(1), &doc, 1.0));
-    assert!(show.strokes.is_empty(), "the slide change clears live ink");
-    assert_eq!(show.recorded.len(), 1, "the active captured stroke joined the take before the clear");
-    assert_eq!(show.recorded[0].slide.id, first, "the stroke belongs to the slide it was drawn on");
-    assert_eq!(show.recorded[0].points.len(), 3);
+    assert!(show.take_slide_ids.is_empty(), "the old take's identities are gone");
+    show.remember_slide(&moved, 0);
+    assert_eq!(show.take_slide_ids.get(&0), Some(&moved.slides[0].id), "the take seeds the slide it starts on");
+    assert_eq!(super::resolve_take_slide(&moved, &show, 0), Ok(0));
 }
 
-/// A pen drag still held when the show saves is part of the take, and a later release cannot
-/// record the same points a second time.
+/// A revisit's ink and laser timestamps continue the slide's combined timeline instead of
+/// restarting at the second visit's clock.
 #[test]
-fn saving_before_release_keeps_the_active_stroke_once() {
-    let session = deckcraft_engine::Session::with_new();
+fn a_revisited_slide_offsets_its_ink_and_laser_clock() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
+    let mut show = Show::new(&doc, 1, false, false);
     show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.set_ink_mode(super::InkMode::Pen);
-    show.strokes.push(super::LiveStroke {
-        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0)],
-        in_take: vec![true, true],
-        at_ms: vec![100, 200],
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::BLACK,
-        width: 2.0,
-    });
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    show.doc_uid = Some(app.session.active().unwrap().uid);
-    show.record_view.status = super::record::RecordStatus::Recording;
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
-    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
-    assert!(saved, "the stroke held at save time is recorded on the slide");
-    let stroke = show.strokes[0].clone();
-    assert_eq!(stroke.recorded, 2, "the flush consumed the held points");
-    let before = show.ink_strokes.len();
-    show.record_live_stroke(&doc, &stroke, 2.1);
-    assert_eq!(show.ink_strokes.len(), before, "a later release cannot save the flushed points twice");
+    show.begin_recording(0.0);
+    show.timings.push((0, 5.0));
+    show.apply_with_source(ShowAction::Slide(0), &doc, 6.0, Some(1));
+    assert_eq!(show.visit_offset_ms, 5_000, "the second visit starts after the first one's five seconds");
+    let at_ms = ((7.0 - show.slide_start).max(0.0) * 1000.0) as u32 + show.visit_offset_ms;
+    assert_eq!(at_ms, 6_000, "a second into the revisit is six seconds into the slide's timeline");
 }
 
-/// A Morph between two slides with the same named ink shape filters each side's reveal state
-/// before pairing, so the departing slide's visible stroke does not vanish at the start.
+/// Inserted mute padding in front of a late narration segment is not captured audio; it must not
+/// push a real segment below the silence threshold.
 #[test]
-fn morph_keeps_each_slides_ink_reveal_state() {
-    use deckcraft_model::{ShapeId, ShapeKind};
-    let mut s = deckcraft_engine::Session::with_new();
-    s.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[10.0, 10.0], [20.0, 20.0]], "at": 5000})).unwrap();
-    let doc_arc = s.active().unwrap().doc.clone();
-    let mut doc = (*doc_arc).clone();
-    let mut other = (*doc.slides[0]).clone();
-    other.id = deckcraft_model::SlideId(9999);
-    for (i, shape) in other.shapes.iter_mut().enumerate() {
-        shape.id = ShapeId(1000 + i as u32);
-        if matches!(shape.kind, ShapeKind::Ink { .. }) {
-            shape.name = "Recorded Ink".into();
-        }
+fn narration_silence_check_ignores_inserted_mute_padding() {
+    let mut samples = vec![0.0f32; 8_000 * 60];
+    samples.extend(std::iter::repeat_n(0.05f32, 8_000));
+    let wav = super::narration_wav(8_000, &samples).expect("one second of speech survives 60 s of padding");
+    assert!(wav.wav.len() > samples.len() / 2);
+    assert!(super::narration_wav(8_000, &vec![0.0f32; 16_000]).is_none(), "all-zero audio is still silent");
+}
+
+/// A batch that leaves text editing before pasting slides is still a structural mutation.
+#[test]
+fn a_batch_that_exits_text_before_pasting_slides_is_refused() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let text_box = session.execute("insert.textBox", &json!({"rect": [40.0, 40.0, 300.0, 40.0], "text": "note"})).unwrap()["id"].as_u64().unwrap();
+    session.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+    session.execute("text.edit", &json!({"id": text_box})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
     }
-    for shape in &mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes {
-        if matches!(shape.kind, ShapeKind::Ink { .. }) {
-            shape.name = "Recorded Ink".into();
-        }
-    }
-    doc.slides.push(std::sync::Arc::new(other));
-    let (a, b) = (&doc.slides[0], &doc.slides[1]);
-    let frame = super::frames::morph_frame_filtered(&doc, a, b, 0.0, Some(5000), Some(0), &|_| false);
-    let ink = |from_old: bool| -> Vec<usize> {
-        frame
-            .shapes
-            .iter()
-            .filter(|(sh, old)| *old == from_old && matches!(sh.kind, ShapeKind::Ink { .. }))
-            .map(|(sh, _)| match &sh.kind {
-                ShapeKind::Ink { strokes } => strokes.len(),
-                _ => 0,
-            })
-            .collect()
-    };
-    assert_eq!(ink(true), vec![1], "the departing slide keeps its already-revealed stroke");
-    assert_eq!(ink(false), vec![0], "the arriving slide's cutoff hides its not-yet-due stroke");
-}
-
-/// A captured ink run uses the timestamp of its points when collected, not the time the pen is
-/// released after a pause.
-#[test]
-fn captured_ink_keeps_its_collection_time_across_a_pause() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.set_ink_mode(super::InkMode::Pen);
-    let stroke = super::LiveStroke {
-        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
-        in_take: vec![true, true, false],
-        at_ms: vec![100, 200, 5_000],
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::BLACK,
-        width: 2.0,
-    };
-    show.record_live_stroke(&doc, &stroke, 5.0);
-    assert_eq!(show.ink_strokes.len(), 1);
-    assert_eq!(show.ink_strokes[0].at_ms, Some(100), "the captured run keeps its first point's time");
-}
-
-/// A stroke captured before Pause and released while paused is stashed and saved even when the
-/// take stops from Paused without resuming; points drawn during the pause stay out.
-#[test]
-fn ink_captured_before_pause_is_saved_when_released_while_paused() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.set_ink_mode(super::InkMode::Pen);
-    let stroke = super::LiveStroke {
-        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
-        in_take: vec![true, true, false],
-        at_ms: vec![100, 200, 300],
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::BLACK,
-        width: 2.0,
-    };
-    show.record_live_stroke(&doc, &stroke, 1.0);
-    show.pause_recording(1.0);
-    show.end_recording();
-    show.record_view.status = super::record::RecordStatus::Idle;
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    show.doc_uid = Some(app.session.active().unwrap().uid);
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
-    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
-    assert!(saved, "captured ink is saved when the take stops from Paused");
-}
-
-/// A show opened from a deck starts its ink from the deck's pen colour; the Record toolbar can
-/// then change it per stroke without recolouring earlier strokes.
-#[test]
-fn a_show_starts_its_ink_from_the_decks_pen_colour() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut doc = (*session.active().unwrap().doc).clone();
-    let blue = deckcraft_color::Rgba::rgb(0, 0, 255);
-    doc.show.pen_color = blue;
-    let show = Show::new(&doc, 0, false, false);
-    assert_eq!(show.ink_color(), blue, "the deck's pen colour seeds live ink");
-}
-
-/// Each live ink stroke keeps the tool, colour and width selected when it began: changing the
-/// selection afterwards leaves earlier strokes in their own style, and the saved take matches.
-#[test]
-fn live_ink_strokes_keep_their_own_style() {
-    let session = deckcraft_engine::Session::with_new();
-    let doc = session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.set_ink_mode(super::InkMode::Pen);
-    show.set_ink_color(deckcraft_color::Rgba::rgb(255, 0, 0));
-    let red = super::LiveStroke {
-        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0)],
-        in_take: vec![true, true],
-        at_ms: vec![100, 200],
-        recorded: 0,
-        mode: super::InkMode::Pen,
-        color: deckcraft_color::Rgba::rgb(255, 0, 0),
-        width: 2.0,
-    };
-    show.record_live_stroke(&doc, &red, 1.0);
-    // The user now selects the highlighter in green: the first stroke keeps its own style.
-    show.set_ink_mode(super::InkMode::Highlighter);
-    show.set_ink_color(deckcraft_color::Rgba::rgb(0, 255, 0));
-    let green = super::LiveStroke {
-        points: vec![Point::new(30.0, 30.0), Point::new(40.0, 40.0)],
-        in_take: vec![true, true],
-        at_ms: vec![300, 400],
-        recorded: 0,
-        mode: super::InkMode::Highlighter,
-        color: deckcraft_color::Rgba::rgb(0, 255, 0),
-        width: 6.0,
-    };
-    show.record_live_stroke(&doc, &green, 2.0);
-    assert_eq!(show.ink_strokes.len(), 2);
-    assert_eq!(show.ink_strokes[0].mode, super::InkMode::Pen);
-    assert_eq!(show.ink_strokes[0].color, deckcraft_color::Rgba::rgb(255, 0, 0));
-    assert!((show.ink_strokes[0].width - 2.0).abs() < 1e-9);
-    assert_eq!(show.ink_strokes[1].mode, super::InkMode::Highlighter);
-    assert_eq!(show.ink_strokes[1].color, deckcraft_color::Rgba::rgb(0, 255, 0));
-    assert!((show.ink_strokes[1].width - 6.0).abs() < 1e-9);
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    show.doc_uid = Some(app.session.active().unwrap().uid);
-    show.record_view.status = super::record::RecordStatus::Recording;
-    assert!(matches!(super::save_take(&mut app, &mut show, 2.5), super::SaveOutcome::Saved));
-    let doc = app.session.active().unwrap().doc.clone();
-    let saved: Vec<_> = doc.slides[0]
-        .shapes
-        .iter()
-        .filter_map(|sh| match &sh.kind {
-            deckcraft_model::ShapeKind::Ink { strokes } => Some(strokes.clone()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let pen = saved.iter().find(|st| st.at_ms == Some(100)).expect("the pen stroke is saved");
-    let highlighter = saved.iter().find(|st| st.at_ms == Some(300)).expect("the highlighter stroke is saved");
-    assert!(
-        !pen.highlighter && pen.color == deckcraft_color::Rgba::rgb(255, 0, 0) && (pen.width - 2.0).abs() < 1e-9,
-        "the pen stroke keeps its colour and width: {pen:?}"
-    );
-    assert!(
-        highlighter.highlighter && highlighter.color == deckcraft_color::Rgba::rgb(0, 255, 0) && (highlighter.width - 6.0).abs() < 1e-9,
-        "the highlighter keeps its tool, colour and width: {highlighter:?}"
-    );
-}
-
-/// A saved narration reaches the deck through a staged token: the command journal keeps no copy
-/// of the WAV bytes.
-#[test]
-fn saved_narration_is_not_kept_in_the_command_journal() {
-    let session = deckcraft_engine::Session::with_new();
-    let mut app = crate::test_harness::test_app(session, Services::default());
-    app.session.set_ui_caller(true);
-    let uid = app.session.active().unwrap().uid;
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    let mut show = Show::new(&doc, 0, false, false);
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide = Some(recorded_slide(&doc, slide));
-    show.slide_visit = 1;
-    let mut entry = super::NarrationTake::new(recorded_slide(&doc, slide), 1, 8_000);
-    let mut cut = false;
-    super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
-    show.narration.push(entry);
-    assert!(matches!(super::save_take(&mut app, &mut show, 1.0), super::SaveOutcome::Saved));
-    let doc = app.session.active().unwrap().doc.clone();
-    assert!(
-        doc.slides[0].shapes.iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Media(c) if c.narration)),
-        "the narration clip is saved"
-    );
-    let blob = serde_json::to_string(&app.session.journal).unwrap();
-    assert!(!blob.contains("\"data\""), "the journal holds no base64 narration payload");
-    assert!(blob.contains("\"token\""), "the journal keeps only the staged token");
+    let err = app.run("edit.batch", json!({"commands": [{"id": "text.exit"}, {"id": "edit.paste"}]})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    assert_eq!(app.session.active().unwrap().doc.slides.len(), 2, "no slide was pasted");
 }

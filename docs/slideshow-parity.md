@@ -1,11 +1,11 @@
 # Slide show and presenter view: parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-14 · **Change:** minor (a slide the show advances to again plays its animations again, #2090; previous: minor, deleting slides removes them from custom shows; previous: minor, Presenter View only with a second display on Linux and the BSDs, #1156; previous: minor, Set Up Slide Show ▸ Keep mouse cursor visible, #1445; previous: minor, Ctrl+wheel zooms the show around the pointer, #1286; previous: major, community PR wave 2026-10-14: interactive decks, laser pointer, See All Slides and zoom, go-to-slide number, custom show playback, presenter timer, clock, notes size and keyboard, Show Media Controls, swipe; breadth 68%; duplicated rows and headers folded; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-16 · **Change:** minor (integrated automatic previews with main's shared show clocks, input and media pipeline, #1655) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Presenting is the job PowerPoint is hired for. This doc covers the show window, presenter view,
 rehearsal and recording. Transition and animation playback are in
 [animation-parity.md](animation-parity.md); display hardware in
-[hardware-parity.md](hardware-parity.md). Area score: checklist breadth **71%** (measured), **~60%
+[hardware-parity.md](hardware-parity.md). Area score: checklist breadth **68%** (measured), **~60%
 ready** (estimated), **10–16 h** to parity.
 
 ## Running the show
@@ -27,7 +27,8 @@ ready** (estimated), **10–16 h** to parity.
 | A slide the show advances to again (click, →, Space, automatic advance, loop) starts over and plays its animations again | yes | yes | Its triggered animations start over too (#2090) |
 | "Advance on click" off: a click never leaves the slide (animation steps still play, keys still move on) | yes | yes | |
 | Hyperlinks and action settings followed (slides, web, mail, End Show, Last Viewed, Custom Show) | yes | yes | Only `http(s)` and `mailto` open outside the show, by design (`safe_url`). A Custom Show action plays that show |
-| Media playback with controls, play across slides, full-screen video, Play/Pause/Stop in the click sequence | yes | yes | WMA/WMV not decodable. Click sequence since #116. Slide Show ▸ Show Media Controls (on by default) hides the playback bar. Seeks and loops preserve new-generation video frames and end-of-stream; queue regression and repeated seeks across H.264/HEVC/VP9/AV1 in `crates/media` |
+| Media playback with controls, play across slides, full-screen video, Play/Pause/Stop in the click sequence | yes | yes | Live video preserves captions and other shapes stacked above it, including siblings within nested groups. WMA/WMV not decodable. Click sequence since #116. Slide Show ▸ Show Media Controls (on by default) hides the playback bar. Seeks and loops preserve new-generation video frames and end-of-stream; queue regression and repeated seeks across H.264/HEVC/VP9/AV1 in `crates/media` |
+| Hide During Show / Hide While Not Playing | yes | yes (#1659, #1668), including media inside nested groups | Flagged audio stays invisible while playing and cannot intercept links or reveal a playback bar. Flagged videos hide before playback and after it ends; loading, playing and paused videos stay visible and targetable so they can resume. Transition textures and presenter next-slide previews use the entry-hidden state |
 | Animated GIFs play; pause from their corner button | yes | yes (#39) | The corner button hides with Show Media Controls |
 | See All Slides grid during the show | yes | yes: G, or All on the show bar; click a thumbnail, Esc closes the grid | Hidden slides are labelled; the first 48 slides are shown |
 | Zoom into part of a slide during the show | yes | yes: Z, then click the slide (or the presenter slide); 2×, Esc or another click leaves it. Ctrl+wheel (Cmd+wheel on a Mac) over the slide zooms in and out around the pointer, four notches per doubling, up to 4× (#1286) | The presenter keeps the whole slide and draws a frame on the zoomed part. The wheel zooms in the audience window only; no panning while zoomed |
@@ -37,6 +38,17 @@ ready** (estimated), **10–16 h** to parity.
 | Custom shows | yes | yes: Show plays that list in order and does not change Set Up; Set Up Slide Show can keep one for Play from Start | Hidden slides in the list are skipped; deleting a slide removes its ID from every custom show |
 | Set Up Show: loop until Esc, kiosk (browsed at a kiosk), show without animation/narration, pen colour, slides range | yes | yes, most options | Keep mouse cursor visible (DeckCraft's own, #1445) stops the show hiding a still pointer after 2.5 s, for decks with clickable choices; it is a user preference (`ui.json`, `showKeepCursor`), since PPTX has no place for it |
 | Use rehearsed timings | yes | yes | |
+
+Transition previews close when the transition finishes, even if the slide has pending On Click
+animations or a longer automatic animation. They neither advance to another slide nor change the
+editor's slide selection; normal shows retain their animation click sequence.
+Reading mode requests a new frame when drawing clears the completed transition, so the next
+clock check closes the preview without waiting for mouse movement or other input. Transition-only
+previews have no extra idle deadline; autoplay animation previews retain their separate timing.
+Both the ribbon gallery and its expanded gallery, as well as Effect Options, follow the automatic
+preview preference. Preferences applies that toggle live and Cancel restores its opening value.
+The shared show clock and media synchronizer keep the same transition-only policy in visible and
+hidden passes; ordinary shows retain their audio-aware departure timing.
 
 ## Presenter view
 
@@ -59,8 +71,8 @@ ready** (estimated), **10–16 h** to parity.
 | Feature | PowerPoint | DeckCraft |
 |---|---|---|
 | Rehearse Timings, keep timings | yes | yes |
-| Record Slide Show (narration, ink, laser, camera; Cameo) | yes | partial: per-slide narration, timings, pen ink and laser trace are kept and saved; camera capture while recording stays open |
-| Clear timing / narration | yes | yes: current slide or all slides (engine commands; the ribbon does not expose a Clear menu yet) |
+| Record Slide Show (narration, ink, laser, camera; Cameo) | yes | no |
+| Clear timing / narration | yes | timings only |
 | Export the recorded show to video | yes | no (see [file-format-parity.md](file-format-parity.md)) |
 
 ## Reading View
@@ -73,13 +85,19 @@ Reading View in a window with navigation: present (checklist row done).
 |---|---|
 | Highlighter, eraser, keep-annotations prompt, laser from presenter view | 2–4 |
 | Presenter view on the right display and a swap-displays command | 2–4 |
-| Camera and in-show screen capture while recording (the Record view records a separate screen take of the displayed slide; screen capture has no window, pointer or audio) | 4–8 |
+| Record slide show with narration (no camera) | 5–8 |
 | **Total** | **~9–16** (the slide-show row of the feature table carries 10–16 h; recording overlaps the Media row) |
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-16 | minor | Merged main's shared show/input/media pipeline while preserving gallery and Effect Options auto-preview, preference rollback, editor selection and transition-only completion; adapted preview regressions to the shared media synchronizer and clock |
+| 2026-12-07 | minor | Integrated automatic transition previews with the shared-canvas show renderer; retained autonomous completion repaint, transition-only media isolation, selection preservation and main's hidden/grouped-media regressions (#1655, #1659, #1668) |
+| 2026-12-06 | minor | Live grouped video redraws shapes above it in descendant drawing order, retaining group transforms and inherited styles; captions above the group and siblings above the video stay visible (#1668) |
+| 2026-11-30 | minor | Hide During Show audio stays hidden while playing, including inside groups; pointer hits and media bars share the current frame's hidden state. Loading and paused videos remain targetable for resume; presenter previews and transition textures hide entry-hidden media (#1659, #1668) |
+| 2026-11-30 | trivial | Preserved the existing repaint on transition completion and added a reading-mode frame/output regression for autonomous exit; no behavior change |
+| 2026-11-09 | minor | Transition previews close after the transition without waiting for pending or playing slide animations; automatic previews preserve multi-slide selection (#1655) |
 | 2026-11-02 | minor | On Linux and the BSDs, Presenter View stays off when winit lists exactly one display; if it lists none, the setting is kept (#1156) |
 | 2026-10-27 | minor | Set Up Slide Show ▸ Keep mouse cursor visible: full-screen shows keep a still pointer, so clickable choices stay targetable; Reading View unchanged (#1445) |
 | 2026-10-22 | minor | See All Slides from presenter view opens in presenter view, not on the audience screen (#1130) |
@@ -98,8 +116,7 @@ Reading View in a window with navigation: present (checklist row done).
 | 2026-10-24 | minor | Ctrl+wheel (Cmd+wheel on a Mac) zooms the show in and out around the pointer, up to 4×; the plain wheel still turns the page (#1286) |
 | 2026-10-23 | trivial | Presenter view draws the notes with their formatting (bullets, numbers, indents, bold/italic) instead of plain text (#1128) |
 | 2026-11-14 | minor | A slide the show advances to again starts over, so its entrance effects play again; Back and links still show it as it was left (#2090) |
-| 2026-11-03 | minor | Ordinary show: toggle the laser pointer with Cmd/Ctrl+L, colour in Set Up Slide Show. Clear Timing and Clear Narration on the current slide or all slides. Checklist breadth 71% |
-| 2026-12-20 | minor | Screen recording and Record Slide Show rows re-scored partial in the checklist: display/region capture and per-slide narration with timings, ink and laser are kept; window/pointer/audio capture and camera capture stay open. Area breadth 68% → 71% |
+| 2026-11-03 | minor | Ordinary show: Cmd/Ctrl+L or the laser button for the laser pointer, colour in Set Up Slide Show. Clear Timing and Clear Narration on the current slide or all slides. Checklist breadth 68% |
 | 2026-11-03 | minor | Record Slide Show keeps per-slide narration (played in the show, written to PPTX) and a laser trace. Camera and screen capture stay open |
 | 2026-11-03 | minor | Record Slide Show keeps timings and pen ink. Camera and screen capture stay open |
 | 2026-10-10 | major | Created: show, presenter view, rehearse and record, compared with PowerPoint 16.113's Slide Show tab and menu |

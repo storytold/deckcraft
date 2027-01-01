@@ -4,11 +4,26 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
-use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
+use deckcraft_engine::cmd::file::{
+    WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format, save_bytes,
+};
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+use crate::save_origin::{self, SaveOrigin};
+
+pub(crate) fn smaller_pdf_label() -> &'static str {
+    tl!("Smaller PDF (150 DPI)")
+}
+
+/// Keep the exporter default unless the user opted into a smaller raster.
+pub(crate) fn pdf_resolution(mut params: Value, smaller: bool) -> Value {
+    if smaller {
+        params["dpi"] = json!(150);
+    }
+    params
+}
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -23,6 +38,8 @@ pub(crate) enum FileOperation {
         command: String,
         /// Parameters captured before the picker opens.
         params: Value,
+        /// Slides selected for a transition sound when the request started.
+        slides: Vec<deckcraft_model::SlideId>,
     },
     /// Offer slides from the supplied bytes without reading them again.
     Reuse {
@@ -36,17 +53,43 @@ pub(crate) enum FileOperation {
 /// Serialized files and the completion shared by every copy in an export.
 #[derive(Clone)]
 pub(crate) struct SaveTransfer {
-    snapshot: Option<Arc<Presentation>>,
+    source: SaveSource,
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
     save_as: bool,
     batch: Rc<RefCell<SaveBatch>>,
 }
 
+#[derive(Clone)]
+enum SaveSource {
+    Document(Arc<Presentation>),
+    Outline(Arc<Presentation>),
+    Copy,
+}
+
+impl SaveSource {
+    fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
+        match self {
+            Self::Document(snapshot) => Some(snapshot),
+            Self::Outline(_) | Self::Copy => None,
+        }
+    }
+
+    /// The document this save is of, with the snapshot it saves: only a presentation's own Save and
+    /// Save As have one. An outline or an exported copy has none, so the page can't confirm a
+    /// document through it.
+    fn origin(&self, uid: u64) -> Option<SaveOrigin> {
+        self.document_snapshot().map(|snapshot| SaveOrigin { uid, snapshot: snapshot.clone() })
+    }
+}
+
 struct SaveBatch {
     uid: u64,
     remaining: usize,
     outcome: SaveOutcome,
+    /// The status message of the failure `outcome` holds, so it still shows in the interface
+    /// language after the batch's later files set theirs.
+    failure: Option<crate::i18n::Message>,
     instance: Option<Arc<()>>,
     deferred: bool,
 }
@@ -196,32 +239,27 @@ impl SlideApp {
 
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
-    pub fn close_presentation(&mut self) -> Result<(), String> {
-        // A typed description belongs to the document before close checks whether it is dirty.
+    pub fn close_presentation(&mut self) {
         crate::panels::flush_alt_text(self);
         if let Some((destination, _)) = self.session.screen.destination()
             && self.session.active().is_some_and(|d| d.uid == destination)
         {
-            let problem = "Wait for the screen recording to finish before closing this presentation".to_string();
-            self.set_status(problem.clone());
-            return Err(problem);
-        }
-        // Only the active deck's close finalizes its own Show take; a take owned by another open
-        // presentation must not be committed or block this close.
-        let active_uid = self.session.active().map(|d| d.uid);
-        let owns_show = self.show.as_ref().is_some_and(|show| show.doc_uid.is_none_or(|uid| Some(uid) == active_uid));
-        if owns_show && let Err(problem) = self.finish_take_for_close() {
-            self.set_status(problem.clone());
-            return Err(problem);
+            self.set_status("Wait for the screen recording to finish before closing this presentation");
+            return;
         }
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
-            Some(_) => {
-                let _ = self.run("file.close", json!({}));
+            Some(d) => {
+                let uid = d.uid;
+                let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
+                let notes = crate::show::has_unsaved_notes(self.show.as_ref(), self.session.active().map(|d| d.uid), uid);
+                if d.is_dirty() || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) || audio || notes {
+                    self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
+                } else {
+                    let _ = self.run("file.close", json!({}));
+                }
             }
         }
-        Ok(())
     }
 
     /// The file name a save or export suggests: the presentation's title with `ext`.
@@ -237,11 +275,18 @@ impl SlideApp {
         succeeded(&self.export_copies(fmt, extra, None))
     }
 
-    fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
+    pub(crate) fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
-        // written before the export snapshots the document.
+        // written before the export snapshots the document. A Record notes script is held the
+        // same way, and a failed write must block the export rather than snapshot stale notes.
         crate::panels::flush_alt_text(self);
-        let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            return self.file_failure(reason);
+        }
+        let Some((doc, slide, title)) = self.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         let (ext, format, all) = match fmt {
@@ -251,11 +296,17 @@ impl SlideApp {
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
             "pptx" => ("pptx", "pptx", false),
-            "outline" | "txt" => ("txt", "outline", false),
+            "ppsx" => ("ppsx", "ppsx", false),
+            "outline" | "txt" => ("txt", "txt", false),
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
             "gif" => ("gif", "gif", false),
-            other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
+            other => {
+                let message = crate::i18n::Message::Fmt("DeckCraft can't export “{format}”", vec![("format", other.to_string())]);
+                let reason = message.english();
+                self.set_status_message(message);
+                return SaveOutcome::Failed(reason);
+            }
         };
         let suggested = self.suggested_name(ext);
         let files = match format {
@@ -275,7 +326,8 @@ impl SlideApp {
                 }
             }
         };
-        self.submit_save(uid, None, files, &suggested, false, instance)
+        let source = if format == "txt" { SaveSource::Outline(doc) } else { SaveSource::Copy };
+        self.submit_save(uid, source, files, &suggested, false, instance)
     }
 
     /// File › Print: DeckCraft prints through a PDF. On the desktop the PDF (with the Print page's
@@ -303,7 +355,10 @@ impl SlideApp {
         let preview_path = match self.print_previews.create("deckcraft-print", &format!("{title} (print).pdf")) {
             Ok(path) => path,
             Err(e) => {
-                self.set_status(format!("Couldn't create a private print preview: {e}"));
+                self.set_status_message(crate::i18n::Message::Fmt(
+                    "Couldn't create a private print preview: {error}",
+                    vec![("error", e.to_string())],
+                ));
                 return false;
             }
         };
@@ -418,17 +473,35 @@ impl SlideApp {
     /// Insert the chosen source slides at the stable place captured by the picker.
     /// An error retains the chosen slides so the form can show the reason and retry.
     pub fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> {
+        let target_uid = match &self.reuse_target {
+            Some(FileTarget::Document { doc, .. }) => Some(*doc),
+            _ => self.session.active().map(|doc| doc.uid),
+        };
+        if target_uid.is_some_and(|uid| self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take_for(uid))) {
+            let message = "finish the recording before changing the slide order".to_string();
+            self.set_status(message.clone());
+            return Err(message);
+        }
         let mut args = if source.is_object() { source.clone() } else { json!({}) };
         args["keepFormatting"] = json!(keep);
         args["slides"] = json!(picked);
         let result = match self.reuse_target {
-            Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args),
-            _ => self.session.execute("slide.reuse", &args).map(|_| ()).map_err(|e| e.to_string()),
+            Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[]),
+            _ => self.session.execute("slide.reuse", &args).map_err(|e| e.to_string()),
         };
         match result {
-            Ok(()) => {
+            Ok(out) => {
                 self.reuse_target = None;
-                self.set_status(format!("Inserted {} slides", picked.len()));
+                let lost = out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0);
+                self.set_status_message(if lost > 0 {
+                    crate::i18n::Message::Count(
+                        lost,
+                        "Removed {n} link to a slide that was not reused",
+                        "Removed {n} links to slides that were not reused",
+                    )
+                } else {
+                    crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides")
+                });
                 Ok(())
             }
             Err(e) => {
@@ -449,7 +522,9 @@ impl SlideApp {
         if captures_shapes(command) && params.get("ids").is_none() && params.get("id").is_none() {
             params["ids"] = json!(self.session.active().map(|d| d.selection.shapes.clone()).unwrap_or_default());
         }
-        self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params });
+        let slides =
+            if command == "transition.sound" { self.session.active().map(|d| d.selection.slides.to_vec()).unwrap_or_default() } else { Vec::new() };
+        self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params, slides });
     }
 
     fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
@@ -465,30 +540,46 @@ impl SlideApp {
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
-        // written before the save snapshots the document.
+        // written before the save snapshots the document. A Record notes script is held the same
+        // way, and a failed write must block the save rather than snapshot stale notes.
         crate::panels::flush_alt_text(self);
-        let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
+        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
+        let suggested = self.suggested_name(ext);
+        self.save_as_outcome_for(uid, ext, &suggested, instance)
+    }
+
+    /// Ask for a new file for the named document, even if another document is now active.
+    pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, suggested: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        if !self.session.documents().iter().any(|doc| doc.uid == uid) {
+            return SaveOutcome::Failed("the presentation is no longer open".into());
+        }
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
-        let name = self.suggested_name(ext);
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            return self.file_failure(reason);
+        }
+        let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid) else {
+            return SaveOutcome::Failed("the presentation is no longer open".into());
+        };
+        let snapshot = doc.doc.clone();
+        let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
+        let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
         };
-        self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
+        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, true, instance)
     }
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
-        // The Alt Text pane can hold a typed description the document does not have yet: write it
-        // before collecting dirty documents so Save All includes the document it dirtied.
-        crate::panels::flush_alt_text(self);
         let dirty: Vec<u64> = self.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.uid).collect();
-        let mut complete = !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some()));
+        let mut complete =
+            !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some()));
         for uid in dirty {
             if !succeeded(&self.save_document(uid)) {
                 complete = false;
@@ -515,14 +606,22 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
-        let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
+        crate::panels::flush_alt_text(self);
+        let active = self.session.active().map(|doc| doc.uid);
+        let blank = self.host_start.filter(|&uid| {
+            self.session.documents().iter().any(|doc| doc.uid == uid && doc.path.is_none() && !doc.is_dirty())
+                && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid))
+                && !crate::show::has_unsaved_notes(self.show.as_ref(), active, uid)
+                && !(self.audio_recording() && self.audio_target_uid() == Some(uid))
+        });
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
         let opened = deckcraft_engine::cmd::file::loaded_file(shown, bytes).and_then(|mut f| {
-            // `file.adopt` keeps the path only for a native file; a name the page didn't send
-            // for a presentation must not become one.
-            f.native &= named;
+            // `file.adopt` only retains a presentation path when the page supplied such a name.
+            if !named {
+                f.format = None;
+            }
             let token = self.session.stage_loaded(f);
             self.session.execute("file.adopt", &json!({"path": shown, "token": token}))
         });
@@ -553,19 +652,32 @@ impl SlideApp {
     }
 
     /// Act on requests commands left for the UI.
-    /// Drain UI requests; returns the first start refusal so the initiating command reports it.
-    pub(super) fn drain_requests(&mut self) -> Option<String> {
-        let mut refusal = None;
+    pub(super) fn drain_requests(&mut self) {
         for r in std::mem::take(&mut self.session.ui_requests) {
             match r {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
                 UiRequest::StartShow { from, record, preview } => {
-                    if let Err(problem) = self.start_show_request(from, record, preview) {
-                        if refusal.is_none() {
-                            refusal = Some(problem.clone());
+                    if self.audio_recording() && (record || preview) {
+                        self.set_status("Stop or cancel the audio recording first: it owns the microphone");
+                        continue;
+                    }
+                    if record && deckcraft_engine::file_access::current().is_some() {
+                        self.set_status("Microphone recording is not available to agent requests: start it in the app");
+                        continue;
+                    }
+                    let presenter = if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                    if self.try_start_show_with(from, false, presenter).is_err() {
+                        continue;
+                    }
+                    let now = self.frame_time;
+                    if let Some(show) = self.show.as_mut() {
+                        show.recording_preview = preview;
+                        show.record = record && !preview;
+                        if show.record {
+                            show.start_record_view(now);
+                            crate::show::start_show_mic(&mut self.services.mic, show);
                         }
-                        self.set_status(problem);
                     }
                 }
                 UiRequest::CameraPreview { on, device } => {
@@ -578,53 +690,20 @@ impl SlideApp {
                         self.save_as_dialog("deckcraft");
                     }
                 }
-                UiRequest::Media { action, shape, ms } => {
+                UiRequest::Media { action, shape, ms, selection } => {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
-                    // The command resolved `shape` on the editor's slide, also while a show runs.
-                    if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
-                        self.media.request(uid, &doc, slide, &action, (shape, ms), owner);
+                    // The command resolved `shape` on the editor's slide when it ran, also while a
+                    // show runs; a slide or selection change after it in the same batch doesn't
+                    // move it.
+                    if let Some((uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) {
+                        self.media.request(uid, &doc, selection.slide, &action, (shape, ms), owner);
+                        if owner == media::Owner::Editor {
+                            self.note_editor_media(shape, &selection);
+                        }
                     }
                 }
             }
         }
-        refusal
-    }
-
-    /// Carry out an engine start request for the window: refuse while an open take owns the show
-    /// or an audio recording owns the microphone; recording starts synchronously on the current
-    /// clock (with the show lifecycle anchored), playback starts on its next pass.
-    fn start_show_request(&mut self, from: usize, record: bool, preview: bool) -> Result<(), String> {
-        if self.audio_recording() && (record || preview) {
-            return Err("Stop or cancel the audio recording first: it owns the microphone".into());
-        }
-        self.refuse_open_take()?;
-        let raw = self.current_frame_now();
-        self.start_show(from, false);
-        let mut show = self.show.take().ok_or_else(|| "no presentation open".to_string())?;
-        show.recording_preview = preview;
-        show.record = record && !preview;
-        if show.record {
-            show.presenter_start = crate::show::PresenterStart::Off;
-        }
-        let result = if show.record {
-            let now = show.clock(raw);
-            let doc = show
-                .doc_uid
-                .and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid))
-                .map(|d| d.doc.clone())
-                .or_else(|| self.session.active().map(|d| d.doc.clone()));
-            match doc {
-                Some(doc) => {
-                    show.start_now(&doc, now);
-                    crate::show::record::control_now(self, &mut show, crate::show::record::RecordControl::Toggle, now).map(|_| ())
-                }
-                None => Err("no presentation open".to_string()),
-            }
-        } else {
-            Ok(())
-        };
-        self.show = Some(show);
-        result
     }
 
     /// Apply a drop at the place captured by the pass that receives its bytes.
@@ -639,7 +718,7 @@ impl SlideApp {
         };
         let place = match d.selection.target {
             Target::Slides => match d.current_slide() {
-                Some(s) => FilePlace::Slide { id: s.id, instance: s.instance_id() },
+                Some(s) => FilePlace::Slide(s.id),
                 None => FilePlace::Unspecified,
             },
             Target::Master { master } => match d.doc.masters.get(master) {
@@ -659,7 +738,7 @@ impl SlideApp {
     }
 
     /// True when the user is still looking at the place this request captured.
-    fn viewing_target(&self, target: &FileTarget) -> bool {
+    pub(crate) fn viewing_target(&self, target: &FileTarget) -> bool {
         let FileTarget::Document { doc, place } = target else {
             return false;
         };
@@ -670,9 +749,7 @@ impl SlideApp {
             return false;
         }
         match place {
-            FilePlace::Slide { id, instance } => {
-                d.selection.target == Target::Slides && d.current_slide().is_some_and(|s| s.id == *id && s.instance_id() == *instance)
-            }
+            FilePlace::Slide(id) => d.selection.target == Target::Slides && d.current_slide().is_some_and(|s| s.id == *id),
             FilePlace::Master(id) => {
                 matches!(d.selection.target, Target::Master { master } if d.doc.masters.get(master).is_some_and(|m| m.id == *id))
             }
@@ -686,7 +763,7 @@ impl SlideApp {
     }
 
     fn apply_external_file(&mut self, operation: FileOperation, target: FileTarget, name: &str, bytes: &[u8]) {
-        let (cmd, mut params, picture) = match operation {
+        let (cmd, mut params, picture, slides) = match operation {
             FileOperation::Apply(purpose) => {
                 let cmd = match command_for(purpose, name, bytes) {
                     Ok(cmd) => cmd,
@@ -700,9 +777,9 @@ impl SlideApp {
                 } else {
                     json!({})
                 };
-                (cmd.to_string(), params, false)
+                (cmd.to_string(), params, false, Vec::new())
             }
-            FileOperation::Command { purpose, command, params } => (command, params, purpose == "picture"),
+            FileOperation::Command { purpose, command, params, slides } => (command, params, purpose == "picture", slides),
             FileOperation::Reuse { keep } => {
                 self.begin_reuse_bytes(name, bytes, keep, target);
                 return;
@@ -720,10 +797,10 @@ impl SlideApp {
         if picture {
             params["picture"] = params["data"].clone();
         }
-        let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd)) {
+        let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params)
+            self.execute_on_target(&target, name, &cmd, &params, &slides).map(|_| ())
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
@@ -733,26 +810,26 @@ impl SlideApp {
         self.drain_requests();
     }
 
-    /// Run `cmd` on the document and slide captured for the request, then put the view back
-    /// if the user has since moved. A missing document or slide cancels the file.
-    pub(crate) fn execute_on_target(&mut self, target: &FileTarget, name: &str, cmd: &str, params: &Value) -> Result<(), String> {
+    /// Run on the captured place and slide selection, restoring the user's current view afterward.
+    /// A missing document or slide cancels the file. Returns the command's result.
+    pub(crate) fn execute_on_target(
+        &mut self,
+        target: &FileTarget,
+        name: &str,
+        cmd: &str,
+        params: &Value,
+        slides: &[deckcraft_model::SlideId],
+    ) -> Result<Value, String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
-            return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
+            return self.session.execute(cmd, params).map_err(|e| e.to_string());
         };
         let Some(idx) = self.session.documents().iter().position(|d| d.uid == *doc) else {
             return Err(format!("{name} was not applied: the presentation it was chosen for is closed"));
         };
         let view = self.session.active_index();
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
-        // The slide the saved selection names by identity: an insertion before it shifts its
-        // index, so resolving the index again after the command keeps the user on the same slide.
-        let saved_slide = saved
-            .as_ref()
-            .filter(|sel| sel.target == Target::Slides)
-            .and_then(|sel| self.session.documents().get(idx).and_then(|d| d.doc.slides.get(sel.slide).map(|slide| slide.id)));
-        // Whether the user has moved away from the place the file was chosen for.
-        let moved = self.capture_file_target() != *target;
+        let viewed = self.session.documents().get(idx).and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| s.id);
         self.session.set_active(idx);
         let located = match self.locate_place(place) {
             Ok(located) => located,
@@ -765,32 +842,21 @@ impl SlideApp {
             st.selection.target = located.target;
             if let Some(slide) = located.slide {
                 st.selection.slide = slide;
-                st.selection.slides.clear();
+                st.selection.slides = slides.iter().copied().filter(|id| st.doc.slide(*id).is_some()).collect();
             }
             st.selection.shapes.clear();
             st.selection.text = None;
             st.selection.cells = None;
         }
-        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
-        // On failure nothing changed: put the target document's selection back even when the user
-        // stayed at the captured place. On success a background result restores the target
-        // document's saved selection before switching back, and a moved view restores it too;
-        // only a same-place success keeps the command's own selection for the next step.
-        if result.is_err() || view != Some(idx) || moved {
-            if let Some(mut sel) = saved {
-                if let Some(id) = saved_slide
-                    && let Some(slide) = self.session.documents().get(idx).and_then(|d| d.doc.slide_index(id))
-                {
-                    sel.slide = slide;
-                }
-                if let Some(st) = self.session.active_mut() {
-                    st.selection = sel;
-                }
+        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
+        if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
+            // Restore A before reactivating B; insertion can have shifted A's viewed slide.
+            if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
+                sel.slide = i;
             }
-            if view != Some(idx) {
-                self.restore_file_view(view);
-            }
+            st.selection = sel;
         }
+        self.restore_file_view(view);
         result
     }
 
@@ -821,12 +887,8 @@ impl SlideApp {
     fn locate_place(&self, place: &FilePlace) -> Result<LocatedPlace, String> {
         let d = self.session.doc().map_err(|e| e.to_string())?;
         match place {
-            FilePlace::Slide { id, instance } => {
-                let slide = d
-                    .doc
-                    .slide_index(*id)
-                    .filter(|&i| d.doc.slides.get(i).is_some_and(|s| s.instance_id() == *instance))
-                    .ok_or_else(|| "the slide it was chosen for was deleted or replaced".to_string())?;
+            FilePlace::Slide(id) => {
+                let slide = d.doc.slide_index(*id).ok_or_else(|| "the slide it was chosen for was deleted".to_string())?;
                 Ok(LocatedPlace { target: Target::Slides, slide: Some(slide) })
             }
             FilePlace::Master(id) => {
@@ -927,54 +989,69 @@ impl SlideApp {
 
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
-        // The Alt Text pane holds a typed description the document does not have yet: it must be
-        // written before the save snapshots the document.
-        crate::panels::flush_alt_text(self);
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the save snapshots the document.
+        crate::panels::flush_alt_text(self);
+        // A script typed into the Record view is held in its draft until saved: write it before
+        // the snapshot, and report a failed write instead of dropping the text.
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            let outcome = SaveOutcome::Failed(reason);
+            self.save_settled(uid, None, outcome.clone());
+            return outcome;
+        }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());
-            self.save_settled(uid, outcome.clone());
+            self.save_settled(uid, None, outcome.clone());
             return outcome;
         };
         let snapshot = d.doc.clone();
         let mut own = d.path.clone();
-        let title = d.title();
-        let (name, format, refused) = save_target(own.as_deref(), &title);
+        let (name, format, refused) = save_target(d);
         if let Some(original) = refused {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
             let ext = Path::new(&name).extension().unwrap_or_default().to_string_lossy();
-            self.set_status(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
+            self.set_status_message(crate::i18n::Message::Fmt(
+                "DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}",
+                vec![("original", original.to_string()), ("ext", ext.to_string())],
+            ));
             own = None;
         }
         let bytes = match save_bytes(&snapshot, format) {
             Ok(bytes) => bytes,
             Err(e) => {
                 let outcome = self.file_failure(e.to_string());
-                self.save_settled(uid, outcome.clone());
+                self.save_settled(uid, None, outcome.clone());
                 return outcome;
             }
         };
         if !self.host.files().browser_saves()
             && let Some(path) = own.as_ref()
         {
-            let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
-            let transfer =
-                SaveTransfer { snapshot: Some(snapshot), files: vec![(name, bytes)], write_on_answer: true, save_as: false, batch: batch.clone() };
+            let batch =
+                Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, failure: None, instance: None, deferred: false }));
+            let transfer = SaveTransfer {
+                source: SaveSource::Document(snapshot),
+                files: vec![(name, bytes)],
+                write_on_answer: true,
+                save_as: false,
+                batch: batch.clone(),
+            };
             self.finish_save(transfer, Picked::Saved { path: PathBuf::from(path), file_type: None });
             return batch.borrow().outcome.clone();
         }
-        self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
+        self.submit_save(uid, SaveSource::Document(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
     }
 
     /// Delivers terminal outcomes to the closing pump, which owns all guard transitions.
-    pub(crate) fn save_settled(&mut self, uid: u64, outcome: SaveOutcome) {
+    pub(crate) fn save_settled(&mut self, uid: u64, snapshot: Option<Arc<Presentation>>, outcome: SaveOutcome) {
         if !matches!(outcome, SaveOutcome::Pending)
             && let Some(closing) = self.dialogs.closing.as_mut()
         {
-            closing.settle(uid, outcome);
+            closing.settle(uid, snapshot, outcome);
         }
     }
 
@@ -988,8 +1065,11 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
-    fn document_save_pending(&self, uid: u64) -> bool {
-        self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && s.batch.borrow().uid == uid))
+    /// Whether a save of `uid` is already waiting; closing must not accept its older snapshot.
+    pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
+        self.pending_files
+            .iter()
+            .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
     }
 
     fn file_failure(&mut self, reason: String) -> SaveOutcome {
@@ -997,10 +1077,19 @@ impl SlideApp {
         SaveOutcome::Failed(reason)
     }
 
+    /// A save of `name` that failed with `error`: the status bar shows the message in the interface
+    /// language, and the outcome and the control channel keep the English text (#2110).
+    fn save_failure(&mut self, name: &str, error: String) -> SaveOutcome {
+        let message = crate::i18n::Message::Fmt("Couldn't save {name}: {error}", vec![("name", name.to_owned()), ("error", error)]);
+        let reason = message.english();
+        self.set_status_message(message);
+        SaveOutcome::Failed(reason)
+    }
+
     fn submit_save(
         &mut self,
         uid: u64,
-        snapshot: Option<Arc<Presentation>>,
+        source: SaveSource,
         files: Vec<(String, Vec<u8>)>,
         suggested: &str,
         save_as: bool,
@@ -1014,6 +1103,7 @@ impl SlideApp {
             uid,
             remaining: if browser { files.len() } else { 1 },
             outcome: SaveOutcome::Saved,
+            failure: None,
             instance,
             deferred: false,
         }));
@@ -1025,12 +1115,15 @@ impl SlideApp {
         let mut tickets = Vec::new();
         if browser {
             for (name, bytes) in files {
-                let ticket = self.host.files().save(request(&name), bytes);
+                // The page's confirmation of a presentation's save is bound to this document now, at
+                // post time; a copy (no origin) is done once the page took it.
+                let origin = source.origin(uid);
+                let ticket = save_origin::posting(origin, || self.host.files().save(request(&name), bytes));
                 self.pending_files.push(PendingFile {
                     ticket,
                     target,
                     operation: FileOperation::Save(SaveTransfer {
-                        snapshot: snapshot.clone(),
+                        source: source.clone(),
                         files: vec![(name, Vec::new())],
                         write_on_answer: false,
                         save_as,
@@ -1040,11 +1133,25 @@ impl SlideApp {
                 tickets.push(ticket);
             }
         } else {
-            let ticket = self.host.files().pick(request(suggested));
+            let mut request = request(suggested);
+            if source.document_snapshot().is_some()
+                && let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid)
+                && let Some(origin) = &doc.powerpoint_source_directory
+            {
+                let directory = doc
+                    .path
+                    .as_deref()
+                    .filter(|path| presentation_save_format(path).is_some())
+                    .and_then(|path| std::path::absolute(path).ok())
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| origin.clone());
+                request = request.directory(directory);
+            }
+            let ticket = self.host.files().pick(request);
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { snapshot, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer { source, files, write_on_answer: true, save_as, batch: batch.clone() }),
             });
             tickets.push(ticket);
         }
@@ -1068,43 +1175,61 @@ impl SlideApp {
         let outcome = match picked {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
-                    if records && let Some(snapshot) = transfer.snapshot.as_ref() {
-                        mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
-                            .map_err(|e| e.to_string())?;
-                        let path = path.to_string_lossy().to_string();
-                        self.ui.recent.retain(|p| p != &path);
-                        self.ui.recent.insert(0, path);
+                    if records && let Some(snapshot) = transfer.source.document_snapshot() {
+                        let file = path.to_string_lossy().to_string();
+                        if self.host.files().saves_to_page() && presentation_save_format(&file) == Some("deckcraft") {
+                            // The page hosting the app took the bytes: this is the file from now on, but the
+                            // presentation counts as saved only once the page confirms it stored them.
+                            self.session.set_saved_path(uid, file.clone());
+                        } else {
+                            mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(file.clone())).map_err(|e| e.to_string())?;
+                        }
+                        self.ui.recent.retain(|p| p != &file);
+                        self.ui.recent.insert(0, file);
                         self.ui.recent.truncate(RECENT_MAX);
                     }
                     Ok(())
                 });
                 match result {
                     Ok(()) => {
-                        self.set_status(format!("Saved {}", path.display()));
+                        self.set_status_message(crate::i18n::Message::Fmt("Saved {name}", vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
                     }
-                    Err(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+                    Err(e) => self.save_failure(name, e.to_string()),
                 }
             }
             Picked::Downloaded(name) => {
-                self.set_status(format!("Downloaded {name}"));
+                self.set_status_message(crate::i18n::Message::Fmt("Downloaded {name}", vec![("name", name.to_string())]));
                 SaveOutcome::Downloaded
             }
-            Picked::Failed(e) | Picked::Unavailable(e) => self.file_failure(format!("Couldn't save {name}: {e}")),
+            Picked::Failed(e) | Picked::Unavailable(e) => self.save_failure(name, e.to_string()),
             Picked::Cancelled => SaveOutcome::Cancelled,
-            _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
+            _ => self.save_failure(name, "the picker did not return a save result".into()),
         };
-        if transfer.snapshot.is_some() {
-            self.save_settled(uid, outcome.clone());
+        if transfer.source.document_snapshot().is_some() {
+            self.save_settled(uid, transfer.source.document_snapshot().cloned(), outcome.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            match &outcome {
+                SaveOutcome::Failed(reason) => super::super::dialogs::save_failure::record(self, uid, reason.clone()),
+                SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
+                SaveOutcome::Cancelled | SaveOutcome::Pending => {}
+            }
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
+        if matches!(outcome, SaveOutcome::Failed(_)) && !matches!(batch.outcome, SaveOutcome::Failed(_)) {
+            batch.failure = self.status_message.clone();
+        }
         batch.outcome = match (&batch.outcome, &outcome) {
             (SaveOutcome::Failed(_), _) | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::Downloaded) => batch.outcome.clone(),
             (_, SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => outcome,
             (SaveOutcome::Downloaded, _) => SaveOutcome::Downloaded,
             _ => outcome,
         };
+        // The status names the failure the outcome does, not the last file's result.
+        if let Some(failure) = batch.failure.clone() {
+            self.set_status_message(failure);
+        }
         if batch.remaining == 0
             && batch.deferred
             && succeeded(&batch.outcome)
@@ -1130,12 +1255,15 @@ impl SlideApp {
                 path.to_path_buf()
             };
             let encoded;
-            let bytes = match &transfer.snapshot {
-                Some(snapshot) => {
-                    // A document is never written under a name whose type DeckCraft can't write
-                    // (a Save As typed back to .pptm): its bytes would not be that type.
-                    let format = writable_format_for_path(&out.to_string_lossy()).ok_or_else(|| {
-                        format!("DeckCraft can't save the file type of {}; it saves as .{}", out.display(), WRITABLE_EXTENSIONS.join(", ."))
+            let bytes = match &transfer.source {
+                SaveSource::Document(snapshot) => {
+                    let format = presentation_save_format(&out.to_string_lossy()).ok_or_else(|| {
+                        let allowed = WRITABLE_EXTENSIONS.iter().copied().filter(|format| is_presentation_save_format(format)).collect::<Vec<_>>();
+                        format!(
+                            "DeckCraft can't save the file type of {} as a presentation. Choose .{} or use Export to make a copy.",
+                            out.display(),
+                            allowed.join(", .")
+                        )
                     })?;
                     if format == format_for_path(name) {
                         bytes
@@ -1145,31 +1273,38 @@ impl SlideApp {
                         &encoded
                     }
                 }
-                None => bytes,
+                // Only a .txt outline needs CRLF. Keep LF when the desktop picker gives it another name.
+                SaveSource::Outline(snapshot) if format_for_path(&out.to_string_lossy()) != "txt" => {
+                    encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
+                    &encoded
+                }
+                SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
-            self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+            let origin = transfer.source.origin(transfer.batch.borrow().uid);
+            save_origin::posting(origin, || self.host.files().write(&out, bytes, intent)).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
 }
 
-/// The file name Save writes or suggests for a document at `path` titled `title`, the format it
-/// is written in, and, when the file at `path` is of a type DeckCraft can't write, that file's
-/// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
-/// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
-pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
-    let Some(current) = path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
-        let name = format!("{title}.deckcraft");
-        let format = format_for_path(&name);
-        return (name, format, None);
+/// The name and format for Save, plus the original filename when it needs a separate destination.
+/// If the original suffix cannot be written, use the detected family to suggest a copy.
+pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static str, Option<String>) {
+    use deckcraft_engine::cmd::file::OpenedFileFormat;
+
+    let Some(current) = doc.path.as_deref().and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
+        return (format!("{}.deckcraft", doc.title()), "deckcraft", None);
     };
-    match writable_format_for_path(&current) {
+    match presentation_save_format(&current) {
         Some(format) => (current, format, None),
         None => {
-            let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
-            let name = format!("{title}.{ext}");
-            let format = format_for_path(&name);
-            (name, format, Some(current))
+            let format = match doc.opened_format {
+                Some(OpenedFileFormat::DeckCraft) => "deckcraft",
+                Some(OpenedFileFormat::OpenXml) => "pptx",
+                None if current.to_ascii_lowercase().ends_with(".slidecraft") => "deckcraft",
+                None => "pptx",
+            };
+            (format!("{}.{format}", doc.title()), format, Some(current))
         }
     }
 }

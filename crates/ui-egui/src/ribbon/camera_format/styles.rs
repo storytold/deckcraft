@@ -57,9 +57,11 @@ fn style_gallery(ui: &mut Ui, current: &str, enabled: bool) -> Option<&'static s
         if sel {
             painter.rect_stroke(rect.expand(1.0), CornerRadius::same(4), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
         }
-        let label = crate::tl!(st.label);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, label));
-        if resp.on_hover_text(label).clicked() && enabled {
+        if resp.has_focus() {
+            painter.rect_stroke(rect.expand(2.0), CornerRadius::same(5), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, st.label));
+        if resp.on_hover_text(st.label).clicked() && enabled {
             picked = Some(st.id);
         }
     }
@@ -127,7 +129,7 @@ fn paint_style(p: &egui::Painter, r: Rect, i: usize) {
 pub(super) fn submit_camera_shape(app: &mut SlideApp, preset: &str, ids: &[u32]) {
     let draw_tool = matches!(preset, "curve" | "freeform" | "scribble");
     if draw_tool {
-        app.set_status(crate::tl!("Pick a shape preset for a Cameo"));
+        app.set_status("Pick a shape preset for a Cameo");
         return;
     }
     run(app, "shape.change", json!({"preset": preset, "ids": ids}));
@@ -153,8 +155,8 @@ mod tests {
         }
         let id = s.execute("insert.cameo", &json!({"slide": 0, "all": true})).unwrap()["id"].as_u64().unwrap();
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
-        let mut h = crate::test_harness::state_harness(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
-            app.ui.tab = "Camera Format".into()
+        let mut h = crate::test_harness::harness_ui(s, Services::default(), Harness::builder().with_size(egui::vec2(width, 900.0)), |app| {
+            app.ui.tab = "Camera Format".into();
         });
         h.run_steps(4);
         (h, ShapeId(u32::try_from(id).unwrap()))
@@ -232,30 +234,5 @@ mod tests {
         let sh = doc.shape(id).unwrap();
         assert!(sh.line.as_ref().and_then(|l| l.width).is_some(), "Camera Border gives the cameo a frame");
         assert_eq!(style_of(sh), None, "a hand-picked border is not one of the presets");
-    }
-
-    /// A colour picked from the Camera Border arrow menu becomes the remembered outline, so the
-    /// main button re-applies it instead of reversing the choice.
-    #[test]
-    fn a_border_colour_pick_is_remembered_for_the_main_button() {
-        let (mut h, id) = camera_format(1920.0, 1);
-        let accent = |h: &Harness<'_, SlideApp>| {
-            let doc = h.state().session.active().unwrap();
-            let sh = doc.shape(id).unwrap();
-            matches!(
-                sh.line.as_ref().and_then(|l| l.fill.as_ref()),
-                Some(deckcraft_model::Fill::Solid { color })
-                    if matches!(color.base, deckcraft_model::ColorBase::Scheme { slot: deckcraft_model::SchemeSlot::Accent1 })
-            )
-        };
-        h.get_by_label("Camera Border options").click();
-        h.run_steps(2);
-        h.get_by_label("Color accent1").click();
-        h.run_steps(2);
-        assert_eq!(h.state().last_outline, json!("accent1"), "the picked colour is remembered");
-        assert!(accent(&h), "the border uses the picked colour");
-        h.get_by_label("Camera Border").click();
-        h.run_steps(2);
-        assert!(accent(&h), "Camera Border re-applies the picked colour instead of reversing it");
     }
 }

@@ -18,10 +18,7 @@ pub(crate) enum FilePurpose {
 /// the browser is still reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilePlace {
-    Slide {
-        id: SlideId,
-        instance: u64,
-    },
+    Slide(SlideId),
     Master(MasterId),
     Layout {
         master: MasterId,
@@ -78,6 +75,8 @@ pub struct UiState {
     /// Set Up Slide Show ▸ Keep mouse cursor visible: full-screen shows never hide a still pointer,
     /// for decks with clickable choices (#1445).
     pub show_keep_cursor: bool,
+    /// Play transitions automatically when selecting them or their effect options (#1655).
+    pub auto_preview_transitions: bool,
     pub ui_scale: f32,
     /// Format Shape pane: tab (`fill`, `effects`, `size`, `picture`, `text`).
     pub format_tab: String,
@@ -101,27 +100,17 @@ pub struct UiState {
     pub language: String,
 }
 
-/// The shape tree an Alt Text draft belongs to. Masters and layouts are kept by stable id so
-/// deleting or reordering another tree cannot make the draft commit to a different one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AltTextTree {
-    Slides,
-    Master(MasterId),
-    Layout { master: MasterId, layout: LayoutId },
-    Handout,
-    NotesMaster,
-}
-
 /// A description typed into the Alt Text pane, with the text the document held when typing
 /// started: an undo or another edit replaces the draft instead of overwriting it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AltTextDraft {
     pub uid: u64,
     pub shape: u32,
-    /// The shape tree the draft was typed in (slides, a master, a layout, handout or notes).
-    pub target: AltTextTree,
-    /// The slide the draft was typed on when `target` is `Slides`.
-    pub slide: Option<SlideId>,
+    /// The shape tree the object was selected in: slides, or a master/layout.
+    pub target: Target,
+    /// The slide whose tree contains the object, when `target` is `Slides` (or the current
+    /// slide index for a master selection).
+    pub slide: usize,
     pub base: String,
     pub text: String,
 }
@@ -150,6 +139,7 @@ impl Default for UiState {
             presenter_view: true,
             show_keep_cursor: false,
             ui_scale: 1.0,
+            auto_preview_transitions: true,
             format_tab: "fill".into(),
             smartart_row: 0,
             grayscale: false,

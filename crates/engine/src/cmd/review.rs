@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use deckcraft_geom::Xfrm;
+use deckcraft_model::resolve::{self, Ctx};
+use deckcraft_model::text::{Action, Hyperlink, TextBody};
 use deckcraft_model::{Comment, InkStroke, LaserSample, LaserTrace, MediaClip, Rgba, Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
@@ -12,6 +14,8 @@ use super::{
     is_recorded_ink, mark_recorded, ok, opt_usize_param, recording_tag, str_param, usize_param,
 };
 use crate::{Result, Session, Target, UiRequest};
+
+mod spatial_order;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -146,7 +150,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Record Laser",
             ["Slide Show", "Record"],
             None,
-            "{points: [[x, y, tMs]], index?: slide, color?: [r, g, b]} → replaces the slide's laser trace",
+            "{points: [[x, y, tMs, hidden?]], index?: slide, color?: [r, g, b]} → replaces the slide's laser trace",
             has_slide,
             laser
         ),
@@ -187,6 +191,7 @@ pub fn specs() -> Vec<CommandSpec> {
             clear_narration_all
         ),
         cmd!(
+            discover has_recording,
             "show.clearRecording",
             "Clear Recording",
             ["Record", "Edit"],
@@ -348,10 +353,7 @@ fn neighbour(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
     Ok(json!({"slide": slide, "index": index, "text": text}))
 }
 
-/// Whether alternative text is a picture's file name and nothing else: one word ending in a
-/// picture file's extension (`IMG_2041.png`, `C:\\photos\\a.JPG`), a spaced name with a file
-/// name's shape (`Screenshot 2024 at 10.00.png`), or the exact name of the file the picture
-/// came from, spaces and all.
+/// The picture file extensions an alt text may end in.
 const PICTURE_EXTENSIONS: [&str; 15] = ["png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "svg", "emf", "wmf", "heic", "avif", "ico"];
 
 /// Containers Insert Video and Insert Audio take, so a clip's default alt text (its file name,
@@ -364,6 +366,10 @@ const MEDIA_EXTENSIONS: [&str; 28] = [
     "flac", "ogg", "oga", "opus", "wma", "mka", "weba", "caf",
 ];
 
+/// Whether alternative text is a picture's file name and nothing else: one word ending in a
+/// picture file's extension (`IMG_2041.png`, `C:\\photos\\a.JPG`), a spaced name with a file
+/// name's shape (`Screenshot 2024 at 10.00.png`), or the exact name of the file the picture
+/// came from, spaces and all.
 fn is_file_name(alt: &str, file: Option<&str>) -> bool {
     is_file_name_with(alt, file, &PICTURE_EXTENSIONS, &[&PICTURE_EXTENSIONS])
 }
@@ -476,14 +482,95 @@ fn alt_is_file_name(doc: &deckcraft_model::Presentation, sh: &deckcraft_model::S
     is_file_name(&sh.descr, file) || (matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)) && is_media_file_name(&sh.descr, file))
 }
 
+fn raw_web_url(label: &str) -> bool {
+    let Some((scheme, rest)) = label.split_once("://") else { return false };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && rest.split(['/', '?', '#']).next().is_some_and(|host| !host.is_empty())
+        && !rest.contains(char::is_whitespace)
+}
+
+fn non_descriptive_link(label: &str) -> bool {
+    let label = label.trim();
+    if raw_web_url(label) {
+        return true;
+    }
+    let phrase = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    ["here", "click here", "link", "more", "read more"].iter().any(|generic| phrase.eq_ignore_ascii_case(generic))
+}
+
+fn non_descriptive_link_count(text: &TextBody, ctx: Option<&Ctx<'_>>, sh: &Shape, mut shape_link: Option<&Action>) -> usize {
+    let mut count = 0;
+    let mut report = |label: &str, link: Option<&Hyperlink>| {
+        let navigates = |link: &&Hyperlink| matches!(link.action, Action::Url { .. } | Action::Slide { .. });
+        if let Some(link) = link.filter(navigates).filter(|_| non_descriptive_link(label)) {
+            count += 1;
+            // The same destination already has a finding on the visible text.
+            if shape_link == Some(&link.action) {
+                shape_link = None;
+            }
+        }
+    };
+    let mut label = String::new();
+    for paragraph in &text.paragraphs {
+        let style_link = ctx.and_then(|ctx| resolve::level_style(ctx, sh, paragraph.level).run.link);
+        let own_list_link = || text.list_style.level(paragraph.level).and_then(|style| style.run.link.as_ref());
+        let default_link = paragraph.def_props.link.as_ref().or(style_link.as_ref()).or_else(own_list_link);
+        let mut link = None;
+        for run in &paragraph.runs {
+            let content = run.content();
+            if content.is_empty() {
+                continue;
+            }
+            let effective_link = run.props.link.as_ref().or(default_link);
+            if link != effective_link {
+                report(&label, link);
+                label.clear();
+                link = effective_link;
+            }
+            if link.is_some() {
+                label.push_str(content);
+            }
+        }
+        report(&label, link);
+        label.clear();
+    }
+    count + usize::from(shape_link.is_some())
+}
+
+fn shape_text_link_count(sh: &Shape, ctx: Option<&Ctx<'_>>) -> usize {
+    let Some(text) = &sh.text else { return 0 };
+    let shape_link = sh.click.as_ref().map(|link| &link.action).filter(|action| {
+        matches!(sh.kind, ShapeKind::Shape) && matches!(action, Action::Url { .. } | Action::Slide { .. }) && non_descriptive_link(&text.text())
+    });
+    non_descriptive_link_count(text, ctx, sh, shape_link)
+}
+
 fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let mut out = vec![];
     for (i, sl) in st.doc.slides.iter().enumerate() {
+        let ctx = Ctx::for_slide(&st.doc, sl);
         if sl.title().trim().is_empty() {
             out.push(json!({"slide": i, "issue": "Missing slide title"}));
         }
         deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+            let mut links = shape_text_link_count(sh, ctx.as_ref());
+            if let deckcraft_model::ShapeKind::Table(table) = &sh.kind {
+                links += table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .filter(|cell| !cell.is_covered() && !cell.text.is_empty())
+                    .map(|cell| {
+                        // Like the renderer, resolve cell text with its own list style and the master's other-text style.
+                        let style_shape = Shape::table_cell(TextBody { list_style: cell.text.list_style.clone(), ..Default::default() });
+                        non_descriptive_link_count(&cell.text, ctx.as_ref(), &style_shape, None)
+                    })
+                    .sum::<usize>();
+            }
+            for _ in 0..links {
+                out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Link text is not descriptive"}));
+            }
             let needs_alt = matches!(
                 sh.kind,
                 deckcraft_model::ShapeKind::Picture { .. }
@@ -498,9 +585,15 @@ fn accessibility(s: &mut Session, _p: &Value) -> Result<Value> {
                 // a screen reader would then say (#2224, #2549).
                 out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Alternative text is a file name"}));
             }
+            if matches!(&sh.kind, deckcraft_model::ShapeKind::Table(table) if !table.first_row) {
+                out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": "Table has no header row"}));
+            }
         });
-        // Low-contrast text against the slide background.
-        if let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&st.doc, sl) {
+        if let Some(ctx) = ctx {
+            if let Some(sh) = spatial_order::first_out_of_order(&ctx, &sl.shapes) {
+                out.push(json!({"slide": i, "shape": sh.id, "name": sh.name, "issue": spatial_order::ISSUE}));
+            }
+            // Low-contrast text against the slide background.
             let bg = match deckcraft_model::resolve::background(&ctx, Some(sl)) {
                 (deckcraft_model::Fill::Solid { color }, ph) => Some(ctx.color(&color, ph)),
                 _ => None,
@@ -1305,7 +1398,8 @@ fn laser_points(p: &Value) -> Result<Vec<LaserSample>> {
             .get(2)
             .and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x.round().clamp(0.0, 3_600_000.0) as u64)))
             .unwrap_or(0);
-        out.push(LaserSample { x, y, t_ms: t.min(3_600_000) as u32 });
+        let hidden = a.get(3).and_then(Value::as_bool).unwrap_or(false);
+        out.push(LaserSample { x, y, t_ms: t.min(3_600_000) as u32, hidden });
     }
     out.sort_by_key(|p| p.t_ms);
     Ok(out)
@@ -1318,6 +1412,17 @@ fn with_all(p: &Value) -> Value {
         q
     } else {
         json!({"all": true})
+    }
+}
+
+/// The same request without the `all` flag, so an explicit scope stays authoritative.
+fn without_all(p: &Value) -> Value {
+    let mut q = p.clone();
+    if let Some(obj) = q.as_object_mut() {
+        obj.remove("all");
+        q
+    } else {
+        Value::Null
     }
 }
 
@@ -1462,103 +1567,11 @@ fn narration_ids(shapes: &[Shape]) -> Vec<(ShapeId, deckcraft_model::MediaId, Op
     out
 }
 
-fn shapes_use_media(shapes: &[Shape], id: deckcraft_model::MediaId) -> bool {
-    let mut used = false;
-    deckcraft_model::walk(shapes, &mut |sh, _| {
-        if shape_uses_media(sh, id) {
-            used = true;
-        }
-    });
-    used
-}
-
 fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId) -> bool {
-    // The shared reference walk covers shape fills, table-cell pictures, notes and the rest of
-    // the model, including refs the older local walk below does not name.
-    if crate::media_refs::presentation_media(doc).contains(&id) {
-        return true;
-    }
-    if doc.embedded_fonts.iter().any(|f| f.faces().contains(&Some(id))) {
-        return true;
-    }
-    for sl in &doc.slides {
-        if sl.transition.as_ref().is_some_and(|t| t.sound == Some(id))
-            || sl.animations.iter().any(|a| a.sound == Some(id))
-            || bg_uses(sl.background.as_ref(), id)
-            || shapes_use_media(&sl.shapes, id)
-        {
-            return true;
-        }
-    }
-    for m in &doc.masters {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-        for l in &m.layouts {
-            if bg_uses(l.background.as_ref(), id) || shapes_use_media(&l.shapes, id) {
-                return true;
-            }
-        }
-    }
-    for m in [doc.notes_master.as_ref(), doc.handout_master.as_ref()].into_iter().flatten() {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-    }
-    false
-}
-
-fn shape_uses_media(sh: &Shape, id: deckcraft_model::MediaId) -> bool {
-    // A hyperlink sound (`a:snd`) is written from the media item: clearing narration must not
-    // drop the bytes out from under the surviving click/hover action.
-    if sh.click.as_ref().is_some_and(|h| h.sound == Some(id)) || sh.hover.as_ref().is_some_and(|h| h.sound == Some(id)) {
-        return true;
-    }
-    if let Some(t) = &sh.text {
-        for p in &t.paragraphs {
-            if matches!(p.props.bullet, Some(deckcraft_model::text::Bullet::Picture { media }) if media == id) {
-                return true;
-            }
-            // A text run's own click/hover action can play a sound (`a:snd` on the run's
-            // hyperlink): the same shared-bytes rule as the shape's own actions applies.
-            if p.runs
-                .iter()
-                .any(|r| r.props.link.as_ref().is_some_and(|h| h.sound == Some(id)) || r.props.hover.as_ref().is_some_and(|h| h.sound == Some(id)))
-            {
-                return true;
-            }
-        }
-    }
-    if sh.cameo.as_ref().and_then(|c| c.recorded) == Some(id) {
-        return true;
-    }
-    if let ShapeKind::Table(tb) = &sh.kind {
-        // A table cell keeps its text in the row's cells, not in the shape's own body: a
-        // run-level click/hover sound (`a:snd`) there shares the media item the same way.
-        let cell_uses = tb.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.text.paragraphs.iter()).any(|p| {
-            p.runs
-                .iter()
-                .any(|r| r.props.link.as_ref().is_some_and(|h| h.sound == Some(id)) || r.props.hover.as_ref().is_some_and(|h| h.sound == Some(id)))
-        });
-        if cell_uses {
-            return true;
-        }
-    }
-    match &sh.kind {
-        ShapeKind::Media(c) => c.media == id || c.poster == Some(id),
-        // An artistic effect's original is still needed to change or remove the effect
-        // (and to write `a14:imgLayer` on export); dropping it breaks Reset Picture.
-        ShapeKind::Picture { fill } => fill.media == id || fill.artistic.as_ref().is_some_and(|a| a.original == id),
-        // A part and a narration clip can share one media item when their bytes are identical:
-        // both must count as users, or cleanup drops the part's bytes with the clip.
-        ShapeKind::Opaque { preview, parts, .. } => *preview == Some(id) || parts.iter().any(|(_, _, media)| *media == id),
-        ShapeKind::Model3d { media, poster } => *media == id || *poster == Some(id),
-        _ => false,
-    }
-}
-
-fn bg_uses(bg: Option<&deckcraft_model::Background>, id: deckcraft_model::MediaId) -> bool {
-    matches!(bg, Some(deckcraft_model::Background::Fill { fill: deckcraft_model::style::Fill::Picture(p) }) if p.media == id)
+    let mut used = false;
+    // The shared visitor covers a Cameo's recorded clip on slides, layouts and masters.
+    crate::media_refs::visit_presentation(doc, &mut |m: &deckcraft_model::MediaId| used |= *m == id);
+    used
 }
 
 /// The slides a recording command applies to: `scope: "current"|"all"`, or the old `all: true`
@@ -1574,14 +1587,7 @@ fn recording_scope(s: &Session, p: &Value, id: &str) -> Result<Vec<usize>> {
     match p.get("scope").filter(|v| !v.is_null()) {
         None => slide_scope(s, p, id),
         Some(Value::String(scope)) if scope == "all" => slide_scope(s, &with_all(p), id),
-        Some(Value::String(scope)) if scope == "current" => {
-            // An explicit current scope wins over the legacy all flag.
-            let mut q = p.clone();
-            if let Some(obj) = q.as_object_mut() {
-                obj.remove("all");
-            }
-            slide_scope(s, &q, id)
-        }
+        Some(Value::String(scope)) if scope == "current" => slide_scope(s, &without_all(p), id),
         Some(_) => Err(bad(id, "scope must be \"current\" or \"all\"")),
     }
 }
@@ -1594,22 +1600,7 @@ fn shape_media_ids(sh: &Shape) -> Vec<deckcraft_model::MediaId> {
     {
         out.push(m);
     }
-    match &sh.kind {
-        ShapeKind::Media(c) => {
-            out.push(c.media);
-            out.extend(c.poster);
-        }
-        ShapeKind::Picture { fill } => out.push(fill.media),
-        ShapeKind::Opaque { preview, parts, .. } => {
-            out.extend(*preview);
-            out.extend(parts.iter().map(|(_, _, media)| *media));
-        }
-        ShapeKind::Model3d { media, poster } => {
-            out.push(*media);
-            out.extend(poster);
-        }
-        _ => {}
-    }
+    crate::media_refs::visit::shape(sh, &mut |m: &deckcraft_model::MediaId| out.push(*m));
     out
 }
 
@@ -1654,6 +1645,14 @@ fn slide_has_recording(sl: &Arc<deckcraft_model::Slide>) -> bool {
 /// when there is nothing to clear.
 pub fn deck_has_recording(doc: &deckcraft_model::Presentation) -> bool {
     doc.slides.iter().any(slide_has_recording)
+}
+
+/// Discovery/menu predicate for Clear Recording: the deck has something recorded. Dispatch keeps
+/// `has_doc` so no-op clear entries in a take's `edit.batch` still succeed.
+fn has_recording(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    let st = s.doc().map_err(|e| e.to_string())?;
+    if deck_has_recording(&st.doc) { Ok(()) } else { Err("no recording".into()) }
 }
 
 /// Enabled state of Reset to Cameo: the deck has a Cameo on some slide.
@@ -1973,6 +1972,22 @@ mod tests {
             assert!(e.contains("`from`"), "{malformed}: {e}");
         }
         assert!(s.ui_requests.is_empty(), "a refused request starts no show");
+    }
+
+    #[test]
+    fn a_malformed_from_is_refused_not_treated_as_omitted() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        for id in ["show.record", "show.preview"] {
+            let err = s.execute(id, &json!({"from": "2"})).unwrap_err();
+            assert!(err.to_string().contains("`from` is not a valid index"), "{id}: {err}");
+            assert!(s.ui_requests.is_empty(), "{id} must not start a show");
+        }
+        // Omission and `null` still start on the first slide.
+        for p in [json!({}), json!({"from": null})] {
+            let v = s.execute("show.record", &p).unwrap();
+            assert_eq!(v["from"], 0, "{p}");
+        }
     }
 
     #[test]
@@ -2342,8 +2357,11 @@ mod tests {
         let before = s.doc().unwrap().doc.slides[0].animations.len();
         let wav = tone(4000);
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
-        s.execute("show.laser", &json!({"index": 0, "points": [[30.0, 40.0, 500], [10.0, 20.0, 0], [1.0e20, 0.0, 1]], "color": [0, 180, 40]}))
-            .unwrap();
+        s.execute(
+            "show.laser",
+            &json!({"index": 0, "points": [[30.0, 40.0, 500], [10.0, 20.0, 0], [1.0e20, 0.0, 1], [0.0, 0.0, 750, true]], "color": [0, 180, 40]}),
+        )
+        .unwrap();
         let inserted = s.execute("insert.audio", &json!({"name": "tone.wav", "data": base64_encode(&wav)})).unwrap();
         let id = inserted["id"].as_u64().unwrap();
         s.execute("media.options", &json!({"autoplay": true, "ids": [id]})).unwrap();
@@ -2363,10 +2381,13 @@ mod tests {
         assert_eq!(&item.data[..], &wav[..]);
         let laser = q.slides[0].laser.as_ref().unwrap();
         assert_eq!(laser.color, Rgba::rgb(0, 180, 40));
-        assert_eq!(laser.points.len(), 2);
+        assert_eq!(laser.points.len(), 3);
         assert_eq!(laser.points[0].t_ms, 0);
         assert!((laser.points[0].x - 10.0).abs() < 0.01);
         assert_eq!(laser.points[1].t_ms, 500);
+        assert!(!laser.points[1].hidden);
+        assert_eq!(laser.points[2].t_ms, 750);
+        assert!(laser.points[2].hidden, "the laser-off event survives the PPTX round trip");
         let auto = q.slides[0]
             .shapes
             .iter()
@@ -2382,6 +2403,9 @@ mod tests {
     fn laser_replaces_and_undoes() {
         let mut s = Session::new();
         open_sample(&mut s).unwrap();
+        s.execute("show.laser", &json!({"index": 0, "points": [[1.0, 2.0, 10], [3.0, 4.0, 20], [0.0, 0.0, 25, true]]})).unwrap();
+        assert!(s.doc().unwrap().doc.slides[0].laser.as_ref().unwrap().points[2].hidden);
+        s.execute("edit.undo", &json!({})).unwrap();
         s.execute("show.laser", &json!({"index": 0, "points": [[1.0, 2.0, 10], [3.0, 4.0, 20]]})).unwrap();
         s.execute("show.laser", &json!({"index": 0, "points": [[8.0, 9.0, 30]]})).unwrap();
         let trace = s.doc().unwrap().doc.slides[0].laser.clone().unwrap();
@@ -2589,14 +2613,16 @@ mod tests {
                 )],
                 ..Default::default()
             });
-            sl.shapes.push(Shape { id, xfrm: Some(Xfrm::new(10.0, 10.0, 120.0, 40.0)), text: Some(body), ..Default::default() });
+            // A separate surviving text shape carries the hyperlink; the narration keeps its
+            // flag so Clear Narration actually reaches the media cleanup.
+            sl.shapes.push(Shape { id, name: "Link".into(), kind: ShapeKind::Shape, text: Some(body), ..Default::default() });
             Ok(())
         })
         .unwrap();
-        s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
-        assert!(narrations(&s, 0).is_empty(), "the narration clip is removed");
-        assert!(s.doc().unwrap().shape(narration).is_none(), "its shape is gone");
-        assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the surviving run's sound keeps the shared bytes");
+        let v = s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
+        assert_eq!(v["cleared"], 1, "the narration clip was removed");
+        assert!(narrations(&s, 0).is_empty(), "the narration clip is gone");
+        assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the run's sound keeps the shared bytes");
     }
     /// #1836 review: a table cell run's click sound shares narration bytes, so clearing the
     /// narration must keep the media item the cell hyperlink still points at.
@@ -2916,6 +2942,28 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_scope_wins_over_all() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let wav = tone(4000);
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
+        s.execute("show.narration", &json!({"index": 1, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+
+        // `scope: "current"` names the slide; `all` must not widen it to the whole deck.
+        let v = s.execute("show.clearRecording", &json!({"scope": "current", "all": true})).unwrap();
+        assert_eq!(v["slides"], 1, "the explicit scope keeps the command on one slide");
+        assert!(narrations(&s, 0).is_empty(), "the current slide's recording goes");
+        assert_eq!(narrations(&s, 1).len(), 1, "the other slide keeps its recording");
+
+        // Without a scope, `all` still selects the whole deck.
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
+        let v = s.execute("show.clearRecording", &json!({"all": true})).unwrap();
+        assert_eq!(v["slides"], 2, "without a scope, `all` clears every slide");
+    }
+
+    #[test]
     fn reset_cameo_drops_the_recording_and_restores_placement_per_scope() {
         let mut s = Session::new();
         open_sample(&mut s).unwrap();
@@ -3028,6 +3076,31 @@ mod accessibility_contrast_tests {
 
     fn text_shape(id: u32, name: &str, paragraphs: Vec<Paragraph>) -> Shape {
         Shape { id: ShapeId(id), name: name.into(), text: Some(TextBody { paragraphs, ..Default::default() }), ..Default::default() }
+    }
+
+    #[test]
+    fn accessibility_reports_only_the_table_without_a_header_row() {
+        let mut s = Session::with_new();
+        let table = json!({"rows": 2, "cols": 2, "data": [["Year", "Students"], ["2025", "412"]]});
+        let with_header = s.execute("insert.table", &table).unwrap()["id"].clone();
+        let without_header = s.execute("insert.table", &table).unwrap()["id"].clone();
+        s.execute("table.options", &json!({"id": with_header, "headerRow": true})).unwrap();
+        let baseline = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(baseline.as_array().unwrap().contains(&json!({"slide": 0, "issue": "Missing slide title"})));
+
+        s.execute("table.options", &json!({"id": without_header, "headerRow": false})).unwrap();
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        let (header_issues, other_issues): (Vec<_>, Vec<_>) =
+            issues.as_array().unwrap().iter().partition(|issue| issue["issue"] == "Table has no header row");
+        assert_eq!(header_issues.len(), 1, "{issues}");
+        assert_eq!(header_issues[0]["slide"], 0);
+        assert_eq!(header_issues[0]["shape"], without_header);
+        assert!(other_issues.into_iter().eq(baseline.as_array().unwrap()));
+
+        s.execute("table.options", &json!({"id": without_header, "headerRow": true})).unwrap();
+        assert_eq!(s.execute("review.accessibility", &json!({})).unwrap(), baseline);
     }
 
     #[test]
@@ -3361,8 +3434,8 @@ mod accessibility_contrast_tests {
         let doc = s.execute("document.inspect", &json!({})).unwrap();
         let media_names: Vec<&str> = doc["media"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
         assert!(
-            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
-            "the round trip renamed the media item, as it does a picture's: {doc}"
+            media_names.iter().any(|name| name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
+            "the inserted file name survives as the shape's explicit original filename: {doc}"
         );
         assert!(
             media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.wma")),
@@ -3374,5 +3447,142 @@ mod accessibility_contrast_tests {
             "the alt text survives the round trip: {slide}"
         );
         assert_eq!(file_name_issue_count(&mut s), 1, "the spaced media name is still reported after the round trip");
+    }
+
+    #[test]
+    fn accessibility_checks_the_complete_visible_label_of_each_text_link() {
+        use deckcraft_model::Table;
+        use deckcraft_model::text::{Action, Hyperlink, RunKind};
+
+        let props = RunProps {
+            link: Some(Hyperlink {
+                action: Action::Url { url: "https://example.org/syllabus".into() },
+                tooltip: String::new(),
+                highlight_click: false,
+                sound: None,
+                stop_sound: false,
+                zoom_return: None,
+            }),
+            ..Default::default()
+        };
+        let linked = |label| Run::with(label, props.clone());
+        let bold = |label| Run::with(label, RunProps { bold: Some(true), ..props.clone() });
+        let soft_break = || Run { kind: RunKind::Break, ..linked("") };
+        let mut other = linked("Read more");
+        other.props.link.as_mut().unwrap().action = Action::Url { url: "https://example.org/reading".into() };
+        let cases = [
+            (vec![linked(" HERE ")], 1),
+            (vec![bold("ClIcK "), linked("HeRe")], 1),
+            (vec![linked("Click"), soft_break(), linked("here")], 1),
+            (vec![linked("link")], 1),
+            (vec![linked("More")], 1),
+            (vec![linked("read more")], 1),
+            (vec![linked("HTTPS://"), bold("example.org/reading?term=2026")], 1),
+            (vec![linked("https://example.org/"), soft_break(), linked("reading")], 0),
+            (vec![bold("click here"), Run::new(""), linked(" for the syllabus")], 0),
+            (vec![Run::new("here"), Run::new("https://example.org/")], 0),
+            (vec![linked("https://example.org/"), bold(" is the course website")], 0),
+            (vec![linked("Here"), other.clone()], 2),
+            (vec![linked("Link"), Run::new(" / "), bold("More")], 2),
+        ];
+        let inherited_cases =
+            [(vec![Run::new("Here")], 1), (vec![Run::new("Read more about "), linked("more")], 0), (vec![Run::new("Here "), other], 2)];
+        let mut s = Session::with_new();
+        let mut expected = Vec::new();
+        s.edit(|doc, _| {
+            let sl = Arc::make_mut(doc.slides.get_mut(0).ok_or_else(|| bad("test", "no slide"))?);
+            let mut add_case = |id, kind, text, count| {
+                let name = format!("Link {id}");
+                for _ in 0..count {
+                    expected.push(json!({"slide": 0, "shape": id, "name": name, "issue": "Link text is not descriptive"}));
+                }
+                sl.shapes.push(Shape { id: ShapeId(id), name, kind, text, ..Default::default() });
+            };
+            for (index, (runs, count)) in cases.into_iter().enumerate() {
+                let text = TextBody { paragraphs: vec![Paragraph { runs, ..Default::default() }], ..Default::default() };
+                add_case(index as u32 + 10, ShapeKind::Shape, Some(text), count);
+            }
+            for (index, (runs, count)) in inherited_cases.into_iter().enumerate() {
+                let paragraph = Paragraph { runs, def_props: props.clone(), ..Default::default() };
+                let text = TextBody { paragraphs: vec![paragraph], ..Default::default() };
+                add_case(index as u32 + 40, ShapeKind::Shape, Some(text), count);
+            }
+            let mut table = Table::new(1, 2, 80.0, 20.0);
+            let cells = &mut table.rows[0].cells;
+            cells[0].grid_span = 2;
+            cells[1].h_merge = true;
+            for cell in cells {
+                cell.text.paragraphs = vec![Paragraph { runs: vec![linked("Here")], ..Default::default() }];
+            }
+            add_case(30, ShapeKind::Table(table), None, 1);
+            Ok(())
+        })
+        .unwrap();
+
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        let actual: Vec<_> = issues.as_array().unwrap().iter().filter(|issue| issue["issue"] == "Link text is not descriptive").cloned().collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn accessibility_checks_list_style_and_whole_shape_link_labels() {
+        use deckcraft_model::text::{Action, Hyperlink, LevelStyle};
+        use deckcraft_model::{Table, TextBody};
+
+        let url = "https://example.org/syllabus";
+        let hyperlink =
+            |action| Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+        let same = hyperlink(Action::Url { url: url.into() });
+        let other = hyperlink(Action::Url { url: "https://example.org/reading".into() });
+        let mut inherited = TextBody::from_text("Here");
+        inherited.paragraphs[0].level = 1;
+        inherited.list_style.set(1, LevelStyle { run: RunProps { link: Some(same.clone()), ..Default::default() }, ..Default::default() });
+        let mut paragraph_override = inherited.clone();
+        paragraph_override.paragraphs[0].def_props.link = Some(other.clone());
+        let mut run_override = inherited.clone();
+        run_override.paragraphs[0].def_props.link = Some(same.clone());
+        run_override.paragraphs[0].runs[0].props.link = Some(other);
+        let mut action_run = TextBody::from_text("More");
+        action_run.paragraphs[0].runs[0].props.link = Some(hyperlink(Action::NextSlide));
+        let mut same_with_tooltip = same.clone();
+        same_with_tooltip.tooltip = "Syllabus".into();
+
+        let cases = [
+            (TextBody::from_text("Click\nhere"), None),
+            (inherited.clone(), None),
+            (inherited.clone(), Some(same_with_tooltip)),
+            (paragraph_override, Some(same.clone())),
+            (run_override, Some(same.clone())),
+            (TextBody::from_text("Course syllabus"), Some(same)),
+            (TextBody::from_text("More"), Some(hyperlink(Action::NextSlide))),
+            (action_run.clone(), None),
+        ];
+        let mut s = Session::with_new();
+        s.edit(|doc, _| {
+            let sl = Arc::make_mut(doc.slides.get_mut(0).ok_or_else(|| bad("test", "no slide"))?);
+            for (index, (text, click)) in cases.into_iter().enumerate() {
+                sl.shapes.push(Shape { id: ShapeId(index as u32 + 60), text: Some(text), click, ..Default::default() });
+            }
+            let mut table = Table::new(1, 1, 80.0, 20.0);
+            table.rows[0].cells[0].text = inherited;
+            sl.shapes.push(Shape { id: ShapeId(70), kind: ShapeKind::Table(table), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.select", &json!({"ids": [60]})).unwrap();
+        s.execute("insert.hyperlink", &json!({"url": url})).unwrap();
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        let issues = s.execute("review.accessibility", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        let ids: Vec<_> = issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["issue"] == "Link text is not descriptive")
+            .map(|issue| issue["shape"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [60, 61, 62, 63, 63, 64, 64, 70]);
     }
 }
