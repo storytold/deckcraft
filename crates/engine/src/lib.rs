@@ -617,6 +617,15 @@ impl Default for Session {
     }
 }
 
+/// State saved while background work runs under another document: the previously active
+/// document, its text-edit boundary, and the active document's Edit Points state.
+pub struct ActiveSwitch {
+    previous: Option<usize>,
+    session: Option<TextEditSession>,
+    origin: Option<(u64, Arc<Presentation>)>,
+    vertex_kind: Option<(ShapeId, usize, usize, String)>,
+}
+
 impl Session {
     /// Install the process panic hook and construct an empty session with default preferences,
     /// clipboard, tool state, and no active document.
@@ -810,19 +819,38 @@ impl Session {
         if previous == Some(idx) || idx >= self.docs.len() {
             return f(self);
         }
-        let session = self.text_edit_session.clone();
-        self.set_active(idx);
+        let switch = self.switch_active_background(idx);
         let result = f(self);
-        if let Some(prev) = previous.filter(|p| *p < self.docs.len()) {
+        self.restore_active_background(switch);
+        result
+    }
+    /// Switch the active document for background work, saving the previous document and its
+    /// open text-edit boundary/Edit Points state for [`Self::restore_active_background`].
+    pub fn switch_active_background(&mut self, idx: usize) -> ActiveSwitch {
+        let previous = self.active_index();
+        let session = self.text_edit_session.clone();
+        let origin = self.active().map(|st| (st.uid, st.doc.clone()));
+        let vertex_kind = self.tool.vertex_kind.clone();
+        self.set_active(idx);
+        ActiveSwitch { previous, session, origin, vertex_kind }
+    }
+    /// Put the document, text-edit boundary and Edit Points state back after background work.
+    pub fn restore_active_background(&mut self, switch: ActiveSwitch) {
+        if let Some(prev) = switch.previous.filter(|p| *p < self.docs.len()) {
             self.set_active(prev);
-            if let Some(boundary) = session
+            if let Some(boundary) = switch.session
                 && self.text_target() == Some(boundary.target)
                 && self.active().is_some_and(|st| Arc::ptr_eq(&st.doc, &boundary.latest))
             {
                 self.text_edit_session = Some(boundary);
             }
+            if let Some(kind) = switch.vertex_kind
+                && let Some((uid, doc)) = &switch.origin
+                && self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(&st.doc, doc) && st.shape(kind.0).is_some())
+            {
+                self.tool.vertex_kind = Some(kind);
+            }
         }
-        result
     }
     pub fn add_document(&mut self, d: DocState) -> usize {
         let was = self.active().map(|d| d.uid);

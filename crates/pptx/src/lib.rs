@@ -1405,15 +1405,17 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
             return;
         };
+        let mut listed = 0usize;
         let mut readable = 0usize;
         for s in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES) {
+            listed += 1;
             let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else { continue };
             let Ok(Some(sb)) = pkg.read_limited(target, craft_pptx::MAX_XML_PART as u64) else { continue };
             if craft_drawingml::xmlx::parse(&sb).is_ok() {
                 readable += 1;
             }
         }
-        readable == pres.slides.len()
+        readable == listed && readable == pres.slides.len()
     };
     if !aligned {
         return;

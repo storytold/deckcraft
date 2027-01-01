@@ -652,7 +652,10 @@ impl ScreenState {
 
     pub fn pause(&mut self) -> Result<(), ScreenError> {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
-        if !active.paused {
+        // While the resumed segment is still awaiting its first fresh picture its `next_at` and
+        // `last_active_now` are the pre-pause origins: recomputing would double-count the debt
+        // (and add the held period). Keep the retained debt until a fresh capture arrives.
+        if !active.paused && !active.awaiting_resume {
             let owed = active.last_active_now.map(|at| owed_at(active, at)).unwrap_or(0);
             active.paused_owed = active.paused_owed.saturating_add(owed);
         }

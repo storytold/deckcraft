@@ -107,21 +107,26 @@ fn apply_size(x: &mut deckcraft_geom::Xfrm, spec: SizeSpec) {
     }
     if spec.lock && (spec.width_set() || spec.height_set()) {
         if spec.width_set() {
-            // A zero-width frame has no ratio to divide by: the dialog showed the new width as the
-            // height, so that is what the command must apply unless a height came with it.
+            // A zero-width frame has no ratio to divide by: an absolute positive width keeps the
+            // square fallback; a scale-only percentage cannot create a width from zero, so keep
+            // the height the object already had instead of collapsing it.
             nh = if ar > 0.0 {
                 nw / ar
             } else if spec.height_set() {
                 nh
-            } else {
+            } else if spec.w.is_some() && nw > 0.0 {
                 nw
+            } else {
+                nh
             };
         } else {
             nw = nh * ar;
         }
     }
-    x.w = nw.clamp(MIN_PT, MAX_PT);
-    x.h = nh.clamp(MIN_PT, MAX_PT);
+    let width_changed = spec.width_set() || (spec.lock && spec.height_set());
+    let height_changed = spec.height_set() || (spec.lock && spec.width_set());
+    x.w = if width_changed { nw.clamp(MIN_PT, MAX_PT) } else { nw };
+    x.h = if height_changed { nh.clamp(MIN_PT, MAX_PT) } else { nh };
     if let Some(px) = spec.x {
         x.x = px;
     }
@@ -557,5 +562,14 @@ mod size_position_tests {
             }
             other => panic!("expected a dialog, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_scale_only_request_on_a_zero_width_line_keeps_its_height() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "line", "rect": [40.0, 50.0, 0.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("shape.sizePosition", &json!({"ids": [id], "scaleW": 150.0, "lockAspect": true})).unwrap();
+        let x = s.doc().unwrap().shape(deckcraft_model::ShapeId(id as u32)).unwrap().xfrm.unwrap();
+        assert!((x.h - 100.0).abs() < 1e-6, "height kept: {x:?}");
     }
 }

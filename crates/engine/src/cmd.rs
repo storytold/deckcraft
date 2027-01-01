@@ -630,7 +630,16 @@ fn edit_shapes_inner(
 /// locked targets are left out, and when every target is locked nothing changes.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
-    let target = target_selection(s, p, cmd)?;
+    let mut target = target_selection(s, p, cmd)?;
+    if let Some(v) = p.get("target").filter(|v| !v.is_null()) {
+        let target_tree: crate::Target =
+            serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
+        let slide = opt_usize_param(p, "slide", cmd)?;
+        target.target = target_tree;
+        if let Some(slide) = slide {
+            target.slide = slide;
+        }
+    }
     let st = s.doc()?;
     let shapes = current_shapes(&st.doc, &target);
     let free: Vec<u32> =

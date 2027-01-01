@@ -115,6 +115,7 @@ fn a_zero_opening_height_disables_height_before_ok() {
     dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "scaleW", "value": 150.0}));
     dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert!(super::open_keys(&h.ctx).is_empty(), "OK closes the dialog");
-    let w = h.state().session.active().unwrap().shape(deckcraft_model::ShapeId(line as u32)).unwrap().xfrm.unwrap().w;
-    assert!((w - 150.0).abs() < 1e-6, "the line scaled to 150 points wide: {w}");
+    let line_xfrm = h.state().session.active().unwrap().shape(deckcraft_model::ShapeId(line as u32)).unwrap().xfrm.unwrap();
+    assert!((line_xfrm.w - 150.0).abs() < 1e-6, "the line scaled to 150 points wide: {}", line_xfrm.w);
+    assert_eq!(line_xfrm.h, 0.0, "the unedited zero height is preserved: {}", line_xfrm.h);
 }

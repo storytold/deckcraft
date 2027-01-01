@@ -921,6 +921,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // `text.deleteSurrounding` that manage their own history entry must not add a child step
         // inside a batch; the outer batch pushes the one undo step.
         let before = batch_snapshot(s);
+        let interaction_before = s.active().and_then(|d| d.interaction.clone());
         let undo_len = s.active().map_or(0, |d| d.history.undo.len());
         let redo_before = s.active().map(|d| d.history.redo.clone()).unwrap_or_default();
         let limits = s.active().map(|d| (d.history.limit, d.history.byte_limit));
@@ -943,8 +944,22 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 st.history.limit = limit;
                 st.history.byte_limit = byte_limit;
             }
-            if st.history.undo.len() > undo_len {
-                st.history.undo.truncate(undo_len);
+            // A child that completed an interaction started before the batch pushed that
+            // interaction's own undo step without changing the presentation. Keep that entry;
+            // the batch owns only the steps its children added after it.
+            let mut keep = undo_len;
+            if let Some(interaction) = &interaction_before
+                && st.interaction.as_ref().is_none_or(|cur| cur.label != interaction.label || !Arc::ptr_eq(&cur.doc, &interaction.doc))
+                && let Some(entry) = st.history.undo.get(undo_len)
+                && entry.label == interaction.label
+                && Arc::ptr_eq(&entry.doc, &interaction.doc)
+                && entry.selection == interaction.selection
+                && entry.vertex_kind == interaction.vertex_kind
+            {
+                keep = undo_len + 1;
+            }
+            if st.history.undo.len() > keep {
+                st.history.undo.truncate(keep);
             }
             st.history.redo = redo_before;
         }
@@ -997,6 +1012,7 @@ struct BatchSnapshot {
     selection: Selection,
     composition: Option<Composition>,
     interaction: Option<Interaction>,
+    last_duplicate: Option<(usize, crate::Target, Vec<(ShapeId, ShapeId)>)>,
     clipboard: Clipboard,
 }
 
@@ -1007,6 +1023,7 @@ fn batch_snapshot(s: &Session) -> Option<BatchSnapshot> {
         selection: d.selection.clone(),
         composition: d.composition.clone(),
         interaction: d.interaction.clone(),
+        last_duplicate: d.last_duplicate.clone(),
         clipboard: s.clipboard.clone(),
     })
 }
@@ -1025,6 +1042,7 @@ fn batch_restore(s: &mut Session, snap: &BatchSnapshot) -> bool {
     st.selection = snap.selection.clone();
     st.composition = snap.composition.clone();
     st.interaction = snap.interaction.clone();
+    st.last_duplicate = snap.last_duplicate.clone();
     if changed {
         st.revision += 1;
     }
@@ -1301,6 +1319,49 @@ mod batch_tests {
             assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(1), "{id}: {v}");
             assert_eq!(s.doc().unwrap().uid, uid, "{id}: the document is still open");
         }
+    }
+
+    #[test]
+    fn a_batch_preserves_the_completion_step_of_an_earlier_interaction() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        s.execute("shape.rotate", &json!({"by": 5.0, "gesture": "move", "ids": [id]})).unwrap();
+        let n = s.active().unwrap().history.undo.len();
+        s.execute("edit.batch", &json!({"commands": [{"id": "shape.rotate", "params": {"gesture": "end"}}]})).unwrap();
+        assert_eq!(s.active().unwrap().history.undo.len(), n + 1, "the rotation stays undoable");
+        assert_eq!(s.active().unwrap().history.undo.last().unwrap().label, "Rotation");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!((s.doc().unwrap().shape(crate::ShapeId(id as u32)).unwrap().xfrm.unwrap().rot - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_atomic_rollback_restores_the_last_duplicate_offset() {
+        let mut s = Session::with_new();
+        let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+        let b = s.execute("edit.duplicate", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
+        s.execute("shape.move", &json!({"dx": 37.0, "dy": 11.0, "ids": [b]})).unwrap();
+        // Duplicate+moving B again teaches `last_duplicate` B's displacement; this duplicates the
+        // moved B, not A, so redo the base state after a rollback.
+        let _ = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "edit.duplicate", "params": {"ids": [b]}},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        let c = s.execute("edit.duplicate", &json!({"ids": [b]})).unwrap()["ids"][0].as_u64().unwrap();
+        let pos = |id: u64| {
+            let sh = s.doc().unwrap().shape(crate::ShapeId(id as u32)).unwrap();
+            let x = sh.xfrm.unwrap();
+            (x.x, x.y)
+        };
+        let (bx, by) = pos(b);
+        let (cx, cy) = pos(c);
+        assert!((cx - bx).abs() > 1.0 || (cy - by).abs() > 1.0, "the next Duplicate uses an offset: {cx},{cy} vs {bx},{by}");
     }
 }
 
