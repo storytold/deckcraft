@@ -578,6 +578,13 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
                 o.xfrm = old_pos.iter().find(|(id, _)| *id == o.id).map(|(_, x)| *x);
             }
             out.push(o);
+        } else {
+            // As on delete: its animations go with it, or the show would wait for a click that
+            // does nothing, and effects it triggered join the main sequence.
+            slide.animations.retain(|a| a.shape != o.id);
+            for a in slide.animations.iter_mut().filter(|a| a.trigger == Some(o.id)) {
+                a.trigger = None;
+            }
         }
     }
     slide.shapes = out;

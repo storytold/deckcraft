@@ -2061,6 +2061,22 @@ fn layout_change_keeps_text() {
     assert_eq!(v["layout"], "Two Content");
 }
 
+/// An empty placeholder the new layout has no room for goes with its animations.
+#[test]
+fn layout_change_drops_the_animations_of_what_it_removes() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T"})).unwrap();
+    let slide = s.doc().unwrap().selection.slide;
+    let ids: Vec<u32> = s.doc().unwrap().doc.slides[slide].shapes.iter().map(|sh| sh.id.0).collect();
+    for id in &ids {
+        s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
+    }
+    s.execute("slide.layout", &json!({"layout": "titleOnly"})).unwrap();
+    let left = &s.doc().unwrap().doc.slides[slide];
+    assert!(left.shapes.len() < ids.len());
+    assert!(!left.animations.is_empty() && left.animations.iter().all(|a| left.shape(a.shape).is_some()), "{:?}", left.animations);
+}
+
 #[test]
 fn themes_and_slide_size() {
     let mut s = session();
