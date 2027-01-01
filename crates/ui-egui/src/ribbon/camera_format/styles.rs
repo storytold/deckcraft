@@ -22,12 +22,7 @@ use serde_json::json;
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
-    let current: Option<String> = app.session.active().and_then(|d| {
-        let selected: Vec<_> = d.selected_shapes().into_iter().filter(|sh| sh.is_cameo()).collect();
-        let mut styles = selected.iter().map(|sh| style_of(sh));
-        let first = styles.next().flatten();
-        (first.is_some() && styles.all(|style| style == first)).then(|| first.unwrap_or_default().to_owned())
-    });
+    let current = current_style(app);
     let ids = selected_cameo_ids(app);
     let all_cameos = all_selected_cameos(app);
     row.group(RibbonGroup::new("camera.styles", tl!("Camera Styles"), Icon::QuickStyles.id().into()), |ui| {
@@ -83,6 +78,18 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     }
 }
 
+/// The Camera Style the selection currently shows: the style every selected Cameo shares, or
+/// `None` when the selection holds no Cameo, mixes styles, or holds a custom Cameo. Ordinary
+/// selected shapes are ignored, so a rectangle beside a styled Cameo does not clear the highlight.
+pub(super) fn current_style(app: &SlideApp) -> Option<String> {
+    app.session.active().and_then(|d| {
+        let selected: Vec<_> = d.selected_shapes().into_iter().filter(|sh| sh.is_cameo()).collect();
+        let mut styles = selected.iter().map(|sh| style_of(sh));
+        let first = styles.next().flatten();
+        (first.is_some() && styles.all(|style| style == first)).then(|| first.unwrap_or_default().to_owned())
+    })
+}
+
 /// A gallery tile: the style's shape, frame and shadow over a camera-blue body.
 fn paint_style(cx: &ContentPainterCx<'_>, r: Rect, i: usize) {
     let Some(st) = STYLES.get(i) else { return };
@@ -130,4 +137,29 @@ fn paint_style(cx: &ContentPainterCx<'_>, r: Rect, i: usize) {
             .collect();
         d.data_fill(&PaintShape::Polygon(dot), DataColor::from(Color32::from_rgb(0x1B, 0x2A, 0x36)));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use serde_json::json;
+
+    use crate::test_harness;
+
+    /// The style comparison covers the selected Cameos only: an ordinary rectangle beside a
+    /// styled Cameo must not clear the gallery highlight that a later re-application restores.
+    #[test]
+    fn a_selected_rectangle_does_not_clear_the_cameo_style_highlight() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let cameo = session.execute("insert.cameo", &json!({"rect": [200, 100, 162, 162]})).unwrap()["id"].as_u64().unwrap();
+        session.execute("camera.style", &json!({"style": "centerShadowCircle", "ids": [cameo]})).unwrap();
+        let rect = session.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 100, 120, 80]})).unwrap()["id"].as_u64().unwrap();
+        session.execute("edit.select", &json!({"ids": [cameo, rect]})).unwrap();
+        let mut app = test_harness::test_app(session, crate::Services::default());
+        assert_eq!(super::current_style(&app), Some("centerShadowCircle".to_owned()), "the Cameo's style stays current beside an ordinary rectangle");
+        app.session.execute("edit.select", &json!({"ids": [rect]})).unwrap();
+        assert_eq!(super::current_style(&app), None, "a selection without a Cameo has no current style");
+    }
 }

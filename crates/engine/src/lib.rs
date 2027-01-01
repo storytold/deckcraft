@@ -944,6 +944,21 @@ impl Session {
         r
     }
 
+    /// Whether running `id` with `params` would replace the active document: the command runs on
+    /// a copy of it, so a rejected command (an invalid preset, a missing target) or a no-op
+    /// leaves the document alone. A caller that predicts the document's history uses this to
+    /// tell an edit from a failure.
+    pub fn command_changes_document(&self, id: &str, params: &Value) -> bool {
+        let Some(state) = self.active() else { return false };
+        let mut scratch = Session::new();
+        scratch.docs.push(state.clone());
+        scratch.active = Some(0);
+        let before = Arc::as_ptr(&scratch.docs[0].doc) as usize;
+        let _ = scratch.execute(id, params);
+        let after = Arc::as_ptr(&scratch.docs[0].doc) as usize;
+        before != after
+    }
+
     pub fn commands(&self) -> Vec<CommandInfo> {
         command_specs().iter().map(|c| c.info(self)).collect()
     }

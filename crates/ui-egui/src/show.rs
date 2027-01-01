@@ -220,8 +220,9 @@ pub struct Show {
     pub(crate) media_origin: std::collections::HashMap<ShapeId, SlideId>,
     /// The slide the camera logic last observed for this show, to detect injected navigation.
     pub(crate) camera_slide: usize,
-    /// Automatic clips waiting for their slide-start delay: (shape, due time, slide id, media id).
-    pub(crate) pending_media: Vec<(ShapeId, f64, SlideId, deckcraft_model::MediaId)>,
+    /// Automatic clips waiting for their slide-start delay: (shape, due time, slide id, media id,
+    /// the time the start was scheduled).
+    pub(crate) pending_media: Vec<(ShapeId, f64, SlideId, deckcraft_model::MediaId, f64)>,
     /// A show started through the external control channel (agent/automation) must not open the
     /// local camera or start recording without a local user action.
     pub(crate) agent_started: bool,
@@ -668,9 +669,19 @@ impl Show {
             .chain(self.narration.iter().map(|(i, ..)| *i))
             .chain(self.laser_saved.iter().map(|(i, _)| *i))
             .collect();
+        // An unsealed live take also stores the current slide's timing, so the settlement clones
+        // that slide as well.
+        if !self.take_sealed && self.take_is_live() {
+            touched.push(self.state.slide);
+        }
         touched.sort_unstable();
         touched.dedup();
         touched
+    }
+
+    /// Whether the take still captures: a rehearsal or a running recording.
+    pub(crate) fn take_is_live(&self) -> bool {
+        self.rehearse || self.record_view.status == record::RecordStatus::Recording
     }
 
     /// Whether a recording take is still actively capturing.
@@ -728,7 +739,7 @@ impl Show {
 
     /// Cancel a delayed automatic start for one shape on the given slide.
     pub(crate) fn cancel_pending_media(&mut self, id: ShapeId, slide_id: Option<SlideId>) {
-        self.pending_media.retain(|(pending, _, scheduled, _)| *pending != id || slide_id != Some(*scheduled));
+        self.pending_media.retain(|(pending, _, scheduled, _, _)| *pending != id || slide_id != Some(*scheduled));
     }
 
     /// Open the microphone for a take. A failed start is remembered for the status line and
@@ -837,9 +848,16 @@ impl Show {
             self.pause_clock_offset += dt;
             self.show_start += dt;
             self.last_move += dt;
-            // Pending automatic starts keep their remaining slide-start delay across the pause.
-            for (_, due, _, _) in &mut self.pending_media {
-                *due += dt;
+            // Pending automatic starts keep their remaining slide-start delay across the pause: a
+            // start scheduled before the pause shifts by the whole pause, while one scheduled
+            // during a paused navigation runs from the resumed slide's clock.
+            let paused_at = at;
+            for (_, due, _, _, scheduled_at) in &mut self.pending_media {
+                if *scheduled_at <= paused_at {
+                    *due += dt;
+                } else {
+                    *due = now + (*due - *scheduled_at);
+                }
             }
         }
     }
@@ -1243,8 +1261,12 @@ impl Show {
                 wake = Some(wake.map_or(deadline, |old| old.min(deadline)));
             }
         };
-        for (_, due, ..) in &self.pending_media {
-            consider(*due);
+        // A paused take holds its pending starts: their deadlines must not wake the show, or the
+        // expired entry asks for a repaint on every pass until Resume.
+        if self.record_paused_at.is_none() {
+            for (_, due, ..) in &self.pending_media {
+                consider(*due);
+            }
         }
         if let Some(trans) = &self.trans {
             consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));

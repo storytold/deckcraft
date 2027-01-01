@@ -185,11 +185,18 @@ fn a_group_with_an_outer_shadow_still_splits_around_its_live_child() {
     let band = band_skip(&doc, 0, &live, 0, &split).expect("the later children form a band");
     assert!(!band.contains(&ids[2]), "the overlapping label is in its band, above the camera: {band:?}");
     assert!(!band.contains(&group_id), "the group ancestor is kept so the band can render the label");
+    // The group casts its shadow once, in the first pass that draws it: the base frame here, so
+    // the band suppresses it.
+    let mut cast: std::collections::HashSet<ShapeId> = vec![group_id].into_iter().collect();
     assert_eq!(
-        crate::show::frames::split_shadow_groups(&doc, 0, &base, &band),
+        crate::show::frames::suppress_cast_shadows(&mut cast, &doc, 0, &band),
         vec![group_id],
         "the band suppresses the group's outer shadow because the base pass already casts it once"
     );
+    // A group that only a band draws casts its shadow in that band and in no later one.
+    let mut cast: std::collections::HashSet<ShapeId> = std::collections::HashSet::new();
+    assert!(crate::show::frames::suppress_cast_shadows(&mut cast, &doc, 0, &band).is_empty(), "the first band that draws the group casts its shadow");
+    assert_eq!(crate::show::frames::suppress_cast_shadows(&mut cast, &doc, 0, &band), vec![group_id], "a later band does not cast it again");
 }
 
 /// A paused recording holds the animation pose: the frame drawn six seconds into the pause is

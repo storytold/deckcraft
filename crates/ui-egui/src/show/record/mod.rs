@@ -104,6 +104,9 @@ pub(crate) struct RecordView {
     pub(super) pending: Option<RecordCommand>,
     /// A take has started in this view, so leaving it should save the recording.
     pub(crate) captured: bool,
+    /// The stopped take's live capture data (narration, ink, laser and timing) has been moved
+    /// into the take, so a save in the same frame as the stop keeps them.
+    pub(super) settled: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
     pub(super) close_confirm: bool,
     /// The clock value replaced by the last Reset, so Undo can put it back.
@@ -133,6 +136,7 @@ impl Default for RecordView {
             camera_preview: false,
             pending: None,
             captured: false,
+            settled: false,
             close_confirm: false,
             undo_elapsed: None,
         }
@@ -175,6 +179,7 @@ impl RecordView {
     /// include the time spent looking at the view before Record was pressed.
     pub(crate) fn start(&mut self, show: &mut Show, now: f64) {
         self.status = RecordStatus::Recording;
+        self.settled = false;
         self.timer = PresenterTimer::start(now);
         self.undo_elapsed = None;
         self.captured = true;
@@ -200,6 +205,7 @@ impl RecordView {
         if self.status == RecordStatus::Paused {
             self.timer.toggle(now);
             self.status = RecordStatus::Recording;
+            self.settled = false;
             show.mic_tried = false;
             show.resume_recording(now);
         }
@@ -339,11 +345,45 @@ fn views_rect(bottom: Rect) -> Rect {
     Rect::from_min_size(pos2(bottom.max.x - EDGE - 118.0, bottom.min.y + 58.0), vec2(118.0, 30.0))
 }
 
+/// Move the stopped take's live capture data into the take: the departing slide's narration,
+/// ink, laser and timing. The shell does this when a take stops; a save that runs in the same
+/// frame as the stop must do it first, or the take loses its last samples.
+pub(super) fn settle_capture(app: &mut SlideApp, show: &mut Show, rec: &mut RecordView, doc: &Arc<Presentation>, now: f64) {
+    if rec.settled {
+        return;
+    }
+    rec.settled = true;
+    // A microphone this take never started cannot have failed for it.
+    show.drain_pending_narration(app.services.mic.as_deref_mut());
+    if show.mic_tried
+        && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+    {
+        show.mic_error = Some(e);
+    }
+    take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+    app.stop_mic();
+    show.mic_ok = false;
+    show.clear_mic_start();
+    show.stash_ink(doc, show.state.slide, true, now);
+    show.stash_laser(show.state.slide, true);
+    show.end_take_timing(now);
+    rec.pause_pending = false;
+}
+
 /// Record or Stop for the shell's button and shortcut. Starting a new take over a stopped,
-/// unsaved one saves the stopped take into its deck first; if that save fails the stopped take
-/// stays staged and no new recording starts.
+/// unsaved one settles its live capture data and saves it into its deck first; if that save
+/// fails the stopped take stays staged and no new recording starts.
 pub(crate) fn toggle_take(app: &mut SlideApp, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
     if rec.status == RecordStatus::Idle && rec.captured {
+        // The stopped take's last samples belong to it: settle them before it is saved.
+        let doc = app
+            .session
+            .documents()
+            .iter()
+            .find(|d| Some(d.uid) == if show.doc_uid != 0 { Some(show.doc_uid) } else { app.session.active().map(|d| d.uid) })
+            .map(|d| d.doc.clone())
+            .unwrap_or_else(|| Arc::new(deckcraft_model::defaults::new_presentation(None)));
+        settle_capture(app, show, rec, &doc, now);
         // `save_take` reads the take from `show.record_view`, which the shell has taken out for
         // this pass: put the live state back for the save and take it out again afterwards.
         show.record_view = std::mem::take(rec);
@@ -380,21 +420,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // so buffered narration, ink, laser and timing never land on the destination slide. Resume
     // starts a fresh microphone buffer; paused navigation still works after settlement.
     if was_recording && (rec.status != RecordStatus::Recording || rec.pause_pending) {
-        // A microphone this take never started cannot have failed for it.
-        show.drain_pending_narration(app.services.mic.as_deref_mut());
-        if show.mic_tried
-            && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
-        {
-            show.mic_error = Some(e);
-        }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
-        app.stop_mic();
-        show.mic_ok = false;
-        show.clear_mic_start();
-        show.stash_ink(doc, show.state.slide, true, now);
-        show.stash_laser(show.state.slide, true);
-        show.end_take_timing(now);
-        rec.pause_pending = false;
+        settle_capture(app, show, &mut rec, doc, now);
     }
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
     canvas::bubble(ui, &rec, layout);

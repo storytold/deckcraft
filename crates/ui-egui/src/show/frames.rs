@@ -472,21 +472,35 @@ fn clip_by_ancestors(shapes: &mut Vec<egui::Shape>, reveals: Option<&[AncestorRe
     }
 }
 
-/// Groups whose outer shadow the base pass already casts though the band also draws them: groups
-/// kept in both the base and the band render, so the band suppresses the duplicate shadow.
-pub(crate) fn split_shadow_groups(doc: &Presentation, slide: usize, base_skip: &[ShapeId], band_skip: &[ShapeId]) -> Vec<ShapeId> {
+/// The groups with an outer shadow that a pass draws: the ones its skip list leaves out. Such a
+/// group casts its shadow in that pass.
+pub(crate) fn shadow_groups_drawn(doc: &Presentation, slide: usize, skip: &[ShapeId]) -> Vec<ShapeId> {
     let Some(slide) = doc.slides.get(slide) else { return vec![] };
     let mut out = Vec::new();
     deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
         if matches!(sh.kind, deckcraft_model::ShapeKind::Group { .. })
             && sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_some()
-            && !base_skip.contains(&sh.id)
-            && !band_skip.contains(&sh.id)
+            && !skip.contains(&sh.id)
         {
             out.push(sh.id);
         }
     });
     out
+}
+
+/// The groups whose outer shadow a pass must not cast: the ones an earlier pass already cast.
+/// A group casts its shadow once, in the first pass that draws it, so the base frame and every
+/// later band do not cast it again.
+pub(crate) fn suppress_cast_shadows(
+    cast: &mut std::collections::HashSet<ShapeId>,
+    doc: &Presentation,
+    slide: usize,
+    skip: &[ShapeId],
+) -> Vec<ShapeId> {
+    let drawn = shadow_groups_drawn(doc, slide, skip);
+    let suppress: Vec<ShapeId> = drawn.iter().copied().filter(|id| cast.contains(id)).collect();
+    cast.extend(drawn);
+    suppress
 }
 
 fn next_ink_due(doc: &Presentation, slide: usize, cutoff: u32) -> Option<u32> {
@@ -869,6 +883,9 @@ pub(crate) fn prepare(
         show.remote_preview = show.frames.presenter_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
     show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
+    // The groups whose outer shadow the base frame already casts: a band that draws them again
+    // must not cast their shadow a second time.
+    let mut cast_shadows: std::collections::HashSet<ShapeId> = shadow_groups_drawn(doc, slide, &frame_skip).into_iter().collect();
     let mut overlays = Vec::with_capacity(live_order.len());
     for (i, &target) in live_order.iter().enumerate() {
         let skip = if full_screen { None } else { band_skip(doc, slide, &live_order, i, &split) };
@@ -878,7 +895,7 @@ pub(crate) fn prepare(
         };
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let shadow_groups = split_shadow_groups(doc, slide, &frame_skip, &skip);
+            let shadow_groups = suppress_cast_shadows(&mut cast_shadows, doc, slide, &skip);
             let image = render_overlay(
                 doc,
                 slide,
@@ -1208,7 +1225,7 @@ mod reveal_tests {
     /// that box into slide space, so both live and recorded Cameo frames can be clipped to it.
     #[test]
     fn ancestor_reveals_maps_a_group_clip_to_slide_space() {
-        let child = deckcraft_model::Shape { id: ShapeId(2), ..Default::default() };
+        let child = deckcraft_model::Shape { id: ShapeId(2), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() };
         let group = deckcraft_model::Shape {
             id: ShapeId(1),
             xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 50.0, 200.0, 100.0)),
@@ -1229,7 +1246,7 @@ mod reveal_tests {
     /// An invalid ancestor reveal window hides the shape completely.
     #[test]
     fn an_invalid_ancestor_reveal_clips_everything_out() {
-        let child = deckcraft_model::Shape { id: ShapeId(2), ..Default::default() };
+        let child = deckcraft_model::Shape { id: ShapeId(2), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() };
         let group = deckcraft_model::Shape {
             id: ShapeId(1),
             xfrm: Some(deckcraft_geom::Xfrm::default()),

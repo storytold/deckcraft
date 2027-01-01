@@ -1579,14 +1579,19 @@ fn collect_serializing_targets(
     if let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
-        mark_unmodeled_command(id, sim);
+        mark_unmodeled_command(app, id, params, sim);
     }
 }
 
 /// Mark an engine command the simulator does not model when it is undoable: `s.edit` replaces
 /// the presentation and the touched slide's `Arc`, so the undo stack sees a document change.
-fn mark_unmodeled_command(id: &str, sim: &mut SlideSim) {
+fn mark_unmodeled_command(app: &SlideApp, id: &str, params: &Value, sim: &mut SlideSim) {
     if id == "edit.batch" || !deckcraft_engine::cmd::command_specs().iter().any(|spec| spec.id == id && spec.undoable) {
+        return;
+    }
+    // A command the engine rejects leaves the document alone, so it must not add a history entry
+    // either: the run path's stack and the simulated one stay the same.
+    if !app.session.command_changes_document(id, params) {
         return;
     }
     sim.edit_doc();

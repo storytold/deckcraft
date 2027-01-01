@@ -56,6 +56,11 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
     match id {
         "file.saveAs" | "file.saveTemplate" => match params.get("path").and_then(Value::as_str) {
             Some(path) => {
+                if !writable_destination(path) {
+                    // The save cannot write there, so it establishes no destination: the batch
+                    // is refused before the take settles, keeping the recording staged.
+                    return true;
+                }
                 *destination = Some(path.to_owned());
                 false
             }
@@ -63,6 +68,9 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
         },
         "file.save" => match params.get("path").and_then(Value::as_str) {
             Some(path) => {
+                if !writable_destination(path) {
+                    return true;
+                }
                 *destination = Some(path.to_owned());
                 false
             }
@@ -77,6 +85,12 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
         }),
         _ => false,
     }
+}
+
+/// Whether the engine can write a presentation to `path`: an unsupported extension fails the
+/// save, so such a path establishes no destination.
+fn writable_destination(path: &str) -> bool {
+    deckcraft_engine::cmd::file::writable_format_for_path(path).is_some()
 }
 
 fn settles_take(id: &str, params: &Value) -> bool {
