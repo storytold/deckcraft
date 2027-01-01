@@ -163,8 +163,8 @@ struct MasterInfo<'a> {
     layout: Option<LayoutId>,
     /// This master's slide id, then its main master's for a title master.
     ids: Chain,
-    /// The text of the master's footer, where an asterisk stands for the footer a slide gives.
-    footer: String,
+    /// The text of the master's footer, in pieces: between them goes the footer a slide gives.
+    footer: Vec<String>,
     /// The master's background, for the slides that follow it with a colour scheme of their own.
     background: Option<RawShape<'a>>,
 }
@@ -185,13 +185,13 @@ impl<'a> Ctx<'a> {
         let ids = [Some(m.slide_id), None];
         let scope = Scope { scheme, styles: &styles, outline: &m.outline, numbering: &[], master: true, masters: ids };
         master.background = drawing.background.as_ref().and_then(|b| self.background(b, &scope));
-        let mut footer = String::new();
+        let mut footer = vec![];
         for raw in &drawing.shapes {
             if let Some(ph) = raw.placeholder.filter(|p| p.kind != 0) {
                 if ph_type(ph.kind) == Some(PhType::Footer)
                     && let Some(block) = self.text_block(raw, &scope)
                 {
-                    footer = String::from_utf16_lossy(&block.chars);
+                    footer = footer_pieces(&block);
                 }
                 // The master's placeholders set where new slides' placeholders go.
                 if let (Some(kind), Some(x)) = (ph_type(ph.kind), raw.anchor.map(|a| xfrm(&a, TOP, 0.0, false, false)))
@@ -250,7 +250,14 @@ impl<'a> Ctx<'a> {
         self.remember_master_props(m.slide_id, &drawing.shapes, 0);
         let ids = [Some(m.slide_id), parent.ids[0]];
         let scope = Scope { scheme, styles: &parent.styles, outline: &m.outline, numbering: &[], master: true, masters: ids };
-        let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
+        let background = if !atom.follow_master_background {
+            drawing.background.as_ref().and_then(|b| self.background(b, &scope))
+        } else if scheme != parent.scheme {
+            // The main master's, in this one's colours.
+            parent.background.as_ref().and_then(|b| self.background(b, &scope))
+        } else {
+            None
+        };
         let shapes: Vec<Shape> =
             drawing.shapes.iter().filter(|r| r.placeholder.is_none_or(|p| p.kind == 0)).filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // Its placeholders follow the main master's title layout, with ids of their own.
@@ -371,8 +378,11 @@ impl<'a> Ctx<'a> {
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // The slide's own headers and footers, else the document's for every slide.
         if let Some(mut hf) = doc::headers_footers(&s.rec).or_else(|| doc::headers_footers(&d.document)) {
-            if let Some(m) = info.as_ref().filter(|m| !m.footer.is_empty()) {
-                hf.footer_text = m.footer.replace('*', &hf.footer_text).trim().to_string();
+            if let Some(pieces) = info.as_ref().map(|m| &m.footer).filter(|p| !p.is_empty()) {
+                let own: usize = pieces.iter().map(String::len).sum();
+                if own.saturating_add((pieces.len() - 1).saturating_mul(hf.footer_text.len())) <= MAX_FOOTER {
+                    hf.footer_text = pieces.join(&hf.footer_text).trim().to_string();
+                }
             }
             self.footers(&mut shapes, &hf);
         }
@@ -561,16 +571,18 @@ impl<'a> Ctx<'a> {
         if flags & 0x10 != 0 {
             // A system colour index; the high ones stand for the shape's own fill and line colours,
             // changed as the second byte says by the third's amount.
-            let other = match r {
-                0xF0 => Some(prop::FILL_COLOR),
-                0xF1 => Some(prop::LINE_COLOR),
-                0xF3 => Some(prop::FILL_BACK_COLOR),
-                _ => None,
+            let (id, usual) = match r {
+                0xF0 => (prop::FILL_COLOR, Rgba::WHITE),
+                0xF1 | 0xF2 => (prop::LINE_COLOR, Rgba::BLACK),
+                0xF3 => (prop::SHADOW_COLOR, Rgba::rgb(0x80, 0x80, 0x80)),
+                0xF5 => (prop::FILL_BACK_COLOR, Rgba::WHITE),
+                _ => return Rgba::BLACK,
             };
-            return match other.and_then(|id| props.get(id)) {
-                Some(o) if depth < 2 => modified(self.color(o, props, scope, depth + 1), g, b),
-                _ => Rgba::BLACK,
-            };
+            if depth >= 2 {
+                return Rgba::BLACK;
+            }
+            let other = props.get(id).map_or(usual, |o| self.color(o, props, scope, depth + 1));
+            return modified(other, g, b);
         }
         if flags & 0x01 != 0 {
             return Rgba::BLACK;
@@ -927,18 +939,45 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Most bytes of a footer made from the master's and the slide's: every slide has a copy of it.
+const MAX_FOOTER: usize = 4096;
+
+/// The text of a master's footer, cut where the footer a slide gives goes. None without text.
+fn footer_pieces(block: &TextBlock) -> Vec<String> {
+    let mut at: Vec<usize> = block.footers.iter().map(|&p| p as usize).filter(|&p| block.chars.get(p) == Some(&u16::from(b'*'))).collect();
+    at.sort_unstable();
+    at.dedup();
+    let mut out = vec![];
+    let mut start = 0;
+    for end in at.into_iter().chain([block.chars.len()]) {
+        out.push(String::from_utf16_lossy(block.chars.get(start..end).unwrap_or_default()));
+        start = end + 1;
+    }
+    if block.chars.is_empty() { vec![] } else { out }
+}
+
 /// A colour changed as a `sysIndex` colour says: made darker or lighter by a factor of 255, or
-/// with an amount added to it, taken from it or it taken from the amount.
+/// with an amount added to it, taken from it or it taken from the amount. It can be made grey first,
+/// and its high bits or all of them turned over after.
 fn modified(c: Rgba, how: u8, amount: u8) -> Rgba {
     let by = u16::from(amount);
     let scale = |v: u8| (u16::from(v) * by / 255) as u8;
-    let f = |v: u8| match how & 0xF {
-        1 => scale(v),
-        2 => 255 - scale(255 - v),
-        3 => v.saturating_add(amount),
-        4 => v.saturating_sub(amount),
-        5 => amount.saturating_sub(v),
-        _ => v,
+    let c = if how & 0x80 != 0 {
+        let grey = ((u32::from(c.r) * 77 + u32::from(c.g) * 150 + u32::from(c.b) * 29) >> 8) as u8;
+        Rgba::rgb(grey, grey, grey)
+    } else {
+        c
+    };
+    let f = |v: u8| {
+        let v = match how & 0xF {
+            1 => scale(v),
+            2 => 255 - scale(255 - v),
+            3 => v.saturating_add(amount),
+            4 => v.saturating_sub(amount),
+            5 => amount.saturating_sub(v),
+            _ => v,
+        };
+        v ^ if how & 0x40 != 0 { 0x80 } else { 0 } ^ if how & 0x20 != 0 { 0xFF } else { 0 }
     };
     Rgba::rgb(f(c.r), f(c.g), f(c.b))
 }

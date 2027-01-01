@@ -387,10 +387,9 @@ impl StyleSheet {
         }
         if let Some(m) = master {
             // Text in no placeholder is styled for the whole document. A master's own style for it is
-            // not what the text on its slides has.
-            let document_wide = |r: &Rec| u32::from(r.instance) == ty::OTHER && s.types.get(ty::OTHER as usize).is_some_and(Option::is_some);
-            let styles: Vec<Rec> = m.children_of(rt::TEXT_MASTER_STYLE).filter(|r| !document_wide(r)).collect();
-            for r in styles {
+            // not what the text on its slides has, unless the document has none that can be read.
+            let document_wide = s.types.get(ty::OTHER as usize).and_then(Option::as_ref).is_some_and(|st| !st.levels.is_empty());
+            for r in m.children_of(rt::TEXT_MASTER_STYLE).filter(|r| !document_wide || u32::from(r.instance) != ty::OTHER) {
                 if let Some(slot) = s.types.get_mut(usize::from(r.instance)) {
                     *slot = Some(read_master_style(&r));
                 }
@@ -443,6 +442,8 @@ pub struct TextBlock {
     /// Ruler overrides per level: (left margin, indent) in master units.
     pub ruler: [(Option<u16>, Option<u16>); 5],
     pub fields: Vec<(u32, FieldKind)>,
+    /// Where the footer a slide gives goes in a master's text.
+    pub footers: Vec<u32>,
     /// An `OutlineTextRefAtom`: the text is the n-th outline block of the slide list entry.
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
@@ -470,6 +471,7 @@ pub fn read_block<'a>(records: impl Iterator<Item = Rec<'a>>) -> Option<TextBloc
             rt::STYLE_TEXT_PROP => style = Some(r),
             rt::TEXT_RULER => b.ruler = read_ruler(&r),
             rt::OUTLINE_TEXT_REF => b.outline_ref = r.u32(0),
+            rt::FOOTER_MC => b.footers.extend(r.u32(0)),
             rt::SLIDE_NUMBER_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::SlideNumber))),
             rt::DATETIME_MC | rt::GENERIC_DATE_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::DateTime))),
             _ => {}

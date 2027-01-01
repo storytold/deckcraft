@@ -1019,6 +1019,8 @@ fn loose_text_has_the_documents_style() {
     };
     assert_eq!(size(&environment), Some(20.0));
     assert_eq!(size(&[]), Some(12.0));
+    // One of the document's that can't be read is none.
+    assert_eq!(size(&container(rt::ENVIRONMENT, 0, &[atom(rt::TEXT_MASTER_STYLE, 4, &[5])])), Some(12.0));
 }
 /// A colour given as another of the shape's, darker or lighter.
 #[test]
@@ -1035,6 +1037,22 @@ fn a_colour_made_from_another_is_read() {
     let (same, dark, light) = (back(0x1000_00F0), back(0x1080_01F0), back(0x1080_02F0));
     assert_eq!(same, Rgba::rgb(0xC0, 0x80, 0x40));
     assert!(dark.r < same.r && same.r < light.r);
+    // Grey; turned over; its high bits turned over.
+    let grey = back(0x1000_80F0);
+    assert!(grey.r == grey.g && grey.g == grey.b && (0x80..0xA0).contains(&grey.r), "{grey:?}");
+    assert_eq!(back(0x1000_20F0), Rgba::rgb(0x3F, 0x7F, 0xBF));
+    assert_eq!(back(0x1000_40F0), Rgba::rgb(0x40, 0x00, 0xC0));
+    // The colours the shape doesn't say: of its line and of its shadow.
+    assert_eq!((back(0x1000_00F2), back(0x1000_00F3)), (Rgba::BLACK, Rgba::rgb(0x80, 0x80, 0x80)));
+}
+
+/// A colour made from a fill that the shape doesn't say is made from white.
+#[test]
+fn a_colour_made_from_the_usual_fill_is_read() {
+    let props = fopt(&[(prop::LINE_COLOR, 0x1080_01F0), (prop::LINE_BOOLS, 0x0008_0008)]);
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, 0xA00), props, anchor(1600, 800, 2400, 2400)]);
+    let line = slide_of(&[shape], &[]).shapes[0].line.clone().unwrap();
+    assert_eq!(line.fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0x80, 0x80, 0x80)))));
 }
 
 /// A slide with a footer of no words shows the ones the master's footer has.
@@ -1042,14 +1060,36 @@ fn a_colour_made_from_another_is_read() {
 fn a_footer_kept_in_the_master_is_shown() {
     let flags: u16 = 0x20;
     let hf = container(rt::HEADERS_FOOTERS, 3, &[atom(rt::HEADERS_FOOTERS_ATOM, 0, &[&0u16.to_le_bytes()[..], &flags.to_le_bytes()].concat())]);
-    let footer = |text: &str| {
-        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 1030, 0xA00), anchor(4000, 500, 2700, 4300), placeholder(0x09), text_box(4, text, &[])]);
+    let footer = |text: &str, fields: &[u32]| {
+        let fields: Vec<_> = fields.iter().map(|at| atom(rt::FOOTER_MC, 0, &at.to_le_bytes())).collect();
+        let shape =
+            container(rt::SP_CONTAINER, 0, &[fsp(1, 1030, 0xA00), anchor(4000, 500, 2700, 4300), placeholder(0x09), text_box(4, text, &fields)]);
         let p = open_streams(streams_with_document(0xE391_C05F, 1, master_with(&[shape]), slide(), None, &[], std::slice::from_ref(&hf)));
         p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).map(|s| s.text.as_ref().unwrap().text())
     };
-    assert_eq!(footer("*Housing Strategy").as_deref(), Some("Housing Strategy"));
-    assert_eq!(footer("*"), None);
-    assert_eq!(footer("Housing Strategy").as_deref(), Some("Housing Strategy"));
+    assert_eq!(footer("*Housing Strategy", &[0]).as_deref(), Some("Housing Strategy"));
+    assert_eq!(footer("*", &[0]), None);
+    assert_eq!(footer("Housing Strategy", &[]).as_deref(), Some("Housing Strategy"));
+    // An asterisk that isn't a field is one.
+    assert_eq!(footer("Prices * 2*", &[10, 99]).as_deref(), Some("Prices * 2"));
+}
+
+/// The footer a slide gives goes in its places of the master's, unless that makes one too long.
+#[test]
+fn a_slides_footer_goes_where_the_masters_says() {
+    let hf = |text: &str| {
+        let atoms = [atom(rt::HEADERS_FOOTERS_ATOM, 0, &[0, 0, 0x20, 0]), atom(rt::CSTRING, 2, &utf16(text))];
+        container(rt::HEADERS_FOOTERS, 3, &atoms)
+    };
+    let footer = |own: &str, master: &str, fields: u32| {
+        let fields: Vec<_> = (0..fields).map(|at| atom(rt::FOOTER_MC, 0, &at.to_le_bytes())).collect();
+        let shape =
+            container(rt::SP_CONTAINER, 0, &[fsp(1, 1030, 0xA00), anchor(4000, 500, 2700, 4300), placeholder(0x09), text_box(4, master, &fields)]);
+        let p = open_streams(streams_with_document(0xE391_C05F, 1, master_with(&[shape]), slide(), None, &[], &[hf(own)]));
+        p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).unwrap().text.as_ref().unwrap().text()
+    };
+    assert_eq!(footer("Ours", "* * page", 1), "Ours * page");
+    assert_eq!(footer(&"x".repeat(100), &"*".repeat(1000), 1000), "x".repeat(100));
 }
 /// A slide with a colour scheme of its own that follows its master's background has it in its own
 /// colours.
@@ -1067,5 +1107,11 @@ fn a_masters_background_takes_the_slides_colours() {
     // fMasterObjects, fMasterScheme, fMasterBackground.
     assert_eq!(of(0x7), None);
     let own = deckcraft_model::ColorRef::rgb(Rgba::rgb(0x11, 0x22, 0xCC));
-    assert_eq!(of(0x5), Some(Background::Fill { fill: Fill::solid(own) }));
+    assert_eq!(of(0x5), Some(Background::Fill { fill: Fill::solid(own.clone()) }));
+    // So does a title master with a scheme of its own.
+    let titles = container(rt::SLIDE, 0, &[slide_atom(0, MASTER_ID, 0x5), scheme_with_fill([0x11, 0x22, 0xCC]), drawing(None, &[])]);
+    let on_it = container(rt::SLIDE, 0, &[slide_atom(0, TITLE_MASTER_ID, 0x7), drawing(None, &[])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, m.clone(), on_it, Some(titles), &[], &[]));
+    let (_, layout) = p.layout(p.slides[0].layout).unwrap();
+    assert_eq!(layout.background, Some(Background::Fill { fill: Fill::solid(own) }));
 }
