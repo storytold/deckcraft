@@ -670,6 +670,7 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let target = match (&mut sh.kind, cell) {
             (ShapeKind::Table(t), Some((r, c))) => t.cell_mut(r, c).map(|x| &mut x.text),
             (ShapeKind::Table(_), None) => None,
+            (ShapeKind::Connector { .. }, _) => return Err(bad("text.set", "a connector has no text in a .pptx file; put a text box beside it")),
             _ => Some(sh.text.get_or_insert_with(TextBody::default)),
         };
         let Some(body) = target else { return Err(bad("text.set", "no text here (tables need `cell`)")) };
