@@ -128,7 +128,7 @@ fn the_media_bar_never_paints_or_clicks_into_the_notes_pane() {
         .iter()
         .filter(|cs| {
             let rect = cs.shape.visual_bounding_rect();
-            probe.intersects(rect) && rect.width() <= probe.width() * 1.5 && rect.height() <= probe.height() * 1.5
+            probe.intersects(rect) && !rect.contains_rect(notes)
         })
         .collect();
     assert!(!shapes.is_empty(), "the bar is still laid out for the selected clip");
