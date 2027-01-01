@@ -284,6 +284,21 @@ pub(crate) fn remap_animations(anims: &mut Vec<deckcraft_model::Animation>, map:
     });
 }
 
+/// Point copied comments, and their replies, at the copies of their shapes (`map`: old → new);
+/// an anchor whose shape was not copied is cleared.
+pub(crate) fn remap_comments(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>) {
+    fn rec(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        for c in comments {
+            c.shape = c.shape.and_then(|id| map.get(&id).copied());
+            rec(&mut c.replies, map, depth + 1);
+        }
+    }
+    rec(comments, map, 0);
+}
+
 /// Visit every shape mutably, depth-first (groups included, depth-bounded like `walk`).
 fn walk_mut(shapes: &mut [Shape], f: &mut dyn FnMut(&mut Shape)) {
     fn rec(shapes: &mut [Shape], f: &mut dyn FnMut(&mut Shape), depth: usize) {
@@ -351,8 +366,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return paste_plain(s, t);
     }
-    let editing = s.doc()?.selection.text.is_some();
-    if editing {
+    let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
+    // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
+    if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
         if let Some(body) = s.clipboard.text.clone() {
             return super::text::paste_body(s, &body);
         }
@@ -366,17 +382,24 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             (d.selection.slide + 1, d.uid)
         };
         return s.edit(|doc, sel| {
+            let at = at.min(doc.slides.len());
             let media = bring_media("edit.paste", doc, &clip.media)?;
             let mut new_ids = vec![];
             // Source layout → the layout its slides take here (found or brought along).
             let mut brought: HashMap<deckcraft_model::LayoutId, deckcraft_model::LayoutId> = HashMap::new();
             // The media of a layout come in with the first one brought along, not before.
             let mut layout_media: Option<HashMap<MediaId, MediaId>> = None;
+            // The layouts added, and each copied slide → its copy, for the links on those layouts.
+            let mut added: Vec<deckcraft_model::LayoutId> = vec![];
+            let mut slide_map: HashMap<SlideId, SlideId> = HashMap::new();
             for (k, sl) in clip.slides.iter().enumerate() {
                 let mut sl = sl.clone();
+                let source = sl.id;
                 sl.id = SlideId(doc.alloc_id().ok_or_else(|| bad("edit.paste", NO_ID_SPACE))?);
+                slide_map.insert(source, sl.id);
                 let map = reid("edit.paste", doc, &mut sl.shapes)?;
                 remap_animations(&mut sl.animations, &map);
+                remap_comments(&mut sl.comments, &map);
                 crate::media_refs::visit_mut::slide(&mut sl, &mut remap_media(&media));
                 let copied_here = clip.source_uid == Some(uid) && doc.layout(sl.layout).is_some();
                 if !copied_here && let Some(from) = clip.layouts.iter().find(|l| l.id == sl.layout) {
@@ -393,7 +416,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                                         layout_media = Some(bring_media("edit.paste", doc, &clip.layout_media)?);
                                     }
                                     let map = layout_media.as_ref().unwrap_or(&media);
-                                    super::reuse::import_layout("edit.paste", doc, mi, from, (1.0, 1.0), remap_media(map))?
+                                    let id = super::reuse::import_layout("edit.paste", doc, mi, from, (1.0, 1.0), remap_media(map))?;
+                                    added.push(id);
+                                    id
                                 }
                             };
                             brought.insert(from.id, id);
@@ -407,6 +432,14 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 new_ids.push(sl.id);
                 let i = (at + k).min(doc.slides.len());
                 doc.slides.insert(i, Arc::new(sl));
+            }
+            // A layout brought back into its own deck links to slides that are still there.
+            if clip.source_uid != Some(uid) {
+                super::reuse::relink_layouts(doc, &added, &slide_map, &mut 0);
+            }
+            // After a slide in no section the copies stay in none, so the sections keep the slide order.
+            if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
+                super::slide::reassign_sections(doc, &new_ids, at);
             }
             sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
             sel.slides = new_ids.clone();
@@ -913,5 +946,98 @@ mod bring_media_tests {
         assert_ne!(new, MediaId(7));
         assert_eq!(doc.media(new).and_then(|m| m.link.as_deref()), Some("file:///theirs.png"));
         assert_eq!(doc.media(MediaId(7)).and_then(|m| m.link.as_deref()), Some("file:///mine.png"), "the destination's own item is untouched");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_slides_keep_comments_attached_to_their_copied_shapes() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+        let original = ShapeId(u32::try_from(id).unwrap());
+        s.execute("comment.add", &json!({"text": "Check these figures", "id": id})).unwrap();
+
+        let check = |s: &Session, index: usize| {
+            let slide = &s.doc().unwrap().doc.slides[index];
+            let anchor = slide.comments[0].shape.expect("the pasted comment keeps its anchor");
+            assert_ne!(anchor, original, "the pasted shape has a fresh id");
+            assert!(slide.shapes.iter().any(|shape| shape.id == anchor), "comment points to a shape on the pasted slide");
+        };
+
+        s.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+        s.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
+        check(&s, 1);
+        assert_eq!(s.doc().unwrap().doc.slides[0].comments[0].shape, Some(original));
+
+        let mut other = Session::with_new();
+        // Allocate a colliding shape id in the destination deck; it must not acquire the comment.
+        let other_id = other.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(other_id, id);
+        other.clipboard = s.clipboard.clone();
+        other.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
+        check(&other, 1);
+        assert!(other.doc().unwrap().doc.slides[0].comments.is_empty());
+
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        s.execute("edit.cut", &json!({"scope": "slides"})).unwrap();
+        s.execute("edit.paste", &json!({"scope": "slides"})).unwrap();
+        check(&s, 1);
+    }
+
+    #[test]
+    fn pasted_slides_join_the_section_of_the_slide_they_follow() {
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        let before = s.doc().expect("doc").doc.sections.clone();
+
+        s.execute("slide.go", &json!({"index": 0})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+
+        let st = s.doc().expect("doc");
+        let pasted = st.doc.slides[1].id;
+        assert_eq!(st.selection.slides, vec![pasted]);
+        let sec = st.doc.section_of(pasted).and_then(|i| st.doc.sections.get(i)).map(|x| x.name.as_str());
+        assert_eq!(sec, Some("First"), "sections {:?}", st.doc.sections);
+        let order: Vec<_> = st.doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect();
+        let slides: Vec<_> = st.doc.slides.iter().map(|x| x.id).collect();
+        assert_eq!(order, slides, "sections follow the slide order");
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "undo restores the sections");
+    }
+
+    #[test]
+    fn slides_pasted_after_a_slide_in_no_section_join_none() {
+        let mut s = Session::with_new();
+        for t in ["B", "C"] {
+            s.execute("slide.new", &json!({"title": t})).expect("new");
+        }
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("Second");
+        s.edit(|doc, _| {
+            let last = doc.slides.last().expect("slide").id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != last);
+            }
+            Ok(json!({}))
+        })
+        .expect("edit");
+        let before = s.doc().expect("doc").doc.sections.clone();
+
+        s.execute("slide.go", &json!({"index": 2})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+
+        let st = s.doc().expect("doc");
+        let pasted = st.doc.slides[3].id;
+        assert_eq!(st.doc.section_of(pasted), None, "sections {:?}", st.doc.sections);
+        assert_eq!(st.doc.sections, before, "no section gains the copy");
     }
 }
