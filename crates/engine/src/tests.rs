@@ -1281,6 +1281,24 @@ fn group_ungroup_roundtrip_positions() {
     assert!((v["box"]["x"].as_f64().unwrap() - 310.0).abs() < 1e-6, "{v}");
 }
 
+/// A shape turned a quarter, in a group made wider, stays where it was drawn when it is ungrouped.
+#[test]
+fn ungrouping_a_stretched_group_keeps_a_turned_shape() {
+    let mut s = session();
+    let mut insert = |rect: [i32; 4]| s.execute("shape.insert", &json!({"preset": "chevron", "rect": rect})).unwrap()["id"].as_u64().unwrap();
+    let (turned, other) = (insert([100, 100, 80, 40]), insert([300, 200, 50, 50]));
+    s.execute("shape.rotate", &json!({"ids": [turned], "by": 90.0})).unwrap();
+    s.execute("edit.select", &json!({"ids": [turned, other]})).unwrap();
+    let g = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    let before = s.execute("shape.inspect", &json!({"id": g})).unwrap()["box"].clone();
+    let width = before["w"].as_f64().unwrap();
+    s.execute("shape.resize", &json!({"id": g, "x": before["x"], "y": before["y"], "w": width * 2.0, "h": before["h"]})).unwrap();
+    s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+    let now = s.execute("shape.inspect", &json!({"id": turned})).unwrap()["box"].clone();
+    // On its side, what the group gained in width is in its height.
+    assert_eq!((now["w"].as_f64(), now["h"].as_f64()), (Some(80.0), Some(80.0)), "{now}");
+}
+
 /// A group's own animations go with it when it is ungrouped, as when it is deleted, and effects it
 /// triggered join the main sequence. Before, they stayed on the slide for a shape that no longer
 /// existed: the slide show still waited for clicks that played nothing.

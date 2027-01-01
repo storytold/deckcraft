@@ -329,6 +329,9 @@ pub fn child_to_parent(group: &Xfrm, ch: &Xfrm, c: &Xfrm) -> Xfrm {
     let sy = if ch.h.abs() > 1e-9 { group.h / ch.h } else { 1.0 };
     let a = deckcraft_geom::group_child_affine(group, Rect::new(ch.x, ch.y, ch.x + ch.w, ch.y + ch.h));
     let center = a * Point::new(c.x + c.w / 2.0, c.y + c.h / 2.0);
+    // The size is the one before turning: on its side, the width goes along the group's height.
+    let on_its_side = (45.0..135.0).contains(&c.rot.rem_euclid(180.0));
+    let (sx, sy) = if on_its_side { (sy, sx) } else { (sx, sy) };
     let (w, h) = (c.w * sx.abs(), c.h * sy.abs());
     let mut rot = c.rot + group.rot;
     let (mut fh, mut fv) = (c.flip_h, c.flip_v);
