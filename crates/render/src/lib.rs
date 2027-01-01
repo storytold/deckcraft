@@ -16,6 +16,8 @@ mod extrude;
 mod light;
 
 mod compound;
+#[cfg(not(target_arch = "wasm32"))]
+mod emoji;
 mod extent;
 mod images;
 mod metafile;

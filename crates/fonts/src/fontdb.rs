@@ -218,7 +218,14 @@ pub struct FontFace {
     bmp: std::sync::OnceLock<Box<[u64]>>,
     /// Colour glyph tables present (`is_color`), looked up on first use.
     color: std::sync::OnceLock<bool>,
+    /// The pictures of an emoji font made of them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pictures: Option<crate::bitmap::Pictures>,
 }
+
+/// Most bytes of an emoji font file read whole.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_EMOJI_FILE: u64 = 64 << 20;
 
 /// A cheap `Copy` handle to a face. Faces are never unloaded, so the handle lives for the rest of
 /// the process; unlike cloning an `Arc`, copying it touches no shared reference count (which made
@@ -288,7 +295,29 @@ impl FontFace {
     /// Does the face draw colour glyphs (a `COLR`, `CBDT`, `sbix` or `SVG ` table, as colour emoji
     /// fonts have)?
     pub fn is_color(&self) -> bool {
-        *self.color.get_or_init(|| has_color_tables(self.data(), self.index))
+        *self.color.get_or_init(|| self.draws_color() || has_color_tables(self.data(), self.index))
+    }
+    /// Can its colour glyphs be drawn: layers of outlines, or pictures?
+    pub(crate) fn draws_color(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pictures.is_some() {
+            return true;
+        }
+        self.skrifa().is_some_and(|f| f.table_data(skrifa::Tag::new(b"COLR")).is_some())
+    }
+    /// Is it an emoji font made of pictures, left in its file? It is found for emoji only, never by
+    /// name: it has no letters, and the catalogue does not list it.
+    fn emoji_only(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.pictures.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+    /// The picture that is glyph `gid`, in the best size to draw it at `per_em` pixels per em.
+    /// `None` unless the face is an emoji font made of pictures.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn picture(&self, gid: u32, per_em: f64) -> Option<crate::GlyphPicture> {
+        self.pictures.as_ref()?.get(&self.skrifa()?, gid, per_em)
     }
     pub fn hb(&self) -> Option<harfrust::FontRef<'_>> {
         harfrust::FontRef::from_index(self.data(), self.index).ok()
@@ -791,6 +820,8 @@ fn make_face(bytes: FontBytes, index: u32, family: String, style: String, coords
         index,
         bmp: std::sync::OnceLock::new(),
         color: std::sync::OnceLock::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        pictures: None,
     })
 }
 
@@ -923,7 +954,7 @@ impl FontDb {
 
     /// Family names available (loaded plus cataloged system fonts), sorted and deduplicated.
     pub fn families(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.read_faces().iter().map(|f| f.family.clone()).collect();
+        let mut v: Vec<String> = self.read_faces().iter().filter(|f| !f.emoji_only()).map(|f| f.family.clone()).collect();
         v.extend(self.catalog.families().iter().cloned());
         v.sort_by_key(|a| a.to_lowercase());
         v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -1023,6 +1054,13 @@ impl FontDb {
     /// Load the files of the installed `family` (faces already loaded are kept). Returns whether
     /// it is loaded.
     fn load_cataloged(&self, family: &str) -> bool {
+        // Apple Color Emoji (190 MB) is read a picture at a time ([`Self::load_emoji`]).
+        #[cfg(not(target_arch = "wasm32"))]
+        if family.to_ascii_lowercase().contains("emoji")
+            && self.catalog.faces().iter().any(|f| f.family.eq_ignore_ascii_case(family) && f.file_bytes.is_some_and(|size| size > MAX_EMOJI_FILE))
+        {
+            return false;
+        }
         let loaded = self.catalog.load_family(family);
         for face in loaded.iter() {
             self.add_catalog_face(&face.info, &face.data);
@@ -1153,6 +1191,7 @@ impl FontDb {
     pub(crate) fn is_loaded(&self, family: &str) -> bool {
         self.read_faces()
             .iter()
+            .filter(|f| !f.emoji_only())
             .any(|f| f.family.eq_ignore_ascii_case(family) || f.legacy.as_ref().is_some_and(|(lf, _)| lf.eq_ignore_ascii_case(family)))
     }
 
@@ -1212,7 +1251,7 @@ impl FontDb {
             return self.instance(family, style);
         }
         let faces = self.read_faces();
-        let mut cands: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.family.eq_ignore_ascii_case(family)).collect();
+        let mut cands: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.family.eq_ignore_ascii_case(family) && !f.emoji_only()).collect();
         let ns = norm(style);
         if cands.is_empty() {
             // A Windows family name ("Segoe UI Semibold", "Arial Black"): its faces, matched by
@@ -1358,7 +1397,7 @@ impl FontDb {
     pub(crate) fn color_face_for(&self, key: char, cluster: &[char]) -> Option<Arc<FontFace>> {
         let pick = |db: &FontDb| {
             let faces = db.read_faces();
-            let mut v: Vec<&Arc<FontFace>> = faces.iter().filter(|f| crate::covers_cluster(f, cluster) && f.is_color()).collect();
+            let mut v: Vec<&Arc<FontFace>> = faces.iter().filter(|f| crate::covers_cluster(f, cluster) && f.draws_color()).collect();
             v.sort_by_key(|f| (f.italic, (f.weight - 400.0).abs() as i32));
             v.first().map(|f| (*f).clone())
         };
@@ -1449,11 +1488,47 @@ impl FontDb {
                 return false;
             }
         }
-        if self.load_covering(c, 64 << 20, &FontFace::is_color) {
+        if self.load_emoji(c) || self.load_covering(c, 64 << 20, &FontFace::draws_color) {
             return true;
         }
         self.sys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).color_misses.insert(c);
         false
+    }
+
+    /// Load the installed emoji font, without going through the other fonts: one with colour
+    /// outlines, else one made of pictures. True if one that covers `c` was loaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_emoji(&self, c: char) -> bool {
+        if self.read_faces().iter().any(|f| f.covers(c) && f.draws_color()) {
+            return true;
+        }
+        for info in self.catalog.faces().iter().filter(|f| f.family.to_ascii_lowercase().contains("emoji")) {
+            if info.file_bytes.is_some_and(|size| size > MAX_EMOJI_FILE) {
+                continue;
+            }
+            let Ok(data) = self.catalog.load(info) else { continue };
+            let covers = skrifa::FontRef::from_index(&data.bytes, data.index)
+                .is_ok_and(|f| f.table_data(skrifa::Tag::new(b"COLR")).is_some() && f.charmap().map(c).is_some());
+            if covers {
+                self.add_catalog_face(info, &data);
+                return true;
+            }
+        }
+        let dirs = craft::font_catalog::font_dirs(self.catalog.env());
+        crate::bitmap::emoji_files(&dirs).iter().any(|file| self.load_pictures(file, c))
+    }
+
+    /// Load the emoji font made of pictures in `file`, if it covers `c`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn load_pictures(&self, file: &std::path::Path, c: char) -> bool {
+        let Some((font, pictures)) = crate::bitmap::open(file) else { return false };
+        let named = skrifa::FontRef::new(&font).ok().filter(|f| f.charmap().map(c).is_some());
+        let named = named.as_ref().and_then(face_names);
+        let Some((family, style)) = named else { return false };
+        let Some(mut face) = make_face(FontBytes::Owned(font.into()), 0, family, style, vec![]) else { return false };
+        face.pictures = Some(pictures);
+        self.faces.write().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arc::new(face));
+        true
     }
 
     #[cfg(not(target_arch = "wasm32"))]

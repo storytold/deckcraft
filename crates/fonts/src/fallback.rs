@@ -131,7 +131,7 @@ impl FontDb {
         // Emoji take a colour face (with its ZWJ sequences, skin tones and flags) before the
         // document's fonts, as PowerPoint draws them, even when a text font has a plain glyph.
         if is_emoji_cluster(cluster) {
-            if let Some(f) = chain.iter().find(|f| f.is_color() && covers_cluster(f, cluster)) {
+            if let Some(f) = chain.iter().find(|f| f.draws_color() && covers_cluster(f, cluster)) {
                 return f.clone();
             }
             if let Some(key) = cluster.iter().copied().find(|c| !ignorable(*c))
