@@ -372,7 +372,17 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), live: vec![], plays: vec![], gif: 0, camera: 0 }
+    Key {
+        slide,
+        step: 0,
+        size,
+        doc: Arc::as_ptr(doc) as usize,
+        hidden: hidden_on_entry(doc, slide),
+        live: vec![],
+        plays: vec![],
+        gif: 0,
+        camera: None,
+    }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -476,11 +486,11 @@ pub(crate) fn prepare(
         live: live_ids.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
-        camera: if camera_frames.is_empty() { 0 } else { camera.frame_seq() },
+        camera: if camera_frames.is_empty() { None } else { Some(camera.frame_seq()) },
     };
     let back_key = BackKey { slide, size, doc: doc_ptr };
     let frame_key = FrameKey::Frame(key.clone());
-    let complete_key = Key { live: Vec::new(), camera: 0, ..key.clone() };
+    let complete_key = Key { live: Vec::new(), camera: None, ..key.clone() };
     let complete_frame_key = FrameKey::Frame(complete_key.clone());
     // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
     // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.

@@ -114,7 +114,7 @@ pub struct RenderOpts<'a> {
     /// Skip only the picture/fill content of these shapes, keeping their outline and effects.
     pub skip_fill: &'a [ShapeId],
     /// Live camera frames painted in place of these Cameos' placeholder pictures: (shape id,
-    /// premultiplied RGBA frame). A Cameo inside a fading group is drawn by the renderer instead
+    /// straight RGBA8 frame). A Cameo inside a fading group is drawn by the renderer instead
     /// of the UI layer so the group's opacity composites all its children as one layer.
     pub camera_frames: &'a [(ShapeId, &'a Image)],
     /// Strokes stamped later than this (ms from the slide's entry) stay hidden: a recording

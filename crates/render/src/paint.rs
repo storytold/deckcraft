@@ -233,7 +233,26 @@ pub fn picture_frame(ctx: &mut RenderContext, frame: &crate::Image, pf: &Picture
         .collect();
     let pm = std::sync::Arc::new(vello_cpu::Pixmap::from_parts(data, w as u16, h as u16));
     let (fw, fh) = (f64::from(w), f64::from(h));
-    draw_pixmap(ctx, &pm, fw, fh, (fw, fh), pf, bounds, m);
+    // An uncropped live camera frame is center-covered in its box, like the live camera mesh:
+    // a non-square frame keeps its aspect ratio and shows its center rather than stretching.
+    let mut cover = pf.clone();
+    let uncropped = pf.crop.iter().all(|v| *v == 0.0);
+    let stretched = matches!(&pf.mode, PictureMode::Stretch { fill_rect } if fill_rect.iter().all(|v| *v == 0.0));
+    let (bw, bh) = (bounds.width(), bounds.height());
+    if uncropped && stretched && bw.is_finite() && bh.is_finite() && bw > 0.0 && bh > 0.0 {
+        let box_aspect = bw / bh;
+        let tex_aspect = fw / fh;
+        if tex_aspect > box_aspect {
+            let keep = (box_aspect / tex_aspect).clamp(0.0, 1.0);
+            let side = (1.0 - keep) * 0.5;
+            cover.crop = [side, 0.0, side, 0.0];
+        } else {
+            let keep = (tex_aspect / box_aspect).clamp(0.0, 1.0);
+            let side = (1.0 - keep) * 0.5;
+            cover.crop = [0.0, side, 0.0, side];
+        }
+    }
+    draw_pixmap(ctx, &pm, fw, fh, (fw, fh), &cover, bounds, m);
 }
 
 /// Where a picture fill's decoded image lands inside `bounds` for its stretch mode and crop.

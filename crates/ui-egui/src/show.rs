@@ -264,8 +264,9 @@ struct Key {
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
     gif: u64,
-    /// Sequence of the baked camera frame when a Cameo inside a fading group is rendered from it.
-    camera: u64,
+    /// Sequence of the baked camera frame when a Cameo inside a fading group is rendered from it;
+    /// `None` for a camera-free frame (sequence `0` is a real first frame).
+    camera: Option<u64>,
 }
 
 /// What a slide's backdrop was rendered for.
