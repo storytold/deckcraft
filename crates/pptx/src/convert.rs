@@ -3,6 +3,13 @@
 
 use std::sync::Arc;
 
+thread_local! {
+    /// SVG media ids of the presentation being converted right now. A picture whose own media is
+    /// the vector keeps it: the picture is exported with the SVG blip PowerPoint expects.
+    static EXPORT_SVG: std::cell::RefCell<std::collections::HashSet<deckcraft_model::MediaId>> =
+    std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
 use craft_drawingml::chart as cd_chart;
 use craft_drawingml::diagram as cd_dgm;
 use craft_drawingml::style as cd_style;
@@ -179,9 +186,11 @@ fn picture_adjust_from(a: cd_style::PictureAdjust) -> dm_style::PictureAdjust {
 }
 
 fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
+    // The retained vector wins; a picture whose own media is the vector keeps it as its vector.
+    let is_svg = EXPORT_SVG.with(|m| m.borrow().contains(&p.media));
     cd_style::PictureFill {
         media: media_id_to(p.media),
-        svg: p.svg.map(media_id_to),
+        svg: p.svg.map(media_id_to).or_else(|| is_svg.then(|| media_id_to(p.media))),
         crop: p.crop,
         mode: picture_mode_to(&p.mode),
         alpha: p.alpha,
@@ -2192,7 +2201,9 @@ fn media_item_to(m: &deckcraft_model::MediaItem) -> craft_pptx::MediaItem {
 }
 
 pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Presentation {
-    craft_pptx::Presentation {
+    let svg: std::collections::HashSet<_> = p.media.iter().filter(|m| m.content_type == "image/svg+xml").map(|m| m.id).collect();
+    EXPORT_SVG.with(|m| *m.borrow_mut() = svg);
+    let out = craft_pptx::Presentation {
         slide_size: p.slide_size,
         notes_size: p.notes_size,
         slides: p.slides.iter().map(|s| Arc::new(slide_to(s))).collect(),
@@ -2279,7 +2290,9 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
             .collect(),
         guides: p.guides.iter().map(|g| craft_pptx::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext.clone(),
-    }
+    };
+    EXPORT_SVG.with(|m| m.borrow_mut().clear());
+    out
 }
 
 const DATE_KINDS: [&str; 13] = [
