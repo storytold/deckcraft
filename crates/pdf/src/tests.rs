@@ -76,6 +76,16 @@ fn hidden_slides_skipped_unless_asked() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn repeated_slides_keep_distinct_handout_page_numbers() {
+    let p = deck(2);
+    let options = PdfOptions { slides: Some(vec![0, 1, 0, 1]), text_layer: false, ..opts(PageLayout::Handouts { per_page: 2 }) };
+    let bytes = export(&p, &options).expect("export handouts");
+    assert_eq!(page_text(&bytes, 0), "1");
+    assert_eq!(page_text(&bytes, 1), "2");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn handout_boxes_fit_the_paper() {
     for n in [1, 2, 3, 4, 6, 9] {
         let v = handout_boxes(n, (612.0, 792.0), 16.0 / 9.0);
