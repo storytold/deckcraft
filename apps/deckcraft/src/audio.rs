@@ -156,7 +156,7 @@ pub struct CpalIn {
 fn open_capture(state: Arc<Attempt>, stop: StopSignal) -> Result<(cpal::Stream, u32), String> {
     let dev = cpal::default_host().default_input_device().ok_or_else(|| "no microphone".to_string())?;
     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
-    let rate = cfg.sample_rate().0;
+    let rate = cfg.sample_rate();
     let channels = cfg.channels() as usize;
     if !(8_000..=192_000).contains(&rate) {
         return Err(format!("microphone sample rate {rate} is not supported"));
@@ -165,10 +165,10 @@ fn open_capture(state: Arc<Attempt>, stop: StopSignal) -> Result<(cpal::Stream, 
         return Err("the microphone reports no channels".to_string());
     }
     let config: cpal::StreamConfig = cfg.clone().into();
-    let cap = max_samples_for(cfg.sample_rate().0);
+    let cap = max_samples_for(rate);
     let err_state = state.clone();
-    let err = move |e: cpal::StreamError| {
-        if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+    let err = move |e: cpal::Error| {
+        if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable) {
             err_state.dead.store(true, Ordering::Release);
         }
         keep_stream_error(&err_state.error, &e);
@@ -178,7 +178,7 @@ fn open_capture(state: Arc<Attempt>, stop: StopSignal) -> Result<(cpal::Stream, 
             let cb_state = state.clone();
             let mut spill: Vec<f32> = Vec::new();
             dev.build_input_stream(
-                &config,
+                config,
                 move |data: &[f32], _| {
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = cb_state.buf.try_lock() {
@@ -197,7 +197,7 @@ fn open_capture(state: Arc<Attempt>, stop: StopSignal) -> Result<(cpal::Stream, 
             let cb_state = state.clone();
             let mut spill: Vec<f32> = Vec::new();
             dev.build_input_stream(
-                &config,
+                config,
                 move |data: &[i16], _| {
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = cb_state.buf.try_lock() {
