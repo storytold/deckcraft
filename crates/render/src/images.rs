@@ -158,6 +158,48 @@ impl Cache {
     }
 }
 
+/// Drop what was decoded from pictures that only this cache holds: no open presentation, no undo
+/// step and no clipboard has them any more. It happens on its own when another picture is decoded;
+/// call it after closing a presentation to have the memory back at once.
+pub fn forget_unused() {
+    with(Cache::forget_unused);
+}
+
+impl Cache {
+    fn forget_unused(&mut self) {
+        let held = self.map.values().map(|e| &e._bytes).chain(self.anims.values().map(|e| &e.0)).chain(self.bad.values());
+        let mut own: HashMap<usize, usize> = HashMap::new();
+        for bytes in held {
+            *own.entry(Arc::as_ptr(bytes) as usize).or_default() += 1;
+        }
+        let used = |bytes: &Arc<Vec<u8>>| own.get(&(Arc::as_ptr(bytes) as usize)).is_none_or(|own| Arc::strong_count(bytes) > *own);
+        let (mut freed, mut bad) = (0, 0);
+        // Decided before anything is dropped: dropping one changes the count of the others.
+        let unused: Vec<_> = self.map.iter().filter(|(_, e)| !used(&e._bytes)).map(|(k, _)| *k).collect();
+        let anims: Vec<_> = self.anims.iter().filter(|(_, e)| !used(&e.0)).map(|(k, _)| *k).collect();
+        let failed: Vec<_> = self.bad.iter().filter(|(_, b)| !used(b)).map(|(k, _)| *k).collect();
+        for key in unused {
+            freed += self.map.remove(&key).map_or(0, |e| e.size());
+        }
+        for key in anims {
+            self.anims.remove(&key);
+        }
+        for addr in &failed {
+            bad += self.bad.remove(addr).map_or(0, |b| b.len());
+        }
+        self.bad_order.retain(|addr| !failed.contains(addr));
+        self.bytes = self.bytes.saturating_sub(freed);
+        self.bad_bytes = self.bad_bytes.saturating_sub(bad);
+    }
+}
+
+impl Entry {
+    /// Decoded bytes held by the picture.
+    fn size(&self) -> usize {
+        self.pm.width() as usize * self.pm.height() as usize * 4
+    }
+}
+
 /// Whether a `w` × `h` picture fits [`MAX_RGBA`] (`max`: the cap in bytes).
 fn fits(w: u32, h: u32, max: u64) -> bool {
     w > 0 && h > 0 && (w as u64) * (h as u64) * 4 <= max
@@ -360,18 +402,21 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option
         img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
     }
     apply_adjust(&mut img, adj);
-    let (w, h) = img.dimensions();
     let visible = img.pixels().any(|p| p[3] != 0);
     let pm = pixmap(&img)?;
     with(|c| {
         c.clock += 1;
-        let n = w as usize * h as usize * 4;
-        c.bytes += n;
-        c.map.insert(key, Entry { _bytes: bytes.clone(), pm: pm.clone(), visible, stamp: c.clock });
+        c.forget_unused();
+        let entry = Entry { _bytes: bytes.clone(), pm: pm.clone(), visible, stamp: c.clock };
+        c.bytes += entry.size();
+        // Another thread may have decoded it meanwhile.
+        if let Some(old) = c.map.insert(key, entry) {
+            c.bytes = c.bytes.saturating_sub(old.size());
+        }
         while c.bytes > BUDGET && c.map.len() > 1 {
             let Some(oldest) = c.map.iter().min_by_key(|(_, e)| e.stamp).map(|(k, _)| *k) else { break };
             if let Some(e) = c.map.remove(&oldest) {
-                c.bytes = c.bytes.saturating_sub(e.pm.width() as usize * e.pm.height() as usize * 4);
+                c.bytes = c.bytes.saturating_sub(e.size());
             }
         }
     });
@@ -501,6 +546,7 @@ fn anim(bytes: &Arc<Vec<u8>>, adj: &PictureAdjust) -> Option<Arc<Anim>> {
     }
     let a = decode_anim(bytes, adj).map(Arc::new);
     with(|c| {
+        c.forget_unused();
         // Make room by dropping the least recently used animations, not every one of them, so a
         // slide whose animations overflow the cache does not decode all of them again each frame.
         let new = a.as_ref().map_or(0, |a| a.bytes());
@@ -626,6 +672,34 @@ mod tests {
         }
         let (len, newest) = with(|c| (c.anims.len(), c.anims.contains_key(&(Arc::as_ptr(&gifs[69]) as usize, adjust_key(&adj)))));
         assert!(newest && len >= 32, "{len} cached");
+    }
+
+    #[test]
+    fn pictures_nobody_has_are_forgotten() {
+        let adj = PictureAdjust::default();
+        let (kept, gone) = (Arc::new(grey_png(40, 30)), Arc::new(grey_png(41, 31)));
+        let (moving, broken) = (gif(200), Arc::new(b"not a picture".to_vec()));
+        let addr = |bytes: &Arc<Vec<u8>>| Arc::as_ptr(bytes) as usize;
+        let (a, b, c, d) = (addr(&kept), addr(&gone), addr(&moving), addr(&broken));
+        let other = gone.clone();
+        for want in [16.0, 64.0] {
+            assert!(decode_for(&kept, want, &adj).is_some() && decode_for(&gone, want, &adj).is_some());
+        }
+        assert!(anim(&moving, &adj).is_some() && decode_for(&broken, 16.0, &adj).is_none());
+        let has = |addr: usize| {
+            with(|c| {
+                let sized = c.map.iter().filter(|(k, _)| k.0 == addr).count();
+                let failed = c.bad.contains_key(&addr) && c.bad_order.contains(&addr);
+                (sized, c.anims.keys().any(|k| k.0 == addr), failed)
+            })
+        };
+        drop((gone, moving, broken));
+        forget_unused();
+        assert_eq!((has(a), has(b)), ((2, false, false), (2, false, false)), "another copy of it is in use");
+        assert_eq!((has(c), has(d)), ((0, false, false), (0, false, false)));
+        drop(other);
+        forget_unused();
+        assert_eq!((has(a), has(b)), ((2, false, false), (0, false, false)));
     }
 
     #[test]
