@@ -744,6 +744,30 @@ struct GridlineDrawing<'a, 'ctx> {
     to_axis: &'a dyn Fn(bool, f64) -> f64,
 }
 
+pub(crate) fn draw_major_gridline(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, path: &BezPath, default_col: Rgba, m: Affine) {
+    match c.gridlines_line.as_ref() {
+        Some(line) if matches!(line.fill, Some(Fill::None)) => {}
+        Some(line) => {
+            // Pass 0 through so `crate::stroke` renders DrawingML hairlines rather than hiding them.
+            let lw = line.width.filter(|w| w.is_finite()).unwrap_or(0.75).max(0.0);
+            let use_own_fill = matches!(&line.fill, Some(Fill::Solid { .. })) || matches!(&line.fill, Some(Fill::Gradient(g)) if !g.stops.is_empty());
+            if use_own_fill {
+                crate::stroke(ctx, rctx, line, None, path, None, m, lw, 1.0);
+            } else {
+                let mut resolved = line.clone();
+                resolved.fill = Some(Fill::solid(ColorRef::rgb(default_col)));
+                crate::stroke(ctx, rctx, &resolved, None, path, None, m, lw, 1.0);
+            }
+        }
+        None => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(default_col, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(0.75));
+            ctx.stroke_path(path);
+        }
+    }
+}
+
 fn draw_gridlines(ctx: &mut RenderContext, draw: &GridlineDrawing<'_, '_>) {
     let rctx = draw.rctx;
     let c = draw.chart;
@@ -814,10 +838,7 @@ fn draw_gridlines(ctx: &mut RenderContext, draw: &GridlineDrawing<'_, '_>) {
             );
         }
         if c.gridlines {
-            ctx.set_transform(m);
-            ctx.set_paint(color(grid_col, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(0.75));
-            ctx.stroke_path(&g);
+            draw_major_gridline(ctx, rctx, c, &g, grid_col, m);
         }
     }
     // The secondary axis' labels, on the right, without gridlines of their own.

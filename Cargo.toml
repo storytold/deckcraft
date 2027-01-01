@@ -89,6 +89,8 @@ craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "be96dbf84b3
 # catalogs that `crates/ui-egui/build.rs` embeds from `CRAFT_I18N_DIR` (storytold/craft-i18n,
 # pinned in `craft-i18n.rev`). Same craft-libs rev as craft-ui.
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "be96dbf84b3b1d34433122434c2c09e3be8b9eb0", version = "=0.1.0" }
+# The suite's design-system checker, for `cargo xtask widgets`. Same craft-libs rev as craft-ui.
+craft-design-lint = { git = "https://github.com/storytold/craft-libs", rev = "be96dbf84b3b1d34433122434c2c09e3be8b9eb0", version = "=0.1.0" }
 # The system's preferred interface languages (#15). Native: OS APIs; wasm: the browser's (`js`).
 sys-locale = { version = "0.3", features = ["js"] }
 i_overlay = "9"

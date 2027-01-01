@@ -53,6 +53,7 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    #[expect(clippy::disallowed_methods, reason = "the legacy palette's own values, read only by the effect preset tiles (#3423)")]
     pub fn light() -> Self {
         Tokens {
             dark: false,
@@ -85,6 +86,7 @@ impl Tokens {
             shadow: Color32::from_black_alpha(28),
         }
     }
+    #[expect(clippy::disallowed_methods, reason = "the legacy palette's own values, read only by the effect preset tiles (#3423)")]
     pub fn dark() -> Self {
         Tokens {
             dark: true,
@@ -261,6 +263,7 @@ pub fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
+#[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
 pub fn to_color32(c: deckcraft_color::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
@@ -431,6 +434,7 @@ mod tests {
     /// Hebrew fallback preserves logical-order editing in mixed-direction text.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
+    #[expect(clippy::disallowed_types, reason = "the test drives egui's own text editor over the fallback fonts")]
     fn native_hebrew_fallback_keeps_mixed_text_editing_in_logical_order() {
         if !deckcraft_fonts::CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Hebrew") {
             assert!(option_env!("CRAFT_FONTS_REQUIRED").is_none(), "required native Hebrew face is absent");

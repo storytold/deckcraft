@@ -78,6 +78,7 @@ fn pick_hex(h: &mut Harness<'_, SlideApp>, button: &str, hex: &str) {
 // PLAN: plan error: panels-w8 owns the solid-fill move target fill_color_and_transparency_show_only_where_they_change_the_fill in format_shape_tests.rs outside this set's Files table.
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "test data: the colour the test picks")]
 fn shape_pattern_fill_keeps_preset_and_system_colors() {
     for pane in ["format", "background"] {
         let (mut s, id) = patterned_shape();
