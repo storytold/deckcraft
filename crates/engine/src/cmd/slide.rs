@@ -687,6 +687,16 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index_of(s, p)?;
     s.edit(|doc, sel| {
         let layout = doc.slides.get(i).map(|x| x.layout).unwrap_or_default();
+        // Read before the layout is applied again: that pairs a title with the layout's by type.
+        let unpaired: Vec<(deckcraft_model::ShapeId, deckcraft_model::Xfrm)> = doc
+            .slides
+            .get(i)
+            .and_then(|sl| {
+                let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, sl)?;
+                let own = |s: &deckcraft_model::Shape| s.xfrm.filter(|_| deckcraft_model::resolve::unpaired_placeholder(&ctx, s)).map(|x| (s.id, x));
+                Some(sl.shapes.iter().filter_map(own).collect())
+            })
+            .unwrap_or_default();
         apply_layout(doc, i, layout)?;
         // Reset puts a placeholder back on its layout's frame. One that pairs with nothing in the
         // layout has none to go back to and keeps its own, as in PowerPoint.
@@ -704,7 +714,9 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
             sl.background = None;
             for (k, sh) in sl.shapes.iter_mut().enumerate() {
                 if sh.ph.is_some() {
-                    if !keeps_frame.get(k).copied().unwrap_or(false) {
+                    if let Some((_, own)) = unpaired.iter().find(|(id, _)| *id == sh.id) {
+                        sh.xfrm = Some(*own);
+                    } else if !keeps_frame.get(k).copied().unwrap_or(false) {
                         sh.xfrm = None;
                     }
                     sh.fill = None;

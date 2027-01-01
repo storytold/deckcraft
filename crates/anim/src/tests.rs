@@ -625,14 +625,14 @@ fn morph_does_not_draw_a_placeholder_that_has_no_frame_and_no_partner() {
 
 #[test]
 fn morph_fades_the_end_that_has_a_frame_when_its_partner_has_none() {
-    // Same name and idx, so they pair; only one end is drawn at all, and it keeps its own frame
+    // A `!!` name pairs them whatever their text; only one end is drawn at all, and it keeps its own frame
     // and fades, whichever way the transition goes and whether or not the text matches.
     let p = deckcraft_model::defaults::new_presentation(None);
     let ph = |id, text, frame: Option<Xfrm>| Shape {
         ph: Some(deckcraft_model::Placeholder { kind: deckcraft_model::PhType::Obj, idx: 99, ..Default::default() }),
         text: Some(TextBody::from_text(text)),
         xfrm: frame,
-        ..shape(id, "Content Placeholder 1")
+        ..shape(id, "!!Content")
     };
     let framed = Some(Xfrm::new(50.0, 60.0, 300.0, 100.0));
     for (same_text, framed_first) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -640,6 +640,7 @@ fn morph_fades_the_end_that_has_a_frame_when_its_partner_has_none() {
         let (mut a, mut b) = (Slide::default(), Slide::default());
         a.shapes = vec![ph(1, ta, if framed_first { framed } else { None })];
         b.shapes = vec![ph(2, tb, if framed_first { None } else { framed })];
+        assert_eq!(morph_pairs(&a, &b), vec![(ShapeId(1), ShapeId(2))]);
         let f = morph_frame(&p, &a, &b, 0.25, &|_| false);
         let drawn: Vec<_> = f.shapes.iter().filter(|(s, _)| s.xfrm.is_some()).collect();
         assert_eq!(
