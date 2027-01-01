@@ -239,6 +239,8 @@ fn the_recording_bar_labels_follow_the_interface_language() {
             app.tick_audio_recording();
         },
     );
+    // The production UI pass resolves the language from the saved preference.
+    h.state_mut().ui.language = "de".into();
     h.run_steps(3);
     for label in ["Aufnahme läuft", "Stopp", "Abbrechen"] {
         assert!(h.query_all_by_label(label).next().is_some(), "the recording bar shows `{label}`");
