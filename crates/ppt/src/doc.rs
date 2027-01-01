@@ -20,6 +20,10 @@ pub mod rt {
     pub const SLIDE_PERSIST_ATOM: u16 = 0x03F3;
     pub const MAIN_MASTER: u16 = 0x03F8;
     pub const SLIDE_SHOW_SLIDE_INFO: u16 = 0x03F9;
+    pub const SLIDE_SHOW_DOC_INFO: u16 = 0x0401;
+    pub const NAMED_SHOWS: u16 = 0x0410;
+    pub const NAMED_SHOW: u16 = 0x0411;
+    pub const NAMED_SHOW_SLIDES: u16 = 0x0412;
     pub const DRAWING_GROUP: u16 = 0x040B;
     pub const DRAWING: u16 = 0x040C;
     pub const COLOR_SCHEME: u16 = 0x07F0;
@@ -325,6 +329,11 @@ pub struct HeadersFooters {
 /// writer that adds one would otherwise put a NUL into the text, or make a tag name fail to match.
 fn cstring_units(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
     b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0)
+}
+
+/// The text of a `CString` body.
+pub fn cstring(b: &[u8]) -> String {
+    String::from_utf16_lossy(&cstring_units(b).collect::<Vec<u16>>())
 }
 
 /// The slides' headers and footers in `container` (a slide, or the document for every slide).

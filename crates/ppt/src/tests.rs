@@ -959,3 +959,33 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// How the presentation is shown, and its named selections of slides.
+#[test]
+fn the_show_is_read() {
+    let with = |flags: u16| {
+        let mut name = utf16("Short");
+        name.resize(64, 0);
+        let range = [2u16, 5].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let info = [vec![0x11, 0x22, 0x33, 0xFE], le32(&[0]), range, name, flags.to_le_bytes().to_vec(), vec![0; 2]].concat();
+        let named = |name: &str, slides: &[u32]| {
+            container(rt::NAMED_SHOW, 0, &[atom(rt::CSTRING, 0, &utf16(name)), atom(rt::NAMED_SHOW_SLIDES, 0, &le32(slides))])
+        };
+        // The same slide twice, one that isn't in the file, and a selection of only those.
+        let shows = container(rt::NAMED_SHOWS, 0, &[named("Short", &[SLIDE_ID, 9999, SLIDE_ID]), named("Lost", &[9999])]);
+        let extra = [atom(rt::SLIDE_SHOW_DOC_INFO, 0, &info), shows];
+        open_streams(streams_with_document(0xE391_C05F, 1, master(), slide(), None, &[], &extra))
+    };
+    let p = with(0x1);
+    let [show] = &p.custom_shows[..] else { panic!("{:?}", p.custom_shows) };
+    assert_eq!((show.name.as_str(), &show.slides[..]), ("Short", &[p.slides[0].id, p.slides[0].id][..]));
+    assert_eq!((p.show.show_type.as_str(), p.show.use_timings, p.show.loop_until_esc), ("speaker", true, false));
+    assert_eq!((p.show.range, p.show.custom_show), (None, None));
+    assert_eq!(p.show.pen_color, Rgba::rgb(0x11, 0x22, 0x33));
+    // In a kiosk, again and again, with only the named slides; and a range, which comes first.
+    let p = with(0xA8).show;
+    assert_eq!((p.show_type.as_str(), p.use_timings, p.loop_until_esc), ("kiosk", false, true));
+    assert_eq!(p.custom_show.as_deref(), Some("Short"));
+    let p = with(0xC).show;
+    assert_eq!((p.range, p.custom_show), (Some((2, 5)), None));
+}

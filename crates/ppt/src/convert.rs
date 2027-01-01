@@ -144,13 +144,19 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
             notes_of.entry(id).or_insert(i);
         }
     }
+    let mut slide_ids = HashMap::new();
     for s in &d.slides {
         if s.rec.kind != rt::SLIDE {
             continue;
         }
         if let Some(slide) = cx.slide(d, s, &masters, &notes_of) {
+            slide_ids.entry(s.slide_id).or_insert(slide.id);
             cx.p.slides.push(Arc::new(slide));
         }
+    }
+    cx.p.custom_shows = crate::show::custom_shows(&d.document, &slide_ids);
+    if let Some(show) = crate::show::settings(&d.document) {
+        cx.p.show = show;
     }
     cx.p
 }
