@@ -623,11 +623,12 @@ fn decode_slide_xml(bytes: &[u8]) -> Option<(String, Option<bool>)> {
         [0x00, 0x3C, 0x00, 0x3F, ..] => (bytes, false),
         _ => return std::str::from_utf8(bytes).ok().map(|xml| (xml.to_owned(), None)),
     };
-    if units.len() % 2 != 0 {
+    let (units, rest) = units.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
     let units: Vec<u16> =
-        units.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+        units.iter().map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) }).collect();
     Some((char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(), Some(le)))
 }
 
