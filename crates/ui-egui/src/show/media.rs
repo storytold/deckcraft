@@ -19,6 +19,35 @@ impl Show {
         show_media(media, self, doc_uid, doc, now);
         run_pending_media(media, self, doc_uid, doc, now);
         run_media_cues(media, self, doc_uid, doc);
+        reconcile_take_media(media, self);
+    }
+}
+
+/// Hold the show's own media while a take is paused, and restart exactly what the pause stopped.
+/// A clip the presenter had already paused is not among the voices the pause stopped, so the
+/// resume does not restart it.
+pub(super) fn reconcile_take_media(media: &mut MediaHost, show: &mut Show) {
+    if show.record_paused_at.is_some() {
+        show.take_media_held = true;
+        for id in media.ids() {
+            if media.owner(id) != Some(crate::media::Owner::Show) || !media.is_playing(id) {
+                continue;
+            }
+            media.pause(id);
+            if !show.take_media_paused.contains(&id) {
+                show.take_media_paused.push(id);
+            }
+        }
+        return;
+    }
+    if !show.take_media_held {
+        return;
+    }
+    show.take_media_held = false;
+    for id in std::mem::take(&mut show.take_media_paused) {
+        if media.owner(id) == Some(crate::media::Owner::Show) && media.status(id).is_some_and(|s| s.state == deckcraft_media::PlayState::Paused) {
+            media.resume(id);
+        }
     }
 }
 
@@ -44,7 +73,12 @@ fn show_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presen
             .into_iter()
             .filter(|id| !transition_only && media.clip(*id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
             // A transition sound plays to its end, as in PowerPoint, unless the new slide has its own.
-            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| media.is_playing(*id)))
+            // A transition sound held by a take pause carries over too, so Resume can restart it.
+            .chain(
+                (sound.is_none() && !stop_previous)
+                    .then_some(TRANSITION_SOUND)
+                    .filter(|id| media.is_playing(*id) || show.take_media_paused.contains(id)),
+            )
             .collect(),
         None => vec![],
     };
@@ -66,6 +100,8 @@ fn show_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presen
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0)),
+                // A held take holds the show's media: a clip due now waits for the resume.
+                _ if show.record_paused_at.is_some() => show.pending_media.push((id, now)),
                 _ => media.play(doc_uid, doc, id, &clip, None, Owner::Show),
             }
         }
@@ -75,6 +111,9 @@ fn show_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presen
 /// Start the automatic clips whose slide-start delay has come. Entries for a slide the show has
 /// left are dropped, so a pending start never fires late on another slide.
 fn run_pending_media(media: &mut MediaHost, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    if show.record_paused_at.is_some() {
+        return;
+    }
     let current = Some(show.state.slide);
     show.pending_media.retain(|(id, due)| {
         if *due > now {

@@ -3171,20 +3171,17 @@ fn batch_resolution_tracks_navigation_and_copied_slide_text() {
 fn a_new_take_seeds_slide_identity_from_the_slide_it_starts_on() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
-    let doc = session.active().unwrap().doc.clone();
-    let mut show = Show::new(&doc, 0, false, false);
-    show.record = true;
-    show.remember_slide(&doc, 0);
-    let first = doc.slides[0].id;
-    assert_eq!(show.take_slide_ids.get(&0), Some(&first));
-    // Move the original slide after the other one while the Record view is idle.
-    let mut moved = (*doc).clone();
+    let mut moved = (*session.active().unwrap().doc).clone();
     moved.slides.swap(0, 1);
-    show.begin_recording(0.0);
-    assert!(show.take_slide_ids.is_empty(), "the old take's identities are gone");
-    show.remember_slide(&moved, 0);
+    session.active_mut().unwrap().doc = std::sync::Arc::new(moved.clone());
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    app.show.as_mut().unwrap().record = true;
+    // Start the take through the Record command lifecycle, not by seeding `remember_slide`.
+    app.run("record.toggle", json!({})).expect("the Record view starts its take");
+    let show = app.show.as_ref().expect("show");
     assert_eq!(show.take_slide_ids.get(&0), Some(&moved.slides[0].id), "the take seeds the slide it starts on");
-    assert_eq!(super::resolve_take_slide(&moved, &show, 0), Ok(0));
+    assert_eq!(super::resolve_take_slide(&moved, show, 0), Ok(0));
 }
 
 /// A revisit's ink and laser timestamps continue the slide's combined timeline instead of
@@ -3200,8 +3197,22 @@ fn a_revisited_slide_offsets_its_ink_and_laser_clock() {
     show.timings.push((0, 5.0));
     show.apply_with_source(ShowAction::Slide(0), &doc, 6.0, Some(1));
     assert_eq!(show.visit_offset_ms, 5_000, "the second visit starts after the first one's five seconds");
-    let at_ms = ((7.0 - show.slide_start).max(0.0) * 1000.0) as u32 + show.visit_offset_ms;
-    assert_eq!(at_ms, 6_000, "a second into the revisit is six seconds into the slide's timeline");
+    // Capture real ink and laser material one second into the revisit and assert the stored
+    // timestamps, rather than recomputing the expected number in the test.
+    show.ink_strokes.push(super::InkStroke {
+        points: vec![pos2(0.1, 0.1), pos2(0.2, 0.2)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_model::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: None,
+        in_take: true,
+    });
+    show.stash_ink(&doc, show.state.slide, true, 7.0);
+    assert_eq!(show.recorded.last().expect("captured ink").5, 6_000, "ink keeps its combined timeline timestamp");
+    show.laser_live.push((10.0, 20.0, 1_000, false));
+    show.stash_laser(show.state.slide, true, 7.0);
+    let trace = show.laser_saved.last().expect("captured laser").1.clone();
+    assert_eq!(trace.last().expect("closing sample").2, 6_000, "laser keeps its combined timeline timestamp");
 }
 
 /// Inserted mute padding in front of a late narration segment is not captured audio; it must not

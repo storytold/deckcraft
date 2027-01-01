@@ -228,6 +228,10 @@ pub struct Show {
     media_cues: Vec<(ShapeId, String)>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time).
     pub(crate) pending_media: Vec<(ShapeId, f64)>,
+    /// Whether the take's pause is holding the show's own media, and which show-owned voices it
+    /// paused so the resume restarts only those (a manually paused clip stays paused).
+    take_media_held: bool,
+    take_media_paused: Vec<ShapeId>,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -502,6 +506,8 @@ impl Show {
             media_clock: None,
             media_cues: vec![],
             pending_media: vec![],
+            take_media_held: false,
+            take_media_paused: vec![],
             hidden_anchor: None,
         }
     }
@@ -597,9 +603,10 @@ impl Show {
             // Hidden playback that never got a timed transition frame still uses the press.
             self.step_start = trans.start + trans.dur.max(0.01);
         }
-        self.tick_triggers(doc, now);
+        let playback = self.playback_time(now);
+        self.tick_triggers(doc, playback);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| now >= trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)) {
+        if self.trans.is_some() && !self.transition_active(playback) {
             self.trans = None;
         }
         let mut actions: Vec<QueuedAction> = Vec::new();
@@ -612,7 +619,7 @@ impl Show {
         }
         if self.state.playing {
             let step = self.state.step;
-            self.cue_media(doc, step, now - self.step_start);
+            self.cue_media(doc, step, playback - self.step_start);
         }
         keep
     }
@@ -625,7 +632,7 @@ impl Show {
         if self.preview_only && !self.autoplay && self.trans.is_none() {
             return false;
         }
-        let now = self.clock(now);
+        let now = self.playback_time(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
         if playing {
@@ -668,9 +675,10 @@ impl Show {
     /// shows in full and a first step deferred by the transition starts from the cut.
     /// An On Click step still waits for another input. Returns whether a transition was cut short.
     pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
+        let now = self.playback_time(now);
         // The drawn transition runs from its own clock, which a slow first frame puts well after
         // the press. Once that frame is drawn, it is playing while it waits for the clock.
-        let playing = self.trans.as_ref().is_some_and(|t| (t.primed && t.clock.is_none()) || now - t.clock.unwrap_or(t.start) < t.dur.max(0.01));
+        let playing = self.trans.as_ref().is_some_and(|t| t.primed && t.clock.is_none()) || self.transition_active(now);
         if playing {
             if self.state.playing && self.state.step == 0 && self.step_start > now {
                 self.step_start = now;
@@ -679,6 +687,18 @@ impl Show {
             self.trans_cut = Some(now);
         }
         playing
+    }
+    /// The time animation, transition and advance clocks read: a recording pause holds them at
+    /// the pause instant while the pause itself is still measured from the real clock.
+    pub(crate) fn playback_time(&self, now: f64) -> f64 {
+        let now = self.clock(now);
+        match self.record_paused_at {
+            Some(at) => now.min(at),
+            None => now,
+        }
+    }
+    fn transition_active(&self, at: f64) -> bool {
+        self.trans.as_ref().is_some_and(|trans| at < trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01))
     }
 
     /// The clock origins used by the show, for deterministic hidden/resume regressions.
@@ -826,6 +846,15 @@ impl Show {
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
     pub(crate) fn begin_recording(&mut self, now: f64) {
+        // Record resets the slide-origin clock; delayed starts still pending belong to the new
+        // origin, so shift their deadlines instead of letting them fire early in the take.
+        let old_start = self.slide_start;
+        let shift = now - old_start;
+        if shift.is_finite() && shift != 0.0 {
+            for (_, due) in &mut self.pending_media {
+                *due += shift;
+            }
+        }
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -853,6 +882,33 @@ impl Show {
         self.laser_live.clear();
         self.laser_live_cut = false;
         self.laser_cut_slides.clear();
+        self.take_media_held = false;
+        self.take_media_paused.clear();
+    }
+
+    /// Drop a retained rejected take's buffers on an explicit discard, leaving nothing to save.
+    pub(crate) fn discard_take(&mut self) {
+        self.end_recording();
+        self.rehearse = false;
+        self.mic_tried = false;
+        self.mic_ok = false;
+        self.mic_error = None;
+        self.timings.clear();
+        self.take_slide_ids.clear();
+        self.recorded.clear();
+        self.laser_saved.clear();
+        self.narration.clear();
+        self.narration_cut = false;
+        self.ink_strokes.clear();
+        self.laser_live.clear();
+        self.laser_live_cut = false;
+        self.laser_cut_slides.clear();
+        self.record_view.awaiting_retry = false;
+        self.record_view.captured = false;
+        self.record_view.pending_discard = false;
+        self.record_view.status = record::RecordStatus::Idle;
+        self.take_media_held = false;
+        self.take_media_paused.clear();
     }
 
     /// Start a control-requested take through the Record view, so its status, clock and captured
@@ -900,6 +956,7 @@ impl Show {
     }
 
     pub(crate) fn resume_recording(&mut self, now: f64) {
+        let held_at = self.playback_time(now);
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
         self.capture_changed();
@@ -911,14 +968,31 @@ impl Show {
         let held = self.pause_slide.take() == Some(self.state.slide) && held_start.is_some_and(|origin| (origin - self.slide_start).abs() <= 1e-9);
         if held {
             if dt.is_finite() {
+                if self.transition_active(held_at) {
+                    if let Some(trans) = &mut self.trans {
+                        trans.start += dt;
+                        if let Some(clock) = trans.clock.as_mut() {
+                            *clock += dt;
+                        }
+                    }
+                } else {
+                    self.trans = None;
+                }
                 self.step_start += dt;
                 self.slide_start += dt;
                 self.step_end += dt;
+                // Delayed automatic starts keep their remaining delay across the hold.
+                for (_, due) in &mut self.pending_media {
+                    *due += dt;
+                }
             }
         } else {
+            self.trans = None;
             self.step_start = now;
             self.slide_start = now;
             self.step_end = now;
+            self.media_slide = None;
+            self.pending_media.clear();
         }
         if dt.is_finite() {
             self.show_start += dt;
@@ -1331,7 +1405,7 @@ impl Show {
 
     /// The active recorded laser sample at `now` during a Record Preview, and its colour.
     pub(crate) fn preview_laser(&self, doc: &Presentation, now: f64) -> Option<(f64, f64, deckcraft_model::Rgba)> {
-        if !self.recording_preview || self.ended {
+        if !self.recording_preview || self.ended || self.blank.is_some() {
             return None;
         }
         let elapsed = preview_elapsed_ms(self, now);
@@ -1405,7 +1479,7 @@ impl Show {
                     && !self.preview_only
                     && !self.ended
                     && let Some(deadline) = self.preview_advance_after(doc).map(|after| idle_from + after)
-                    && (self.recording_preview || deadline > now || !self.audio_holds_departure(doc, media, timeline.steps()))
+                    && (deadline > now || !self.audio_holds_departure(doc, media, timeline.steps()))
                 {
                     consider(deadline);
                 }
@@ -1676,19 +1750,25 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
                 kept.extend(segment[..take.min(room)].iter().copied());
             }
             Some(entry) => {
-                if !entry.2.is_empty() {
+                // A resumed capture can come from a device with a different default rate:
+                // resample the segment to the take's rate and append it after earlier narration
+                // instead of replacing what was already spoken.
+                let target_rate = entry.1;
+                let scaled = resample_linear(&segment[..take], rate, target_rate);
+                let scale = target_rate as f64 / rate as f64;
+                let start_at = (raw_start as f64 * scale).round() as usize;
+                let max_keep_target = (target_rate as usize).saturating_mul(600).min(narration_sample_cap());
+                if entry.2.len() > max_keep_target {
+                    entry.2.truncate(max_keep_target);
+                }
+                if entry.2.len() < start_at {
+                    entry.2.resize(start_at, 0.0);
+                }
+                let room = max_keep_target.saturating_sub(entry.2.len());
+                if scaled.len() > room {
                     cut = true;
                 }
-                let mut kept = Vec::new();
-                if raw_start > 0 {
-                    kept.resize(raw_start, 0.0);
-                }
-                let room = max_keep.saturating_sub(kept.len());
-                if take > room {
-                    cut = true;
-                }
-                kept.extend(segment[..take.min(room)].iter().copied());
-                *entry = (slide, rate, kept);
+                entry.2.extend(scaled.into_iter().take(room));
             }
             None => {
                 let mut kept = Vec::new();
@@ -1706,6 +1786,25 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
     show.narration_cut = cut;
     show.capture_changed();
+}
+
+/// Linearly resample mono samples from `from` Hz to `to` Hz.
+fn resample_linear(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if samples.is_empty() || from == 0 || to == 0 || from == to {
+        return samples.to_vec();
+    }
+    let out_len = ((samples.len() as f64) * to as f64 / from as f64).round().max(1.0) as usize;
+    let step = from as f64 / to as f64;
+    let last = samples.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * step;
+        let lo = (pos.floor() as usize).min(last);
+        let hi = (lo + 1).min(last);
+        let frac = (pos - pos.floor()) as f32;
+        out.push(samples[lo] * (1.0 - frac) + samples[hi] * frac);
+    }
+    out
 }
 
 /// What a take's `edit.batch` did: how many commands ran, and any failures.
@@ -1944,15 +2043,6 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     outcome
 }
 
-/// Restore the presentation that was active before a take switch.
-fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
-    if let Some(uid) = previous
-        && let Some(index) = app.session.documents().iter().position(|d| d.uid == uid)
-    {
-        app.session.set_active(index);
-    }
-}
-
 /// Whether the open Record view holds a typed notes script owned by `uid` that its document does
 /// not have yet: closing `uid` would lose it unless the user saves or explicitly discards it.
 pub(crate) fn has_unsaved_notes(show: Option<&Show>, active: Option<u64>, uid: u64) -> bool {
@@ -1992,21 +2082,34 @@ pub(crate) fn finalize_show_take_for(app: &mut SlideApp, show: &mut Show, uid: u
     }
     let now = show.clock(now);
     let previous = app.session.active().map(|d| d.uid);
-    if previous != Some(uid) {
+    let switch = if previous != Some(uid) {
         let Some(index) = app.session.documents().iter().position(|d| d.uid == uid) else {
+            show.record_view.awaiting_retry = true;
+            show.record_view.status = record::RecordStatus::Idle;
             return Err("the recorded presentation is no longer open".into());
         };
-        app.session.set_active(index);
-    }
+        Some(app.session.switch_active_background(index))
+    } else {
+        None
+    };
     let Some(doc) = app.session.active().filter(|d| d.uid == uid).map(|d| d.doc.clone()) else {
-        restore_active(app, previous);
+        if let Some(switch) = switch {
+            app.session.restore_active_background(switch);
+        }
+        show.record_view.awaiting_retry = true;
+        show.record_view.status = record::RecordStatus::Idle;
         return Err("the recorded presentation is no longer open".into());
     };
     let outcome = save_take(app, show, &doc, now);
-    restore_active(app, previous);
+    if let Some(switch) = switch {
+        app.session.restore_active_background(switch);
+    }
     if !outcome.failed.is_empty() {
+        show.record_view.awaiting_retry = true;
+        show.record_view.status = record::RecordStatus::Idle;
         return Err(format!("the recording could not be saved: {}", outcome.failure_reason()));
     }
+    show.record_view.awaiting_retry = false;
     Ok(outcome)
 }
 

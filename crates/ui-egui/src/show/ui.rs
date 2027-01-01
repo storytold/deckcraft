@@ -470,11 +470,12 @@ fn commands(
 }
 
 fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid: u64, ctx: &egui::Context, now: f64, room: Rect) -> Option<f64> {
-    let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
+    let playback = show.playback_time(now);
+    let gifs = app.media.gifs(doc_uid, doc, show.state.slide, playback, &app.session.gif_paused);
     #[cfg(target_arch = "wasm32")]
     show.frames.run_inline(1);
     let room_px = (room.size() * ctx.pixels_per_point()).min(egui::Vec2::splat(texture_side(ctx) as f32));
-    frames::prepare(show, doc, &app.media, ctx, now, &gifs, room_px)
+    frames::prepare(show, doc, &app.media, ctx, playback, &gifs, room_px)
 }
 
 fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
@@ -559,6 +560,7 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
 }
 
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {
+    let playback = show.playback_time(now);
     // A step started by this click restarts its clock before the clock is read.
     for queued in out.actions.drain(..) {
         super::before_slide_change(app, show, doc, now, &queued.action, queued.from);
@@ -577,9 +579,9 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
     }
     if show.state.playing {
         let step = show.state.step;
-        show.cue_media(doc, step, now - show.step_start);
+        show.cue_media(doc, step, playback - show.step_start);
     }
-    show.sync_media(&mut app.media, doc_uid, doc, now);
+    show.sync_media(&mut app.media, doc_uid, doc, playback);
 }
 
 /// Whether the Record shell owns Escape this frame: a running or paused take, its end-recording
@@ -604,10 +606,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         return;
     }
     if show.rehearse {
-        show.timings.push((show.state.slide, now - show.slide_start));
-        for (i, secs) in show.timings.clone() {
-            let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
-        }
-        app.set_status("Slide timings recorded.");
+        // `finish_show` already saved the rehearsal timings through its owner-aware finalizer.
+        app.set_status(crate::tl!("Slide timings recorded."));
     }
 }
