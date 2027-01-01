@@ -71,7 +71,8 @@ Local test: `python3 -m http.server 8765` inside the folder, then open http://lo
   `sandbox="allow-scripts allow-same-origin allow-downloads allow-popups"`. Without `allow-downloads`, Save and Export (browser
   downloads) are blocked. With `?host=parent`, `allow-scripts allow-same-origin` is enough for
   opening and saving (without `allow-same-origin` the frame's origin is `null` and there is no
-  bridge), and `allow-downloads` isn't needed.
+  bridge), and `allow-downloads` isn't needed. Add `&presenter=false` to hide Presenter View and prevent
+  its pop-up when the frame does not grant `allow-popups`. Slide shows and host open/save still work.
 - Don't send `X-Frame-Options: DENY` or a `frame-ancestors` CSP that excludes the embedding page.
 
 ## Opening and saving through the page (`?host=parent`)
@@ -80,7 +81,8 @@ A page that keeps the files itself (a Nextcloud app, a file server) can frame De
 `?host=parent` on the iframe `src`, hand it a presentation and take back what it saves, instead of
 the user downloading. GridCraft, WordCraft and PdfCraft have the same bridge with their own prefix.
 The page and DeckCraft must be on the **same origin**: DeckCraft only hears and answers its parent
-window on its own origin, and without one it downloads as usual.
+window on its own origin, and without one it downloads as usual. `?host_origin=` (a cross-origin
+parent) is not supported yet: DeckCraft ignores it, logs a warning and downloads.
 
 Messages are plain objects with a `type`:
 
@@ -88,9 +90,10 @@ Messages are plain objects with a `type`:
 |---|---|---|
 | `deckcraft:ready` | to the page | `version`, `appVersion`. The app runs and listens: send the file now. |
 | `deckcraft:open` | from the page | `name` (a bare file name, such as `Talk.pptx`), `bytes` (`ArrayBuffer` or `Uint8Array`). Opens like File › Open: a presentation (.pptx, .potx, .ppsx, .deckcraft) has that name as its file; an outline (.txt, .md, .rtf), a file sent without a name and a damaged file open untitled. |
-| `deckcraft:save` | to the page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`), for every file DeckCraft would otherwise download. The page stores it. |
+| `deckcraft:save` | to the page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`), for every file DeckCraft would otherwise download, and `id` for a `.deckcraft`. The page stores it. |
+| `deckcraft:saved` | from the page | `id`, the `deckcraft:save` it stored. A `.deckcraft` is saved only then, as it was posted: edits made since stay unsaved. |
 | `deckcraft:dirty` | to the page | `dirty`, whenever unsaved changes appear or go away. |
-| `deckcraft:failed` | to the page | `error`, when the app couldn't start (no WebGPU or WebGL2) or refused a file of 2 GiB or larger. |
+| `deckcraft:failed` | to the page | `error`, when the app couldn't start (no WebGPU or WebGL2) or refused a file of 2 GiB or larger. With an `id`, a `.deckcraft` save had no `deckcraft:saved` within 30 s; it stays unsaved. |
 
 `saveAs` says whether the file becomes the presentation's file, as on the desktop:
 
@@ -159,7 +162,7 @@ DeckCraft renders with wgpu. It uses **WebGPU** when the browser has it and fall
 | `?webgl` | Force the WebGL2 backend (useful when a WebGPU driver misbehaves) |
 | `?blank` | Start with an empty presentation instead of the sample deck |
 | `?show` | Start the slide show immediately (kiosk/embedded decks) |
-| `?host=parent` | Open and save through the framing page ([above](#opening-and-saving-through-the-page-hostparent)); `&author=` names the user |
+| `?host=parent` | Open and save through the framing page ([above](#opening-and-saving-through-the-page-hostparent)); `&author=` names the user and `&presenter=false` disables Presenter View in this same-origin frame |
 
 For example: `<iframe src="https://example.com/deckcraft/?webgl" ...>`.
 

@@ -19,15 +19,14 @@ fn harness() -> Harness<'static, SlideApp> {
         s.execute("edit.select", &json!({"ids": [id]})).unwrap();
         s.execute("animation.add", &json!({"effect": effect, "start": start, "duration": dur})).unwrap();
     }
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.pane = Some("animation".into());
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
     );
+    // The command opens Pane::Task("animation") through the editor's pane host.
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
     h.run_steps(3);
     h
 }
@@ -53,31 +52,68 @@ fn drag(h: &mut Harness<'_, SlideApp>, from: Pos2, to: Pos2) {
 #[test]
 fn after_previous_bar_starts_where_the_first_ends() {
     let h = harness();
-    let a = h.get_by_label("Timing bar 1").rect();
-    let b = h.get_by_label("Timing bar 2").rect();
+    let a = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
     assert!((b.left() - a.right()).abs() < 1.5, "{a:?} {b:?}");
     assert!((b.width() - 2.0 * a.width()).abs() < 1.5, "2 s bar twice the 1 s bar");
 }
 
 #[test]
+fn a_long_name_keeps_the_timeline_column() {
+    let mut h = harness();
+    let before = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    h.state_mut().run("shape.rename", json!({"id": id, "name": "Aurora borealis over the northern lakes at midnight in winter"})).unwrap();
+    h.run_steps(3);
+    let after = h.query_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").map(|node| node.rect());
+    assert!(after.is_some_and(|after| after.width() >= before.width() - 0.5), "{before:?} {after:?}");
+}
+
+#[test]
 fn dragging_a_bar_sets_the_delay_and_undoes() {
     let mut h = harness();
-    let a = h.get_by_label("Timing bar 1").rect();
-    // One second is the width of bar 1.
-    drag(&mut h, a.center(), a.center() + egui::vec2(a.width() / 2.0, 0.0));
-    assert_eq!(timing(&h, 0), (500, 1000));
+    let before = timing(&h, 0);
+    let a = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    // A click without a drag is not a timing edit.
+    drag(&mut h, a.center(), a.center());
+    assert_eq!(timing(&h, 0), before);
+    // Separate the click from the next press so it is not a double click.
+    h.run_steps(60);
+    let fraction = 0.5;
+    drag(&mut h, a.center(), a.center() + egui::vec2(a.width() * fraction, 0.0));
+    let changed = timing(&h, 0);
+    assert_eq!(changed.0 - before.0, (before.1 as f32 * fraction) as u32);
+    assert_eq!(changed.1, before.1);
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
-    assert_eq!(timing(&h, 0), (0, 1000));
+    assert_eq!(timing(&h, 0), before);
 }
 
 #[test]
 fn dragging_the_edge_sets_the_duration() {
     let mut h = harness();
-    let b = h.get_by_label("Timing bar 2").rect();
-    let one_sec = b.width() / 2.0;
-    let edge = h.get_by_label("Duration handle 2").rect().center();
-    drag(&mut h, edge, edge - egui::vec2(one_sec, 0.0));
-    assert_eq!(timing(&h, 1), (0, 1000));
+    let before = timing(&h, 1);
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
+    let edge = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2 end").rect().center();
+    drag(&mut h, edge, edge - egui::vec2(b.width() / 2.0, 0.0));
+    assert_eq!(timing(&h, 1), (before.0, before.1 / 2));
+
+    h.state_mut().session.execute("animation.timing", &json!({"index": 1, "duration": before.1, "repeat": 2})).unwrap();
+    h.run_steps(2);
+    let repeated = timing(&h, 1);
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
+    let edge = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2 end").rect().center();
+    // Half the displayed four-second span is one second per iteration.
+    drag(&mut h, edge, edge - egui::vec2(b.width() / 2.0, 0.0));
+    assert_eq!(timing(&h, 1), (repeated.0, repeated.1 / 2));
+
+    let shortened = timing(&h, 1);
+    let b = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2").rect();
+    let edge = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 2 end").rect().center();
+    let least = crate::animtimeline::MIN_DURATION_MS;
+    let span_ms = shortened.1 * 2;
+    let target = egui::pos2(b.left() + b.width() * least as f32 / span_ms as f32, edge.y);
+    drag(&mut h, edge, target);
+    assert_eq!(timing(&h, 1), (before.0, least));
 }
 
 /// Seconds on the play-all clock where the canvas preview is, right after the pane's play button.
@@ -117,7 +153,7 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
     h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
     h.run_steps(2);
     // The row of the pulse, left of its bar.
-    let bar = h.get_by_label("Timing bar 3").rect();
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 3").rect();
     let row = egui::pos2(bar.left() - 20.0, bar.center().y);
     h.hover_at(row);
     h.run_steps(1);
@@ -131,7 +167,7 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
 
 /// Clicks the pane row of effect `n` (1-based), left of its timing bar, with `button`.
 fn click_row(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton) {
-    let bar = h.get_by_label(&format!("Timing bar {n}")).rect();
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, &format!("Timing bar {n}")).rect();
     let pos = egui::pos2(bar.left() - 20.0, bar.center().y);
     h.event(egui::Event::PointerMoved(pos));
     h.run_steps(1);
@@ -187,14 +223,4 @@ fn preview_rejects_a_from_that_is_not_an_effect_index() {
         assert!(h.state().anim_preview_report().is_none(), "{from}");
     }
     assert_eq!(h.state_mut().run("animation.preview", json!({"from": 1})).unwrap()["from"], 1.0);
-}
-
-#[test]
-#[ignore = "writes a screenshot for review"]
-fn screenshot() {
-    let _gpu = crate::gpu_lock::gpu_lock();
-    let mut h = harness();
-    h.run_steps(2);
-    let img = h.render().unwrap();
-    img.save("/tmp/animpane.png").unwrap();
 }

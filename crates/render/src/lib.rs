@@ -85,9 +85,7 @@ pub(crate) use stroke::stroke;
 #[cfg(test)]
 use stroke::{MAX_DASHES, dash_with_caps, head_size, limit_dash_count, trim_ends};
 use text_draw::preview_empty_bullets;
-pub use text_draw::{
-    Shaded, draw_layout, draw_layout_selected, draw_layout_with, draw_text, fill_selection, selection_shade, text_transform, text_warp,
-};
+pub use text_draw::{Shaded, draw_layout, draw_layout_with, draw_text, fill_selection, selection_shade, text_transform, text_warp};
 pub(crate) use text_draw::{draw_glyph, fill_deco, glyph, glyph_place};
 
 #[cfg(test)]
