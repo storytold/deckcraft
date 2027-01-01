@@ -170,6 +170,7 @@ fn collect_ancestors(shapes: &[deckcraft_model::Shape], target: ShapeId, out: &m
 }
 
 /// The skip lists for a slide's live layers (`live`, in paint order) and its base frame.
+#[derive(Default)]
 pub(crate) struct LiveMasks {
     /// Static shapes left out of the base slide frame: everything stacked above the lowest live
     /// layer, so each bucket paints once at its own stack position over the live frames.
@@ -177,12 +178,6 @@ pub(crate) struct LiveMasks {
     /// One overlay skip list per live layer: everything except the static shapes stacked above
     /// `live[i]` and below `live[i + 1]`. `None` when that bucket is empty.
     pub(crate) overlays: Vec<Option<Vec<ShapeId>>>,
-}
-
-impl Default for LiveMasks {
-    fn default() -> Self {
-        LiveMasks { base_skip: Vec::new(), overlays: Vec::new() }
-    }
 }
 
 /// Split the static shapes above the live layers into one bucket per layer, and compute the skip
