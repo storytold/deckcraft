@@ -41,6 +41,23 @@ fn set(h: &mut Harness<'_, SlideApp>, field: &str, value: Value) {
     h.run_steps(1);
 }
 
+/// #1655: Options › "Automatically preview transitions when selecting them" goes back to what it
+/// was when the dialog is cancelled, like the other Options settings.
+#[test]
+fn options_cancel_undoes_auto_preview_transitions() {
+    let mut h = harness(Session::with_new(), Services::default());
+    let was = h.state().ui.auto_preview_transitions;
+    open_options(&mut h);
+
+    h.query_by_label("Automatically preview transitions when selecting them").expect("checkbox exists").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.auto_preview_transitions, !was);
+
+    h.query_by_label("Cancel").expect("the Cancel button is there").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.auto_preview_transitions, was);
+}
+
 /// Omitting any editing setting from the live writer or the opening snapshot loses either its preview or its rollback.
 #[test]
 fn options_cancel_undoes_every_editing_setting() {
@@ -161,7 +178,7 @@ fn autocorrect_list_edits_survive_nested_and_preferences_cancel() {
 fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
     crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n");
     let mut h = harness(Session::with_new(), Services::default());
-    h.state_mut().ui.language = "fr".into();
+    h.state_mut().ui.language = "it".into();
     open_options(&mut h);
 
     h.state_mut().run("app.language", json!({"language": "de"})).expect("German is offered");
@@ -170,6 +187,6 @@ fn options_cancel_keeps_a_saved_language_this_build_does_not_offer() {
 
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert_eq!(h.state().ui.language, "fr", "Esc restores the saved code");
+    assert_eq!(h.state().ui.language, "it", "Esc restores the saved code");
     assert!(!crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "preferences"), "and the dialog closes");
 }

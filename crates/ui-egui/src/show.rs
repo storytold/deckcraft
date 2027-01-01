@@ -68,7 +68,7 @@ pub(crate) struct QueuedAction {
 
 pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
 
-use crate::SlideApp;
+use crate::{SlideApp, media::MediaHost};
 
 mod media;
 mod presenter;
@@ -137,6 +137,8 @@ pub struct Show {
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
     step_start: f64,
+    /// The incoming slide's first automatic step waits for its transition.
+    deferred_first_step: bool,
     slide_start: f64,
     step_end: f64,
     trans: Option<Transition>,
@@ -449,6 +451,7 @@ impl Show {
             mic_error: None,
             timeline: None,
             step_start: 0.0,
+            deferred_first_step: false,
             slide_start: 0.0,
             step_end: 0.0,
             trans: None,
@@ -562,6 +565,18 @@ impl Show {
     /// later hidden logic tick advances from.
     pub(crate) fn observe_visible_frame(&mut self, visible_time: f64, now: web_time::Instant) {
         self.hidden_anchor = Some((visible_time, now));
+        let Some(trans) = &mut self.trans else { return };
+        if trans.clock.is_some() {
+            return;
+        }
+        // The first draw primes the transition. Bind its actual clock on the next visible
+        // pass, before advancing steps or media. Until then the entrance stays deferred.
+        if trans.primed {
+            trans.clock = Some(visible_time);
+        }
+        if self.deferred_first_step && self.state.playing && self.state.step == 0 {
+            self.step_start = visible_time + trans.dur.max(0.01);
+        }
     }
 
     /// Whether hidden logic is running a show that has already passed its first visible frame.
@@ -572,15 +587,23 @@ impl Show {
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
-    pub(crate) fn advance_hidden(&mut self, mic: &mut MicSlot, doc: &Presentation, now: f64) -> bool {
+    pub(crate) fn advance_hidden(&mut self, mic: &mut MicSlot, media: &MediaHost, doc: &Presentation, now: f64) -> bool {
         let now = self.clock(now);
+        if self.deferred_first_step
+            && self.state.playing
+            && self.state.step == 0
+            && let Some(trans) = self.trans.as_ref().filter(|trans| trans.clock.is_none())
+        {
+            // Hidden playback that never got a timed transition frame still uses the press.
+            self.step_start = trans.start + trans.dur.max(0.01);
+        }
         self.tick_triggers(doc, now);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
+        if self.trans.as_ref().is_some_and(|trans| now >= trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)) {
             self.trans = None;
         }
         let mut actions: Vec<QueuedAction> = Vec::new();
-        let mut keep = self.queue_clock_actions(doc, now, &mut actions);
+        let mut keep = self.queue_clock_actions(doc, media, now, &mut actions);
         for queued in actions {
             before_slide_change_with(mic, self, doc, now, &queued.action, queued.from);
             if !self.apply_with_source(queued.action, doc, now, queued.from) {
@@ -596,7 +619,12 @@ impl Show {
 
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
-    fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<QueuedAction>) -> bool {
+    fn queue_clock_actions(&mut self, doc: &Presentation, media: &MediaHost, now: f64, actions: &mut Vec<QueuedAction>) -> bool {
+        // Transition previews end with the transition, not the slide's click sequence.
+        // Autoplay previews still play their animation steps before closing.
+        if self.preview_only && !self.autoplay && self.trans.is_none() {
+            return false;
+        }
         let now = self.clock(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
@@ -620,10 +648,14 @@ impl Show {
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
             // The pass whose input cut the transition short draws the revealed slide first.
             let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
-            if !holding && (step_due || (!self.rehearse && self.auto_advance_due(doc, idle) && !self.ended)) {
-                let from = self.state.slide;
-                let action = self.state.next(doc);
-                actions.push(QueuedAction { action, from: Some(from) });
+            if !holding && (step_due || (!self.rehearse && !self.preview_only && self.auto_advance_due(doc, idle) && !self.ended)) {
+                // After timings still start pending animation steps. Only leaving the slide waits
+                // for its playing audio, without restarting an already elapsed timer.
+                if !self.audio_holds_departure(doc, media, n_steps) {
+                    let from = self.state.slide;
+                    let action = self.state.next(doc);
+                    actions.push(QueuedAction { action, from: Some(from) });
+                }
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
             }
@@ -633,11 +665,16 @@ impl Show {
 
     /// A click, a forward key, the wheel or a Next button while the slide's transition is still
     /// playing finishes the transition instead of going on, as PowerPoint does (#2084): the slide
-    /// shows in full and the next animation waits for another input. Returns whether a transition
-    /// was cut short.
+    /// shows in full and a first step deferred by the transition starts from the cut.
+    /// An On Click step still waits for another input. Returns whether a transition was cut short.
     pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
-        let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
+        // The drawn transition runs from its own clock, which a slow first frame puts well after
+        // the press. Once that frame is drawn, it is playing while it waits for the clock.
+        let playing = self.trans.as_ref().is_some_and(|t| (t.primed && t.clock.is_none()) || now - t.clock.unwrap_or(t.start) < t.dur.max(0.01));
         if playing {
+            if self.state.playing && self.state.step == 0 && self.step_start > now {
+                self.step_start = now;
+            }
             self.trans = None;
             self.trans_cut = Some(now);
         }
@@ -1124,6 +1161,7 @@ impl Show {
         let now = self.clock(now);
         match a {
             ShowAction::PlayStep(k) => {
+                self.deferred_first_step = false;
                 self.step_start = now;
                 self.media_clock = Some((k, f64::NEG_INFINITY));
             }
@@ -1223,10 +1261,11 @@ impl Show {
         } else {
             None
         };
+        self.deferred_first_step = self.trans.is_some() && started == Some(0);
         if let Some(k) = started {
             // The slide's transition plays first; its animations start when it has finished, as
-            // in PowerPoint (#2089).
-            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur));
+            // in PowerPoint (#2089). Hidden playback uses the key press until there is a drawn clock.
+            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur.max(0.01)));
             self.media_clock = Some((k, f64::NEG_INFINITY));
         }
     }
@@ -1327,7 +1366,7 @@ impl Show {
 
 impl Show {
     /// The next show wake deadline.
-    pub(crate) fn next_wake(&self, doc: &Presentation, now: f64) -> Option<f64> {
+    pub(crate) fn next_wake(&self, doc: &Presentation, media: &MediaHost, now: f64) -> Option<f64> {
         if self.hold.is_some() || !now.is_finite() {
             return None;
         }
@@ -1339,7 +1378,7 @@ impl Show {
             }
         };
         if let Some(trans) = &self.trans {
-            consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
+            consider((now + 1.0 / 60.0).min(trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)));
         }
         let fallback;
         let timeline = match &self.timeline {
@@ -1361,14 +1400,17 @@ impl Show {
                 if self.autoplay && self.state.step < timeline.steps() {
                     consider(idle_from + AUTOPLAY_DELAY);
                 }
+                // The media clock already wakes the show while the expired timer waits.
                 if !self.rehearse
+                    && !self.preview_only
                     && !self.ended
-                    && let Some(after) = self.preview_advance_after(doc)
+                    && let Some(deadline) = self.preview_advance_after(doc).map(|after| idle_from + after)
+                    && (self.recording_preview || deadline > now || !self.audio_holds_departure(doc, media, timeline.steps()))
                 {
-                    consider(idle_from + after);
+                    consider(deadline);
                 }
             }
-            if self.preview_only && self.state.step >= timeline.steps() {
+            if self.preview_only && self.autoplay && self.state.step >= timeline.steps() {
                 consider(idle_from + PREVIEW_DELAY);
             }
         }
@@ -1408,6 +1450,13 @@ impl Show {
 
     fn clock_navigation_held(&self) -> bool {
         self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
+    }
+
+    fn audio_holds_departure(&self, doc: &Presentation, media: &MediaHost, steps: usize) -> bool {
+        (doc.show.without_animation || self.state.step >= steps)
+            && !self.preview_only
+            && self.media_slide == Some(self.state.slide)
+            && media.playing_slide_audio(doc, self.state.slide)
     }
 }
 
@@ -1523,19 +1572,6 @@ fn saved_status(narr: bool, ink: bool, laser: bool) -> &'static str {
         (false, true, true) => "Recording saved: slide timings, ink and laser.",
         (true, true, true) => "Recording saved: slide timings, narration, ink and laser.",
     }
-}
-
-/// Queue the clip a slide starts with on a hidden logic pass.
-#[allow(dead_code)]
-pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
-    media::show_media(app, show, doc_uid, doc, now);
-}
-
-/// Run slide-entry media and due pending starts on a hidden logic pass, in that order so a
-/// slide change clears the old queue before its deadlines are processed.
-pub(crate) fn run_hidden_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
-    media::show_media(app, show, doc_uid, doc, now);
-    media::run_pending_media(app, show, doc_uid, doc, now);
 }
 
 /// The same navigation hook for a section that holds the microphone rather than the app. A slide
@@ -1999,7 +2035,7 @@ pub(crate) fn finish_show(app: &mut SlideApp, show: &mut Show, now: f64) -> Resu
         host.close();
     }
     app.media.stop_owned(crate::media::Owner::Show);
-    if !show.recording_preview {
+    if !show.recording_preview && !show.preview_only {
         let last = show.state.slide;
         let _ = app.run("slide.go", json!({"index": last}));
     }

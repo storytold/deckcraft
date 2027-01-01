@@ -368,7 +368,7 @@ mod tests {
     use craft::ui::runtime::env::WordSet as _;
     use deckcraft_engine::{DocState, Session};
     use egui::accesskit::Role;
-    use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, vec2};
+    use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
@@ -414,6 +414,19 @@ mod tests {
         h.get_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).rect()
     }
 
+    fn scroll_to_first_thumbnail(h: &mut Harness<'_, Framed>) {
+        h.hover_at(view(h).center());
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, 40_000.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+        });
+        h.run_steps(12);
+        assert!(view(h).contains_rect(tile(h, 1)), "the user's scroll reaches the first slide");
+    }
+
     /// A command jump reveals once; another pass or an unchanged current slide never fights a user's wheel.
     #[test]
     fn navigating_slides_keeps_the_current_thumbnail_visible() -> Result<(), String> {
@@ -436,21 +449,46 @@ mod tests {
         h.state_mut().run("slide.go", json!({"index": visible - 1}))?;
         h.run_steps(12);
         assert_eq!(tile(&h, visible), before, "revealing an in-view slide leaves the view still");
-        h.hover_at(view(&h).center());
-        h.event(Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, 40_000.0),
-            modifiers: Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: MouseWheelSource::Wheel,
-        });
-        h.run_steps(12);
+        scroll_to_first_thumbnail(&mut h);
         let first = tile(&h, 1);
-        assert!(view(&h).contains_rect(first), "the user's scroll reaches the first slide");
         assert!(h.query_by_role_and_label(Role::ListItem, &visible.to_string()).is_none_or(|node| !view(&h).contains_rect(node.rect())));
         h.run_steps(12);
         assert_eq!(tile(&h, 1), first, "the unchanged current slide does not undo that scroll");
         assert_eq!(deck(&h)?.selection.slide, visible - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn find_reveals_the_active_thumbnail_and_wraps_without_moving_field_focus() -> Result<(), String> {
+        let mut session = slides(36)?;
+        let first = 17;
+        let last = 35;
+        for index in [first, last] {
+            session.execute("slide.go", &json!({"index": index})).map_err(|error| error.to_string())?;
+            session.execute("insert.textBox", &json!({"rect": [90, 90, 480, 95], "text": "Marigold"})).map_err(|error| error.to_string())?;
+        }
+        session.execute("slide.go", &json!({"index": first})).map_err(|error| error.to_string())?;
+        let mut h = editor(session, 800.0);
+        scroll_to_first_thumbnail(&mut h);
+        assert_eq!(deck(&h)?.selection.slide, first);
+        assert!(
+            h.query_by_role_and_label(Role::ListItem, &(first + 1).to_string()).is_none_or(|node| !view(&h).contains_rect(node.rect())),
+            "the active slide's thumbnail is offscreen"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(4);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "the keyboard shortcut focuses Find");
+        h.event(Event::Text("Marigold".into()));
+        h.run_steps(2);
+
+        for index in [first, last, first] {
+            h.key_press(Key::Enter);
+            h.run_steps(12);
+            assert_eq!(deck(&h)?.selection.slide, index);
+            assert!(view(&h).contains_rect(tile(&h, index + 1)), "Find reveals slide {}", index + 1);
+            assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "the thumbnail reveal leaves focus in Find");
+        }
         Ok(())
     }
 
@@ -657,6 +695,52 @@ mod tests {
         h.drop_at(to);
         h.run_steps(3);
         assert_eq!(snapshot(h.state()), before, "neither presentation changes order or gains an undo step");
+        Ok(())
+    }
+
+    #[test]
+    fn find_opens_only_the_folded_section_containing_the_match() -> Result<(), String> {
+        let mut session = slides(24)?;
+        let section_start = 10;
+        let matched = 12;
+        let other = 18;
+        for (at, name) in [(0, "Opening"), (section_start, "Matches"), (other, "Other slides")] {
+            session.execute("section.add", &json!({"at": at, "name": name})).map_err(|error| error.to_string())?;
+        }
+        session.execute("slide.go", &json!({"index": matched})).map_err(|error| error.to_string())?;
+        session.execute("insert.textBox", &json!({"rect": [90, 90, 480, 95], "text": "Marigold"})).map_err(|error| error.to_string())?;
+        session.execute("slide.go", &json!({"index": matched - 1})).map_err(|error| error.to_string())?;
+        // An imported file's section lists can omit a slide; the pane still folds it with the section above.
+        let presentation = std::sync::Arc::make_mut(&mut session.doc_mut().map_err(|error| error.to_string())?.doc);
+        let unlisted = presentation.slides[matched].id;
+        for section in &mut presentation.sections {
+            section.slides.retain(|id| *id != unlisted);
+        }
+
+        let mut h = editor(session, 800.0);
+        let doc = deck(&h)?;
+        let matched_fold = (doc.uid, doc.doc.slides[section_start].id.0);
+        let other_fold = (doc.uid, doc.doc.slides[other].id.0);
+        h.state_mut().sorter.collapsed.extend([matched_fold, other_fold]);
+        h.state_mut().run("slide.next", json!({}))?;
+        h.run_steps(12);
+        assert_eq!(deck(&h)?.selection.slide, matched);
+        assert!(h.state().sorter.collapsed.contains(&matched_fold), "ordinary slide navigation leaves the section folded");
+        assert!(h.query_by_role_and_label(Role::ListItem, &(matched + 1).to_string()).is_none());
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(4);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
+        h.event(Event::Text("Marigold".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(12);
+
+        assert_eq!(deck(&h)?.selection.slide, matched);
+        assert!(view(&h).contains_rect(tile(&h, matched + 1)), "Find reveals the matched slide's thumbnail");
+        assert!(!h.state().sorter.collapsed.contains(&matched_fold));
+        assert!(h.state().sorter.collapsed.contains(&other_fold), "the unrelated section remains folded");
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
         Ok(())
     }
 }

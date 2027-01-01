@@ -16,6 +16,11 @@ pub(crate) fn second_display(ctx: &egui::Context) -> bool {
 }
 
 impl SlideApp {
+    /// Disable Presenter View for an embedded app. Set before starting the first slide show.
+    pub fn disable_presenter_view(&mut self) {
+        self.presenter_disabled = true;
+    }
+
     /// First slide Play from Start should open: the custom show or range, skipping hidden slides.
     pub fn show_start_index(&self) -> usize {
         self.session.active().and_then(|d| deckcraft_anim::show_order(&d.doc).first().copied()).unwrap_or(0)
@@ -204,13 +209,14 @@ impl SlideApp {
         let input_time = frame::clock(ctx);
         let raw_time = show.hidden_logic_time(input_time, now);
         let show_time = show.clock(raw_time);
-        let keep = show.advance_hidden(&mut self.services.mic, &doc, raw_time);
+        let keep = show.advance_hidden(&mut self.services.mic, &self.media, &doc, raw_time);
         if !keep {
             self.show = None;
+            self.media.stop_owned(media::Owner::Show);
             return;
         }
-        crate::show::run_hidden_media(self, &mut show, doc_uid, &doc, show_time);
-        if let Some(deadline) = show.next_wake(&doc, show_time) {
+        show.sync_media(&mut self.media, doc_uid, &doc, show_time);
+        if let Some(deadline) = show.next_wake(&doc, &self.media, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
@@ -257,7 +263,11 @@ impl crate::SlideApp {
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);
             let mut show = show::Show::new(&d.doc, from, reading, false);
-            show.presenter_start = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
+            show.presenter_start = if self.presenter_disabled || (presenter == show::PresenterStart::Setting && reading) {
+                show::PresenterStart::Off
+            } else {
+                presenter
+            };
             show.instance = self.show_instance;
             show.doc_uid = Some(d.uid);
             show.keep_cursor = self.ui.show_keep_cursor;

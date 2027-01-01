@@ -135,8 +135,14 @@ fn enabled(app: &SlideApp, id: &str) -> bool {
     deckcraft_engine::find_command(id).map_or_else(|| crate::app::catalog::is_ui_command(id), |command| (command.enabled)(&app.session).is_ok())
 }
 
+/// Commands that remain available in the Quick Access Toolbar while Backstage (the File view) is open.
+const BACKSTAGE_ALLOWED: &[&str] = &["app.home", "file.new", "app.openDialog", "app.palette", "app.preferences", "app.backstage"];
+
 /// Whether a Quick Access Toolbar item can be run right now.
 pub fn is_enabled(app: &SlideApp, id: &str) -> bool {
+    if app.backstage_open() && !BACKSTAGE_ALLOWED.contains(&id) {
+        return false;
+    }
     match id {
         "app.home" => true,
         "file.save" | "show.fromStart" | "review.spelling" | "app.find" => app.session.active().is_some(),
@@ -158,8 +164,10 @@ pub fn run_index(app: &mut SlideApp, index: usize) -> bool {
 /// Shows the saved command buttons and their customization menus.
 pub(crate) fn bar(app: &mut SlideApp, ui: &mut egui::Ui) {
     let saved = app.ui.qat.clone();
+    let in_backstage = app.backstage_open();
     let items = saved
         .iter()
+        .filter(|q| !in_backstage || is_enabled(app, &q.id))
         .map(|q| {
             BarItem::new(CommandRef::with_params(q.id.clone(), q.params.clone()))
                 .label(q.shown_label())

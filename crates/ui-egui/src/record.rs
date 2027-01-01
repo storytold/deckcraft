@@ -441,7 +441,7 @@ impl SlideApp {
         let primary = if self.viewing_target(&target) {
             self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, "The recording", "insert.audio", &params)
+            self.execute_on_target(&target, "The recording", "insert.audio", &params, &[]).map(|_| ())
         };
         match primary {
             Ok(()) => {

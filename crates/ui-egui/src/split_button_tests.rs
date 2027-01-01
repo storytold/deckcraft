@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use deckcraft_engine::Session;
-use deckcraft_model::ShapeId;
+use deckcraft_model::{LayoutId, ShapeId};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -55,5 +55,149 @@ fn shape_format_group_main_groups_and_its_arrow_opens_the_group_menu() {
         assert!(h.query_by_label(item).is_none(), "the action does not open a menu");
         click(&mut h, &format!("{main} options"));
         assert!(h.query_by_label(item).is_some(), "the arrow opens {main}'s menu");
+    }
+}
+
+/// Build a Home harness whose presentation has `n` layouts total. New layouts are named
+/// `Layout 0..`; the returned name and id are the last one in the list.
+fn harness_with_layouts(n: usize) -> (Harness<'static, SlideApp>, String, LayoutId) {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let have: usize = s.doc().unwrap().doc.masters.iter().map(|m| m.layouts.len()).sum();
+    let added = n.saturating_sub(have);
+    for i in 0..added {
+        s.execute("master.insertLayout", &json!({"name": format!("Layout {i}")})).unwrap();
+    }
+    let (last_name, last_id) = {
+        let last = s.doc().unwrap().doc.masters[0].layouts.last().unwrap();
+        (last.name.clone(), last.id)
+    };
+    let builder = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).with_step_dt(1.0 / 60.0);
+    let mut h = crate::test_harness::harness_with(s, Services::default(), builder, |_| {});
+    h.state_mut().ui.tab = "Home".into();
+    h.run_steps(3);
+    (h, last_name, last_id)
+}
+
+/// A layout-rich template scrolls the gallery itself (#2398): the wheel over its first tile brings
+/// the last layout on screen, and the last tile can be clicked.
+#[test]
+fn the_last_of_many_layouts_is_reachable_by_scrolling() {
+    let (mut h, last_name, last_id) = harness_with_layouts(76);
+    click(&mut h, "Layout");
+
+    // "Title Slide" also labels the used slide's thumbnail in the left pane, and a tile exposes
+    // both a container and a list item; the gallery's list item is the right-most copy.
+    let first_rect = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first layout tile is in the tree");
+    h.hover_at(first_rect.center());
+    // A huge delta is clamped to zero notches by the wheel service; three ordinary notches scroll
+    // the 19 rows to the end.
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2_400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(5);
+
+    let last = h
+        .query_all_by_role_and_label(Role::ListItem, last_name.as_str())
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the last layout must be in the tree");
+    assert!(
+        last.min.x >= 0.0 && last.max.x <= 1800.0 && last.min.y >= 0.0 && last.max.y <= 900.0,
+        "the last layout is clipped after scrolling: {last:?}"
+    );
+    let active = h.state().session.active().unwrap().selection.slide;
+    h.get_by_role_and_label(Role::ListItem, last_name.as_str()).click();
+    h.run_steps(3);
+    let d = h.state().session.active().unwrap();
+    assert_eq!(d.doc.slides[active].layout, last_id, "the last layout is clickable after scrolling");
+}
+
+/// The default layouts take their content height, under the gallery's seven-row cap, and do not
+/// scroll.
+#[test]
+fn a_short_layout_list_fits_without_scrolling() {
+    let (mut h, last_name, _) = harness_with_layouts(11);
+    click(&mut h, "Layout");
+    // The gallery's list items are the right-most copies; the label can also name thumbnails.
+    let first = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first default layout is in the tree");
+    let last = h
+        .query_all_by_role_and_label(Role::ListItem, last_name.as_str())
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the last default layout is in the tree");
+    let content_height = last.max.y - first.min.y;
+    assert!(content_height < 560.0, "the default layouts take {content_height} pt, under the 560 pt cap: {first:?} to {last:?}");
+    h.hover_at(first.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2_400.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let moved = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first default layout is still in the tree");
+    assert!((moved.min.y - first.min.y).abs() < 1.0, "a short list does not scroll: {first:?} -> {moved:?}");
+}
+
+/// Open the Layout or New Slide menu of a 76-layout deck in a window `height` points high, wheel over
+/// the gallery's first tile, and report whether the last layout ends up on screen.
+fn last_layout_reachable_after_wheel(menu: &str, height: f32) -> bool {
+    let (mut h, last_name, _) = harness_with_layouts(76);
+    h.set_size(egui::vec2(1800.0, height));
+    h.run_steps(3);
+    if menu == "Layout" {
+        click(&mut h, "Layout");
+    } else {
+        click(&mut h, "New Slide options");
+    }
+    let first = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first layout tile is in the tree");
+    h.hover_at(first.center());
+    for _ in 0..40 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(5);
+    h.query_all_by_role_and_label(Role::ListItem, last_name.as_str()).map(|n| n.rect()).any(|r| r.min.y >= 0.0 && r.max.y <= height)
+}
+
+/// In a window shorter than the menu would be at full height, the wheel over the gallery still brings
+/// the last layout on screen, from the Layout menu and from New Slide (#2398).
+#[test]
+fn the_last_layout_is_reachable_by_wheel_in_a_short_window() {
+    for menu in ["Layout", "New Slide"] {
+        for height in [900.0, 700.0] {
+            assert!(last_layout_reachable_after_wheel(menu, height), "the {menu} menu's last layout stays off screen in a {height}-pt window");
+        }
     }
 }

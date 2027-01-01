@@ -1,8 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command_with_mic};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{
-    media_bar_height, media_bar_seek, media_bar_target, media_bar_toggle, run_media_cues, run_pending_media, shapes_under_pointer, show_media,
-};
+use super::media::{media_bar_height, media_bar_seek, media_bar_target, media_bar_toggle, shapes_under_pointer};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, QueuedAction, Show, ShowZoomInputs, SlideApp, bars, grid, record};
@@ -63,7 +61,6 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         return;
     };
     let now = show.clock(frame::clock(&ctx));
-    show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
         show.presenter = match show.presenter_start {
             PresenterStart::Off => false,
@@ -72,6 +69,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         };
     }
     begin_show(&mut show, &doc, now);
+    show.observe_visible_frame(now, web_time::Instant::now());
     if show.record || show.rehearse {
         show.remember_slide(&doc, show.state.slide);
     }
@@ -121,7 +119,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && !record_owns_escape(&show, &ctx) && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command_with_mic(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
-    let wake = match (show.next_wake(&doc, now), media_wake) {
+    let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
@@ -143,8 +141,13 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     bars::show(ui, show, p.doc, p.room, p.now);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
-    let picked =
-        grid::sheet(ui, grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source }, show.state.slide, super::zoom::slide_aspect(p.doc));
+    let picked = grid::sheet(
+        ui,
+        grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source },
+        show.state.slide,
+        p.doc.slides.len(),
+        super::zoom::slide_aspect(p.doc),
+    );
     if let Some(index) = picked {
         show.grid = false;
         show.blank = None;
@@ -563,7 +566,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
             out.keep = false;
         }
     }
-    if !show.queue_clock_actions(doc, now, &mut out.actions) {
+    if !show.queue_clock_actions(doc, &app.media, now, &mut out.actions) {
         out.keep = false;
     }
     for queued in std::mem::take(&mut out.actions) {
@@ -576,9 +579,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
-    show_media(app, show, doc_uid, doc, now);
-    run_pending_media(app, show, doc_uid, doc, now);
-    run_media_cues(app, show, doc_uid, doc);
+    show.sync_media(&mut app.media, doc_uid, doc, now);
 }
 
 /// Whether the Record shell owns Escape this frame: a running or paused take, its end-recording
@@ -600,5 +601,13 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if let Err(reason) = super::finish_show(app, &mut show, now) {
         app.set_status(reason);
         app.show = Some(show);
+        return;
+    }
+    if show.rehearse {
+        show.timings.push((show.state.slide, now - show.slide_start));
+        for (i, secs) in show.timings.clone() {
+            let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
+        }
+        app.set_status("Slide timings recorded.");
     }
 }
