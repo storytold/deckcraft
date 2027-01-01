@@ -337,6 +337,9 @@ pub struct Chart {
     pub title_size: Option<f64>,
     pub data_labels: bool,
     pub gridlines: bool,
+    /// Major gridline styling (`c:majorGridlines/c:spPr/a:ln`) on the primary value axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gridlines_line: Option<Line>,
     /// `c:minorGridlines` on the value axis: five to a major unit, between the major ones.
     pub minor_gridlines: bool,
     pub axis_titles: (Option<String>, Option<String>),
@@ -345,6 +348,9 @@ pub struct Chart {
     pub palette: String,
     pub plot_fill: Option<Fill>,
     pub chart_fill: Option<Fill>,
+    /// Outer chart border (`c:chartSpace/c:spPr/a:ln`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart_line: Option<Line>,
     pub text_color: Option<ColorRef>,
     pub hole_size: f64,
     pub gap_width: f64,
@@ -477,12 +483,14 @@ impl Default for Chart {
             title_size: None,
             data_labels: false,
             gridlines: true,
+            gridlines_line: None,
             minor_gridlines: false,
             axis_titles: (None, None),
             style: 2,
             palette: "colorful1".into(),
             plot_fill: None,
             chart_fill: None,
+            chart_line: None,
             text_color: None,
             hole_size: 0.5,
             gap_width: 2.19,
@@ -1181,7 +1189,8 @@ mod tests {
         c.y_format = Some(r#"_-* #\ ##0\ "₽"_-;\-* #\ ##0\ "₽"_-;_-* "-"??\ "₽"_-;_-@_-"#.into());
         c.lang = Some("ru-RU".into());
         assert_eq!(c.axis_label(false, 800_000.0), "800\u{a0}000 ₽");
-        assert_eq!(c.axis_label(false, 0.0), "- ₽");
+        // Excel shows each `?` of the zero section as a space.
+        assert_eq!(c.axis_label(false, 0.0), "-   ₽");
         // No format: General.
         assert_eq!(c.axis_label(true, 2.5), "2,5");
         c.lang = None;
@@ -1190,7 +1199,7 @@ mod tests {
         c.lang = Some("ru-RU".into());
         c.series[0].number_format = Some(r#"#,##0\ "₽""#.into());
         assert_eq!(c.data_label(&c.series[0], 516_600_000.0), "516\u{a0}600\u{a0}000 ₽");
-        assert_eq!(c.data_label(&c.series[1], 0.0), "- ₽");
+        assert_eq!(c.data_label(&c.series[1], 0.0), "-   ₽");
     }
 
     #[test]

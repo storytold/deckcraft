@@ -9,7 +9,7 @@ use deckcraft_text::{Fields, GlyphRun, Opts, TextLayout};
 use kurbo::{Affine, Point, Vec2};
 use vello_cpu::RenderContext;
 
-use crate::{color, draw_glyph, draw_layout, shape_geometry, text_transform};
+use crate::{color, draw_glyph, draw_layout, paint, shape_geometry, text_transform};
 
 /// The texts of two frame shapes (see [`crate::render_blend`]) morphed by words or characters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +104,15 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// Picture bullets have no word or character token. Fade them with the other loose marks.
+fn draw_picture_bullets(ctx: &mut RenderContext, layout: &TextLayout, place: Affine, alpha: f64) {
+    if alpha > 0.001 {
+        for marker in &layout.picture_bullets {
+            paint::picture_bullet(ctx, marker, place, alpha, 0.0);
+        }
+    }
+}
+
 /// Draw the morphing text of `a` (old slide, `ca`) and `b` (new slide, `cb`); `now` is the box both
 /// frame shapes share at this moment, `view` the slide-to-pixels transform.
 pub(crate) fn draw(
@@ -196,6 +205,8 @@ pub(crate) fn draw(
     } else {
         (mta, mtb)
     };
+    draw_picture_bullets(ctx, &la, place_a, 1.0 - t);
+    draw_picture_bullets(ctx, &lb, place_b, t);
     let unmatched_a =
         ta.iter().enumerate().filter(|(i, _)| !moved_a.get(*i).copied().unwrap_or(false)).flat_map(|(_, tok)| tok.glyphs.iter().copied());
     for g in unmatched_a.chain(loose_a) {

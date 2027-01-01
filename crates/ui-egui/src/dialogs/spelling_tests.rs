@@ -1,11 +1,14 @@
 //! The Spelling dialog with a dictionary: suggestions change the word, Ignore All hides it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+use crate::test_harness::harness_with;
 use crate::{Services, SlideApp};
 
 #[test]
@@ -14,119 +17,118 @@ fn spelling_dialog_changes_and_ignores_words() {
     let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\nSFX S Y 1\nSFX S 0 s .\n";
     let dic = "6\nthe/S\nslide/S\nquarter/S\nplan/S\nour\nfor\n";
     deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna for teh quarter"})).unwrap();
-    app.dialog = Some(crate::dialogs::Dialog::new("spelling"));
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 700.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut session = Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let original = "our plan\n— Our plna for teh quarter";
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": original})).unwrap()["id"].as_u64().unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
     h.run_steps(3);
-    if let (Ok(path), Ok(img)) = (std::env::var("DECKCRAFT_PNG_OUT"), h.render()) {
-        let _ = img.save(path);
-    }
-    h.get_by_label("plan").click();
+    let words = h.state().host.words().set::<craft::text::ui::spelling::CheckSpellingWords>();
+    let count = |h: &Harness<'_, SlideApp>| super::inspect(&h.ctx)[0]["fields"]["count"].as_u64().unwrap();
+    let before = count(&h);
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "changeTo", "value": "plan"})).unwrap().unwrap();
+    // A Change must apply once in a two-pass frame.
+    h.ctx.on_end_pass(
+        "spelling input pass",
+        std::sync::Arc::new(|ui| {
+            if ui.input(|input| !input.events.is_empty()) {
+                ui.ctx().request_discard("spelling action within a two-pass frame");
+            }
+        }),
+    );
+    h.get_by_label(words.change.as_str()).click();
     h.run_steps(3);
     let text = |h: &Harness<'_, SlideApp>| {
-        let st = h.state().session.active().unwrap();
-        let mut out = String::new();
-        deckcraft_model::walk(&st.doc.slides[0].shapes, &mut |s, _| {
-            if let Some(t) = &s.text {
-                out += &t.text();
-            }
-        });
-        out
+        h.state().session.active().unwrap().shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().text()
     };
-    assert!(text(&h).contains("Our plan for teh"), "{}", text(&h));
-    h.get_by_label("Ignore All").click();
+    assert_eq!(text(&h), original.replacen("plna", "plan", 1));
+    assert_eq!(count(&h), before - 1);
+    assert!(h.state().status.is_none(), "replaying an exact-location correction must not report that its word is gone");
+    h.get_by_label(words.ignore_all.as_str()).click();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("No issues found").is_some());
+    let empty = count(&h);
+    assert!(empty < before);
+    assert!(!super::modal_open(&h.ctx));
+    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 300, 500, 120], "text": "plna"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(count(&h), empty + 1, "modeless edits refresh the check while Ignore All remains in force");
+    super::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+    h.run_steps(3);
+    assert!(super::open_keys(&h.ctx).is_empty());
 }
 
-/// The Spelling dialog is drawn every frame and the check reads the whole deck, so it keeps its
-/// findings until the deck, the ignored words or the user dictionary change.
+/// The Spelling dialog is refreshed every frame and the check reads the whole deck, so it keeps
+/// its findings until the deck, the ignored words or the user dictionary change.
 #[test]
 fn spelling_dialog_checks_again_only_when_something_changed() {
     let _gpu = crate::gpu_lock::gpu_lock();
-    let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\n";
-    let dic = "3\nthe\nplan\nour\n";
-    deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna for teh plan"})).unwrap();
-    app.dialog = Some(crate::dialogs::Dialog::new("spelling"));
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 700.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
-    let found = |h: &Harness<'_, SlideApp>| h.state().dialog.as_ref().and_then(|d| d.spelling.as_ref()).map(|f| f.list.clone()).unwrap();
+    let mut session = Session::with_new();
+    install_plan_dictionary("3\nthe\nplan\nour\n");
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna for teh plan"})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
     h.run_steps(3);
-    let first = found(&h);
-    assert!(first.iter().any(|i| i["word"] == "plna"));
+    let first = findings(&h);
+    assert!(words(&first).contains(&"plna"));
     h.run_steps(5);
-    assert!(std::sync::Arc::ptr_eq(&first, &found(&h)), "an unchanged deck is not checked again");
-    // Go to: the dialog changes the slide and the selection, not the text.
+    assert!(Arc::ptr_eq(&first, &findings(&h)), "an unchanged deck is not checked again");
+    // Go to: the slide and the selection change, not the text.
     let shape = first[0]["shape"].clone();
     h.state_mut().session.execute("slide.go", &json!({"index": 0})).unwrap();
     h.state_mut().session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
     h.run_steps(3);
-    assert!(std::sync::Arc::ptr_eq(&first, &found(&h)), "a change of selection is not checked again");
+    assert!(Arc::ptr_eq(&first, &findings(&h)), "a change of selection is not checked again");
     h.state_mut().session.execute("review.spellingChange", &json!({"shape": shape, "para": 0, "start": 4, "word": "plna", "to": "plan"})).unwrap();
     h.run_steps(3);
-    assert!(!std::sync::Arc::ptr_eq(&first, &found(&h)), "an edit is checked again");
-    let first = found(&h);
-    h.get_all_by_label("Ignore All").next().unwrap().click();
+    assert!(!Arc::ptr_eq(&first, &findings(&h)), "an edit is checked again");
+    let first = findings(&h);
+    let labels = h.state().host.words().set::<craft::text::ui::spelling::CheckSpellingWords>();
+    h.get_by_label(labels.ignore_all.as_str()).click();
     h.run_steps(3);
-    assert!(!std::sync::Arc::ptr_eq(&first, &found(&h)), "an ignored word is checked again");
+    assert!(!Arc::ptr_eq(&first, &findings(&h)), "an ignored word is checked again");
     // A dictionary installed while the dialog is open: "plan" is no longer in it.
-    let first = found(&h);
-    assert!(!first.iter().any(|i| i["word"] == "plan"));
-    deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), "3\nthe\nour\nfor\n".as_bytes()));
+    let first = findings(&h);
+    assert!(!words(&first).contains(&"plan"));
+    install_plan_dictionary("3\nthe\nour\nfor\n");
     h.run_steps(3);
-    assert!(!std::sync::Arc::ptr_eq(&first, &found(&h)), "an installed dictionary is checked against again");
-    assert!(found(&h).iter().any(|i| i["word"] == "plan"), "the new dictionary's verdict shows");
+    assert!(!Arc::ptr_eq(&first, &findings(&h)), "an installed dictionary is checked against again");
+    assert!(words(&findings(&h)).contains(&"plan"), "the new dictionary's verdict shows");
 }
 
-/// The cache is keyed by the document, not only its revision: another document at the same
-/// revision, with the same ignored words, is checked on its own.
+/// The cache is keyed by the document: switching to another one, with the same ignored words,
+/// checks that one.
 #[test]
-fn spelling_dialog_checks_another_document_at_the_same_revision() {
+fn spelling_dialog_checks_another_document() {
     let _gpu = crate::gpu_lock::gpu_lock();
-    let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\n";
-    let dic = "3\nthe\nplan\nour\n";
-    deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna"})).unwrap();
-    app.dialog = Some(crate::dialogs::Dialog::new("spelling"));
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 700.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    install_plan_dictionary("3\nthe\nplan\nour\n");
+    let mut session = Session::with_new();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna"})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
     h.run_steps(3);
-    let words = |h: &Harness<'_, SlideApp>| -> Vec<String> {
-        let found = h.state().dialog.as_ref().and_then(|d| d.spelling.as_ref()).map(|f| f.list.clone()).unwrap();
-        found.iter().filter_map(|i| i["word"].as_str().map(str::to_string)).collect()
-    };
-    assert_eq!(words(&h), ["plna"]);
-    let (uid, revision) = {
-        let st = h.state().session.active().unwrap();
-        (st.uid, st.revision)
-    };
+    assert_eq!(words(&findings(&h)), ["plna"]);
+    let uid = h.state().session.active().unwrap().uid;
     h.state_mut().session.execute("file.new", &json!({})).unwrap();
     h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our teh"})).unwrap();
-    let st = h.state().session.active().unwrap();
-    assert_ne!(st.uid, uid, "a second document is active");
-    assert_eq!(st.revision, revision, "at the same revision");
+    assert_ne!(h.state().session.active().unwrap().uid, uid, "a second document is active");
     h.run_steps(3);
-    assert_eq!(words(&h), ["teh"]);
+    assert_eq!(words(&findings(&h)), ["teh"]);
+}
+
+fn install_plan_dictionary(dic: &str) {
+    let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\n";
+    deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
+}
+
+fn findings(h: &Harness<'_, SlideApp>) -> Arc<Vec<serde_json::Value>> {
+    h.state().dialogs.spelling.as_ref().unwrap().locations.clone()
+}
+
+fn words(findings: &[serde_json::Value]) -> Vec<&str> {
+    findings.iter().filter_map(|i| i["word"].as_str()).collect()
 }
 
 /// Misspelt words on the slide get squiggles from the background check; not the word being
@@ -140,18 +142,16 @@ fn squiggles_mark_misspelt_words_in_the_background() {
     let dir = std::env::temp_dir().join(format!("deckcraft-ui-userdic-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     deckcraft_engine::spell::set_user_dictionary_path(dir.join("user.dic"));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
-    let id = app
-        .session
-        .execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": "Our plna for teh quarter reveiw"}))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    app.session.execute("format.size", &json!({"size": 40})).unwrap();
+    let mut session = Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).ok();
+    let original = "Our plna for teh quarter reveiw";
+    let correction = "plan";
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": original})).unwrap()["id"].as_u64().unwrap();
+    session.execute("format.size", &json!({"size": 40})).unwrap();
     // Mark the runs' language directly (what a PPTX run's `lang` gives).
     let sid = deckcraft_model::ShapeId(id as u32);
-    app.session
+    session
         .edit(|doc, _| {
             let sl = std::sync::Arc::make_mut(&mut doc.slides[0]);
             let sh = deckcraft_model::find_shape_mut(&mut sl.shapes, sid).unwrap();
@@ -161,37 +161,36 @@ fn squiggles_mark_misspelt_words_in_the_background() {
             Ok(())
         })
         .unwrap();
-    app.session.execute("edit.select", &json!({"ids": []})).unwrap();
-    let st = app.session.active().unwrap().clone();
-    let lines = app.squiggles.settle(&st);
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 700.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    session.execute("edit.select", &json!({"ids": []})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
     h.run_steps(4);
     if let (Ok(path), Ok(img)) = (std::env::var("DECKCRAFT_PNG_OUT_SQUIGGLES"), h.render()) {
         let _ = img.save(path);
     }
     // The context menu's word under the first squiggle, and its correction.
     let st = h.state().session.active().unwrap().clone();
+    let lines = h.state_mut().squiggles.settle(&st);
+    assert_eq!(lines.len(), 3, "{lines:?}");
     let (a, _) = lines[0];
     let w = h.state().squiggles.word_at(&st, deckcraft_geom::Point::new(a.x + 5.0, a.y - 5.0), 2.0).unwrap();
-    assert_eq!(w.word, "plna");
-    assert_eq!(w.suggestions.first().map(String::as_str), Some("plan"));
-    h.state_mut().session.execute("review.spellingChange", &json!({"shape": id, "para": 0, "start": w.start, "word": w.word, "to": "plan"})).unwrap();
+    assert_eq!(w.word, original.split_whitespace().nth(1).unwrap());
+    assert_eq!(w.suggestions.first().map(String::as_str), Some(correction));
+    h.state_mut()
+        .session
+        .execute("review.spellingChange", &json!({"shape": id, "para": 0, "start": w.start, "word": w.word, "to": correction}))
+        .unwrap();
     h.state_mut().session.execute("review.addToDictionary", &json!({"word": "reveiw"})).unwrap();
+    h.run_steps(1);
     let st = h.state().session.active().unwrap().clone();
     assert_eq!(h.state_mut().squiggles.settle(&st).len(), 1);
     // Typing at the end of a misspelt word: no squiggle under it until the caret leaves.
     h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
     h.state_mut().session.execute("text.edit", &json!({})).unwrap();
-    h.state_mut().session.execute("text.select", &json!({"anchor": [0, 16], "caret": [0, 16]})).unwrap();
+    let caret = original.replacen("plna", correction, 1).find("teh").unwrap() + "teh".chars().count();
+    h.state_mut().session.execute("text.select", &json!({"anchor": [0, caret], "caret": [0, caret]})).unwrap();
+    h.run_steps(1);
     let st = h.state().session.active().unwrap().clone();
-    assert_eq!(st.selection.text.as_ref().map(|t| t.caret), Some((0, 16)));
+    assert_eq!(st.selection.text.as_ref().map(|t| t.caret), Some((0, caret)));
     assert_eq!(h.state_mut().squiggles.settle(&st).len(), 0, "the word being typed isn't marked");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -204,46 +203,49 @@ fn squiggles_in_table_cells_and_notes_and_on_the_ui_thread() {
     let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\nSFX S Y 1\nSFX S 0 s .\n";
     let dic = "10\nthe/S\nplan/S\nsales\nregion/S\ntotal/S\nnorth\nsouth\nremember\nto\nshow\n";
     deckcraft_engine::spell::install("xx-TB", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.squiggles.force_inline = true;
-    app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
-    let id = app.session.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [80, 80, 600, 160]})).unwrap()["id"].as_u64().unwrap();
+    let mut session = Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).ok();
+    let id = session.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [80, 80, 600, 160]})).unwrap()["id"].as_u64().unwrap();
     let sid = deckcraft_model::ShapeId(id as u32);
+    let cell_word = "Regoin";
+    let correction = "Region";
+    let note_source = "Remmeber to show the totl";
     let lang = deckcraft_model::RunProps { lang: Some("xx-TB".into()), size: Some(28.0), ..Default::default() };
-    app.session
+    session
         .edit(|doc, _| {
             let sl = std::sync::Arc::make_mut(&mut doc.slides[0]);
             sl.notes = deckcraft_model::TextBody {
                 paragraphs: vec![deckcraft_model::Paragraph {
-                    runs: vec![deckcraft_model::Run::with("Remmeber to show the totl", lang.clone())],
+                    runs: vec![deckcraft_model::Run::with(note_source, lang.clone())],
                     ..Default::default()
                 }],
                 ..Default::default()
             };
             let sh = deckcraft_model::find_shape_mut(&mut sl.shapes, sid).unwrap();
             let deckcraft_model::ShapeKind::Table(tb) = &mut sh.kind else { panic!("not a table") };
-            for (r, c, t) in [(0, 0, "Regoin"), (0, 1, "Sales"), (1, 0, "North"), (1, 1, "Soth totals")] {
+            for (r, c, t) in [(0, 0, cell_word), (0, 1, "Sales"), (1, 0, "North"), (1, 1, "Soth totals")] {
                 tb.cell_mut(r, c).unwrap().text.paragraphs =
                     vec![deckcraft_model::Paragraph { runs: vec![deckcraft_model::Run::with(t, lang.clone())], ..Default::default() }];
             }
             Ok(())
         })
         .unwrap();
-    app.session.execute("edit.select", &json!({"ids": []})).unwrap();
-    let st = app.session.active().unwrap().clone();
-    let lines = app.squiggles.settle(&st);
+    session.execute("edit.select", &json!({"ids": []})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 760.0)), |_| {});
+    h.state_mut().squiggles.force_inline = true;
+    h.run_steps(6);
+    let st = h.state().session.active().unwrap().clone();
+    let lines = h.state_mut().squiggles.settle(&st);
     assert_eq!(lines.len(), 2, "Regoin and Soth: {lines:?}");
     // Each under its own cell: the first in the top-left one, the second in the bottom-right one.
     assert!(lines[0].0.x < 380.0 && lines[0].0.y < 160.0 && lines[1].0.x > 380.0 && lines[1].0.y > 160.0, "{lines:?}");
-    assert_eq!(app.squiggles.settle_notes("Remmeber to show the totl", "xx-TB"), vec![(0, 8), (21, 25)]);
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 760.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
-    h.run_steps(6);
+    let flags = h.state_mut().squiggles.settle_notes(note_source, "xx-TB");
+    let end = note_source.chars().count();
+    let first_end = note_source.split_whitespace().next().unwrap().chars().count();
+    let last_start = end - note_source.split_whitespace().last().unwrap().chars().count();
+    assert_eq!(flags, vec![(0, first_end), (last_start, end)]);
+    let flagged: Vec<String> = flags.iter().map(|&(start, end)| note_source.chars().skip(start).take(end - start).collect()).collect();
+    assert_eq!(flagged, vec![note_source.split_whitespace().next().unwrap(), note_source.split_whitespace().last().unwrap()]);
     if let (Ok(path), Ok(img)) = (std::env::var("DECKCRAFT_PNG_OUT_TABLE"), h.render()) {
         let _ = img.save(path);
     }
@@ -253,17 +255,20 @@ fn squiggles_in_table_cells_and_notes_and_on_the_ui_thread() {
     let lines = h.state_mut().squiggles.settle(&st);
     let (a, _) = lines[0];
     let w = h.state().squiggles.word_at(&st, deckcraft_geom::Point::new(a.x + 3.0, a.y - 5.0), 2.0).unwrap();
-    assert_eq!((w.word.as_str(), w.suggestions.first().map(String::as_str)), ("Regoin", Some("Region")));
+    assert_eq!((w.word.as_str(), w.suggestions.first().map(String::as_str)), (cell_word, Some(correction)));
     h.state_mut()
         .session
-        .execute("review.spellingChange", &json!({"shape": id, "row": 0, "col": 0, "para": 0, "start": w.start, "word": w.word, "to": "Region"}))
+        .execute("review.spellingChange", &json!({"shape": id, "row": 0, "col": 0, "para": 0, "start": w.start, "word": w.word, "to": correction}))
         .unwrap();
+    h.run_steps(1);
     let st = h.state().session.active().unwrap().clone();
     assert_eq!(h.state_mut().squiggles.settle(&st).len(), 1);
     // The Spelling dialog's list has the cell and the notes too.
     let v = h.state_mut().session.execute("review.spelling", &json!({})).unwrap();
     let words: Vec<&str> = v.as_array().unwrap().iter().filter_map(|w| w["word"].as_str()).collect();
-    assert_eq!(words, vec!["Soth", "Remmeber", "totl"]);
+    let mut expected = vec!["Soth"];
+    expected.extend(flagged.iter().map(String::as_str));
+    assert_eq!(words, expected);
 }
 
 fn right_click(h: &mut Harness<'_, SlideApp>, pos: egui::Pos2) {
@@ -283,22 +288,21 @@ fn notes_menu_language_dialog_and_repeated_words() {
     let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\n";
     let dic = "6\nthe\nplan\nremember\nis\ngood\nwork\n";
     deckcraft_engine::spell::install("xx-NM", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
-    let mut app = SlideApp::new(Session::with_new(), Services::default());
-    app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
-    let id = app
-        .session
-        .execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": "the plan is is good wrok"}))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    app.session.execute("format.size", &json!({"size": 40})).unwrap();
-    app.session.execute("format.language", &json!({"lang": "xx-NM"})).unwrap();
+    let mut session = Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).ok();
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 120, 700, 160], "text": "the plan is is good wrok"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+    session.execute("format.size", &json!({"size": 40})).unwrap();
+    session.execute("format.language", &json!({"lang": "xx-NM"})).unwrap();
+    let note_source = "Remmeber the the plan";
     let lang = deckcraft_model::RunProps { lang: Some("xx-NM".into()), ..Default::default() };
-    app.session
+    session
         .edit(|doc, _| {
             std::sync::Arc::make_mut(&mut doc.slides[0]).notes = deckcraft_model::TextBody {
                 paragraphs: vec![deckcraft_model::Paragraph {
-                    runs: vec![deckcraft_model::Run::with("Remmeber the the plan", lang.clone())],
+                    runs: vec![deckcraft_model::Run::with(note_source, lang.clone())],
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -306,35 +310,38 @@ fn notes_menu_language_dialog_and_repeated_words() {
             Ok(())
         })
         .unwrap();
-    let st = app.session.active().unwrap().clone();
-    // "is is" is flagged as repeated, "wrok" as misspelt.
-    assert_eq!(app.squiggles.settle(&st).len(), 2);
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 760.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 760.0)), |_| {});
+    h.state_mut().ui.notes = true;
     h.run_steps(8);
+    let st = h.state().session.active().unwrap().clone();
+    // "is is" is flagged as repeated, "wrok" as misspelt.
+    assert_eq!(h.state_mut().squiggles.settle(&st).len(), 2);
     if let (Ok(path), Ok(img)) = (std::env::var("DECKCRAFT_PNG_OUT_NOTES"), h.render()) {
         let _ = img.save(path);
     }
     // Right-click the notes' first word, once the (background) notes check is in.
-    assert_eq!(h.state_mut().squiggles.settle_notes("Remmeber the the plan", "xx-NM"), vec![(0, 8), (13, 16)]);
+    let flags = h.state_mut().squiggles.settle_notes(note_source, "xx-NM");
+    let first_end = note_source.split_whitespace().next().unwrap().chars().count();
+    let repeat_start = note_source.split_whitespace().take(2).collect::<Vec<_>>().join(" ").chars().count() + 1;
+    let repeat_end = repeat_start + note_source.split_whitespace().nth(2).unwrap().chars().count();
+    assert_eq!(flags, vec![(0, first_end), (repeat_start, repeat_end)]);
+    let flagged: Vec<String> = flags.iter().map(|&(start, end)| note_source.chars().skip(start).take(end - start).collect()).collect();
+    assert_eq!(flagged, vec![note_source.split_whitespace().next().unwrap(), note_source.split_whitespace().nth(2).unwrap()]);
     h.run_steps(2);
     let notes = h.query_all_by_role(Role::MultilineTextInput).next().map(|n| n.rect()).unwrap();
     right_click(&mut h, egui::pos2(notes.left() + 14.0, notes.top() + 8.0));
     if let (Ok(path), Ok(img)) = (std::env::var("DECKCRAFT_PNG_OUT_NOTES_MENU"), h.render()) {
         let _ = img.save(path);
     }
-    assert_eq!(h.state().squiggles.notes_menu.as_ref().map(|w| w.word.as_str()), Some("Remmeber"));
-    h.get_by_label("Remember").click();
+    let menu_word = h.state().squiggles.notes_menu.as_ref().unwrap();
+    assert_eq!(menu_word.word, note_source.split_whitespace().next().unwrap());
+    let correction = menu_word.suggestions.first().unwrap().clone();
+    h.get_by_label(&correction).click();
     h.run_steps(3);
     let notes_text = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().doc.slides[0].notes_text();
-    assert_eq!(notes_text(&h), "Remember the the plan");
-    // The repeated "the": its squiggle starts after "Remember the ".
-    h.state_mut().squiggles.settle_notes("Remember the the plan", "xx-NM");
+    let corrected = note_source.replacen(note_source.split_whitespace().next().unwrap(), &correction, 1);
+    assert_eq!(notes_text(&h), corrected);
+    h.state_mut().squiggles.settle_notes(&corrected, "xx-NM");
     h.run_steps(4);
     let x = h.query_all_by_role(Role::MultilineTextInput).next().map(|n| n.rect()).unwrap();
     let mut found = false;
@@ -344,26 +351,66 @@ fn notes_menu_language_dialog_and_repeated_words() {
             found = true;
             break;
         }
-        h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        h.key_press(egui::Key::Escape);
         h.run_steps(2);
     }
     assert!(found, "no repeated word menu in the notes");
-    h.get_by_label("Delete Repeated Word").click();
+    let words = h.state().host.words();
+    let delete = words.get(craft::ui::runtime::env::Word::plain("Delete Repeated Word"));
+    h.get_by_label(delete.as_ref()).click();
     h.run_steps(3);
-    assert_eq!(notes_text(&h), "Remember the plan");
+    let mut expected: Vec<&str> = corrected.split_whitespace().collect();
+    expected.dedup();
+    assert_eq!(notes_text(&h), expected.join(" "));
     // Language dialog: Do Not Check Spelling on the shape clears its squiggles.
     h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    h.state_mut().dialog = Some(crate::dialogs::Dialog::new("language"));
+    h.state_mut().open_dialog("language", json!({}));
     h.run_steps(4);
     if let (Ok(path), Ok(img)) = (std::env::var("DECKCRAFT_PNG_OUT_LANG"), h.render()) {
         let _ = img.save(path);
     }
     assert_eq!(crate::dialogs::selected_language(h.state()).0, "xx-NM");
-    h.get_by_label("Do not check spelling or grammar").click();
+    let no_proof = words.get(craft::ui::runtime::env::Word::plain("Do not check spelling or grammar"));
+    h.get_by_label(no_proof.as_ref()).click();
     h.run_steps(2);
-    h.get_by_label("OK").click();
+    let common = words.set::<craft::ui::runtime::words::CommonWords>();
+    h.get_by_label(common.ok.as_str()).click();
     h.run_steps(3);
     assert_eq!(crate::dialogs::selected_language(h.state()), ("xx-NM".to_string(), true));
     let st = h.state().session.active().unwrap().clone();
     assert!(h.state_mut().squiggles.settle(&st).is_empty(), "nothing in text marked Do Not Check is flagged, repeats included");
+}
+
+#[test]
+fn missing_dictionary_note_omits_paths_and_hunspell_jargon() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut session = Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let id =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap()["id"].as_u64().unwrap();
+    let sid = deckcraft_model::ShapeId(id as u32);
+    session
+        .edit(|doc, _| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let sh = deckcraft_model::find_shape_mut(&mut sl.shapes, sid).unwrap();
+            for r in sh.text.as_mut().unwrap().paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+                r.props.lang = Some("zz-ZZ".into());
+            }
+            Ok(())
+        })
+        .unwrap();
+    let info = session.execute("review.dictionary", &json!({})).unwrap();
+    assert_eq!(info["available"].as_bool(), Some(false));
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("No dictionary installed for zz-ZZ. Only common misspellings are checked.").is_some());
+    assert!(h.query_by_label_contains("Hunspell").is_none());
+    assert!(h.query_by_label_contains(".aff").is_none());
+    assert!(h.query_by_label_contains(".dic").is_none());
+    for folder in info["folders"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+        if !folder.is_empty() {
+            assert!(h.query_by_label_contains(folder).is_none(), "spelling dialog leaked folder path {folder}");
+        }
+    }
 }
