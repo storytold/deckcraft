@@ -51,6 +51,11 @@ pub trait MicIn {
     fn dropped(&self) -> bool {
         false
     }
+    /// Samples the device dropped after its buffer filled since the last `take`, so the returned
+    /// samples are the start of the captured interval rather than its end. `take` clears the count.
+    fn dropped_samples(&self) -> usize {
+        0
+    }
     /// Why capture stopped on its own (the device was unplugged, the stream errored), if it did.
     /// `start` clears it; a recorder that sees one must not present the take as complete.
     fn failure(&self) -> Option<String> {

@@ -67,9 +67,12 @@ pub(super) fn progress_fraction(slide: usize, count: usize) -> f32 {
     (done as f32 / count as f32).clamp(0.0, 1.0)
 }
 
-/// Previous is live after the first slide; next is live before the last.
-pub(super) fn nav_enabled(slide: usize, count: usize) -> (bool, bool) {
-    (slide > 0, slide.saturating_add(1) < count)
+/// Whether the show's playback order has a slide before / after the current one: a custom show or
+/// a hidden slide visits indices out of deck order, so the numeric position is not the order.
+pub(super) fn nav_enabled(state: &deckcraft_anim::ShowState, doc: &Presentation) -> (bool, bool) {
+    // With looping on, the chevrons wrap around the order when it has more than one slide.
+    let wrap = deckcraft_anim::looping(doc) && doc.slides.len() > 1;
+    (wrap || state.visible_step(doc, state.slide, false, 1).is_some(), wrap || state.visible_step(doc, state.slide, true, 1).is_some())
 }
 
 /// The slide count label, as PowerPoint reads it.
@@ -162,7 +165,7 @@ pub(super) fn ui(
     let reserve = (bottom.max.x - layout.camera_preview.min.x).max(0.0) + 16.0;
     let r = rects(bottom, reserve);
     let count = doc.slides.len();
-    let (prev_on, next_on) = nav_enabled(show.state.slide, count);
+    let (prev_on, next_on) = nav_enabled(&show.state, doc);
 
     let prev = ui.interact(r.prev, ui.scope_id().with("record_bottom_prev"), click_sense(prev_on));
     prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev_on, "Previous slide"));
@@ -183,11 +186,12 @@ pub(super) fn ui(
 
     let mut swatches = Vec::with_capacity(INK_COLORS.len());
     for (i, ink_name) in INK_NAMES.iter().enumerate() {
-        let name = format!("Ink colour {}", i + 1);
+        // The accessible name carries the colour name too, not only in the hover text.
+        let name = format!("{} {} {}", tl!("Ink colour"), i + 1, tl!(*ink_name));
         let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
         let selected = rec.ink.color == i;
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
-        let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
+        let _ = resp.clone().on_hover_text(&name);
         swatches.push(resp);
     }
 

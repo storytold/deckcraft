@@ -441,6 +441,24 @@ pub(crate) fn target_selection(s: &Session, p: &Value, cmd: &str) -> Result<crat
     Ok(selection)
 }
 
+/// The shape tree an edit targets, with an explicit `target` (and its `slide`) override applied:
+/// validation (locks) and the edit itself must resolve the same tree.
+pub(crate) fn edit_target(s: &Session, p: &Value, cmd: &str) -> Result<crate::Selection> {
+    let mut target = target_selection(s, p, cmd)?;
+    match p.get("target") {
+        None | Some(Value::Null) => {}
+        Some(v) => {
+            let target_tree: crate::Target =
+                serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
+            target.target = target_tree;
+            if let Some(slide) = opt_usize_param(p, "slide", cmd)? {
+                target.slide = slide;
+            }
+        }
+    }
+    Ok(target)
+}
+
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)
 }
@@ -580,25 +598,10 @@ fn edit_shapes_inner(
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
     }
-    let target_override: Option<(crate::Target, Option<usize>)> = match p.get("target") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let target: crate::Target =
-                serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
-            let slide = opt_usize_param(p, "slide", cmd)?;
-            Some((target, slide))
-        }
-    };
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
-    let mut target = target_selection(s, p, cmd)?;
-    if let Some((target_tree, slide)) = target_override {
-        target.target = target_tree;
-        if let Some(slide) = slide {
-            target.slide = slide;
-        }
-    }
+    let target = edit_target(s, p, cmd)?;
     s.edit_with_reroute_selection(reroute_target.then_some(&target), |doc, _sel| {
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
@@ -628,7 +631,7 @@ fn edit_shapes_inner(
 /// locked targets are left out, and when every target is locked nothing changes.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
-    let target = target_selection(s, p, cmd)?;
+    let target = edit_target(s, p, cmd)?;
     let st = s.doc()?;
     let shapes = current_shapes(&st.doc, &target);
     let free: Vec<u32> =

@@ -201,3 +201,67 @@ fn a_feed_whose_prefix_is_bound_on_the_wrapper_exports_bound() {
     );
     assert!(!xml.contains("<alf:liveFeedProps/>"), "no unbound prefix: {xml}");
 }
+
+/// Rebuild a package with one part replaced (the rest kept byte for byte).
+fn with_part(bytes: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("entry");
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).expect("read");
+        let n = f.name().to_string();
+        drop(f);
+        out.start_file(n.clone(), o).expect("start");
+        out.write_all(if n == name { data } else { &buf }).expect("write");
+    }
+    out.finish().expect("finish").into_inner()
+}
+
+fn utf16le(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn a_utf16_slide_with_an_svg_only_cameo_reopens_with_its_placeholder() {
+    let p = deck("cameo-placeholder.svg", svg());
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let slide = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(slide.contains("<a:blip><a:extLst>"), "the placeholder is the SVG-only form: {slide}");
+    // Same slide written the way PowerPoint writes a UTF-16 part.
+    let text = slide.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"");
+    let bytes = with_part(&bytes, "ppt/slides/slide1.xml", &utf16le(&text));
+    let q = deckcraft_pptx::import(&bytes).expect("import a UTF-16 slide");
+    let mut found = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if sh.name == "Camera 1" {
+            found = Some(sh.clone());
+        }
+    });
+    let sh = found.expect("cameo shape");
+    assert!(sh.is_cameo(), "the UTF-16 Cameo keeps its placeholder");
+    assert_eq!(sh.cameo.as_ref().map(|c| c.live), Some(true));
+}
+
+#[test]
+fn a_cameo_on_a_large_shape_id_keeps_its_metadata_through_export() {
+    let mut p = deck("cameo-placeholder.svg", svg());
+    let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+    let sh = slide.shapes.iter_mut().find(|s| s.name == "Camera 1").expect("cameo shape");
+    // A native deck can load ids above i32::MAX; the shared writer renumbers them on export.
+    sh.id = ShapeId(3_000_000_000);
+    let q = deckcraft_pptx::import(&deckcraft_pptx::export(&p).expect("export")).expect("import");
+    let mut found = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if sh.name == "Camera 1" {
+            found = Some(sh.clone());
+        }
+    });
+    let sh = found.expect("cameo shape");
+    assert!(sh.is_cameo(), "the Cameo marker follows the cNvPr id the writer emitted");
+}

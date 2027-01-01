@@ -25,13 +25,25 @@ fn the_progress_bar_counts_the_current_slide_in() {
 }
 
 #[test]
-fn previous_and_next_stop_at_the_ends() {
-    assert_eq!(nav_enabled(0, 0), (false, false));
-    assert_eq!(nav_enabled(0, 1), (false, false));
-    assert_eq!(nav_enabled(0, 3), (false, true));
-    assert_eq!(nav_enabled(1, 3), (true, true));
-    assert_eq!(nav_enabled(2, 3), (true, false));
-    assert_eq!(nav_enabled(9, 3), (true, false), "an index past the end never enables next");
+fn previous_and_next_follow_the_playback_order() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &serde_json::json!({})).unwrap();
+    session.execute("slide.new", &serde_json::json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    assert_eq!(nav_enabled(&show.state, &doc), (false, true));
+    show.state.slide = 2;
+    assert_eq!(nav_enabled(&show.state, &doc), (true, false), "the last slide has no next in the playback order");
+    // A custom show can visit slides out of deck order: 2 then 0.
+    let mut custom = (*doc).clone();
+    custom.custom_shows.push(deckcraft_model::CustomShow { name: "Order".into(), slides: vec![doc.slides[2].id, doc.slides[0].id] });
+    custom.show.custom_show = Some("Order".into());
+    let custom = std::sync::Arc::new(custom);
+    let mut show = Show::new(&custom, 0, false, false);
+    show.state.slide = 2;
+    assert_eq!(nav_enabled(&show.state, &custom), (false, true), "slide 0 still follows slide 2 in the custom show");
+    show.state.slide = 0;
+    assert_eq!(nav_enabled(&show.state, &custom), (true, false));
 }
 
 #[test]
@@ -236,18 +248,18 @@ fn the_eraser_is_selectable_with_or_without_ink() {
 #[test]
 fn a_colour_click_selects_the_swatch_and_starts_the_pen() {
     let mut h = harness();
-    h.get_by_label("Ink colour 4").click();
+    h.get_by_label("Ink colour 4 Red").click();
     h.run();
     assert_eq!(h.state().1.ink.color, 3);
     assert_eq!(h.state().1.ink.tool, InkTool::Pen, "the arrow gives way to the chosen pen");
     assert_eq!(h.state().0.ink_color(), rgba(INK_COLORS[3]));
-    assert_eq!(h.get_by_label("Ink colour 4").accesskit_node().toggled(), Some(Toggled::True));
-    assert_eq!(h.get_by_label("Ink colour 9").accesskit_node().toggled(), Some(Toggled::False));
-    h.get_by_label("Ink colour 9").click();
+    assert_eq!(h.get_by_label("Ink colour 4 Red").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_label("Ink colour 9 Blue").accesskit_node().toggled(), Some(Toggled::False));
+    h.get_by_label("Ink colour 9 Blue").click();
     h.run();
     assert_eq!(h.state().1.ink.color, 8);
-    assert_eq!(h.get_by_label("Ink colour 4").accesskit_node().toggled(), Some(Toggled::False));
-    assert_eq!(h.get_by_label("Ink colour 9").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_label("Ink colour 4 Red").accesskit_node().toggled(), Some(Toggled::False));
+    assert_eq!(h.get_by_label("Ink colour 9 Blue").accesskit_node().toggled(), Some(Toggled::True));
 }
 
 #[test]
@@ -255,7 +267,7 @@ fn a_colour_keeps_the_highlighter_selected() {
     let mut h = harness();
     h.get_by_label("Highlighter").click();
     h.run();
-    h.get_by_label("Ink colour 6").click();
+    h.get_by_label("Ink colour 6 Yellow").click();
     h.run();
     assert_eq!(h.state().1.ink.tool, InkTool::Highlighter);
     assert_eq!(h.state().1.ink.color, 5);

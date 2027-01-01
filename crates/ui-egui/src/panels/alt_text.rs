@@ -27,6 +27,18 @@ fn selected(app: &SlideApp) -> Option<(u64, u32, deckcraft_engine::Target, usize
     Some((st.uid, id, st.selection.target, st.selection.slide))
 }
 
+/// A hashable identity for the shape tree: the editor id changes with the object it edits, so
+/// Undo in one description can never restore another object's text.
+fn target_key(target: deckcraft_engine::Target) -> (u8, usize, usize) {
+    match target {
+        deckcraft_engine::Target::Slides => (0, 0, 0),
+        deckcraft_engine::Target::Master { master } => (1, master, 0),
+        deckcraft_engine::Target::Layout { master, layout } => (2, master, layout),
+        deckcraft_engine::Target::Handout => (3, 0, 0),
+        deckcraft_engine::Target::NotesMaster => (4, 0, 0),
+    }
+}
+
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
 /// command is about to move its object, or another object takes over. The field cannot report
 /// `lost_focus` once it is no longer drawn, so without this a typed description would be dropped.
@@ -112,8 +124,14 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
         .map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
+    // Each object gets its own editor state, so the field's undo history cannot bring back the
+    // description of the object that was selected before it.
+    let field_id = egui::Id::unique(("alt_text_description", uid, sh.id.0, target_key(target), slide));
     let r = ui
-        .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
+        .add_enabled(
+            !sh.decorative,
+            egui::TextEdit::multiline(&mut draft).id(field_id).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY),
+        )
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
     app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, target, slide, base: sh.descr.clone(), text: draft.clone() });

@@ -471,7 +471,11 @@ impl SlideApp {
             Some(FileTarget::Document { doc, .. }) => Some(*doc),
             _ => self.session.active().map(|doc| doc.uid),
         };
-        if target_uid.is_some_and(|uid| self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take_for(uid))) {
+        if target_uid.is_some_and(|uid| {
+            self.show
+                .as_ref()
+                .is_some_and(|show| !show.recording_preview && (show.has_unsaved_take_for(uid) || show.paused_take_holds_slides_for(uid)))
+        }) {
             let message = "finish the recording before changing the slide order".to_string();
             self.set_status(message.clone());
             return Err(message);

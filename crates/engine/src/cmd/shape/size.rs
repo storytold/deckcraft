@@ -20,7 +20,9 @@ const MAX_PT: f64 = 15_840.0;
 
 const POS_LIMIT: f64 = 100_000.0;
 
-const MAX_SCALE: f64 = 10_000.0;
+/// Largest percentage a resize can need to carry a side from the smallest allowed size to the
+/// largest: reconciles the dialog's absolute-size-to-percentage conversion with the range check.
+const MAX_SCALE: f64 = MAX_PT / MIN_PT * 100.0;
 
 #[derive(Clone, Copy)]
 struct SizeSpec {
@@ -118,6 +120,26 @@ fn apply_size(x: &mut deckcraft_geom::Xfrm, spec: SizeSpec) {
             };
         } else {
             nw = nh * ar;
+        }
+    }
+    // A percentage resize (and a locked aspect) keeps the pair's proportion: when a side reaches
+    // the allowed range, one factor brings both sides in instead of clamping each side on its own,
+    // which would change the ratio of a target that opens near a limit.
+    if (spec.scale_w.is_some() || spec.scale_h.is_some() || spec.lock) && nw > 0.0 && nh > 0.0 {
+        let mut f = 1.0_f64;
+        for v in [nw, nh] {
+            if v > MAX_PT {
+                f = f.min(MAX_PT / v);
+            }
+        }
+        for v in [nw, nh] {
+            if v < MIN_PT {
+                f = f.max(MIN_PT / v);
+            }
+        }
+        if f.is_finite() && f != 1.0 {
+            nw *= f;
+            nh *= f;
         }
     }
     x.w = nw.clamp(MIN_PT, MAX_PT);
@@ -480,6 +502,28 @@ mod size_position_tests {
             assert_eq!(geom(&mut s, id), (40.0, 50.0, 200.0, 100.0, 0.0));
             assert_eq!(undos(&s), n);
         }
+    }
+
+    /// A percentage resize that reaches the size limit scales both sides by one factor: the
+    /// target keeps the ratio the resize asked for instead of clamping each side on its own.
+    #[test]
+    fn a_percentage_resize_clamps_both_sides_by_one_factor() {
+        let (mut s, _) = deck();
+        let big = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 15000.0, 7500.0]})).unwrap()["id"].as_u64().unwrap() as u32;
+        s.execute("shape.sizePosition", &json!({"ids": [big], "scaleW": 200.0, "scaleH": 200.0})).unwrap();
+        assert_eq!(geom(&mut s, big), (0.0, 0.0, 15840.0, 7920.0, 0.0), "the 2:1 ratio survives the upper limit");
+    }
+
+    /// Setting Width to 200 pt on opening widths of 1 and 2 pt becomes scaleW 20000%: the
+    /// percentage limit accepts it and each target keeps its own opening width.
+    #[test]
+    fn a_large_valid_absolute_width_converts_to_a_percentage() {
+        let (mut s, _) = deck();
+        let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 1.0, 1.0]})).unwrap()["id"].as_u64().unwrap() as u32;
+        let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [50.0, 0.0, 2.0, 1.0]})).unwrap()["id"].as_u64().unwrap() as u32;
+        s.execute("shape.sizePosition", &json!({"ids": [a, b], "scaleW": 20000.0})).unwrap();
+        assert_eq!(geom(&mut s, a).2, 200.0);
+        assert_eq!(geom(&mut s, b).2, 400.0);
     }
 
     #[test]

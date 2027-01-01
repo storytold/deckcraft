@@ -77,7 +77,7 @@ pub fn render_transition(pres: &Presentation, index: usize, t: f64, opts: &Rende
     {
         let tt = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
         if tt < 1.0 {
-            let m = deckcraft_anim::morph_frame(pres, a, slide, tt, &|_| false);
+            let m = deckcraft_anim::morph_frame(pres, a, slide, tt, &|_| false, (opts.ink_until_ms, opts.ink_until_ms));
             let f = |id: ShapeId| ShapeState { opacity: m.opacity_of(id), ..Default::default() };
             let o = RenderOpts { state: Some(&f), ..copy_opts(opts) };
             let text: Vec<crate::TextMorph> =

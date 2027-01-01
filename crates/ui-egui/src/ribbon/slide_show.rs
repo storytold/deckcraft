@@ -131,8 +131,8 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("record.status", "Status", Icon::Record.id().into()), |ui| {
         Stack::new().show(ui, |ui, _| {
-            Text::new(tl!("Slide recording is not supported yet.")).role(TypeRole::BodyStrong).show(ui);
-            Text::new(tl!("Use From Beginning or From Current Slide to rehearse timings.")).shade(Shade::Muted).show(ui);
+            Text::new(tl!("From Beginning or From Current Slide starts a recording.")).role(TypeRole::BodyStrong).show(ui);
+            Text::new(tl!("Recording keeps slide timings, narration, ink and laser.")).shade(Shade::Muted).show(ui);
         });
     });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {

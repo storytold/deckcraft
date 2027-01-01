@@ -337,6 +337,21 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     return err("not every presentation could be saved");
                 }
             }
+            if !save {
+                // An explicit Quit without saving discards the pending Record notes drafts too: the
+                // decision is recorded here so `quit_allowed` can grant permission without asking.
+                let active = app.session.active().map(|d| d.uid);
+                let pending: Vec<u64> = app
+                    .session
+                    .documents()
+                    .iter()
+                    .map(|doc| doc.uid)
+                    .filter(|uid| crate::show::has_unsaved_notes(app.show.as_ref(), active, *uid))
+                    .collect();
+                for uid in pending {
+                    crate::show::discard_notes_for(app, uid);
+                }
+            }
             // An empty Quit guard records automation's decision to discard without a prompt.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
             if !app.quit_allowed() {

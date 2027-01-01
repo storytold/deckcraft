@@ -613,6 +613,36 @@ impl XmlNamespaces {
     }
 }
 
+/// Decode a slide part's XML for normalization: `Some` is UTF-16 with whether it is little-endian
+/// (a BOM is stripped); `None` is UTF-8, where a BOM stays in the text and round-trips.
+fn decode_slide_xml(bytes: &[u8]) -> Option<(String, Option<bool>)> {
+    let (units, le) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, true),
+        [0xFE, 0xFF, rest @ ..] => (rest, false),
+        [0x3C, 0x00, 0x3F, 0x00, ..] => (bytes, true),
+        [0x00, 0x3C, 0x00, 0x3F, ..] => (bytes, false),
+        _ => return std::str::from_utf8(bytes).ok().map(|xml| (xml.to_owned(), None)),
+    };
+    if units.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> =
+        units.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+    Some((char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(), Some(le)))
+}
+
+/// Encode normalized slide XML back in its source encoding, with the BOM it carried, so the
+/// rewritten declaration's `encoding` still describes its bytes.
+fn encode_slide_xml(xml: &str, utf16: Option<bool>) -> Vec<u8> {
+    let Some(le) = utf16 else { return xml.as_bytes().to_vec() };
+    let mut out = Vec::with_capacity(xml.len() * 2 + 2);
+    out.extend_from_slice(if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+    for unit in xml.encode_utf16() {
+        out.extend_from_slice(&if le { unit.to_le_bytes() } else { unit.to_be_bytes() });
+    }
+    out
+}
+
 /// The shared DrawingML reader requires the picture's media on `a:blip`; a Cameo SVG keeps it
 /// only in `asvg:svgBlip` inside the blip's extension list. Copy the reference onto `a:blip`
 /// before handing the package to the shared importer. A token walk skips comments and CDATA,
@@ -629,10 +659,13 @@ fn normalize_cameo_svg_blips(bytes: &[u8]) -> Option<Vec<u8>> {
     for s in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES) {
         let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)).map(str::to_string) else { continue };
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
-        let Ok(xml) = std::str::from_utf8(&sb) else { continue };
-        let Some(patched) = normalize_slide_cameo_blips(xml) else { continue };
-        if patched.as_bytes() != sb.as_slice() {
-            patches.insert(target, patched.into_bytes());
+        let Some((xml, utf16)) = decode_slide_xml(&sb) else { continue };
+        let Some(patched) = normalize_slide_cameo_blips(&xml) else { continue };
+        if patched != xml {
+            let bytes = encode_slide_xml(&patched, utf16);
+            if bytes != sb {
+                patches.insert(target, bytes);
+            }
         }
     }
     if patches.is_empty() {
@@ -779,13 +812,14 @@ fn strip_cameo_svg_blip_embed(xml: &mut String, id: u32) {
     }
 }
 
-fn collect_cameos(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
+fn collect_cameos(shapes: &[deckcraft_model::Shape], spids: &mut dyn Iterator<Item = u32>, out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
     for s in shapes {
+        let spid = spids.next().unwrap_or(s.id.0);
         if let Some(c) = s.cameo.clone() {
-            out.push((s.id.0, c));
+            out.push((spid, c));
         }
         if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-            collect_cameos(children, out);
+            collect_cameos(children, spids, out);
         }
     }
 }
@@ -1166,23 +1200,24 @@ const NS_INK: &str = "https://deckcraft.app/ns/ink";
 const RECORDING_TAG: &str = "deckcraft.recording";
 const RECORDED_INK_TAG: &str = "ink";
 
-/// Recorded pen strokes on one slide, keyed by the model shape id that owns them, with whether
-/// the layer carries the recording tag.
+/// Recorded pen strokes on one slide, keyed by the `cNvPr` id the shared writer emitted for the
+/// owning shape, with whether the layer carries the recording tag.
 type SlideInk<'a> = Vec<(u32, Vec<&'a deckcraft_model::InkStroke>, bool)>;
 
-fn collect_slide_ink<'a>(shapes: &'a [deckcraft_model::Shape], out: &mut SlideInk<'a>) {
+fn collect_slide_ink<'a>(shapes: &'a [deckcraft_model::Shape], spids: &mut dyn Iterator<Item = u32>, out: &mut SlideInk<'a>) {
     for s in shapes {
+        let spid = spids.next().unwrap_or(s.id.0);
         if let ShapeKind::Ink { strokes } = &s.kind {
             // A recorded layer keeps its recording identity even when no stroke carries a time:
             // without the private extension it reopens as ordinary freeforms that Clear Recording
             // leaves behind. Ordinary untimed ink stays on the existing path.
             let recorded = s.tags.iter().any(|(k, v)| k == RECORDING_TAG && v == RECORDED_INK_TAG);
             if recorded || strokes.iter().any(|st| st.at_ms.is_some()) {
-                out.push((s.id.0, strokes.iter().collect(), recorded));
+                out.push((spid, strokes.iter().collect(), recorded));
             }
         }
         if let ShapeKind::Group { children, .. } = &s.kind {
-            collect_slide_ink(children, out);
+            collect_slide_ink(children, spids, out);
         }
     }
 }
@@ -1762,6 +1797,54 @@ fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) 
     });
 }
 
+/// The `cNvPr` id the shared writer emits for each shape of a slide, in walk order. Mirrors the
+/// writer's `IdMap::build` plus the fresh ids allocated while writing: a duplicate model id
+/// reuses the first id, and every ink stroke written consumes a fresh id first. A shape whose
+/// model id is out of range (>= `i32::MAX`, < 2) or names it twice therefore gets a new id, and
+/// the Cameo and recorded-ink patchers must look the shape up by this id, not the model id.
+fn writer_spids(shapes: &[Shape]) -> Vec<u32> {
+    let mut max = 1u32;
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 {
+            max = max.max(s.id.0);
+        }
+    });
+    let mut next = max;
+    let mut used = std::collections::HashSet::new();
+    let mut map: std::collections::HashMap<deckcraft_model::ShapeId, u32> = std::collections::HashMap::new();
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        let id = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
+            s.id.0
+        } else {
+            next = next.saturating_add(1);
+            next
+        };
+        used.insert(id);
+        map.entry(s.id).or_insert(id);
+    });
+    let mut written = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        let mapped = map.get(&s.id).copied().unwrap_or(0);
+        let id = if mapped >= 2 && written.insert(mapped) {
+            mapped
+        } else {
+            next = next.saturating_add(1);
+            written.insert(next);
+            next
+        };
+        out.push(id);
+        if let ShapeKind::Ink { strokes } = &s.kind {
+            for st in strokes.iter().take(10_000) {
+                if st.points.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).count() >= 2 {
+                    next = next.saturating_add(1);
+                }
+            }
+        }
+    });
+    out
+}
+
 fn collect_export_media(shapes: &[Shape]) -> Vec<(u32, &deckcraft_model::MediaClip)> {
     let mut media = Vec::new();
     assign_spids(shapes, |spid, s| {
@@ -2113,7 +2196,8 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         .iter()
         .map(|s| {
             let mut out = Vec::new();
-            collect_cameos(&s.shapes, &mut out);
+            let mut spids = writer_spids(&s.shapes).into_iter();
+            collect_cameos(&s.shapes, &mut spids, &mut out);
             out
         })
         .collect();
@@ -2122,7 +2206,8 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         .iter()
         .map(|s| {
             let mut out = Vec::new();
-            collect_slide_ink(&s.shapes, &mut out);
+            let mut spids = writer_spids(&s.shapes).into_iter();
+            collect_slide_ink(&s.shapes, &mut spids, &mut out);
             out
         })
         .collect();

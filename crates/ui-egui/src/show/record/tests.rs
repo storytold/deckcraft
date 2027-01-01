@@ -18,6 +18,33 @@ fn doc_with(slides: usize) -> Arc<Presentation> {
     session.active().unwrap().doc.clone()
 }
 
+/// Recording two slides in separate takes without leaving the Record view keeps the first take:
+/// a stopped take is finalized before the next take clears its buffers.
+#[test]
+fn a_second_take_keeps_the_stopped_first_take() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    let mut rec = RecordView::default();
+
+    assert!(super::toggle_record(&mut app, &mut show, &mut rec, 0.0));
+    assert_eq!(rec.status, RecordStatus::Recording);
+    show.record_test_strokes(1);
+    assert!(super::toggle_record(&mut app, &mut show, &mut rec, 3.0));
+    assert_eq!(rec.status, RecordStatus::Idle);
+
+    // Slide B: starting the second take finalizes the stopped take on slide A first.
+    show.apply_with_source(deckcraft_anim::ShowAction::Slide(1), &doc, 4.0, Some(0));
+    assert!(super::toggle_record(&mut app, &mut show, &mut rec, 5.0));
+    assert_eq!(rec.status, RecordStatus::Recording);
+    let state = app.session.active().unwrap();
+    let saved = state.doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Ink { .. }));
+    assert!(saved, "the stopped take on slide 0 was saved before the new take began");
+}
+
 #[test]
 fn the_capture_clock_starts_pauses_resumes_and_stops() {
     let doc = doc_with(1);

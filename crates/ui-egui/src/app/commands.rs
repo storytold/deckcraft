@@ -209,6 +209,8 @@ struct BatchResolution {
     text_vertical: bool,
     /// Explicit-ID Cut began with a shape selected (the engine copies that shape first).
     cut_had_shape: bool,
+    /// Shape ids an earlier child of this batch deleted: the engine can no longer select them.
+    deleted: Vec<ShapeId>,
 }
 
 /// Flatten a `(paragraph, char)` text position to a character offset.
@@ -252,11 +254,18 @@ impl BatchResolution {
             unsettled: false,
             text_vertical: false,
             cut_had_shape: false,
+            deleted: Vec::new(),
         }
     }
 
     fn slide_scope(&self) -> bool {
         self.shapes.is_empty() && !self.text_editing && !self.slides.is_empty()
+    }
+
+    /// Whether `id` is still on the editing slide: present in the document and not removed by an
+    /// earlier child of the same batch.
+    fn shape_live(&self, session: &deckcraft_engine::Session, id: ShapeId) -> bool {
+        !self.deleted.contains(&id) && shape_on_slide(session, self.slide, id)
     }
 }
 
@@ -332,7 +341,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.text_shape = None;
                     state.slides = app.session.active().map(|d| d.doc.slides.iter().map(|slide| slide.id).collect()).unwrap_or_default();
                 } else if !state.text_editing {
-                    state.shapes = selectable_on_slide(&app.session, state.slide);
+                    state.shapes = selectable_on_slide(&app.session, state.slide).into_iter().filter(|id| !state.deleted.contains(id)).collect();
                     state.text_editing = false;
                     state.text_notes = false;
                     state.text_shape = None;
@@ -365,7 +374,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.text_range = false;
                     state.text_shape = None;
                     state.shapes.clear();
-                } else if let Some(id) = id.filter(|id| shape_on_slide(&app.session, state.slide, *id)) {
+                } else if let Some(id) = id.filter(|id| state.shape_live(&app.session, *id)) {
                     state.text_editing = true;
                     state.text_notes = false;
                     state.text_range = false;
@@ -632,7 +641,7 @@ fn apply_edit_select(app: &SlideApp, state: &mut BatchResolution, params: &Value
     let mut valid: Vec<ShapeId> = ids
         .map(|ids| ids.iter().filter_map(Value::as_u64).filter_map(|id| u32::try_from(id).ok()).map(ShapeId).collect())
         .unwrap_or_else(|| params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId).into_iter().collect());
-    valid.retain(|id| shape_on_slide(&app.session, state.slide, *id));
+    valid.retain(|id| state.shape_live(&app.session, *id));
     let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
     let toggle = params.get("toggle").and_then(Value::as_bool).unwrap_or(false);
     if toggle {
@@ -676,19 +685,35 @@ fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, stat
     if matches!(id, "edit.delete" | "edit.cut")
         && let Some(ids) = params.get("ids").and_then(Value::as_array)
     {
-        if id == "edit.cut" {
-            // The engine copies the selected shapes before removing them; a slide-scope check
-            // after removal must not turn that shape clipboard into a slide clipboard.
-            state.cut_had_shape =
-                state.shapes.iter().any(|shape| ids.iter().filter_map(Value::as_u64).any(|id| u32::try_from(id).ok() == Some(shape.0)));
-            state.clipboard_slides = false;
-            state.clipboard_text = false;
-            state.clipboard_shapes = !state.shapes.is_empty();
-            state.clipboard_plain = String::new();
-        }
-        state.shapes.retain(|shape| !ids.iter().filter_map(Value::as_u64).any(|id| u32::try_from(id).ok() == Some(shape.0)));
-        if id == "edit.cut" {
-            return false;
+        // A child whose `ids` names something other than a shape id fails in the engine: leave
+        // the simulated state as it was. An empty `ids` falls back to the selected shapes.
+        let parsed: Option<Vec<ShapeId>> = ids.iter().map(|v| v.as_u64().and_then(|id| u32::try_from(id).ok()).map(ShapeId)).collect();
+        if let Some(ids) = parsed {
+            let targets: Vec<ShapeId> = if ids.is_empty() { state.shapes.clone() } else { ids };
+            if id == "edit.cut" {
+                // The engine copies the selected shapes before removing them; a slide-scope check
+                // after removal must not turn that shape clipboard into a slide clipboard.
+                state.cut_had_shape = state.shapes.iter().any(|shape| targets.contains(shape));
+                state.clipboard_slides = false;
+                state.clipboard_text = false;
+                state.clipboard_shapes = !state.shapes.is_empty();
+                state.clipboard_plain = String::new();
+            }
+            if !targets.is_empty() {
+                // Apply the complete successful Delete transition before the next child is
+                // classified: the targets leave the selection (and can no longer be selected),
+                // and the engine clears the text selection when it deletes shapes.
+                state.shapes.retain(|shape| !targets.contains(shape));
+                state.deleted.extend(targets);
+                state.text_editing = false;
+                state.text_notes = false;
+                state.text_shape = None;
+                state.text_cell = None;
+                state.text_range = false;
+            }
+            if id == "edit.cut" {
+                return false;
+            }
         }
     }
     match id {
@@ -774,7 +799,10 @@ impl SlideApp {
         if order_change
             && active_uid.is_some_and(|uid| {
                 self.show.as_ref().is_some_and(|show| {
-                    !show.recording_preview && (show.has_unsaved_take_for(uid) || (self.dialogs.closing.is_some() && show.doc_uid == Some(uid)))
+                    !show.recording_preview
+                        && (show.has_unsaved_take_for(uid)
+                            || show.paused_take_holds_slides_for(uid)
+                            || (self.dialogs.closing.is_some() && show.doc_uid == Some(uid)))
                 })
             })
         {

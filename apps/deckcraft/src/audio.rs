@@ -105,6 +105,8 @@ fn max_samples_for(rate: u32) -> usize {
 struct Capture {
     rate: u32,
     samples: Vec<f32>,
+    /// Samples the device dropped after the buffer filled since the last `take`.
+    dropped: usize,
 }
 
 /// One microphone attempt's own capture state. A detached worker from an older attempt can only
@@ -183,9 +185,12 @@ fn open_capture(state: Arc<Attempt>, stop: StopSignal) -> Result<(cpal::Stream, 
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = cb_state.buf.try_lock() {
                         let all = std::mem::take(&mut spill);
-                        if g.samples.len() + all.len() / channels.max(1) > cap {
+                        let frames = all.len() / channels.max(1);
+                        let fits = frames.min(cap.saturating_sub(g.samples.len()));
+                        if fits < frames {
                             cb_state.dropped.store(true, Ordering::Release);
                         }
+                        g.dropped = g.dropped.saturating_add(frames - fits);
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -202,9 +207,12 @@ fn open_capture(state: Arc<Attempt>, stop: StopSignal) -> Result<(cpal::Stream, 
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = cb_state.buf.try_lock() {
                         let all = std::mem::take(&mut spill);
-                        if g.samples.len() + all.len() / channels.max(1) > cap {
+                        let frames = all.len() / channels.max(1);
+                        let fits = frames.min(cap.saturating_sub(g.samples.len()));
+                        if fits < frames {
                             cb_state.dropped.store(true, Ordering::Release);
                         }
+                        g.dropped = g.dropped.saturating_add(frames - fits);
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -285,6 +293,7 @@ impl MicIn for CpalIn {
         let mut g = state.buf.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = g.rate;
         let samples = std::mem::take(&mut g.samples);
+        g.dropped = 0;
         (rate, samples)
     }
 
@@ -294,6 +303,10 @@ impl MicIn for CpalIn {
 
     fn dropped(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.dropped.load(Ordering::Acquire))
+    }
+
+    fn dropped_samples(&self) -> usize {
+        self.state.as_ref().map_or(0, |state| state.buf.lock().unwrap_or_else(PoisonError::into_inner).dropped)
     }
 
     fn failure(&self) -> Option<String> {

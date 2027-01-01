@@ -555,7 +555,7 @@ fn prepare_transition(
             let state = state_for(tl, id, 0, 0.0, &[], &[]);
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
-        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
+        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden, (old_ink, frame.key.ink_until));
         let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
         let opts = RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),

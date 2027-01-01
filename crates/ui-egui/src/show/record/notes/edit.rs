@@ -66,6 +66,18 @@ pub(super) fn has_unsaved_for(rec: &RecordView, uid: u64, active: Option<u64>) -
     rec.notes_edit.draft.edited && rec.notes_edit.doc.or(active) == Some(uid)
 }
 
+/// A revision of the pending draft owned by `uid`: changes whenever its text does, so an answered
+/// "Don't Save" covers the draft it was given for and not a later edit.
+pub(super) fn unsaved_revision_for(rec: &RecordView, uid: u64, active: Option<u64>) -> Option<u64> {
+    if !has_unsaved_for(rec, uid, active) {
+        return None;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rec.notes_edit.draft.text.hash(&mut h);
+    Some(h.finish())
+}
+
 /// The editor's fixed id, shared by every slide so focus survives a slide change cleanly.
 pub(super) fn editor_id() -> egui::Id {
     egui::Id::unique("record_notes_edit")

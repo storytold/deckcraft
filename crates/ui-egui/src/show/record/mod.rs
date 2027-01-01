@@ -259,6 +259,24 @@ impl RecordView {
     }
 }
 
+/// Start or stop the take from the Record button and its shortcut alike. A stopped take still held
+/// in memory is finalized before the next take clears its buffers; when that save fails the
+/// stopped take stays intact and the restart is refused.
+pub(super) fn toggle_record(app: &mut SlideApp, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
+    if rec.status == RecordStatus::Idle && rec.captured && show.has_stopped_take() {
+        // `save_take` reads the view through `show`, which this frame holds in `rec`.
+        show.record_view = std::mem::take(rec);
+        let result = crate::show::finalize_show_take(app, show, now);
+        *rec = std::mem::take(&mut show.record_view);
+        if let Err(error) = result {
+            app.set_status(error);
+            return false;
+        }
+    }
+    rec.toggle_record(show, now);
+    true
+}
+
 /// Where every section lives on screen this frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {

@@ -91,3 +91,31 @@ fn a_layout_draft_is_written_and_its_undo_keeps_the_selection() {
     assert_eq!(layout_descr(&h.state().session), original, "undo restores the layout description");
     assert_eq!(h.state().session.active().unwrap().selection.shapes, vec![other], "undo keeps the selected shape");
 }
+
+/// The Description editor keeps its undo history per object: Undo in one object's field cannot
+/// bring back the text typed for the object selected before it.
+#[test]
+fn undo_in_the_description_field_does_not_restore_another_objects_text() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    let a = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 40.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |_| {});
+    h.state_mut().ui.pane = Some("altText".into());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Description").type_text("Camera on the left");
+    h.run_steps(2);
+    // Select the other object: its description is empty.
+    h.state_mut().session.execute("edit.select", &json!({"ids": [b]})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Description").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    let draft = h.state().ui.alt_text_draft.clone().expect("a draft for the second object");
+    assert_eq!(draft.shape, b as u32);
+    assert_ne!(draft.text, "Camera on the left", "Undo cannot restore the first object's text");
+}

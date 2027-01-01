@@ -135,7 +135,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     if let Some(doc) = live_snapshot(app, uid) {
                         let take = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid));
                         let audio = app.audio_unsaved_version_for(uid);
-                        let notes = crate::show::has_unsaved_notes(app.show.as_ref(), app.session.active().map(|active| active.uid), uid);
+                        let notes = crate::show::unsaved_notes_revision(app.show.as_ref(), app.session.active().map(|active| active.uid), uid);
                         // Keep the draft until Quit is confirmed: a later Cancel leaves this
                         // presentation open and its script must still be there.
                         closing.answered.push(Answered { uid, doc, discard: true, take, audio, notes });
@@ -210,13 +210,16 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 break;
             }
             GuardStep::Cancelled => {
-                if closing.orphan_discarded
-                    && closing.orphan_audio_version == Some(app.record.generation())
-                    && !app.record.take_usable()
-                    && !app.record.has_pending()
-                {
-                    // Clear only the take the orphan prompt answered; a newer standalone take stays.
-                    app.cancel_audio_recording();
+                if closing.orphan_discarded && closing.orphan_audio_version == Some(app.record.generation()) && !app.record.has_pending() {
+                    if app.record.take_usable() {
+                        // The discard answered a Quit that was cancelled: turn the retained samples
+                        // into a take ready to insert on the current slide or discard, instead of
+                        // leaving the bar saying "Recording audio" over a stopped microphone.
+                        let _ = app.stop_audio_recording();
+                    } else {
+                        // Clear only the take the orphan prompt answered; a newer standalone take stays.
+                        app.cancel_audio_recording();
+                    }
                 }
                 if let Some((uid, version)) = closing.paused_capture.take() {
                     let now = ctx.input(|input| input.time);
@@ -246,8 +249,8 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                         .iter()
                         .filter(|doc| {
                             let changed = doc.is_dirty() && !closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc));
-                            let notes = crate::show::has_unsaved_notes(app.show.as_ref(), active, doc.uid)
-                                && !closing.answered.iter().any(|a| a.uid == doc.uid && a.notes);
+                            let notes = crate::show::unsaved_notes_revision(app.show.as_ref(), active, doc.uid)
+                                .is_some_and(|rev| !closing.answered.iter().any(|a| a.uid == doc.uid && a.notes == Some(rev)));
                             changed || notes
                         })
                         .map(|doc| doc.uid),
@@ -283,8 +286,17 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     }
                 }
                 // The Quit is confirmed: now drop the drafts answered Don't Save, so the finished
-                // guard can grant permission without touching them on a Cancel.
-                for uid in closing.answered.iter().filter(|a| a.discard && a.notes).map(|a| a.uid) {
+                // guard can grant permission without touching them on a Cancel. Only the revision
+                // that was answered is discarded: an edit made while Quit waited was asked about
+                // again above and is never dropped by this loop.
+                let drafts: Vec<u64> = closing
+                    .answered
+                    .iter()
+                    .filter(|a| a.discard && a.notes.is_some())
+                    .filter(|a| crate::show::unsaved_notes_revision(app.show.as_ref(), active, a.uid) == a.notes)
+                    .map(|a| a.uid)
+                    .collect();
+                for uid in drafts {
                     crate::show::discard_notes_for(app, uid);
                 }
                 // Retain permission after issuing Close, without issuing it again next pass.
@@ -333,8 +345,8 @@ struct Answered {
     take: Option<u64>,
     /// The standalone audio generation answered for this document, if any.
     audio: Option<u64>,
-    /// A pending Record notes draft was answered for this document.
-    notes: bool,
+    /// A pending Record notes draft was answered for this document: its text revision at the answer.
+    notes: Option<u64>,
 }
 
 impl SlideApp {
@@ -452,7 +464,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
                 }
             } else {
                 if let Some(doc) = live {
-                    closing.answered.push(Answered { uid, doc, discard: false, take: None, audio: None, notes: false });
+                    closing.answered.push(Answered { uid, doc, discard: false, take: None, audio: None, notes: None });
                 }
                 closing.guard.saved()
             }
@@ -760,6 +772,61 @@ mod tests {
         assert!(crate::show::has_unsaved_notes(h.state().show.as_ref(), Some(first), first), "cancelling the Quit restores the open deck's draft");
     }
 
+    /// Don't Save answers the notes draft it was given for: a script edited while Quit waits for
+    /// another save is asked about again, and only the answered revision is discarded on commit.
+    #[test]
+    fn a_record_script_edited_after_dont_save_is_asked_about_again() {
+        let mut session = Session::with_new();
+        let first = session.active().unwrap().uid;
+        session.execute("file.new", &json!({})).unwrap();
+        let second = session.active().unwrap().uid;
+        session.set_active(0);
+        let slide = session.active().unwrap().doc.slides[0].id;
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), first, slide, "First script");
+        h.state_mut().start_closing(CloseScope::Quit, vec![first, second]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        // The script changes again before the other presentation's question is answered.
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), first, slide, "Edited script");
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert_eq!(
+            h.state().dialogs.closing.as_ref().and_then(|c| c.guard.current().copied()),
+            Some(first),
+            "the later edit is not covered by the earlier answer"
+        );
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some());
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(h.state().quit_allowed());
+        assert_eq!(h.state_mut().close_decision(), CloseDecision::Close);
+        assert!(!crate::show::has_unsaved_notes(h.state().show.as_ref(), Some(first), first), "the answered revision was discarded on commit");
+    }
+
+    /// `app.quit {"save":false}` is an explicit discard: a pending Record script is dropped and
+    /// the empty Quit guard grants permission instead of reporting the guard unfinished.
+    #[test]
+    fn an_explicit_quit_without_saving_answers_a_pending_record_script() {
+        use craft::automation::control::{ControlRequest, Reply};
+        let session = Session::with_new();
+        let uid = session.active().unwrap().uid;
+        let slide = session.active().unwrap().doc.slides[0].id;
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), uid, slide, "Typed script");
+        let ctx = h.ctx.clone();
+        let (request, _reply) = ControlRequest::new("app.quit", json!({"save": false}));
+        let Reply::Done(answer) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("app.quit must reply") };
+        assert_eq!(answer["ok"], true, "app.quit: {answer}");
+        assert_eq!(h.state_mut().close_decision(), CloseDecision::Close);
+        assert!(!crate::show::has_unsaved_notes(h.state().show.as_ref(), Some(uid), uid), "the pending script was discarded");
+    }
+
     /// Don't Save pauses a live show take while the Quit waits; Cancel resumes that same take.
     #[test]
     fn a_cancelled_quit_resumes_the_paused_show_capture() {
@@ -997,6 +1064,33 @@ mod tests {
             active.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
             "Save inserted the recording on the current slide"
         );
+    }
+
+    /// Cancelling Quit after discarding a usable orphaned recording turns the retained samples
+    /// into a ready take (insert on the current slide or discard), not a silent recording bar.
+    #[test]
+    fn cancelling_quit_after_orphan_discard_keeps_the_take_as_pending_audio() {
+        let mut session = Session::with_new();
+        let other = session.active().unwrap().uid;
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        session.execute("file.new", &json!({})).unwrap();
+        let mut h = harness(session, Services { mic: Some(Box::new(OneMic)), ..Default::default() });
+        h.run_steps(2);
+        h.state_mut().start_audio_recording().unwrap();
+        h.state_mut().tick_audio_recording();
+        // The recording's destination is closed directly (bypassing the app guard).
+        h.state_mut().session.execute("file.close", &json!({})).unwrap();
+        assert!(h.state().audio_orphaned(), "the live take lost its destination");
+        assert!(!h.state().record.has_pending(), "the live take is not parked yet");
+        h.state_mut().start_closing(CloseScope::Quit, vec![ORPHAN_AUDIO_UID, other]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        answer(&h, None);
+        h.run_steps(4);
+        assert!(h.state().dialogs.closing.is_none(), "the cancelled Quit closed");
+        assert!(h.state().record.has_pending(), "the retained samples are a ready take again");
+        assert!(!h.state().record.is_recording(), "the bar no longer says Recording audio over a stopped microphone");
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.

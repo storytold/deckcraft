@@ -226,6 +226,11 @@ pub(crate) fn has_unsaved_for(rec: &RecordView, uid: u64, active: Option<u64>) -
     edit::has_unsaved_for(rec, uid, active)
 }
 
+/// A revision of the pending draft for `uid`, or `None` when it has no unsaved edit.
+pub(crate) fn unsaved_revision_for(rec: &RecordView, uid: u64, active: Option<u64>) -> Option<u64> {
+    edit::unsaved_revision_for(rec, uid, active)
+}
+
 /// Put a typed, unsaved draft on the open Record view for a test.
 #[cfg(test)]
 pub(crate) fn set_draft_for_tests(app: &mut SlideApp, doc: u64, slide: deckcraft_model::SlideId, text: &str) {

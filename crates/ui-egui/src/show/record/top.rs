@@ -93,7 +93,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             let Some(action) = shortcut(key, modifiers, rec.status) else { continue };
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             match action {
-                Shortcut::Record => rec.toggle_record(show, now),
+                Shortcut::Record => {
+                    super::toggle_record(app, show, rec, now);
+                }
                 Shortcut::Pause => match rec.status {
                     RecordStatus::Recording => rec.pause(show, now),
                     RecordStatus::Paused => rec.resume(show, now),
@@ -135,7 +137,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     right1_ui.spacing_mut().item_spacing.x = 6.0;
     right1_ui.visuals_mut().override_text_color = Some(FG);
     pause::ui(&mut right1_ui, show, rec, now);
-    record::ui(&mut right1_ui, show, rec, now);
+    record::ui(app, &mut right1_ui, show, rec, now);
     reset::ui(&mut right1_ui, rec, now);
 
     // Row 2 right-hand group: Export, More and the device controls. The long device labels fit
@@ -297,7 +299,7 @@ fn status_label(status: RecordStatus) -> &'static str {
 }
 
 fn button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(enabled, egui::Button::new(RichText::new(label).size(13.0)).frame(false))
+    ui.add_enabled(enabled, egui::Button::new(RichText::new(tl!(label)).size(13.0)).frame(false))
 }
 
 #[cfg(test)]

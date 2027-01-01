@@ -2684,6 +2684,49 @@ fn narration_pads_microphone_off_gaps_on_the_recording_clock() {
     assert!(samples[56_000..].iter().all(|s| *s == 0.5));
 }
 
+struct DroppingMic {
+    rate: u32,
+    samples: Vec<f32>,
+    dropped: usize,
+}
+
+impl MicIn for DroppingMic {
+    fn start(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn take(&mut self) -> (u32, Vec<f32>) {
+        self.dropped = 0;
+        (self.rate, std::mem::take(&mut self.samples))
+    }
+    fn dropped(&self) -> bool {
+        self.dropped > 0
+    }
+    fn dropped_samples(&self) -> usize {
+        self.dropped
+    }
+    fn stop(&mut self) {}
+}
+
+/// A device that filled its buffer kept the start of the take: the prefix stays at its capture
+/// time (not one minute before now) and the storage horizon keeps all ten minutes of it.
+#[test]
+fn narration_places_a_truncated_prefix_at_its_capture_time() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.mic_ok = true;
+    show.slide_start = 0.0;
+    let rate = 8_000u32;
+    let cap = 600 * rate as usize;
+    let dropped = 60 * rate as usize;
+    let mut mic = DroppingMic { rate, samples: vec![0.25; cap], dropped };
+    super::take_narration(Some(&mut mic), &mut show, 0, 660.0);
+    let (_, rate_out, samples) = &show.narration[0];
+    assert_eq!(*rate_out, rate);
+    assert_eq!(samples.len(), cap, "the ten-minute prefix keeps its full length");
+    assert!(samples.iter().all(|s| *s == 0.25), "no minute of the prefix was cut or shifted");
+}
+
 /// Recording Preview hides recorded ink until its slide-relative timestamp is reached, changes
 /// its cache key when the next stroke becomes due, and schedules a wakeup for it.
 #[test]
@@ -3115,10 +3158,102 @@ fn an_unsaved_take_refuses_slide_mutations_but_allows_shape_edits() {
     app.run("edit.cut", json!({})).expect("shape-only cut");
     let doc = app.session.active().unwrap().doc.clone();
     assert!(
-        doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32 && s.id.0 != shape3 as u32),
+        doc.slides.iter().all(|slide| slide.shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32 && s.id.0 != shape3 as u32)),
         "the shapes were removed"
     );
     refused(&mut app, "edit.undo", json!({}));
+}
+
+/// A batch that deletes a shape, selects the same id again and then deletes with no ids is a
+/// slide deletion in the engine: the preflight resolves the select against what the Delete left.
+#[test]
+fn a_batch_selecting_a_deleted_shape_then_deleting_is_refused_during_a_take() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    app.run("edit.select", json!({"ids": [shape]})).expect("select the shape");
+    let err = app
+        .run(
+            "edit.batch",
+            json!({"commands": [
+                {"id": "edit.delete", "params": {"ids": [shape]}},
+                {"id": "edit.select", "params": {"ids": [shape]}},
+                {"id": "edit.delete"}
+            ]}),
+        )
+        .unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides.len(), 2, "the recorded slide is intact");
+}
+
+/// A shape Delete clears the text selection in the engine: a following Paste targets the slide
+/// clipboard, and that order change is refused while a take is recording.
+#[test]
+fn a_batch_pasting_slides_after_deleting_the_edited_shape_is_refused() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    session.execute("edit.selectAll", &json!({"scope": "slides"})).unwrap();
+    session.execute("edit.copy", &json!({})).unwrap();
+    session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    let err = app
+        .run(
+            "edit.batch",
+            json!({"commands": [
+                {"id": "text.edit", "params": {"id": shape}},
+                {"id": "edit.delete", "params": {"ids": [shape]}},
+                {"id": "edit.paste"}
+            ]}),
+        )
+        .unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides.len(), 2, "paste did not insert slides");
+}
+
+/// A take whose material was committed but is merely paused keeps its slide identities: a
+/// slide-order change would move the material recorded after Resume to another slide.
+#[test]
+fn a_paused_take_holds_its_slide_identities_against_a_reorder() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let doc = app.session.active().unwrap().doc.clone();
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+        show.remember_slide(&doc, 0);
+        show.committed_version = Some(show.capture_version);
+        show.capturing = false;
+        show.record_paused_at = Some(1.0);
+    }
+    let uid = app.session.active().unwrap().uid;
+    let show = app.show.as_ref().unwrap();
+    assert!(!show.has_unsaved_take_for(uid), "the saved take is not unsaved");
+    assert!(show.paused_take_holds_slides_for(uid));
+    let err = app.run("edit.delete", json!({"scope": "slides"})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    assert_eq!(app.session.active().unwrap().doc.slides.len(), 2, "no slide was deleted");
 }
 
 /// Batch resolution follows the selection and clipboard the engine will see, not only the state at
@@ -3202,6 +3337,19 @@ fn a_revisited_slide_offsets_its_ink_and_laser_clock() {
     assert_eq!(show.visit_offset_ms, 5_000, "the second visit starts after the first one's five seconds");
     let at_ms = ((7.0 - show.slide_start).max(0.0) * 1000.0) as u32 + show.visit_offset_ms;
     assert_eq!(at_ms, 6_000, "a second into the revisit is six seconds into the slide's timeline");
+}
+
+/// Home returns the current slide; it still begins a new visit, so later ink and laser on the
+/// same slide continue after the finished visit's time instead of restarting at zero.
+#[test]
+fn navigating_to_the_current_slide_offsets_the_next_visit() {
+    let doc = deckcraft_engine::Session::with_new().active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    show.apply_with_source(ShowAction::Slide(0), &doc, 5.0, Some(0));
+    assert_eq!(show.visit_offset_ms, 5_000, "the finished visit counts before the new one");
+    assert!((show.slide_start - 5.0).abs() < 1e-9, "the new visit starts at now");
 }
 
 /// Inserted mute padding in front of a late narration segment is not captured audio; it must not

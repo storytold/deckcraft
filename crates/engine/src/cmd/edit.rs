@@ -880,6 +880,9 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("edit.batch", "each command needs an `id`"));
     }
     let atomic = p.get("atomic").and_then(Value::as_bool).unwrap_or(false);
+    // An interaction already open before the batch belongs to its owner; one a child opens is
+    // finished by the batch so the outer command records one complete undo entry.
+    let interaction_before = s.active().is_some_and(|d| d.interaction.is_some());
     let original = if atomic { batch_snapshot(s) } else { None };
     let mut ran = 0usize;
     let mut failed: Vec<String> = Vec::new();
@@ -987,6 +990,12 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ran = 0;
     }
+    // A child gesture (`shape.rotate {"gesture":"move"}`) leaves an interaction open, which would
+    // suppress the outer batch's undo entry: finish what the batch started, leaving an interaction
+    // that existed before the batch to its owner.
+    if !interaction_before && let Some(st) = s.active_mut() {
+        st.interaction = None;
+    }
     Ok(json!({"ran": ran, "failed": failed}))
 }
 
@@ -998,6 +1007,8 @@ struct BatchSnapshot {
     composition: Option<Composition>,
     interaction: Option<Interaction>,
     clipboard: Clipboard,
+    /// Length of the session's UI request queue when the snapshot was taken.
+    ui_requests: usize,
 }
 
 fn batch_snapshot(s: &Session) -> Option<BatchSnapshot> {
@@ -1008,6 +1019,7 @@ fn batch_snapshot(s: &Session) -> Option<BatchSnapshot> {
         composition: d.composition.clone(),
         interaction: d.interaction.clone(),
         clipboard: s.clipboard.clone(),
+        ui_requests: s.ui_requests.len(),
     })
 }
 
@@ -1029,6 +1041,7 @@ fn batch_restore(s: &mut Session, snap: &BatchSnapshot) -> bool {
         st.revision += 1;
     }
     s.clipboard = snap.clipboard.clone();
+    s.ui_requests.truncate(snap.ui_requests);
     changed
 }
 
@@ -1301,6 +1314,52 @@ mod batch_tests {
             assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(1), "{id}: {v}");
             assert_eq!(s.doc().unwrap().uid, uid, "{id}: the document is still open");
         }
+    }
+
+    /// A child gesture (`gesture: "move"`) opens an interaction; the batch finishes it, so the
+    /// outer command still pushes one complete undo entry for the whole batch.
+    #[test]
+    fn a_child_gesture_still_records_the_batch_undo_entry() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let undo_len = s.active().unwrap().history.undo.len();
+        let shape = deckcraft_model::ShapeId(u32::try_from(id).unwrap());
+        let before = s.doc().unwrap().shape(shape).unwrap().xfrm.unwrap();
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"commands": [
+                    {"id": "shape.move", "params": {"dx": 10.0, "dy": 0.0, "ids": [id]}},
+                    {"id": "shape.rotate", "params": {"by": 10.0, "gesture": "move", "ids": [id]}}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 2);
+        assert!(s.active().unwrap().interaction.is_none(), "the batch finishes the gesture a child started");
+        assert_eq!(s.active().unwrap().history.undo.len(), undo_len + 1, "the whole batch is one undo step");
+        s.execute("edit.undo", &json!({})).unwrap();
+        let after = s.doc().unwrap().shape(shape).unwrap().xfrm.unwrap();
+        assert_eq!((after.x, after.rot), (before.x, before.rot), "Undo restores the move and the rotation together");
+    }
+
+    /// An atomic rollback removes the UI requests its children queued and keeps the ones that
+    /// were already there.
+    #[test]
+    fn a_failed_atomic_batch_drops_the_requests_its_children_queued() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.ui_requests.clear();
+        let v = s.execute("edit.batch", &json!({"atomic": true, "commands": [{"id": "show.preview"}, {"id": "no.such.command"}]})).unwrap();
+        assert_eq!(v["ran"], 0);
+        assert!(s.ui_requests.is_empty(), "the rolled-back child's StartShow request is gone");
+
+        s.execute("show.preview", &json!({})).unwrap();
+        let queued = s.ui_requests.len();
+        assert!(queued > 0, "a request existed before the batch");
+        let v = s.execute("edit.batch", &json!({"atomic": true, "commands": [{"id": "show.preview"}, {"id": "no.such.command"}]})).unwrap();
+        assert_eq!(v["ran"], 0);
+        assert_eq!(s.ui_requests.len(), queued, "requests that existed before the batch stay");
     }
 }
 

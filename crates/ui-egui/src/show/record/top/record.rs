@@ -3,37 +3,37 @@ use egui::{RichText, Ui};
 
 use super::super::{RecordStatus, RecordView};
 use super::RED;
+use crate::SlideApp;
 use crate::show::Show;
 
 /// The button's face. Idle offers a new take; a running or paused take offers Stop, so a pause
 /// never leaves the red button looking like it would start a second recording.
 pub(super) fn label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "● Record",
-        RecordStatus::Recording | RecordStatus::Paused => "■ Stop",
+        RecordStatus::Idle => tl!("● Record"),
+        RecordStatus::Recording | RecordStatus::Paused => tl!("■ Stop"),
     }
 }
 
 /// What the button will do, for the hover text.
 fn hint(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "Start recording",
-        RecordStatus::Recording | RecordStatus::Paused => "Stop recording",
+        RecordStatus::Idle => tl!("Start recording"),
+        RecordStatus::Recording | RecordStatus::Paused => tl!("Stop recording"),
     }
 }
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
+pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
     let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = match rec.status {
-        RecordStatus::Idle => "Record",
-        RecordStatus::Recording | RecordStatus::Paused => "Stop",
+        RecordStatus::Idle => tl!("Record"),
+        RecordStatus::Recording | RecordStatus::Paused => tl!("Stop"),
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if button.on_hover_text(hint(rec.status)).clicked() {
-        rec.toggle_record(show, now);
-        return true;
+        return super::super::toggle_record(app, show, rec, now);
     }
     false
 }

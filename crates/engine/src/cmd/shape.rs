@@ -707,4 +707,26 @@ mod tests {
         s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": at, "ids": [id], "text": "numeric slide"})).unwrap();
         assert_eq!(descr(&s).as_deref(), Some("numeric slide"));
     }
+
+    /// A geometry edit resolves an explicit `target` tree before checking locks: a locked master
+    /// shape is refused even when the current slide holds no shape with that id.
+    #[test]
+    fn a_locked_master_shape_is_refused_through_a_target_override() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        let mut shape = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().clone();
+        shape.id = ShapeId(700);
+        shape.locked = true;
+        s.edit(|doc, _| {
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.retain(|sh| sh.id != ShapeId(id as u32));
+            let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+            master.shapes.push(shape);
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.doc().unwrap().shape(ShapeId(700)).is_none(), "the slide does not hold id 700");
+        let err = s.execute("shape.move", &json!({"id": 700, "dx": 10.0, "target": {"kind": "master", "master": 0}})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+    }
 }

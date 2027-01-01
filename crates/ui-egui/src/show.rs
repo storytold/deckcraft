@@ -792,6 +792,22 @@ impl Show {
         self.doc_uid == Some(uid) && self.has_unsaved_take()
     }
 
+    /// Whether a stopped take's material is still uncommitted: starting a new take would clear its
+    /// buffers, so the stopped take must be finalized first.
+    pub(crate) fn has_stopped_take(&self) -> bool {
+        !self.recording_preview && self.record && !self.capturing && self.committed_version != Some(self.capture_version)
+    }
+
+    /// Whether a paused take still holds the slide identities it recorded under: resuming records
+    /// more material under those positions, so a slide-order change would move it to another slide.
+    pub(crate) fn paused_take_holds_slides_for(&self, uid: u64) -> bool {
+        self.doc_uid == Some(uid)
+            && !self.recording_preview
+            && (self.record || self.rehearse)
+            && self.record_paused_at.is_some()
+            && !self.take_slide_ids.is_empty()
+    }
+
     pub(crate) fn unsaved_take_version_for(&self, uid: u64) -> Option<u64> {
         self.has_unsaved_take_for(uid).then_some(self.capture_version)
     }
@@ -1185,11 +1201,10 @@ impl Show {
                     let secs = now - self.slide_start;
                     self.record_timing(outgoing, secs);
                 }
-                // Revisited ink and laser keep their time on the combined slide timeline.
-                if i != outgoing {
-                    let prior: f64 = self.timings.iter().filter(|(slide, _)| *slide == i).map(|(_, secs)| *secs).sum();
-                    self.visit_offset_ms = (prior.max(0.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32;
-                }
+                // Revisited ink and laser keep their time on the combined slide timeline, also when
+                // a navigation restarts the slide it leaves (Home on the current slide).
+                let prior: f64 = self.timings.iter().filter(|(slide, _)| *slide == i).map(|(_, secs)| *secs).sum();
+                self.visit_offset_ms = (prior.max(0.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32;
                 self.timing_entry = None;
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
@@ -1631,6 +1646,10 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if mic.dropped() {
         cut = true;
     }
+    // A device that filled its buffer kept the first samples and dropped the rest: the interval
+    // the returned samples came from is longer than `samples.len()`, so the prefix stays at the
+    // time it was captured instead of being placed just before `now`.
+    let dropped = mic.dropped_samples();
     let (rate, samples) = mic.take();
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         show.narration_cut = cut;
@@ -1653,7 +1672,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     // shifted later with silence in front of it.
     // Earlier visits occupy the head of this slide's narration timeline.
     let visit_base = (show.visit_offset_ms as usize).saturating_mul(rate as usize) / 1000;
-    let raw_start = visit_base.saturating_add(raw_end.saturating_sub(sample_count));
+    let raw_start = visit_base.saturating_add(raw_end.saturating_sub(sample_count.saturating_add(dropped)));
     if raw_start >= max_keep {
         cut = true;
     } else {
@@ -1957,6 +1976,11 @@ fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
 /// not have yet: closing `uid` would lose it unless the user saves or explicitly discards it.
 pub(crate) fn has_unsaved_notes(show: Option<&Show>, active: Option<u64>, uid: u64) -> bool {
     show.is_some_and(|show| record::notes::has_unsaved_for(&show.record_view, uid, active.or(show.doc_uid)))
+}
+
+/// A revision of the pending Record notes draft for `uid`, or `None` when it has no unsaved edit.
+pub(crate) fn unsaved_notes_revision(show: Option<&Show>, active: Option<u64>, uid: u64) -> Option<u64> {
+    show.and_then(|show| record::notes::unsaved_revision_for(&show.record_view, uid, active.or(show.doc_uid)))
 }
 
 /// Drop `uid`'s pending Record notes draft, keeping the document and its other state.
