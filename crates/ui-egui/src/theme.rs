@@ -53,6 +53,7 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    #[expect(clippy::disallowed_methods, reason = "the legacy palette's own values, read only by the effect preset tiles (#3423)")]
     pub fn light() -> Self {
         Tokens {
             dark: false,
@@ -85,6 +86,7 @@ impl Tokens {
             shadow: Color32::from_black_alpha(28),
         }
     }
+    #[expect(clippy::disallowed_methods, reason = "the legacy palette's own values, read only by the effect preset tiles (#3423)")]
     pub fn dark() -> Self {
         Tokens {
             dark: true,
@@ -96,7 +98,7 @@ impl Tokens {
             text: Color32::from_rgb(0xEE, 0xEE, 0xEE),
             text_dim: Color32::from_rgb(0xBB, 0xBB, 0xBB),
             text_faint: Color32::from_rgb(0x88, 0x88, 0x88),
-            border: Color32::from_rgb(0x4A, 0x4A, 0x4A),
+            border: Color32::from_rgb(0xD6, 0xD6, 0xD6),
             separator: Color32::from_rgb(0x48, 0x48, 0x48),
             hover: Color32::from_rgb(0x40, 0x40, 0x40),
             pressed: Color32::from_rgb(0x4C, 0x4C, 0x4C),
@@ -104,7 +106,7 @@ impl Tokens {
             accent: Color32::from_rgb(0xF2, 0x6B, 0x1D),
             accent_text: Color32::WHITE,
             contextual: Color32::from_rgb(0xF5, 0x8A, 0x4B),
-            selection: Color32::from_rgb(0xAA, 0xAA, 0xAA),
+            selection: Color32::from_rgb(0xF2, 0x6B, 0x1D),
             handle_fill: Color32::WHITE,
             handle_stroke: Color32::from_rgb(0x6E, 0x6E, 0x6E),
             guide: Color32::from_rgb(0xF2, 0x8A, 0x4B),
@@ -261,8 +263,31 @@ pub fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
+#[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
 pub fn to_color32(c: deckcraft_color::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// DeckCraft's overrides of the suite's size sets (`sizes.json`): its interface type scale, title and status bar heights, surface rounding, File page column and the slide's fit margin (0.19's 28 points). One
+/// shared value, so every root that carries it keeps one identity for the token cache.
+pub fn app_sizes() -> std::sync::Arc<craft::theme::AppSizes> {
+    static SIZES: std::sync::LazyLock<std::sync::Arc<craft::theme::AppSizes>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(craft::theme::AppSizes::parse_or_default(include_bytes!("sizes.json"))));
+    SIZES.clone()
+}
+
+/// The app's root values before the frame's own: [`RootEnv`](craft::ui::runtime::env::RootEnv) with DeckCraft's sizes,
+/// and number fields that write their number and unit as one run at their start, to two decimals ("1.39″", "0.75 pt")
+/// and whole percents, as the old app's fields did. Value menus (Zoom, Change Colors, Paste) mark their current value
+/// with the selection fill and no radio circles, as the old app's plain lists did.
+pub fn root_env() -> craft::ui::runtime::env::RootEnv {
+    let mut root = craft::ui::runtime::env::RootEnv::new();
+    root.sizes = app_sizes();
+    root.values.set(craft::ui::text::NumberLook::Inline);
+    root.values.set(craft::ui::text::NumberPrecision::Hundredths);
+    root.values.set(craft::ui::runtime::env::InchSpelling::Mark);
+    root.values.set(craft::ui::menu::ValueMark::Fill);
+    root
 }
 
 #[cfg(test)]
@@ -409,6 +434,7 @@ mod tests {
     /// Hebrew fallback preserves logical-order editing in mixed-direction text.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
+    #[expect(clippy::disallowed_types, reason = "the test drives egui's own text editor over the fallback fonts")]
     fn native_hebrew_fallback_keeps_mixed_text_editing_in_logical_order() {
         if !deckcraft_fonts::CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Hebrew") {
             assert!(option_env!("CRAFT_FONTS_REQUIRED").is_none(), "required native Hebrew face is absent");
@@ -481,5 +507,12 @@ mod tests {
         for (c, size, ink) in drawn("\u{2013}\u{2014}-_\u{2026}\u{2022}\u{00b7}\u{2018}\u{2019}\u{201c}\u{201d}=~") {
             assert!(ink, "{c:?} ({:04X}) draws nothing at {size} px", c as u32);
         }
+    }
+
+    /// A path or value the size sets reject would make the app fall back to the suite's sizes with only a log line.
+    #[test]
+    fn the_apps_sizes_file_is_accepted() {
+        let sizes = craft::theme::AppSizes::parse(include_bytes!("sizes.json")).expect("sizes.json is valid");
+        assert!(!sizes.is_empty());
     }
 }

@@ -15,6 +15,8 @@ pub struct ShapeState {
     pub tint: Option<Rgba>,
     /// Dissolve effects: the share (0..1) of the shape that shows, through noise fixed in slide space.
     pub dissolve: Option<f64>,
+    /// Fraction by which to reduce the saturation of the text colours.
+    pub text_desaturation: f64,
     /// Per-paragraph states of by-paragraph text builds (paragraph index, state).
     pub paras: Vec<(usize, ParaState)>,
 }
@@ -30,7 +32,25 @@ impl Default for ShapeState {
             clip: None,
             tint: None,
             dissolve: None,
+            text_desaturation: 0.0,
             paras: vec![],
+        }
+    }
+}
+
+impl From<deckcraft_anim::AnimState> for ShapeState {
+    fn from(state: deckcraft_anim::AnimState) -> Self {
+        ShapeState {
+            visible: state.visible,
+            opacity: state.opacity,
+            offset: Vec2::new(state.offset_x, state.offset_y),
+            scale: (state.scale_x, state.scale_y),
+            rotate: state.rotate,
+            clip: state.clip,
+            tint: state.tint,
+            dissolve: state.dissolve,
+            text_desaturation: state.text_desaturation,
+            paras: Vec::new(),
         }
     }
 }
@@ -42,11 +62,23 @@ pub struct ParaState {
     pub opacity: f64,
     /// Translation in shape-local points.
     pub offset: Vec2,
+    pub text_desaturation: f64,
 }
 
 impl Default for ParaState {
     fn default() -> Self {
-        ParaState { visible: true, opacity: 1.0, offset: Vec2::ZERO }
+        ParaState { visible: true, opacity: 1.0, offset: Vec2::ZERO, text_desaturation: 0.0 }
+    }
+}
+
+impl From<deckcraft_anim::AnimState> for ParaState {
+    fn from(state: deckcraft_anim::AnimState) -> Self {
+        ParaState {
+            visible: state.visible,
+            opacity: state.fade_opacity(),
+            offset: Vec2::new(state.offset_x, state.offset_y),
+            text_desaturation: state.text_desaturation,
+        }
     }
 }
 
@@ -59,6 +91,10 @@ pub struct RenderOpts<'a> {
     pub show_hidden: bool,
     /// Per-shape animation state.
     pub state: Option<&'a dyn Fn(ShapeId) -> ShapeState>,
+    /// Editor view: the placeholder prompts in the interface language. Called with the English
+    /// prompt (`Click to add title`); `None` draws the English. A layout's own prompt text is
+    /// presentation content and is drawn as authored.
+    pub prompt: Option<&'a dyn Fn(&str) -> String>,
     /// Don't draw these shapes (being edited in place, drawn by the UI).
     pub skip: &'a [ShapeId],
     /// Hide the text of this shape (the UI draws it while editing).
@@ -92,6 +128,7 @@ impl Default for RenderOpts<'_> {
             edit: false,
             show_hidden: false,
             state: None,
+            prompt: None,
             skip: &[],
             skip_text: None,
             editing_text: None,
