@@ -482,7 +482,7 @@ fn convert_to_rgba8(frame: &cameras::Frame) -> Option<Vec<u8>> {
         cameras::PixelFormat::Rgb8 => {
             let rgb = packed_rows(&frame.plane_primary, frame.width as usize, frame.height as usize, frame.stride as usize, 3)?;
             let mut out = Vec::with_capacity((rgb.len() / 3) * 4);
-            for pixel in rgb.chunks_exact(3) {
+            for pixel in rgb.as_chunks::<3>().0 {
                 out.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
             }
             Some(out)
@@ -737,10 +737,13 @@ mod tests {
     #[test]
     fn padded_and_tight_rgb_and_rgba_rows_convert_to_the_same_packed_rgba() {
         // 2x2 RGBA8, row 8 bytes padded to stride 12.
-        let padded = [1u8, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(packed_rows(&padded, 2, 2, 12, 4).as_deref(), Some([1, 2, 3, 4, 5, 6, 7, 8].as_slice()));
-        assert_eq!(packed_rows(&[1, 2, 3, 4, 5, 6, 7, 8], 2, 2, 0, 4).as_deref(), Some([1, 2, 3, 4, 5, 6, 7, 8].as_slice()));
-        assert_eq!(packed_rows(&padded, 2, 2, 12, 3), None, "stride narrower than a 3-byte row");
+        let padded = [1u8, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 9, 10, 11, 12, 13, 14, 15, 16, 0, 0, 0, 0];
+        assert_eq!(packed_rows(&padded, 2, 2, 12, 4).as_deref(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].as_slice()));
+        assert_eq!(
+            packed_rows(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], 2, 2, 0, 4).as_deref(),
+            Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].as_slice())
+        );
+        assert_eq!(packed_rows(&padded, 2, 2, 4, 3), None, "stride narrower than a 3-byte row");
         // 2x2 RGB8, row 6 bytes padded to stride 8.
         let rgb = [1u8, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0];
         assert_eq!(packed_rows(&rgb, 2, 2, 8, 3).as_deref(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].as_slice()));
