@@ -393,27 +393,21 @@ impl SlideApp {
     }
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
-    /// The approval covers the document states it was given for: a document changed since its
-    /// answer (a recording inserted after a Stop held the close) needs its own question.
     pub(crate) fn quit_allowed(&self) -> bool {
         let active = self.session.active().map(|d| d.uid);
         let notes_pending = self.session.documents().iter().any(|doc| crate::show::has_unsaved_notes(self.show.as_ref(), active, doc.uid));
         if notes_pending {
             return false;
         }
-        if !self.session.documents().iter().any(|doc| doc.is_dirty()) {
-            return true;
-        }
-        let Some(closing) = self.dialogs.closing.as_ref() else { return false };
-        closing.scope == CloseScope::Quit
-            && closing.guard.is_finished()
-            && !closing.guard.is_cancelled()
-            && self
-                .session
-                .documents()
-                .iter()
-                .filter(|doc| doc.is_dirty())
-                .all(|doc| closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
+        let clean = !self.session.documents().iter().any(|doc| doc.is_dirty())
+            && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
+            && !self.audio_recording();
+        clean
+            || self
+                .dialogs
+                .closing
+                .as_ref()
+                .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled())
     }
 }
 
