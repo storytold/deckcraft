@@ -39,6 +39,13 @@ fn target_key(target: deckcraft_engine::Target) -> (u8, usize, usize) {
     }
 }
 
+/// The editor id of the description field for one object. Each object has its own editor state,
+/// so the field's undo history cannot bring back the description of the object selected before
+/// it.
+pub(crate) fn description_field_id(uid: u64, shape: u32, target: deckcraft_engine::Target, slide: usize) -> egui::Id {
+    egui::Id::unique(("alt_text_description", uid, shape, target_key(target), slide))
+}
+
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
 /// command is about to move its object, or another object takes over. The field cannot report
 /// `lost_focus` once it is no longer drawn, so without this a typed description would be dropped.
@@ -126,7 +133,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     // Each object gets its own editor state, so the field's undo history cannot bring back the
     // description of the object that was selected before it.
-    let field_id = egui::Id::unique(("alt_text_description", uid, sh.id.0, target_key(target), slide));
+    let field_id = description_field_id(uid, sh.id.0, target, slide);
     let r = ui
         .add_enabled(
             !sh.decorative,

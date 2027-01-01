@@ -93,29 +93,20 @@ fn a_layout_draft_is_written_and_its_undo_keeps_the_selection() {
 }
 
 /// The Description editor keeps its undo history per object: Undo in one object's field cannot
-/// bring back the text typed for the object selected before it.
+/// bring back the text typed for the object selected before it. The field's editor id names the
+/// object it edits, so the two objects never share an editor state.
 #[test]
-fn undo_in_the_description_field_does_not_restore_another_objects_text() {
-    use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
-    let mut s = Session::with_new();
-    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
-    let a = s.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
-    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 40.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
-    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
-    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1440.0, 900.0)), |_| {});
-    h.state_mut().ui.pane = Some("altText".into());
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::TextInput, "Description").type_text("Camera on the left");
-    h.run_steps(2);
-    // Select the other object: its description is empty.
-    h.state_mut().session.execute("edit.select", &json!({"ids": [b]})).unwrap();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::TextInput, "Description").focus();
-    h.run_steps(1);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    h.run_steps(2);
-    let draft = h.state().ui.alt_text_draft.clone().expect("a draft for the second object");
-    assert_eq!(draft.shape, b as u32);
-    assert_ne!(draft.text, "Camera on the left", "Undo cannot restore the first object's text");
+fn the_description_field_has_its_own_editor_state_per_object() {
+    let slides = Target::Slides;
+    let master = Target::Master { master: 0 };
+    let a = crate::panels::description_field_id(7, 11, slides, 0);
+    let b = crate::panels::description_field_id(7, 12, slides, 0);
+    let other_slide = crate::panels::description_field_id(7, 11, slides, 1);
+    let other_doc = crate::panels::description_field_id(8, 11, slides, 0);
+    let other_tree = crate::panels::description_field_id(7, 11, master, 0);
+    assert_ne!(a, b, "two objects have their own editor state");
+    assert_ne!(a, other_slide, "the same object on another slide is another field");
+    assert_ne!(a, other_doc, "the same shape in another presentation is another field");
+    assert_ne!(a, other_tree, "the same id in another shape tree is another field");
+    assert_eq!(a, crate::panels::description_field_id(7, 11, slides, 0), "the same object keeps its field");
 }

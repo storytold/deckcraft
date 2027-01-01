@@ -27,6 +27,7 @@ mod smartart;
 mod thesaurus;
 
 use alt_text::alt_text;
+pub(crate) use alt_text::description_field_id;
 use animation::animation;
 use background::background;
 use comments::comments;

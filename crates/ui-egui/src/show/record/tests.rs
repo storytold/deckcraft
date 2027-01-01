@@ -225,7 +225,7 @@ fn the_ink_bar_selects_tools_and_colours() {
     let show = h.state().show.as_ref().unwrap();
     assert_eq!(show.record_view.ink.tool, InkTool::Highlighter);
     assert!(show.pen, "the shell turns the show's pen on for an ink tool");
-    h.get_by_label("Ink colour 4").click();
+    h.get_by_label("Ink colour 4 Red").click();
     h.run_steps(2);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.ink.color, 3);
     h.get_by_label("Pen").click();
