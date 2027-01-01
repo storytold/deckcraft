@@ -257,6 +257,14 @@ macro_rules! walkers {
             for l in &$($m)? t.format.lines {
                 line(l, f);
             }
+            // A picture in a theme effect's fill overlay (`a:fillOverlay`) is a media reference
+            // too, like the overlay of a shape: the media cleanup must not delete an image the
+            // theme still paints.
+            for e in &$($m)? t.format.effects {
+                if let Some(overlay) = &$($m)? e.fill_overlay {
+                    fill(&$($m)? overlay.fill, f);
+                }
+            }
         }
 
         /// A master with its theme, text styles and layouts.
@@ -415,6 +423,21 @@ mod tests {
         s.shapes = vec![overlaid];
         p.slides = vec![Arc::new(s)];
         assert!(slide_media(&p.slides[0]).contains(&MediaId(9001)), "the overlay's picture is a reference: {:?}", slide_media(&p.slides[0]));
+    }
+
+    /// A picture in a theme effect's fill overlay is a media reference of the theme, like the
+    /// overlay of a shape: the media cleanup must not remove an image the theme still paints.
+    #[test]
+    fn a_theme_effect_overlay_picture_is_a_reference() {
+        use deckcraft_model::style::{Effects, FillOverlay};
+        let mut p = defaults::new_presentation(None);
+        let master = Arc::make_mut(p.masters.first_mut().expect("master"));
+        master
+            .theme
+            .format
+            .effects
+            .push(Effects { fill_overlay: Some(FillOverlay { blend: "mult".into(), fill: Fill::Picture(pf(9011)) }), ..Default::default() });
+        assert!(presentation_media(&p).contains(&MediaId(9011)), "the theme overlay's picture is a reference: {:?}", presentation_media(&p));
     }
 
     /// A Cameo's structured replacement image is a media reference of the shape, so copy/paste and

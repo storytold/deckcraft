@@ -742,6 +742,37 @@ mod tests {
         assert_eq!(s.doc().expect("doc").doc.media(id).map(|m| m.content_type.as_str()), Some("image/png"));
     }
 
+    /// A background image the theme still paints (in a format effect's fill overlay) survives the
+    /// Cameo's own background being replaced or removed; an image nothing references is dropped.
+    #[test]
+    fn a_cameo_background_image_shared_with_a_theme_overlay_survives() {
+        use deckcraft_model::style::{Effects, Fill, FillOverlay, PictureFill};
+        let mut s = with_cameo();
+        s.execute("cameo.backgroundApplyToAll", &json!({"mode": "custom", "imageData": png(4, 4, [9, 8, 7, 255])})).expect("inline picture");
+        let shared = selected_background(&s).expect("background").image.expect("media id");
+        // The theme's format effect paints the same image.
+        s.edit(|doc, _| {
+            let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+            master.theme.format.effects.push(Effects {
+                fill_overlay: Some(FillOverlay { blend: "mult".into(), fill: Fill::Picture(PictureFill { media: shared, ..Default::default() }) }),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .expect("theme overlay");
+        // Replacing the background keeps the image the theme paints.
+        s.execute("cameo.backgroundApplyToAll", &json!({"mode": "custom", "imageData": png(4, 4, [1, 2, 3, 255])})).expect("replacement");
+        let second = selected_background(&s).expect("background").image.expect("media id");
+        assert_ne!(shared, second, "the replacement is another image");
+        let doc = s.doc().expect("doc").doc.clone();
+        assert!(doc.media(shared).is_some(), "the image the theme paints is kept");
+        // Removing the background drops the image nothing references any more.
+        s.execute("cameo.backgroundApplyToAll", &json!({"mode": "removed"})).expect("removed");
+        let doc = s.doc().expect("doc").doc.clone();
+        assert!(doc.media(second).is_none(), "the unreferenced image is removed");
+        assert!(doc.media(shared).is_some(), "the image the theme paints stays");
+    }
+
     /// The desktop and MCP sessions have no segmenter of their own: the host hands the session a
     /// loader. `cameo.background.state` must answer from the cheap name probe — a status query
     /// cannot hash and parse 191 MB on the UI thread — and only a preview loads the model.

@@ -864,6 +864,25 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({"selected": s.doc()?.selection.shapes}))
 }
+/// The first command of `commands` (or of a nested batch) that writes outside the document: a
+/// file save, a save as or an export.
+fn nontransactional(commands: &[Value]) -> Option<String> {
+    for c in commands {
+        let Some(id) = c.get("id").and_then(Value::as_str) else { continue };
+        if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate" | "file.export") {
+            return Some(id.to_string());
+        }
+        // A nested batch runs its own commands: they are checked too.
+        if id == "edit.batch"
+            && let Some(inner) = c.get("params").and_then(|p| p.get("commands")).and_then(Value::as_array)
+            && let Some(found) = nontransactional(inner)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Run several commands as one edit: the outer command pushes a single undo step for all of them
 /// (an inner command sees a depth above zero and keeps its own step only for a nested call).
 fn batch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -878,6 +897,12 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // before anything runs, so a later error cannot leave a half-applied take behind.
     if commands.iter().any(|c| c.get("id").and_then(Value::as_str).is_none()) {
         return Err(bad("edit.batch", "each command needs an `id`"));
+    }
+    // A file write or an export is not part of the document: rolling the document back cannot
+    // undo it, so an atomic batch refuses such a command (in a nested batch too) before
+    // anything runs.
+    if atomic && let Some(id) = nontransactional(commands) {
+        return Err(bad("edit.batch", format!("an atomic batch cannot run `{id}`: its effect is outside the document")));
     }
     // Validate before settling an active gesture: an invalid request must not consume it.
     if s.tool.dragging() {
@@ -1093,6 +1118,38 @@ mod batch_tests {
             assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(1), "{id}: {v}");
             assert_eq!(s.doc().unwrap().uid, uid, "{id}: the document is still open");
         }
+    }
+
+    /// An atomic batch refuses a command that writes outside the document (a save, a save as, a
+    /// template save, an export) before anything runs: no file is written, the document and the
+    /// history stay as they were. A nested batch is refused as well. A plain batch keeps its old
+    /// behavior: the save runs and the later failure is only reported.
+    #[test]
+    fn an_atomic_batch_refuses_a_save_before_it_runs() {
+        let path = std::env::temp_dir().join(format!("deckcraft-atomic-save-{}.deckcraft", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let path = path.to_string_lossy().to_string();
+        let commands = || vec![json!({"id": "file.save", "params": {"path": path}}), json!({"id": "show.clearTiming", "params": {"index": 99}})];
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let undo = s.doc().unwrap().history.undo.len();
+        let slides = s.doc().unwrap().doc.slides.len();
+        let err = s.execute("edit.batch", &json!({"commands": commands(), "atomic": true})).unwrap_err();
+        assert!(err.to_string().contains("file.save"), "{err}");
+        assert!(!std::path::Path::new(&path).exists(), "the save did not run");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step");
+        assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "the document is unchanged");
+        // A nested batch is checked as well.
+        let err = s
+            .execute("edit.batch", &json!({"commands": [json!({"id": "edit.batch", "params": {"commands": commands()}})], "atomic": true}))
+            .unwrap_err();
+        assert!(err.to_string().contains("file.save"), "{err}");
+        assert!(!std::path::Path::new(&path).exists(), "the nested save did not run");
+        // A plain batch keeps the old behavior: the save runs, the later failure is reported.
+        let v = s.execute("edit.batch", &json!({"commands": commands()})).unwrap();
+        assert_eq!(v.get("failed").and_then(|f| f.as_array()).map(|a| a.len()), Some(1), "{v}");
+        assert!(std::path::Path::new(&path).exists(), "a plain batch still saves");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// An atomic batch rolls every committed entry back when a later entry fails: the caller
