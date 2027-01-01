@@ -24,6 +24,14 @@ fn ok(value: Value) -> Reply {
     Reply::from_result(Ok(value))
 }
 
+/// The refusal an automation caller gets when it asks to end a show that holds an unsaved take.
+const END_TAKE_REFUSED: &str = "End the current show from the DeckCraft window to save or discard its recording";
+
+/// Whether the open show holds a take that has not been saved into its presentation yet.
+fn unsaved_take(app: &SlideApp) -> bool {
+    app.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take)
+}
+
 fn err(error: impl std::fmt::Display) -> Reply {
     Reply::from_result(Err(error.to_string()))
 }
@@ -105,6 +113,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+            if id == "show.end" && unsaved_take(app) {
+                return err(END_TAKE_REFUSED);
+            }
             wrap(app.run(id, params))
         }
         "engine.commands" => ok(all_commands(app)),
@@ -257,6 +268,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
+            // An automation caller has no authority to finalize the user's unsaved take: the
+            // window ends the show and saves it.
+            if unsaved_take(app) {
+                return err(END_TAKE_REFUSED);
+            }
             let now = ctx.input(|input| input.time);
             wrap(crate::show::end_show(app, now).map(|()| Value::Null))
         }
@@ -319,6 +335,16 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if app.screen_take_busy() {
                 return err("stop the screen recording from the window before quitting");
             }
+            // An automation quit has no authority to finalize an open Show take: the window ends
+            // the show and saves it.
+            if unsaved_take(app) {
+                return err(END_TAKE_REFUSED);
+            }
+            // A standalone Record Audio take lives outside the documents: only the window may
+            // stop or discard it.
+            if app.audio_recording() {
+                return err("stop or cancel the audio recording from the window before quitting");
+            }
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
             let save = p.get("save").and_then(Value::as_bool) == Some(true);
@@ -328,26 +354,14 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 if let Err(error) = crate::show::flush_record_notes(app, None) {
                     return err(error);
                 }
-                if app.audio_recording()
-                    && let Err(error) = app.stop_audio_recording()
-                {
-                    return err(error);
-                }
-                if app.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
-                    let now = ctx.input(|input| input.time);
-                    let Some(mut show) = app.show.take() else { return err("no show is running") };
-                    let result = crate::show::finalize_show_take(app, &mut show, now);
-                    app.show = Some(show);
-                    if let Err(error) = result {
-                        return err(error);
-                    }
-                }
                 if !app.save_all() {
                     return err("not every presentation could be saved");
                 }
             }
-            // An empty Quit guard records automation's decision to discard without a prompt.
+            // An empty Quit guard records automation's decision to discard without a prompt; the
+            // approval below answers the documents it covers so no prompt opens.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
+            app.approve_quit_discard();
             if !app.quit_allowed() {
                 return err("the closing guard has not finished");
             }

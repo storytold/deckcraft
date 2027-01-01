@@ -17,6 +17,11 @@ use crate::show::Show;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    // An automation caller has no authority to finalize a user's unsaved take: the window ends
+    // the show and saves it, so the queued quit prompt is refused instead of offered.
+    if !app.session.ui_caller() && app.show.as_ref().is_some_and(Show::has_unsaved_take) {
+        return Err("End the show from the DeckCraft window to save its recording".into());
+    }
     // A screen take is not part of the document until it is inserted: wait for it to finish
     // before closing the presentation or quitting.
     let active_uid = app.session.active().map(|d| d.uid);
@@ -370,22 +375,45 @@ impl SlideApp {
         });
     }
 
+    /// Automation's explicit discard decision: records the current dirty document states as
+    /// answered (Don't Save) so the Quit guard completes without a prompt, while a document
+    /// changed after this approval still needs its own answer.
+    pub(crate) fn approve_quit_discard(&mut self) {
+        let dirty: Vec<(u64, Arc<Presentation>)> =
+            self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| (doc.uid, Arc::clone(&doc.doc))).collect();
+        let Some(closing) = self.dialogs.closing.as_mut() else { return };
+        if closing.scope != CloseScope::Quit {
+            return;
+        }
+        for (uid, doc) in dirty {
+            if !closing.answered.iter().any(|a| a.uid == uid) {
+                closing.answered.push(Answered { uid, doc, discard: true, take: None, audio: None, notes: false });
+            }
+        }
+    }
+
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
+    /// The approval covers the document states it was given for: a document changed since its
+    /// answer (a recording inserted after a Stop held the close) needs its own question.
     pub(crate) fn quit_allowed(&self) -> bool {
         let active = self.session.active().map(|d| d.uid);
         let notes_pending = self.session.documents().iter().any(|doc| crate::show::has_unsaved_notes(self.show.as_ref(), active, doc.uid));
         if notes_pending {
             return false;
         }
-        let clean = !self.session.documents().iter().any(|doc| doc.is_dirty())
-            && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
-            && !self.audio_recording();
-        clean
-            || self
-                .dialogs
-                .closing
-                .as_ref()
-                .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled())
+        if !self.session.documents().iter().any(|doc| doc.is_dirty()) {
+            return true;
+        }
+        let Some(closing) = self.dialogs.closing.as_ref() else { return false };
+        closing.scope == CloseScope::Quit
+            && closing.guard.is_finished()
+            && !closing.guard.is_cancelled()
+            && self
+                .session
+                .documents()
+                .iter()
+                .filter(|doc| doc.is_dirty())
+                .all(|doc| closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
     }
 }
 

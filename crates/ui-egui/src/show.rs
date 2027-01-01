@@ -469,7 +469,7 @@ impl Show {
             strokes: vec![],
             ink_active: None,
             ink_mode: InkMode::Arrow,
-            ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
+            ink_color: doc.show.pen_color,
             ink_width: 2.25,
             ink_strokes: vec![],
             last_erase: None,
@@ -2056,11 +2056,6 @@ pub(crate) fn finish_show(app: &mut SlideApp, show: &mut Show, now: f64) -> Resu
 /// End the active show definitively (control/automation `show.end`). If the take cannot be saved
 /// at all, the show stays open with the take intact.
 pub(crate) fn end_show(app: &mut SlideApp, now: f64) -> Result<(), String> {
-    // An automation caller has no authority to finalize a user's unsaved take: keep the show
-    // open so the window can end and save it.
-    if !app.session.ui_caller() && app.show.as_ref().is_some_and(Show::has_unsaved_take) {
-        return Err("End the show from the DeckCraft window to save its recording".into());
-    }
     let Some(mut show) = app.show.take() else {
         return Ok(());
     };
