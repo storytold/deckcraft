@@ -433,9 +433,9 @@ mod tests {
         let mut h = editor(slides(30)?, 800.0);
         h.state_mut().run("slide.go", json!({"index": 29}))?;
         h.run_steps(12);
-        let jumped = tile(&h, 30);
-        assert!(view(&h).contains_rect(jumped), "the command reveals the last tile inside the grid");
         let full_height = h.query_all_by_role(Role::ListItem).map(|node| node.rect().height()).fold(0.0_f32, f32::max);
+        let jumped = tile(&h, 30);
+        assert!(jumped.height() >= full_height - 0.5 && view(&h).contains_rect(jumped), "the command reveals the last tile inside the grid");
         let visible = h
             .query_all_by_role(Role::ListItem)
             .find_map(|node| {
@@ -493,7 +493,9 @@ mod tests {
             h.key_press(Key::Enter);
             h.run_steps(12);
             assert_eq!(deck(&h)?.selection.slide, index);
-            assert!(view(&h).contains_rect(tile(&h, index + 1)), "Find reveals slide {}", index + 1);
+            let full_height = h.query_all_by_role(Role::ListItem).map(|node| node.rect().height()).fold(0.0_f32, f32::max);
+            let revealed = tile(&h, index + 1);
+            assert!(revealed.height() >= full_height - 0.5 && view(&h).contains_rect(revealed), "Find reveals slide {}", index + 1);
             assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused(), "the thumbnail reveal leaves focus in Find");
         }
         Ok(())

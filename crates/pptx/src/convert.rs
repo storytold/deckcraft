@@ -1296,7 +1296,7 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         legend_entries: c
             .legend_entries
             .iter()
-            .map(|e| cd_chart::LegendEntry { idx: e.idx, deleted: false, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to) })
+            .map(|e| cd_chart::LegendEntry { idx: e.idx, deleted: e.deleted, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to) })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1319,10 +1319,10 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         y_log_base: c.y_log_base,
         y_format: c.y_format.clone(),
         y_hidden: c.y_hidden,
-        y_deleted: false,
+        y_deleted: c.y_deleted,
         cat_reversed: c.cat_reversed,
-        cat_hidden: false,
-        cat_deleted: false,
+        cat_hidden: c.cat_hidden,
+        cat_deleted: c.cat_deleted,
         y2_min: c.y2_min,
         y2_max: c.y2_max,
         y2_major: c.y2_major,
@@ -1457,8 +1457,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         legend_entries: c
             .legend_entries
             .into_iter()
-            .filter(|e| !e.deleted)
-            .map(|e| dm_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.map(color_ref_from) })
+            .map(|e| dm_chart::LegendEntry { idx: e.idx, deleted: e.deleted, size: e.size, bold: e.bold, color: e.color.map(color_ref_from) })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1482,8 +1481,11 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         y_major: c.y_major,
         y_log_base: c.y_log_base,
         y_format: c.y_format,
-        y_hidden: c.y_hidden || c.y_deleted,
+        y_hidden: c.y_hidden,
+        y_deleted: c.y_deleted,
         cat_reversed: c.cat_reversed,
+        cat_hidden: c.cat_hidden,
+        cat_deleted: c.cat_deleted,
         y2_min: c.y2_min,
         y2_max: c.y2_max,
         y2_major: c.y2_major,
@@ -2411,5 +2413,27 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             .collect(),
         guides: p.guides.into_iter().map(|g| deckcraft_model::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_axis_and_legend_flags_survive_conversion() {
+        let mut chart = deckcraft_model::Chart::default();
+        chart.y_hidden = true;
+        chart.y_deleted = true;
+        chart.cat_hidden = true;
+        chart.cat_deleted = true;
+        chart.legend_entries = vec![deckcraft_model::chart::LegendEntry { idx: 1, deleted: true, size: Some(12.0), bold: Some(true), color: None }];
+        let back = chart_from(chart_to(&chart));
+        assert!(back.y_hidden);
+        assert!(back.y_deleted);
+        assert!(back.cat_hidden);
+        assert!(back.cat_deleted);
+        assert_eq!(back.legend_entries.len(), 1);
+        assert!(back.legend_entries[0].deleted);
     }
 }
