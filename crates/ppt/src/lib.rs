@@ -14,6 +14,7 @@ mod convert;
 mod doc;
 mod draw;
 mod geom;
+mod meta;
 mod record;
 mod text;
 
@@ -60,7 +61,9 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptEr
     // A damaged or missing picture stream costs the pictures, not the presentation.
     let pictures = file.read_root_stream("Pictures").unwrap_or_default();
     let d = doc::read(&current_user, &stream)?;
-    Ok((convert::convert(&d, &pictures), d.lost.clone()))
+    let mut presentation = convert::convert(&d, &pictures);
+    presentation.props = meta::read(&file);
+    Ok((presentation, d.lost.clone()))
 }
 
 #[cfg(test)]

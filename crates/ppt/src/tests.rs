@@ -959,3 +959,47 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// A property set stream: its code page, then each (id, type, value).
+fn property_set(code_page: u16, properties: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+    let page = (1, 2, [&code_page.to_le_bytes()[..], &[0; 2]].concat());
+    let all: Vec<_> = std::iter::once(&page).chain(properties).collect();
+    let (mut list, mut values) = (vec![], vec![]);
+    for (id, kind, value) in &all {
+        list.extend(le32(&[*id, (8 + all.len() * 8 + values.len()) as u32]));
+        values.extend([le32(&[*kind]), value.clone()].concat());
+    }
+    let set = [le32(&[0, all.len() as u32]), list, values].concat();
+    [vec![0; 44], le32(&[48]), set].concat()
+}
+
+/// A file's title, author and dates are its properties, in the letters its code page says.
+#[test]
+fn imports_the_document_properties() {
+    let narrow = |text: &[u8]| [le32(&[text.len() as u32 + 1]), text.to_vec(), vec![0]].concat();
+    let summary = property_set(
+        1251,
+        &[(2, 30, narrow(b"\xcf\xeb\xe0\xed")), (4, 31, [le32(&[4]), utf16("Ana\0")].concat()), (12, 64, le32(&[0xD53E_8000, 0x019D_B1DE]))],
+    );
+    // Code page 932 isn't read: no title is better than a wrong one.
+    let document = property_set(932, &[(2, 30, narrow(b"\x8a\xe9")), (15, 30, narrow(b"Petal"))]);
+    let (cu, doc, pics) = streams(0xE391_C05F);
+    let streams = |summary: &[u8]| {
+        let all = [
+            ("Current User", &cu[..]),
+            ("PowerPoint Document", &doc),
+            ("Pictures", &pics),
+            ("\u{5}SummaryInformation", summary),
+            ("\u{5}DocumentSummaryInformation", &document),
+        ];
+        crate::import(&crate::cfb::build(&all)).unwrap().props
+    };
+    let props = streams(&summary);
+    assert_eq!((props.title.as_str(), props.author.as_str()), ("План", "Ana"));
+    assert_eq!((props.category.as_str(), props.company.as_str()), ("", "Petal"));
+    assert_eq!(props.created, "1970-01-01T00:00:00Z");
+    // Cut anywhere, the presentation still opens.
+    for end in 0..summary.len() {
+        streams(&summary[..end]);
+    }
+}
