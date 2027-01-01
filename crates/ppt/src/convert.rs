@@ -414,7 +414,7 @@ impl<'a> Ctx<'a> {
                 None => block.text_type == ty::NOTES,
             };
             if is_notes {
-                let mut body = self.text_body(&block, &scope, &raw.props);
+                let mut body = self.text_body(&block, &scope, &raw.props, false);
                 body.body = BodyProps::default();
                 return body;
             }
@@ -500,12 +500,7 @@ impl<'a> Ctx<'a> {
             s.effects = Some(Effects { outer_shadow: Some(shadow), ..Default::default() });
         }
         if let Some(block) = self.text_block(raw, scope) {
-            let mut text = self.text_body(&block, scope, &props);
-            if raw.flip_v {
-                // A shape upside down here keeps its text upright; in the model it turns it over.
-                text.body.rot = if text.body.rot.is_some() { None } else { Some(180.0) };
-            }
-            s.text = Some(text);
+            s.text = Some(self.text_body(&block, scope, &props, raw.flip_v));
         } else if ph.is_some() {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
@@ -708,15 +703,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn text_body(&self, block: &TextBlock, scope: &Scope, props: &Props) -> TextBody {
+    fn text_body(&self, block: &TextBlock, scope: &Scope, props: &Props, upside_down: bool) -> TextBody {
         let inset = |id, d: f64| props.get(id).map_or(d, |v| f64::from(v as i32) / EMU).max(0.0);
-        // Lines running down or up the page, then the whole text turned by quarters.
-        let flow = match props.get(prop::TEXT_FLOW) {
-            Some(1 | 3) => 1,
-            Some(2) => 3,
-            _ => 0,
-        };
-        let (vert, rot) = match (flow + props.get(prop::TEXT_DIRECTION).unwrap_or(0) % 4) % 4 {
+        // Lines running down the page, then the whole text turned by quarters. PowerPoint 97 to 2003
+        // has only these two flows, and reads the others as lines across ([MS-ODRAW] §2.4.5, notes).
+        let flow = u32::from(matches!(props.get(prop::TEXT_FLOW), Some(1 | 4)));
+        // A shape upside down here keeps its text upright; in the model it turns it over.
+        let over = if upside_down { 2 } else { 0 };
+        let (vert, rot) = match (flow + props.get(prop::TEXT_DIRECTION).unwrap_or(0) % 4 + over) % 4 {
             1 => (Some(TextDir::Vertical), None),
             2 => (None, Some(180.0)),
             3 => (Some(TextDir::Vertical270), None),

@@ -504,12 +504,16 @@ fn read_style_runs(r: &Rec, total: u32, b: &mut TextBlock) {
     }
 }
 
-/// A margin or indent in master units. One past the seven inches a file may ask for is damage, and
-/// would push the text off its box.
+/// The width of the widest slide there can be, 56 inches, in master units.
+const WIDEST_SLIDE: u16 = 32_256;
+
+/// A margin or indent in master units. One below zero or wider than any slide is damage, and would
+/// push the text off its box.
 fn margin(v: u16) -> Option<u16> {
-    (v <= 4032).then_some(v)
+    (v <= WIDEST_SLIDE).then_some(v)
 }
 
+/// The margins of a ruler, or none when one of them is damaged: the others can't be trusted then.
 fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     let mut out = [(None, None); 5];
     let mut c = Cursor::new(r.data);
@@ -526,13 +530,14 @@ fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     for (l, slot) in out.iter_mut().enumerate() {
         let l = l as u32;
         if bit(m, 3 + l) {
-            slot.0 = c.u16().and_then(margin);
+            slot.0 = c.u16();
         }
         if bit(m, 8 + l) {
-            slot.1 = c.u16().and_then(margin);
+            slot.1 = c.u16();
         }
     }
-    out
+    let sound = |v: Option<u16>| v.is_none_or(|v| margin(v).is_some());
+    if out.iter().all(|(left, indent)| sound(*left) && sound(*indent)) { out } else { [(None, None); 5] }
 }
 
 #[cfg(test)]

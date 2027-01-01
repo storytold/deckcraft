@@ -974,6 +974,10 @@ fn text_direction_is_read() {
         slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().body.vert
     };
     assert_eq!(vert(&[]), None);
+    assert_eq!(vert(&[(prop::TEXT_FLOW, 4)]), Some(TextDir::Vertical));
+    for across in [2, 3, 5] {
+        assert_eq!(vert(&[(prop::TEXT_FLOW, across)]), None, "{across}");
+    }
     assert_eq!(vert(&[(prop::TEXT_FLOW, 1)]), Some(TextDir::Vertical));
     assert_eq!(vert(&[(prop::TEXT_FLOW, 1), (prop::TEXT_DIRECTION, 2)]), Some(TextDir::Vertical270));
 }
@@ -1002,9 +1006,9 @@ fn a_text_boxs_own_numbering_is_read() {
 /// A margin far off the page is damage: the text stays in its box.
 #[test]
 fn a_ruler_with_impossible_margins_is_ignored() {
-    // fLeftMargin2 to 5 and fIndent1.
-    let mut ruler = 0x0000_01F0u32.to_le_bytes().to_vec();
-    for v in [0xFF28u16, 0x5D56, 0x7F38, 0x8058, 0x8178] {
+    // fLeftMargin1 to 5 and fIndent1.
+    let mut ruler = 0x0000_01F8u32.to_le_bytes().to_vec();
+    for v in [0xFE20u16, 0xFF28, 0x5D56, 0x7F38, 0x8058, 0x8178] {
         ruler.extend_from_slice(&v.to_le_bytes());
     }
     let shape = |extra: &[Vec<u8>]| {
@@ -1012,16 +1016,24 @@ fn a_ruler_with_impossible_margins_is_ignored() {
         slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().paragraphs[0].props.clone()
     };
     assert_eq!(shape(&[atom(rt::TEXT_RULER, 0, &ruler)]), shape(&[]));
+    // Ten inches are fine on a wide slide.
+    let wide = [&0x0000_0008u32.to_le_bytes()[..], &5760u16.to_le_bytes()].concat();
+    assert_ne!(shape(&[atom(rt::TEXT_RULER, 0, &wide)]), shape(&[]));
 }
 
 /// A shape upside down keeps its text upright, which in the model takes turning the text back.
 #[test]
 fn text_of_a_shape_upside_down_is_upright() {
-    let turned = |flags: u32| {
-        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, flags), anchor(1600, 800, 2400, 2400), text_box(4, "Text", &[])]);
+    let turned_with = |flags: u32, props: &[(u16, u32)]| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, flags), fopt(props), anchor(1600, 800, 2400, 2400), text_box(4, "Text", &[])]);
         let s = slide_of(&[shape], &[]).shapes[0].clone();
-        (s.xfrm.unwrap().flip_v, s.text.unwrap().body.rot)
+        let body = s.text.unwrap().body;
+        (s.xfrm.unwrap().flip_v, body.vert, body.rot)
     };
-    assert_eq!(turned(0xA00), (false, None));
-    assert_eq!(turned(0xA80), (true, Some(180.0)));
+    let turned = |flags| turned_with(flags, &[]);
+    assert_eq!(turned(0xA00), (false, None, None));
+    assert_eq!(turned(0xA80), (true, None, Some(180.0)));
+    // Lines down the page, turned by halves or not.
+    assert_eq!(turned_with(0xA80, &[(prop::TEXT_FLOW, 1)]), (true, Some(TextDir::Vertical270), None));
+    assert_eq!(turned_with(0xA80, &[(prop::TEXT_FLOW, 1), (prop::TEXT_DIRECTION, 2)]), (true, Some(TextDir::Vertical), None));
 }
