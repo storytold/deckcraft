@@ -295,11 +295,14 @@ fn relink_text_links(
     let mut kept = vec![];
     let mut prev = None;
     let mut uncovered = false;
+    // Levels whose list-style link a run showed until its own slide link was removed: only those lose it.
+    let mut cleared = vec![];
     for p in &mut t.paragraphs {
         let level = usize::from(p.level);
         let was_own_default = of(&mut p.def_props).clone();
         let was_default = was_own_default.clone().or_else(|| was_levels.get(level).cloned().flatten());
         relink(of(&mut p.def_props), map);
+        let own_default = of(&mut p.def_props).is_some();
         let default = of(&mut p.def_props).clone().or_else(|| levels.get(level).cloned().flatten());
         let shared = inherited.get(level).cloned().flatten();
         let runs = p.runs.iter_mut().map(|r| (!r.text.is_empty(), &mut r.props));
@@ -314,7 +317,12 @@ fn relink_text_links(
             }
             link = link.or_else(|| shared.clone());
             let mut removed = relink(&mut link, map);
-            uncovered |= removed.is_some() && link.is_none() && default.is_some();
+            if removed.is_some() && link.is_none() && default.is_some() {
+                uncovered = true;
+                if !own_default && !cleared.contains(&level) {
+                    cleared.push(level);
+                }
+            }
             if (prompt || stored) && from_list {
                 removed = None;
             }
@@ -345,8 +353,12 @@ fn relink_text_links(
         }
         *of(&mut p.def_props) = None;
     }
-    for lv in t.list_style.levels.iter_mut().flatten() {
-        *of(&mut lv.run) = None;
+    // The model has no "no link" mark to stop a run inheriting one, so a level a removed run would show
+    // loses its link; every run that showed it keeps it as its own. Links at other levels stay.
+    for (i, lv) in t.list_style.levels.iter_mut().enumerate() {
+        if let Some(lv) = lv.as_mut().filter(|_| cleared.contains(&i)) {
+            *of(&mut lv.run) = None;
+        }
     }
 }
 

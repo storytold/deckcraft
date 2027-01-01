@@ -444,3 +444,41 @@ fn a_dropped_list_style_link_of_a_master_or_layout_shape_counts_once_where_it_is
         assert_eq!(out.get("lostLinks"), Some(&json!(1)), "layout {on_layout}, levels {levels:?}: the one stored link: {out}");
     }
 }
+
+#[test]
+fn a_removed_run_link_clears_only_the_list_style_level_it_would_show() {
+    use deckcraft_model::text::{Action, Hyperlink, LevelStyle, TextBody};
+    let link = |action| Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+    let shown = Action::Url { url: "https://example.com/level-one".into() };
+    let other = Action::Url { url: "https://example.com/level-two".into() };
+    let mut t = Session::with_new();
+    t.execute("slide.new", &json!({"layout": "titleAndContent", "title": "A", "body": "B"})).unwrap();
+    let target = t.doc().unwrap().doc.slides.last().unwrap().id;
+    t.edit(|doc, _| {
+        let id = deckcraft_model::ShapeId(doc.alloc_id().unwrap());
+        let m = Arc::make_mut(doc.masters.get_mut(0).unwrap());
+        let mut text = TextBody::from_text("Slide link\nPlain");
+        text.paragraphs[0].runs[0].props.link = Some(link(Action::Slide { slide: target }));
+        for (i, action) in [shown.clone(), other.clone()].into_iter().enumerate() {
+            let mut level = LevelStyle::default();
+            level.run.link = Some(link(action));
+            text.list_style.set(i as u8, level);
+        }
+        m.layouts[0].shapes.push(deckcraft_model::Shape { id, text: Some(text), ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    let data = crate::cmd::base64_encode(&deckcraft_pptx::export_as(&t.doc().unwrap().doc, "pptx").unwrap());
+
+    let mut s = Session::with_new();
+    let out = s.execute("design.browseTheme", &json!({"name": "Brand.pptx", "data": data})).unwrap();
+    let m = &s.doc().unwrap().doc.masters[0];
+    let text = m.layouts[0].shapes.iter().filter_map(|s| s.text.as_ref()).find(|t| t.paragraphs.len() == 2).unwrap();
+    let at = |l: u8| text.list_style.level(l).and_then(|l| l.run.link.as_ref()).map(|h| h.action.clone());
+    assert_eq!(at(1), Some(other), "a level no removed run shows keeps its web link");
+    assert_eq!(at(0), None, "the level the removed run would show loses it");
+    assert!(text.paragraphs[0].runs[0].props.link.is_none(), "the removed run shows no link");
+    let plain = text.paragraphs[1].runs.first().and_then(|r| r.props.link.as_ref()).map(|h| h.action.clone());
+    assert_eq!(plain, Some(shown), "a run that showed the level's web link keeps it as its own");
+    assert_eq!(out.get("lostLinks"), Some(&json!(1)), "only the slide link is lost: {out}");
+}
