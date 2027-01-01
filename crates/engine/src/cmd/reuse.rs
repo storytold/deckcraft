@@ -593,9 +593,10 @@ fn localize_layout_links(doc: &mut Presentation, ids: &[LayoutId], slides: &mut 
             continue;
         }
         let master_id = master.id;
-        let ctx = resolve::Ctx::for_layout(doc, master, layout);
-        let from = |sh: &Shape| resolve::parents(&ctx, sh).0.and_then(|s| s.text.as_ref()).map(|t| &t.list_style).into_iter().collect();
         for sl in slides.iter_mut().filter(|sl| sl.layout == id) {
+            // A slide's context, not the layout's: only there does a placeholder find the layout's.
+            let Some(ctx) = resolve::Ctx::for_slide(doc, sl) else { continue };
+            let from = |sh: &Shape| resolve::parents(&ctx, sh).0.and_then(|s| s.text.as_ref()).map(|t| &t.list_style).into_iter().collect();
             keep_links(&from, &mut sl.shapes, map, 0);
         }
         let mut shapes = layout.shapes.clone();
@@ -725,7 +726,13 @@ fn same_table_style(a: &TableStyleDef, b: &TableStyleDef) -> bool {
 
 /// Copy only definitions used on selected slides. Conflicting GUIDs receive a fresh GUID so
 /// existing destination tables continue to resolve to their original definitions.
-fn import_table_styles(cmd: &str, doc: &mut Presentation, src: &Presentation, used: &[String]) -> Result<HashMap<String, String>> {
+fn import_table_styles(
+    cmd: &str,
+    doc: &mut Presentation,
+    src: &Presentation,
+    used: &[String],
+    media: &mut HashMap<MediaId, MediaId>,
+) -> Result<HashMap<String, String>> {
     let mut map = HashMap::new();
     let mut source_defs = HashMap::new();
     let mut source_ids = HashSet::new();
@@ -745,10 +752,15 @@ fn import_table_styles(cmd: &str, doc: &mut Presentation, src: &Presentation, us
         }
         let Some(source_index) = source_defs.get(&key).copied() else { continue };
         let Some(source) = src.table_styles.get(source_index) else { continue };
-        let destination = destination_defs.get(&key).and_then(|index| doc.table_styles.get(*index));
+        // The pictures the definition uses come along, before it is compared with one already here.
         let mut imported = source.clone();
+        let mut pictures = Vec::new();
+        media_refs::visit::table_style(source, &mut |id: &MediaId| pictures.push(*id));
+        copy_media(cmd, doc, src, &pictures, media)?;
+        media_refs::visit_mut::table_style(&mut imported, &mut remap(media));
+        let destination = destination_defs.get(&key).and_then(|index| doc.table_styles.get(*index));
         if let Some(existing) = destination {
-            if same_table_style(existing, source) {
+            if same_table_style(existing, &imported) {
                 map.insert(key, existing.id.clone());
                 continue;
             }
@@ -807,15 +819,15 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
                 collect_table_styles(&slide.shapes, &mut used_table_styles, &mut seen_table_styles, 0);
             }
         }
-        let mut table_style_map = import_table_styles("slide.reuse", doc, &src, &used_table_styles)?;
+        // Media: what the slides, their layouts and their table styles use is copied under fresh ids.
+        let mut media_map: HashMap<MediaId, MediaId> = HashMap::new();
+        let mut table_style_map = import_table_styles("slide.reuse", doc, &src, &used_table_styles, &mut media_map)?;
         let scale = |source: f64, destination: f64| {
             let ratio = destination / source;
             if source > 0.0 && destination > 0.0 && ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 }
         };
         let sx = scale(source_size.width, doc.slide_size.width);
         let sy = scale(source_size.height, doc.slide_size.height);
-        // Media: what the slides use is copied under fresh ids.
-        let mut media_map: HashMap<MediaId, MediaId> = HashMap::new();
         // Keep Source Formatting: bring each source master used, once, with fresh ids.
         let first_imported_master = doc.masters.len();
         let mut layout_map: HashMap<LayoutId, LayoutId> = HashMap::new();
@@ -870,7 +882,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
                                 let mut used_styles = Vec::new();
                                 collect_table_styles(&layout.shapes, &mut used_styles, &mut HashSet::new(), 0);
                                 used_styles.retain(|id| !table_style_map.contains_key(&id.to_ascii_lowercase()));
-                                table_style_map.extend(import_table_styles("slide.reuse", doc, &src, &used_styles)?);
+                                table_style_map.extend(import_table_styles("slide.reuse", doc, &src, &used_styles, &mut media_map)?);
                                 remap_table_styles(&mut layout.shapes, &table_style_map, 0);
                                 let id = import_layout("slide.reuse", doc, mi, &layout, (sx, sy), remap(&media_map))?;
                                 added.push(id);
@@ -2115,16 +2127,29 @@ mod tests {
         {
             r.props.link = Some(link_to(third));
         }
+        // A second paragraph has only the layout's link.
+        if let Some(t) = src.slides.first_mut().map(Arc::make_mut).and_then(|s| s.shapes.first_mut()).and_then(|sh| sh.text.as_mut())
+            && let Some(mut plain) = t.paragraphs.first().cloned()
+        {
+            for r in &mut plain.runs {
+                r.props.link = None;
+            }
+            t.paragraphs.push(plain);
+        }
         let data = super::super::base64_encode(&deckcraft_format::save(&src).expect("save source"));
         let mut s = Session::with_new();
         s.execute("slide.reuse", &json!({"data": data, "name": "source.deckcraft", "slides": [0, 1]})).expect("reuse");
         let doc = &s.doc().expect("doc").doc;
         let slide = doc.slides.get(1).expect("reused slide");
         let sh = slide.shapes.first().expect("title");
-        let para = sh.text.as_ref().and_then(|t| t.paragraphs.first()).expect("paragraph");
         let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).expect("ctx");
-        let shown = deckcraft_model::resolve::run(&ctx, sh, para, &para.runs.first().expect("run").props).link;
-        assert_eq!(shown, None);
+        let shown: Vec<_> = sh
+            .text
+            .iter()
+            .flat_map(|t| &t.paragraphs)
+            .map(|p| deckcraft_model::resolve::run(&ctx, sh, p, &p.runs.first().expect("run").props).link.map(|h| h.action))
+            .collect();
+        assert_eq!(shown, vec![None, Some(Action::Slide { slide: doc.slides[2].id })]);
     }
 
     #[test]
@@ -2142,6 +2167,34 @@ mod tests {
         reuse_into(&mut s, &src);
         let doc = &s.doc().expect("doc").doc;
         assert!(doc.table_styles.iter().any(|style| style.id == CUSTOM_STYLE));
+    }
+
+    #[test]
+    fn a_picture_in_an_imported_table_style_comes_along_once() {
+        let mut src = source_with_l2();
+        let media = src.add_media("pic.png", "image/png", vec![9, 9, 9]).expect("media id");
+        let fill = Some(Fill::Picture(PictureFill { media, ..Default::default() }));
+        let background = Some(deckcraft_model::table::TablePartStyle { fill, ..Default::default() });
+        src.table_styles.push(TableStyleDef { id: CUSTOM_STYLE.into(), name: "Owned".into(), background, ..Default::default() });
+        let id = ShapeId(src.alloc_id().expect("table id"));
+        let table = Table { style: CUSTOM_STYLE.into(), ..Default::default() };
+        if let Some(sl) = src.slides.first_mut().map(Arc::make_mut) {
+            sl.shapes.push(Shape { id, kind: ShapeKind::Table(table), ..Default::default() });
+        }
+        let mut s = Session::with_new();
+        // Ids of the destination's own media must not be taken for the source's.
+        s.edit(|doc, _| {
+            doc.add_media("mine.png", "image/png", vec![1]).expect("media id");
+            Ok(())
+        })
+        .expect("own media");
+        reuse_into(&mut s, &src);
+        reuse_into(&mut s, &src);
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(doc.table_styles.iter().filter(|t| t.name == "Owned").count(), 1);
+        let style = doc.table_styles.iter().find(|t| t.name == "Owned").expect("style");
+        let Some(Fill::Picture(p)) = style.background.as_ref().and_then(|b| b.fill.as_ref()) else { panic!("picture fill") };
+        assert_eq!(doc.media(p.media).map(|m| m.data.as_slice().to_vec()), Some(vec![9, 9, 9]));
     }
 
     #[test]
