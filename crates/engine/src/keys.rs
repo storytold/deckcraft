@@ -292,13 +292,13 @@ impl Session {
     /// cell), or the slide has an object after the selected one. Past the last object it has nothing left to select.
     pub fn tab_has_work(&self) -> bool {
         let Some(st) = self.active() else { return false };
-        let last = st.shapes().iter().rev().find(|s| !s.hidden).map(|s| s.id);
+        let last = st.shapes().iter().rev().find(|s| !s.hidden && !crate::cmd::lacks_frame(&st.doc, &st.selection, s)).map(|s| s.id);
         st.selection.text.is_some() || (last.is_some() && st.selection.shapes.first().copied() != last)
     }
 
     fn cycle_selection(&mut self, forward: bool) -> Result<()> {
         let st = self.doc()?;
-        let ids: Vec<_> = st.shapes().iter().filter(|s| !s.hidden).map(|s| s.id).collect();
+        let ids: Vec<_> = st.shapes().iter().filter(|s| !s.hidden && !crate::cmd::lacks_frame(&st.doc, &st.selection, s)).map(|s| s.id).collect();
         if ids.is_empty() {
             return Ok(());
         }

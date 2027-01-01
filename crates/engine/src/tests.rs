@@ -2083,6 +2083,13 @@ fn a_placeholder_with_no_frame_cannot_be_hit() {
     let st = s.doc().unwrap();
     let title = st.current_slide().unwrap().shapes.iter().find(|x| x.ph.as_ref().is_some_and(|p| p.idx == 7)).unwrap().id;
     assert!(!st.selection.shapes.is_empty() && !st.selection.shapes.contains(&title), "{:?}", st.selection.shapes);
+    // Nor does Tab, going round every object.
+    s.execute("edit.deselect", &json!({})).unwrap();
+    for _ in 0..4 {
+        s.key("Tab", Mods::default()).unwrap();
+        let selected = &s.doc().unwrap().selection.shapes;
+        assert!(!selected.is_empty() && !selected.contains(&title), "{selected:?}");
+    }
     // Nor does a marquee around the whole slide take it.
     let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
     s.pointer(ev(PointerKind::Down, 2.0, 2.0)).unwrap();
@@ -2138,6 +2145,25 @@ fn reset_keeps_the_frame_of_a_placeholder_no_layout_placeholder_pairs_with() {
     let (after, lacks) = frame(&s);
     assert!(!lacks, "the placeholder is still drawn after Reset");
     assert_eq!(before, after);
+}
+
+#[test]
+fn reset_keeps_the_frame_of_a_title_with_an_idx_the_layout_does_not_have() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "B"})).unwrap();
+    let moved = deckcraft_model::Xfrm::new(10.0, 20.0, 300.0, 60.0);
+    s.edit(|doc, sel| {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+        let title = slide.shapes.iter_mut().find(|x| x.ph.as_ref().is_some_and(|p| p.kind.is_title())).unwrap();
+        title.xfrm = Some(moved);
+        title.ph.as_mut().unwrap().idx = 7;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("slide.reset", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let title = st.current_slide().unwrap().shapes.iter().find(|x| x.text.as_ref().is_some_and(|t| t.text() == "T")).unwrap();
+    assert_eq!(title.xfrm, Some(moved));
 }
 
 #[test]
