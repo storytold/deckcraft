@@ -1070,6 +1070,86 @@ fn every_morph_group_fragment_keeps_the_blended_group_fill() {
     assert_eq!(new_kids[0].fill, Some(Fill::Group), "the rectangle's inherited fill reference is preserved");
 }
 
+/// A shadowed group split by the recording clocks casts its one shadow from a carrier before the
+/// fragments: the fragments carry no outer shadow of their own (each would paint it over the
+/// other's children), the carrier combines every visible child with the blended group fill, and
+/// its ink casts under any clock. An unsplit shadowed group keeps its shadow on its one shape.
+#[test]
+fn a_split_shadowed_group_casts_one_common_shadow_below_its_fragments() {
+    use deckcraft_model::style::Shadow;
+    use deckcraft_model::{Effects, InkStroke, ShapeKind};
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let ink = |id: u32, at_ms: Option<u32>| Shape {
+        id: ShapeId(id),
+        kind: ShapeKind::Ink {
+            strokes: vec![InkStroke {
+                points: vec![(10.0, 10.0, 1.0), (90.0, 90.0, 1.0)],
+                color: Rgba::BLACK,
+                width: 4.0,
+                highlighter: false,
+                at_ms,
+            }],
+        },
+        ..shape(id, "Ink")
+    };
+    let shadow = Shadow {
+        color: ColorRef::rgb(Rgba::BLACK),
+        blur: 0.0,
+        dist: 20.0,
+        dir: 0.0,
+        inner: false,
+        sx: 1.0,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: String::new(),
+        rotate_with_shape: false,
+    };
+    let group = |root: u32, box_id: u32, ink_id: u32, color: Rgba, at_ms: Option<u32>| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 200.0)),
+        fill: Some(Fill::solid(ColorRef::rgb(color))),
+        effects: Some(Effects { outer_shadow: Some(shadow.clone()), ..Default::default() }),
+        kind: ShapeKind::Group { children: vec![shape(box_id, "Box"), ink(ink_id, at_ms)], child: Xfrm::new(0.0, 0.0, 1.0, 1.0) },
+        ..Default::default()
+    };
+    let want_fill = Rgba::rgb(128, 0, 128);
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![group(1, 2, 3, Rgba::rgb(255, 0, 0), Some(5000))];
+    b.shapes = vec![group(10, 11, 12, Rgba::rgb(0, 0, 255), Some(5000))];
+    // Outgoing clock reaches the 5 s stroke, incoming one has not: the rectangle (incoming) is
+    // the first fragment, the stroke (outgoing) the second.
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(0) });
+    assert_eq!(f.shapes.len(), 3, "a shadow carrier precedes the two fragments");
+    let (carrier, old) = &f.shapes[0];
+    assert!(carrier.shadow_only, "the shape before the fragments is the shadow-only carrier");
+    assert!(!*old, "the carrier joins the incoming rectangle's frame");
+    assert!(carrier.effects.as_ref().is_some_and(|e| e.outer_shadow.is_some()), "the carrier keeps the group's outer shadow");
+    assert_eq!(carrier.fill, Some(Fill::solid(ColorRef::rgb(want_fill))), "the carrier casts the blended group fill");
+    let ShapeKind::Group { children, .. } = &carrier.kind else { panic!("a group carrier") };
+    assert_eq!(children.len(), 2, "the carrier's silhouette is the combined visible children");
+    assert_eq!(children[0].name, "Box");
+    assert_eq!(children[1].name, "Ink");
+    let ShapeKind::Ink { strokes } = &children[1].kind else { panic!("an ink child") };
+    assert_eq!(strokes[0].at_ms, None, "the carrier's strokes cast whatever its clock hides");
+    for (sh, old) in &f.shapes[1..] {
+        assert!(!sh.shadow_only, "fragments are painted content");
+        assert!(
+            sh.effects.as_ref().and_then(|e| e.outer_shadow.as_ref()).is_none(),
+            "fragment (old={old}) must not cast its own copy of the group shadow"
+        );
+        assert_eq!(sh.fill, Some(Fill::solid(ColorRef::rgb(want_fill))), "every fragment keeps the blended group fill");
+    }
+    // Unsplit (untimed ink is drawn once by the incoming group): no carrier, the shadow stays.
+    a.shapes = vec![group(1, 2, 3, Rgba::rgb(255, 0, 0), None)];
+    b.shapes = vec![group(10, 11, 12, Rgba::rgb(0, 0, 255), None)];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false, InkCutoffs::default());
+    assert_eq!(f.shapes.len(), 1, "an unsplit shadowed group stays one shape");
+    assert!(!f.shapes[0].0.shadow_only && f.shapes[0].0.effects.as_ref().is_some_and(|e| e.outer_shadow.is_some()), "with its own shadow");
+}
+
 /// Fragments of a group keep exactly the children of their run, in original paint order, and
 /// each carries the group's own transform and child mapping.
 #[test]

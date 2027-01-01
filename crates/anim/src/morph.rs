@@ -552,7 +552,58 @@ fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> 
         let template = if side { &old_template } else { &new_template };
         frags.push((group_fragment(template, children), side));
     }
+    // A shadowed group split into fragments still casts one shadow, from every visible child of
+    // all its fragments together and below all of them: a carrier before the fragments paints
+    // that shadow, and the fragments keep only their own children (and fill).
+    let has_shadow = new_template.effects.as_ref().is_some_and(|e| e.outer_shadow.is_some());
+    if frags.len() > 1 && has_shadow {
+        let mut carrier = new_template.clone();
+        let mut casters = Vec::new();
+        for (frag, _) in &frags {
+            if let ShapeKind::Group { children, .. } = &frag.kind {
+                for c in children.iter().filter(|c| !c.shadow_only) {
+                    let mut c = c.clone();
+                    // The fragments already hold only the strokes their clock shows: the carrier
+                    // casts them all, whatever clock it is resolved under.
+                    clear_ink_clock(&mut c);
+                    casters.push(c);
+                }
+            }
+        }
+        if let ShapeKind::Group { children, .. } = &mut carrier.kind {
+            *children = casters;
+        }
+        carrier.shadow_only = true;
+        for (frag, _) in &mut frags {
+            if let Some(e) = &mut frag.effects {
+                e.outer_shadow = None;
+                if e.is_empty() {
+                    frag.effects = None;
+                }
+            }
+        }
+        let side = frags[0].1;
+        frags.insert(0, (carrier, side));
+    }
     frags
+}
+
+/// Drop the recording clock of the ink in `s` and below, so a shadow silhouette draws every
+/// stroke it holds.
+fn clear_ink_clock(s: &mut Shape) {
+    match &mut s.kind {
+        ShapeKind::Ink { strokes } => {
+            for stroke in strokes {
+                stroke.at_ms = None;
+            }
+        }
+        ShapeKind::Group { children, .. } => {
+            for c in children {
+                clear_ink_clock(c);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Morph frame from slide `a` to slide `b` at progress `t` (0..1, eased here). Paired shapes

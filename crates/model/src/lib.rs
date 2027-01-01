@@ -528,6 +528,10 @@ pub struct Shape {
     /// the picture's frame. `None` for ordinary pictures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cameo: Option<Cameo>,
+    /// Draw only this group's outer shadow, not its children as content: a morph frame's carrier
+    /// for a group whose fragments share one shadow. Never part of a saved document.
+    #[serde(skip)]
+    pub shadow_only: bool,
 }
 
 /// A SmartArt diagram's data: its layout and its outline of nodes (the Text Pane).
@@ -604,6 +608,7 @@ impl Default for Shape {
             raw_ext: None,
             diagram: None,
             cameo: None,
+            shadow_only: false,
         }
     }
 }

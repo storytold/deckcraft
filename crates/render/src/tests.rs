@@ -694,6 +694,91 @@ fn table_rows_of_zero_height_grow_to_fit_text() {
     assert!(top("Col B") >= 100.0);
 }
 
+/// A morph frame splits an identical shadowed group by the recording clocks: the rectangle
+/// fragment comes first, the outgoing ink fragment second. The group's shadow is cast once from
+/// both children, below both fragments — the ink fragment must not cast its shadow over the
+/// rectangle, and the combined shadow still shows the ink's silhouette outside the rectangle.
+#[test]
+fn a_split_morph_group_casts_one_shadow_below_all_fragments() {
+    use deckcraft_anim::InkCutoffs;
+    use deckcraft_model::InkStroke;
+    use deckcraft_model::style::Shadow;
+    let shadow = Shadow {
+        color: ColorRef::rgb(Rgba::BLACK),
+        blur: 0.0,
+        dist: 20.0,
+        dir: 0.0,
+        inner: false,
+        sx: 1.0,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: String::new(),
+        rotate_with_shape: false,
+    };
+    let group = |root: u32, box_id: u32, ink_id: u32| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        effects: Some(deckcraft_model::Effects { outer_shadow: Some(shadow.clone()), ..Default::default() }),
+        kind: ShapeKind::Group {
+            children: vec![
+                // The rectangle sits at (100,100)-(450,220).
+                Shape {
+                    id: ShapeId(box_id),
+                    name: "Box".into(),
+                    xfrm: Some(Xfrm::new(0.0, 0.0, 350.0, 120.0)),
+                    fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(255, 0, 0)))),
+                    line: Some(deckcraft_model::Line::none()),
+                    ..Default::default()
+                },
+                // The vertical stroke sits at x 265..295, y 120..280; its shadow at x 285..315.
+                Shape {
+                    id: ShapeId(ink_id),
+                    name: "Ink".into(),
+                    kind: ShapeKind::Ink {
+                        strokes: vec![InkStroke {
+                            points: vec![(180.0, 20.0, 1.0), (180.0, 180.0, 1.0)],
+                            color: Rgba::rgb(0, 0, 255),
+                            width: 30.0,
+                            highlighter: false,
+                            at_ms: Some(5000),
+                        }],
+                    },
+                    ..Default::default()
+                },
+            ],
+            child: Xfrm::new(0.0, 0.0, 400.0, 200.0),
+        },
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![group(1, 2, 3)];
+    let mut b = (*p.slides[0]).clone();
+    b.shapes = vec![group(10, 11, 12)];
+    p.slides.push(std::sync::Arc::new(b));
+    // Outgoing clock reaches the 5 s stroke, incoming one has not: the rectangle (incoming) is
+    // the first fragment, the stroke (outgoing) the second.
+    let m = deckcraft_anim::morph_frame(&p, &p.slides[0], &p.slides[1], 0.5, &|_| false, InkCutoffs { old_ms: Some(6000), new_ms: Some(0) });
+    assert_eq!(m.shapes.len(), 3, "carrier, rectangle fragment and ink fragment");
+    let img = render_blend(&p, (0, 1), 0.5, &m.shapes, &[], &[], &RenderOpts { scale: 1.0, ..Default::default() });
+    // The ink stroke itself is drawn above the rectangle.
+    let stroke = img.pixel(280, 200);
+    assert!(stroke[2] > 200 && stroke[0] < 60, "the ink stroke draws above the rectangle: {stroke:?}");
+    // Inside the rectangle, in the ink's shifted shadow but not under the stroke: the shadow is
+    // below the rectangle, so the rectangle's red stays red (a fragment's own shadow would paint
+    // black over it).
+    let inside = img.pixel(310, 200);
+    assert!(inside[0] > 240 && inside[1] < 10 && inside[2] < 10, "the ink shadow must stay below the rectangle: {inside:?}");
+    // Below the rectangle, the ink's silhouette still casts its part of the combined shadow.
+    let ink_shadow = img.pixel(300, 260);
+    assert!(ink_shadow[0] < 30 && ink_shadow[1] < 30 && ink_shadow[2] < 30, "the ink's shadow shows below the rectangle: {ink_shadow:?}");
+    // And the rectangle's own shadow falls to its right.
+    let box_shadow = img.pixel(460, 200);
+    assert!(box_shadow[0] < 30 && box_shadow[1] < 30 && box_shadow[2] < 30, "the rectangle's shadow shows to its right: {box_shadow:?}");
+    assert_eq!(img.pixel(330, 260), [255, 255, 255, 255], "away from both shadows the slide is white");
+}
+
 #[test]
 fn blend_ends_match_the_slides_and_mixes_backdrops() {
     let sh = Shape {

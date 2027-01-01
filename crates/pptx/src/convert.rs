@@ -1896,6 +1896,7 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         // `craft-pptx` models neither extension list: `import`/`export` read and write the
         // Cameo marker in `lib.rs` and set this after conversion.
         cameo: None,
+        shadow_only: false,
         geom: geom_from(s.geom),
         ph: s.ph.map(|p| deckcraft_model::Placeholder {
             kind: ph_type_from(p.kind),

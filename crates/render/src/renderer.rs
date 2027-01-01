@@ -490,8 +490,12 @@ impl Renderer {
                         ctx.pop_layer();
                     }
                 }
-                for c in children {
-                    self.shape(ctx, f, rctx, c, gm, depth + 1);
+                // A shadow carrier draws its children only to cast the group shadow, and again
+                // as silhouette inside an ancestor's shadow pass, never as visible content.
+                if !s.shadow_only || self.in_shadow_pass {
+                    for c in children {
+                        self.shape(ctx, f, rctx, c, gm, depth + 1);
+                    }
                 }
                 self.group_fill = outer;
             }
