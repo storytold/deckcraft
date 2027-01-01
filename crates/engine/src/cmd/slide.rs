@@ -776,16 +776,20 @@ fn section_remove_all(s: &mut Session, _p: &Value) -> Result<Value> {
 fn section_move(s: &mut Session, p: &Value) -> Result<Value> {
     let i = usize_param(p, "index").ok_or_else(|| bad("section.move", "missing `index`"))?;
     let to = usize_param(p, "to").ok_or_else(|| bad("section.move", "missing `to`"))?;
-    s.edit(|doc, _| {
+    s.edit(|doc, sel| {
         if i >= doc.sections.len() {
             return Err(bad("section.move", "no such section"));
         }
         let sec = doc.sections.remove(i);
         let to = to.min(doc.sections.len());
         doc.sections.insert(to, sec);
+        let current = doc.slides.get(sel.slide).map(|slide| slide.id);
         // Reorder slides to follow sections.
         let order: Vec<SlideId> = doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect();
         doc.slides.sort_by_key(|x| order.iter().position(|o| *o == x.id).unwrap_or(usize::MAX));
+        if let Some(at) = current.and_then(|id| doc.slide_index(id)) {
+            sel.slide = at;
+        }
         Ok(())
     })?;
     ok()
@@ -1074,6 +1078,25 @@ mod tests {
         s.execute("slide.move", &json!({"ids": repeated, "to": 0})).expect("repeats");
         assert_eq!(order(&s), [ids[2], ids[0], ids[1]]);
         assert_eq!(selected(&s), (0, vec![ids[2]]));
+    }
+
+    #[test]
+    fn moving_a_section_keeps_edits_on_the_current_slide() {
+        for current in [0, 1] {
+            let mut s = two_sections();
+            let ids = order(&s);
+            s.execute("slide.go", &json!({"index": current})).expect("select slide");
+            s.execute("section.move", &json!({"index": 0, "to": 1})).expect("move first section");
+            assert_eq!(order(&s), [ids[1], ids[0]]);
+            s.execute("edit.undo", &json!({})).expect("undo move");
+            assert_eq!(selected(&s), (current, vec![ids[current]]));
+            s.execute("edit.redo", &json!({})).expect("redo move");
+
+            s.execute("slide.notes", &json!({"text": "Still here"})).expect("edit current slide");
+            let slides = &s.doc().expect("doc").doc.slides;
+            let edited = slides.iter().find(|slide| slide.notes.text() == "Still here").expect("edited slide");
+            assert_eq!(edited.id.0, ids[current]);
+        }
     }
 
     #[test]
