@@ -503,7 +503,11 @@ impl<'a> Ctx<'a> {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
-        if let Some(text) = props.string(prop::WORD_ART_TEXT).filter(|_| !matches!(s.kind, ShapeKind::Picture { .. })) {
+        // fGtext: the property is the shape's text, and not one it had once.
+        if let Some(text) = props
+            .string(prop::WORD_ART_TEXT)
+            .filter(|_| props.flag(prop::WORD_ART_BOOLS, 14) == Some(true) && !matches!(s.kind, ShapeKind::Picture { .. }))
+        {
             word_art(&mut s, raw.shape_type, &text, &props);
         }
         Some(s)
@@ -908,13 +912,16 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Most characters of a font's name: every run has a copy of it.
+const MAX_FONT_NAME: usize = 255;
+
 /// Turn a WordArt shape (its text is a property, and its fill and line are the letters') into a
 /// box whose text is shaped to fill it.
 fn word_art(s: &mut Shape, shape_type: u16, text: &str, props: &Props) {
     let fill = s.fill.replace(Fill::None);
     let line = s.line.replace(Line { fill: Some(Fill::None), ..Default::default() });
     let run = RunProps {
-        font: props.string(prop::WORD_ART_FONT),
+        font: props.string(prop::WORD_ART_FONT).filter(|f| f.len() <= MAX_FONT_NAME),
         size: Some(props.fixed(prop::WORD_ART_SIZE).filter(|v| (1.0..=4000.0).contains(v)).unwrap_or(36.0)),
         bold: Some(props.flag(prop::WORD_ART_BOOLS, 5).unwrap_or(false)),
         italic: Some(props.flag(prop::WORD_ART_BOOLS, 4).unwrap_or(false)),
