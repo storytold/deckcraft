@@ -959,3 +959,29 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// A connector knows the shapes it is joined to, in a group too.
+#[test]
+fn connectors_stay_joined() {
+    let shape = |id: u32, kind: u16| container(rt::SP_CONTAINER, 0, &[fsp(kind, id, 0xA00), anchor(400, 500, 2000, 1200)]);
+    let inside = |id: u32, kind: u16| container(rt::SP_CONTAINER, 0, &[fsp(kind, id, 0x2), atom(rt::CHILD_ANCHOR, 0, &le32(&[0, 0, 500, 500]))]);
+    let leader = container(rt::SP_CONTAINER, 0, &[atom(rt::FSPGR, 1, &le32(&[0, 0, 1000, 500])), fsp(0, 2060, 0x201), anchor(400, 500, 2000, 1200)]);
+    let group = container(rt::SPGR_CONTAINER, 0, &[leader, inside(2061, 1), inside(2062, 32)]);
+    let rule = |from: u32, to: u32, connector: u32, a: u32, b: u32| atom(rt::CONNECTOR_RULE, 0, &le32(&[2, from, to, connector, a, b]));
+    // From the rectangle's second point to the one in the group; and from nothing to a lost shape.
+    let rules = container(rt::SOLVER, 2, &[rule(2050, 2061, 2051, 1, 3), rule(0, 9999, 2062, u32::MAX, 0), rule(0, 2050, 2052, u32::MAX, 2)]);
+    let mut art = drawing(None, &[shape(2050, 1), shape(2051, 32), group, shape(2052, 20)]);
+    // The rules are the last record of the drawing and of its container.
+    art.extend_from_slice(&rules);
+    for at in [0, 8] {
+        let len = u32::from_le_bytes(art[at + 4..at + 8].try_into().unwrap()) + rules.len() as u32;
+        art[at + 4..at + 8].copy_from_slice(&len.to_le_bytes());
+    }
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), art]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[]));
+    let [rect, line, group, plain] = &p.slides[0].shapes[..] else { panic!("{:?}", p.slides[0].shapes) };
+    let ShapeKind::Group { children, .. } = &group.kind else { panic!("{group:?}") };
+    assert_eq!(line.kind, ShapeKind::Connector { start: Some((rect.id, 1)), end: Some((children[0].id, 3)) });
+    assert_eq!(children[1].kind, ShapeKind::Connector { start: None, end: None });
+    assert_eq!(plain.kind, ShapeKind::Connector { start: None, end: Some((rect.id, 2)) });
+}

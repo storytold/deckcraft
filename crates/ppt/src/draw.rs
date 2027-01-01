@@ -231,6 +231,26 @@ pub fn drawing<'a>(container: &Rec<'a>) -> Drawing<'a> {
     out
 }
 
+/// What a connector is joined to (`OfficeArtFConnectorRule`): shape ids, and the number of the point
+/// of each shape's outline.
+#[derive(Clone, Copy, Debug)]
+pub struct Joined {
+    pub connector: u32,
+    pub start: Option<(u32, u32)>,
+    pub end: Option<(u32, u32)>,
+}
+
+/// The joined connectors of a slide or master.
+pub fn joined(container: &Rec) -> Vec<Joined> {
+    let Some(rules) = container.child(rt::DRAWING).and_then(|d| d.child(rt::DG_CONTAINER)).and_then(|d| d.child(rt::SOLVER)) else { return vec![] };
+    let end = |r: &Rec, shape: usize, point: usize| r.u32(shape).filter(|&id| id != 0).zip(r.u32(point).filter(|&n| n <= MAX_POINT));
+    let rule = |r: Rec| Some(Joined { connector: r.u32(12)?, start: end(&r, 4, 16), end: end(&r, 8, 20) });
+    rules.children_of(rt::CONNECTOR_RULE).filter_map(rule).collect()
+}
+
+/// Highest point number kept; none is `u32::MAX`.
+const MAX_POINT: u32 = 0xFFFF;
+
 fn group_children<'a>(gr: &Rec<'a>, depth: usize) -> Vec<RawShape<'a>> {
     if depth > MAX_DEPTH {
         return vec![];

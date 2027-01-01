@@ -83,6 +83,8 @@ struct Ctx<'a> {
     /// (`hspMaster`). Keyed by master too, so a shape id repeated in another master can't replace
     /// this master's shape.
     master_props: HashMap<(u32, u32), Props<'a>>,
+    /// The shapes of the drawing being converted, by the id they have in the file.
+    drawn: HashMap<u32, ShapeId>,
 }
 
 pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
@@ -104,6 +106,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         numbering: doc::outline_numbering(&d.document),
         defaults: draw::default_props(dgg),
         master_props: HashMap::new(),
+        drawn: HashMap::new(),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
     if let Some(hf) = doc::headers_footers(&d.document) {
@@ -153,6 +156,27 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         }
     }
     cx.p
+}
+
+/// The shape and the point of its outline that each end of a connector is joined to.
+type Joints = HashMap<ShapeId, (Option<(ShapeId, u32)>, Option<(ShapeId, u32)>)>;
+
+fn join(shapes: &mut [Shape], joints: &Joints, depth: usize) {
+    if joints.is_empty() || depth > MAX_DEPTH {
+        return;
+    }
+    for s in shapes {
+        match &mut s.kind {
+            ShapeKind::Group { children, .. } => join(children, joints, depth + 1),
+            // A plain line can be joined too.
+            ShapeKind::Connector { .. } | ShapeKind::Shape if s.geom.preset_name().is_some_and(|g| g == "line" || g.contains("Connector")) => {
+                if let Some(&(start, end)) = joints.get(&s.id).filter(|(start, end)| start.or(*end).is_some()) {
+                    s.kind = ShapeKind::Connector { start, end };
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A converted master: where it went and what its slides inherit.
@@ -352,7 +376,9 @@ impl<'a> Ctx<'a> {
             .collect();
         let scope = Scope { scheme, styles: &styles, outline: &s.outline, numbering: &numbering, master: false, masters: ids };
         let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
+        self.drawn.clear();
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
+        join(&mut shapes, &self.joints(&s.rec), 0);
         // The slide's own headers and footers, else the document's for every slide.
         if let Some(hf) = doc::headers_footers(&s.rec).or_else(|| doc::headers_footers(&d.document)) {
             self.footers(&mut shapes, &hf);
@@ -360,6 +386,12 @@ impl<'a> Ctx<'a> {
         let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
         let notes = notes_of.get(&s.slide_id).and_then(|&i| d.notes.get(i)).map(|n| self.notes(n, &styles, scheme)).unwrap_or_default();
         Some(Slide { id, layout, shapes, background, hidden, show_master_shapes: atom.follow_master_objects, notes, ..Default::default() })
+    }
+
+    /// What each connector of the drawing just converted is joined to.
+    fn joints(&self, container: &Rec) -> Joints {
+        let end = |to: Option<(u32, u32)>| to.and_then(|(shape, point)| Some((*self.drawn.get(&shape)?, point)));
+        draw::joined(container).iter().filter_map(|j| Some((*self.drawn.get(&j.connector)?, (end(j.start), end(j.end))))).collect()
     }
 
     /// The date, footer and slide number placeholders `hf` turns on, for those the slide doesn't
@@ -462,6 +494,7 @@ impl<'a> Ctx<'a> {
             hidden: props.flag(prop::GROUP_BOOLS, 1).unwrap_or(false),
             ..Default::default()
         };
+        self.drawn.insert(raw.spid, s.id);
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
