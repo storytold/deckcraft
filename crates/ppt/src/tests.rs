@@ -167,7 +167,10 @@ fn notes() -> Vec<u8> {
         0,
         &[fsp(1, 3074, 0xA00), anchor(100, 0, 4000, 4000), placeholder(0x0C), text_box(2, "Say hello\rThen wave", &[])],
     );
-    container(rt::NOTES, 0, &[atom(rt::NOTES_ATOM, 0, &le32(&[SLIDE_ID, 0])), drawing(None, &[number, body])])
+    // A number copied from the notes master: the type of the notes, but no placeholder (it was taken for the notes).
+    let field = atom(rt::SLIDE_NUMBER_MC, 0, &0u32.to_le_bytes());
+    let copied = container(rt::SP_CONTAINER, 0, &[fsp(1, 3075, 0xA00), anchor(0, 200, 100, 300), text_box(2, "*", &[field])]);
+    container(rt::NOTES, 0, &[atom(rt::NOTES_ATOM, 0, &le32(&[SLIDE_ID, 0])), drawing(None, &[number, copied, body])])
 }
 
 fn png() -> Vec<u8> {
