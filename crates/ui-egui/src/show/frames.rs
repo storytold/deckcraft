@@ -443,41 +443,7 @@ pub(crate) fn prepare(
     // group: the group's opacity must composite the Cameo together with its static children.
     let camera_image = if hide_live || camera_texture.is_none() { None } else { crate::camera::frame_image(camera) };
     let anim = super::live_state(&tl, show.state.step, t, &plays, &stamps);
-    let mut cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = Vec::new();
-    let mut baked_ids: Vec<ShapeId> = Vec::new();
-    if !full_screen && camera_texture.is_some() {
-        for b in crate::camera::cameo_boxes(&doc.slides[slide].shapes) {
-            if crate::camera::live_alpha(b.shape) <= 0.0 {
-                continue;
-            }
-            let mut state = anim(b.shape.id);
-            let mut parent = deckcraft_geom::Affine::IDENTITY;
-            let mut fading = false;
-            let mut skipped = false;
-            for (ancestor, group_xfrm, child_map) in &b.groups {
-                let group = anim(*ancestor);
-                if !group.visible || group.opacity <= 0.0 {
-                    skipped = true;
-                    break;
-                }
-                if group.opacity < 0.999 {
-                    fading = true;
-                }
-                state.opacity *= group.opacity;
-                // Compose this group's animation in its own local box coordinates around its
-                // box centre, map through B to parent space, then through G to child space.
-                parent *= group_animated_child(&group, group_xfrm, *child_map);
-            }
-            if skipped || crate::camera::live_opacity(&hidden, b.shape.id, &state).is_none() {
-                continue;
-            }
-            if fading && camera_image.is_some() {
-                baked_ids.push(b.shape.id);
-            } else {
-                cameos.push((b.shape.id, b.xfrm, parent, state));
-            }
-        }
-    }
+    let (cameos, baked_ids) = split_cameos(doc, slide, &anim, &hidden, camera_image.as_ref(), !full_screen && camera_texture.is_some());
     let camera_frames: Vec<(ShapeId, &deckcraft_render::Image)> = match &camera_image {
         Some(image) => baked_ids.iter().map(|id| (*id, image)).collect(),
         None => Vec::new(),
@@ -946,6 +912,57 @@ fn group_animated_child(
         * deckcraft_geom::Affine::scale_non_uniform(state.scale.0, state.scale.1)
         * deckcraft_geom::Affine::translate(-c.to_vec2());
     deckcraft_geom::Affine::translate(state.offset) * b * around * b.inverse() * child_map
+}
+
+/// The Cameos of this pass, split into the ones painted as live UI layers and the ones baked into
+/// the slide render because an ancestor group is fading: the group's opacity must composite the
+/// camera with the group's static children in one layer.
+fn split_cameos(
+    doc: &Presentation,
+    slide: usize,
+    anim: &dyn Fn(ShapeId) -> ShapeState,
+    hidden: &[ShapeId],
+    camera_image: Option<&deckcraft_render::Image>,
+    enabled: bool,
+) -> (Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)>, Vec<ShapeId>) {
+    let mut live = Vec::new();
+    let mut baked = Vec::new();
+    if !enabled {
+        return (live, baked);
+    }
+    let Some(shapes) = doc.slides.get(slide).map(|slide| &slide.shapes) else { return (live, baked) };
+    for b in crate::camera::cameo_boxes(shapes) {
+        if crate::camera::live_alpha(b.shape) <= 0.0 {
+            continue;
+        }
+        let mut state = anim(b.shape.id);
+        let mut parent = deckcraft_geom::Affine::IDENTITY;
+        let mut fading = false;
+        let mut skipped = false;
+        for (ancestor, group_xfrm, child_map) in &b.groups {
+            let group = anim(*ancestor);
+            if !group.visible || group.opacity <= 0.0 {
+                skipped = true;
+                break;
+            }
+            if group.opacity < 0.999 {
+                fading = true;
+            }
+            state.opacity *= group.opacity;
+            // Compose this group's animation in its own local box coordinates around its box
+            // centre, map through B to parent space, then through G to child space.
+            parent *= group_animated_child(&group, group_xfrm, *child_map);
+        }
+        if skipped || crate::camera::live_opacity(hidden, b.shape.id, &state).is_none() {
+            continue;
+        }
+        if fading && camera_image.is_some() {
+            baked.push(b.shape.id);
+        } else {
+            live.push((b.shape.id, b.xfrm, parent, state));
+        }
+    }
+    (live, baked)
 }
 
 /// Shape ids stacked strictly between `lower` and `upper` (exclusive), in paint order. `upper`
