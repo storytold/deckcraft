@@ -7,8 +7,8 @@ use crate::show::Show;
 /// The button's face. A paused take offers Resume; otherwise the button pauses.
 pub(super) fn label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Paused => "Resume",
-        RecordStatus::Idle | RecordStatus::Recording => "Pause",
+        RecordStatus::Paused => crate::tl!("Resume"),
+        RecordStatus::Idle | RecordStatus::Recording => crate::tl!("Pause"),
     }
 }
 
@@ -18,17 +18,17 @@ pub(super) fn enabled(status: RecordStatus) -> bool {
 }
 
 /// Draw Pause/Resume. Returns whether the take changed state this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
+pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, ui_caller: bool) -> bool {
     let button = ui.add_enabled(enabled(rec.status), egui::Button::new(RichText::new(label(rec.status)).size(13.0)).frame(false));
     if !button.clicked() {
         return false;
     }
-    match rec.status {
-        RecordStatus::Recording => rec.pause(show, now),
-        RecordStatus::Paused => rec.resume(show, now),
+    let cmd = match rec.status {
+        RecordStatus::Recording => super::super::RecordControl::Pause,
+        RecordStatus::Paused => super::super::RecordControl::Resume,
         RecordStatus::Idle => return false,
-    }
-    true
+    };
+    super::record::ui_control(show, rec, cmd, now, ui_caller)
 }
 
 #[cfg(test)]

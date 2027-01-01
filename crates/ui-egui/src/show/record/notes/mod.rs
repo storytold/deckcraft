@@ -107,11 +107,14 @@ pub(super) fn ui(
     // Follow the slide and the view even while the pane is hidden: the Teleprompter overlay
     // stays active and must not keep the previous slide's scroll offset.
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    // A new presentation can reuse the old slide id, so the document counts too.
-    if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
+    let slide_instance = doc.slides.get(slide).map(|s| s.instance_id());
+    // A new presentation can reuse the old slide id, and undo/new can reuse it within a deck.
+    if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) || rec.notes_edit.instance.is_some_and(|inst| Some(inst) != slide_instance)
+    {
         match edit::flush(app, rec, slide) {
             Ok(()) => {
                 rec.notes_edit.reset_in(uid, slide_id);
+                rec.notes_edit.instance = slide_instance;
                 rec.notes_scroll = 0.0;
                 rec.teleprompter.rewind();
             }
@@ -144,8 +147,9 @@ pub(super) fn ui(
         let mut row = ui.new_child(UiBuilder::new().max_rect(band).layout(egui::Layout::left_to_right(egui::Align::Center)));
         row.visuals_mut().override_text_color = Some(Color32::from_rgb(240, 156, 120));
         row.label(RichText::new(format!("{}: {error}", tl!("Notes"))).size(12.0));
-        if row.button("Discard draft").clicked() {
+        if row.button(crate::tl!("Discard draft")).clicked() {
             rec.notes_edit.reset_in(uid, slide_id);
+            rec.notes_edit.instance = slide_instance;
         }
         body_rect.min.y += band_h + 2.0;
         if body_rect.height() < 1.0 {

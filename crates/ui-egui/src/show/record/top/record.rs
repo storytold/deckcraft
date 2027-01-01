@@ -2,40 +2,59 @@
 use egui::{RichText, Ui};
 
 use super::super::{RecordStatus, RecordView};
-use super::RED;
 use crate::show::Show;
 
 /// The button's face. Idle offers a new take; a running or paused take offers Stop, so a pause
 /// never leaves the red button looking like it would start a second recording.
 pub(super) fn label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "● Record",
-        RecordStatus::Recording | RecordStatus::Paused => "■ Stop",
+        RecordStatus::Idle => crate::tl!("● Record"),
+        RecordStatus::Recording | RecordStatus::Paused => crate::tl!("■ Stop"),
     }
 }
 
 /// What the button will do, for the hover text.
 fn hint(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "Start recording",
-        RecordStatus::Recording | RecordStatus::Paused => "Stop recording",
+        RecordStatus::Idle => crate::tl!("Start recording"),
+        RecordStatus::Recording | RecordStatus::Paused => crate::tl!("Stop recording"),
     }
 }
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
-    let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
+pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, ui_caller: bool) -> bool {
+    let enabled = !rec.awaiting_retry;
+    let button = ui.add_enabled(enabled, egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(super::RED_TEXT)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = match rec.status {
-        RecordStatus::Idle => "Record",
-        RecordStatus::Recording | RecordStatus::Paused => "Stop",
+        RecordStatus::Idle => crate::tl!("Record"),
+        RecordStatus::Recording | RecordStatus::Paused => crate::tl!("Stop"),
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    if button.on_hover_text(hint(rec.status)).clicked() {
-        rec.toggle_record(show, now);
+    let detail = if rec.awaiting_retry { crate::tl!("End the show to retry saving, or discard the retained take first") } else { hint(rec.status) };
+    if button.on_hover_text(detail).clicked() && enabled {
+        ui_control(show, rec, super::super::RecordControl::Toggle, now, ui_caller);
         return true;
     }
     false
+}
+
+/// Apply a Record control from the toolbar/shortcuts through the shared window-only guard.
+pub(super) fn ui_control(show: &mut Show, rec: &mut RecordView, cmd: super::super::RecordControl, now: f64, ui_caller: bool) -> bool {
+    if !ui_caller && super::super::protected_take(show, rec, cmd) {
+        return false;
+    }
+    match cmd {
+        super::super::RecordControl::Toggle => rec.toggle_record(show, now),
+        super::super::RecordControl::Pause => rec.pause(show, now),
+        super::super::RecordControl::Resume => rec.resume(show, now),
+        super::super::RecordControl::Stop => rec.stop(show, now),
+        super::super::RecordControl::Reset => rec.reset(now),
+        super::super::RecordControl::Undo => {
+            rec.undo(now);
+        }
+    }
+    true
 }
 
 #[cfg(test)]

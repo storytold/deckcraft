@@ -22,6 +22,10 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, sco
     if !app.session.ui_caller() && app.show.as_ref().is_some_and(Show::has_unsaved_take) {
         return Err("End the show from the DeckCraft window to save its recording".into());
     }
+    // Close and Quit save or discard a user's take and presentations: only the window may ask.
+    if !app.session.ui_caller() {
+        return Err("Close and Quit must be answered from the DeckCraft window".into());
+    }
     // A screen take is not part of the document until it is inserted: wait for it to finish
     // before closing the presentation or quitting.
     let active_uid = app.session.active().map(|d| d.uid);
@@ -72,11 +76,19 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
             app.dialogs.closing = Some(closing);
             return;
         };
-        closing.asked = false;
-        match answer.ok() {
-            Some(answer) if answer.apply_to_all => closing.guard.answer_all(answer.answer),
-            Some(answer) => closing.guard.answer(answer.answer),
-            None => closing.guard.answer(CloseAnswer::Cancel),
+        // Only a window answer may act on the user's take and presentations: an automation
+        // answer is ignored and the prompt stays up.
+        if !closing.window_owned || closing.automation_answer {
+            closing.automation_answer = false;
+            closing.asked = false;
+            closing.guard.current().copied().map_or(GuardStep::Finished, GuardStep::Ask)
+        } else {
+            closing.asked = false;
+            match answer.ok() {
+                Some(answer) if answer.apply_to_all => closing.guard.answer_all(answer.answer),
+                Some(answer) => closing.guard.answer(answer.answer),
+                None => closing.guard.answer(CloseAnswer::Cancel),
+            }
         }
     } else {
         closing.guard.current().copied().map_or(GuardStep::Finished, GuardStep::Ask)
@@ -315,7 +327,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
 pub(crate) struct Closing {
     guard: CloseGuard<u64>,
     scope: CloseScope,
-    asked: bool,
+    pub(crate) asked: bool,
     pending_uid: Option<u64>,
     /// The document state the pending save serialized: its outcome covers that state, not a later edit.
     pending_snapshot: Option<Arc<Presentation>>,
@@ -332,6 +344,10 @@ pub(crate) struct Closing {
     /// the outcome. The saved snapshot decides whether the result covers what the guard asked for.
     completion: Option<(u64, Option<Arc<Presentation>>, SaveOutcome)>,
     reason: Option<String>,
+    /// Whether the window (not automation) opened the prompt.
+    window_owned: bool,
+    /// Set when automation answered the closing prompt directly; the pump ignores it.
+    pub(crate) automation_answer: bool,
     /// Quit's settled answers, each for the document state it was given for.
     answered: Vec<Answered>,
 }
@@ -371,6 +387,8 @@ impl SlideApp {
             paused_capture: None,
             completion: None,
             reason: None,
+            window_owned: self.session.ui_caller(),
+            automation_answer: false,
             answered: Vec::new(),
         });
     }

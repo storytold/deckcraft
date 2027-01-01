@@ -102,6 +102,13 @@ pub(crate) struct RecordView {
     pub(super) pending: Option<RecordCommand>,
     /// A take has started in this view, so leaving it should save the recording.
     pub(crate) captured: bool,
+    /// A rejected take's buffers are retained for another End attempt: starting a new take would
+    /// clear them, so Record is refused until saving succeeds or the user discards the take.
+    pub(crate) awaiting_retry: bool,
+    /// Whether the current start/resume may open the microphone (window-initiated only).
+    pub(crate) mic_authorized: bool,
+    /// The Discard take button asked for the retained take to be thrown away.
+    pub(crate) pending_discard: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
     pub(super) close_confirm: bool,
     /// The last capture state announced to assistive tools.
@@ -136,6 +143,9 @@ impl Default for RecordView {
             camera_preview: false,
             pending: None,
             captured: false,
+            awaiting_retry: false,
+            mic_authorized: true,
+            pending_discard: false,
             close_confirm: false,
             announced_status: None,
             announced_mic_error: None,
@@ -150,6 +160,22 @@ impl RecordView {
     /// Capture time so far. A view opens with a paused clock, so nothing is counted until Record.
     pub(super) fn elapsed(&self, now: f64) -> f64 {
         self.timer.elapsed(now)
+    }
+
+    /// The status `record.*` commands return to a control client.
+    pub(crate) fn state_json(&self, slide: usize, now: f64) -> serde_json::Value {
+        let status = match self.status {
+            RecordStatus::Idle => "idle",
+            RecordStatus::Recording => "recording",
+            RecordStatus::Paused => "paused",
+        };
+        serde_json::json!({
+            "status": status,
+            "captured": self.captured,
+            "awaitingRetry": self.awaiting_retry,
+            "elapsed": self.elapsed(now),
+            "slide": slide,
+        })
     }
 
     /// The deck's timed length, or zero when no slide carries a recorded advance.
@@ -172,12 +198,27 @@ impl RecordView {
     /// Start capturing from `now`. The slide clocks restart so the first recorded timing does not
     /// include the time spent looking at the view before Record was pressed.
     pub(super) fn start(&mut self, show: &mut Show, now: f64) {
+        // A retained rejected take owns the only unsaved copy of the recording: starting a new
+        // take would clear its timings, ink, laser traces and narration.
+        if self.awaiting_retry {
+            return;
+        }
         self.status = RecordStatus::Recording;
         self.timer = PresenterTimer::start(now);
         self.undo_elapsed = None;
         self.captured = true;
         self.ink.active = false;
         show.begin_recording(now);
+    }
+
+    /// Explicitly throw away a retained rejected take's buffers so a new take can start.
+    pub(crate) fn discard(&mut self, show: &mut Show) {
+        show.discard_take();
+        self.captured = false;
+        self.awaiting_retry = false;
+        self.pending_discard = false;
+        self.status = RecordStatus::Idle;
+        self.ink.active = false;
     }
 
     /// Hold the capture clock. The slide clock is held by the show's pause bookkeeping.
@@ -257,6 +298,109 @@ impl RecordView {
             || bottom_rect(full, top).contains(pos)
             || self.overlay.is_some_and(|r| r.contains(pos))
     }
+}
+
+/// The `record.*` control commands applied immediately with the same lifecycle hooks as the
+/// Record buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordControl {
+    Toggle,
+    Pause,
+    Resume,
+    Stop,
+    Reset,
+    Undo,
+}
+
+/// Whether `cmd` changes a user-owned take, which only the DeckCraft window may control.
+pub(super) fn protected_take(show: &Show, rec: &RecordView, cmd: RecordControl) -> bool {
+    let live_mic_take = rec.status != RecordStatus::Idle && (show.mic_ok || show.mic_tried || rec.devices.mic.status == devices::DeviceStatus::On);
+    let stopped_unsaved_take = rec.status == RecordStatus::Idle && (rec.captured || rec.awaiting_retry);
+    let protected_live_take = rec.mic_authorized && live_mic_take;
+    let protected_stopped_take = rec.mic_authorized && stopped_unsaved_take;
+    match cmd {
+        RecordControl::Pause | RecordControl::Resume | RecordControl::Stop => protected_live_take,
+        RecordControl::Toggle => protected_live_take || protected_stopped_take,
+        RecordControl::Reset | RecordControl::Undo => false,
+    }
+}
+
+/// Apply a control-channel `record.*` transition immediately on the current clock, finalizing
+/// the segment before replying and opening the microphone only for window-initiated starts.
+pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordControl, now: f64) -> Result<serde_json::Value, String> {
+    if !show.record || show.recording_preview {
+        return Err("the Record view is not open".into());
+    }
+    let ui_caller = app.session.ui_caller();
+    if ui_caller {
+        devices::connect(&mut show.record_view, &app.services, &app.session.screen);
+    } else {
+        let mic = &mut show.record_view.devices.mic;
+        if app.services.mic.is_none() {
+            mic.status = devices::DeviceStatus::Unavailable;
+        } else if mic.status == devices::DeviceStatus::Unavailable && !mic.failed {
+            mic.status = devices::DeviceStatus::Off;
+        }
+        devices::connect_screen(&mut show.record_view, &app.session.screen);
+    }
+    if !ui_caller && protected_take(show, &show.record_view, cmd) {
+        return Err("The DeckCraft window must pause, resume or stop its own recording take".into());
+    }
+    let doc = show
+        .doc_uid
+        .and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid))
+        .map(|d| d.doc.clone())
+        .or_else(|| app.session.active().map(|d| d.doc.clone()))
+        .ok_or_else(|| "no presentation open".to_string())?;
+    let was_recording = show.record_view.status == RecordStatus::Recording;
+    let was_idle = show.record_view.status == RecordStatus::Idle;
+    let mut rec = std::mem::take(&mut show.record_view);
+    match cmd {
+        RecordControl::Toggle => rec.toggle_record(show, now),
+        RecordControl::Pause => rec.pause(show, now),
+        RecordControl::Resume => rec.resume(show, now),
+        RecordControl::Stop => rec.stop(show, now),
+        RecordControl::Reset => rec.reset(now),
+        RecordControl::Undo => {
+            rec.undo(now);
+        }
+    }
+    if rec.status == RecordStatus::Recording && !was_recording {
+        rec.mic_authorized = ui_caller;
+    }
+    show.record_view = rec;
+    if was_idle && show.record_view.status == RecordStatus::Recording {
+        // A new take owns the slide it starts on, whichever path started it.
+        show.remember_slide(&doc, show.state.slide);
+    }
+    if was_recording && show.record_view.status != RecordStatus::Recording {
+        if show.mic_tried
+            && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+        {
+            show.mic_error = Some(e);
+        }
+        if show.mic_tried {
+            take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
+            app.stop_mic();
+            show.mic_ok = false;
+        }
+        show.stash_ink(&doc, show.state.slide, true, now);
+        show.stash_laser(show.state.slide, true, now);
+        show.end_take_timing(now);
+    }
+    if ui_caller
+        && show.record_view.mic_authorized
+        && show.record_view.status == RecordStatus::Recording
+        && show.record_view.devices.mic.status == devices::DeviceStatus::On
+        && !show.mic_tried
+    {
+        super::start_show_mic(&mut app.services.mic, show);
+        if !show.mic_ok {
+            show.record_view.devices.mic.status = devices::DeviceStatus::Unavailable;
+            show.record_view.devices.mic.failed = true;
+        }
+    }
+    Ok(show.record_view.state_json(show.state.slide, now))
 }
 
 /// Where every section lives on screen this frame.
@@ -349,6 +493,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;
+    if rec.pending_discard {
+        rec.discard(show);
+    }
     if was_idle && rec.status == RecordStatus::Recording {
         // A new take owns slide ids from now on: seed the slide it starts on.
         show.remember_slide(doc, show.state.slide);

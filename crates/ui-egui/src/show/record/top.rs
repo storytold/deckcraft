@@ -31,6 +31,8 @@ pub(super) struct Out {
 const FG: Color32 = Color32::from_gray(226);
 const DIM: Color32 = Color32::from_gray(150);
 const RED: Color32 = Color32::from_rgb(224, 62, 62);
+/// Text needs 4.5:1 on the `(30, 30, 34)` toolbar; the darker dot colour is too low for labels.
+const RED_TEXT: Color32 = Color32::from_rgb(255, 130, 130);
 
 /// What a top-bar shortcut asks for. Kept apart from the widgets so the mapping is testable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +107,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
                     export::request(rec);
-                    app.notify("Export is waiting for the recording pipeline.");
+                    app.notify(crate::tl!("Export did not run: the recording export pipeline is not wired yet."));
                 }
             }
         }
@@ -134,9 +136,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let mut right1_ui = ui.new_child(UiBuilder::new().max_rect(right1).layout(EguiLayout::right_to_left(Align::Center)));
     right1_ui.spacing_mut().item_spacing.x = 6.0;
     right1_ui.visuals_mut().override_text_color = Some(FG);
-    pause::ui(&mut right1_ui, show, rec, now);
-    record::ui(&mut right1_ui, show, rec, now);
-    reset::ui(&mut right1_ui, rec, now);
+    let ui_caller = app.session.ui_caller();
+    pause::ui(&mut right1_ui, show, rec, now, ui_caller);
+    record::ui(&mut right1_ui, show, rec, now, ui_caller);
+    if rec.awaiting_retry {
+        if button(&mut right1_ui, crate::tl!("Discard take"), true)
+            .on_hover_text(crate::tl!("Throw away the retained recording that could not be saved; nothing from that failed save was kept"))
+            .clicked()
+        {
+            rec.pending_discard = true;
+        }
+    }
+    reset::ui(&mut right1_ui, rec, now, ui_caller);
 
     // Row 2 right-hand group: Export, More and the device controls. The long device labels fit
     // their own row even at the minimum window width.
@@ -144,7 +155,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     right2_ui.spacing_mut().item_spacing.x = 6.0;
     right2_ui.visuals_mut().override_text_color = Some(FG);
     if export::ui(&mut right2_ui, rec) {
-        app.notify("Export is waiting for the recording pipeline.");
+        app.notify(crate::tl!("Export did not run: the recording export pipeline is not wired yet."));
     }
     more::ui(&mut right2_ui, rec, now);
     if devices::screen_button(&mut right2_ui, rec, now) {
@@ -183,7 +194,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         value: Some(elapsed),
         ..egui::WidgetInfo::new(egui::Role::Timer)
     });
-    let status_text = status_label(rec.status);
+    let status_text = if rec.awaiting_retry { crate::tl!("Retained") } else { status_label(rec.status) };
     painter.text(egui::pos2(row2.min.x + 2.0, row2.max.y - 4.0), egui::Align2::LEFT_BOTTOM, status_text, theme::font(10.0), FG);
     // The show never draws the editor's status bar, so a microphone that stopped mid-take and a
     // notes script that could not be saved say why here: the switch alone only reads unavailable

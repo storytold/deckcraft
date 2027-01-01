@@ -24,6 +24,8 @@ use super::RecordView;
 #[derive(Default)]
 pub(crate) struct State {
     pub(super) slide: Option<deckcraft_model::SlideId>,
+    /// The slide instance the draft was written on: slide ids are reused after an undo/new slide.
+    pub(super) instance: Option<u64>,
     /// The presentation the draft was written in. New presentations reuse slide ids, so the id
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
@@ -92,8 +94,15 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     // document holds now. An edited draft is kept until it is saved.
     let stale = !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    if stale || (rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited) {
+    let slide_instance = doc.slides.get(slide).map(|s| s.instance_id());
+    let replaced = rec.notes_edit.instance.is_some_and(|inst| Some(inst) != slide_instance);
+    if rec.notes_edit.slide != slide_id || rec.notes_edit.instance.is_none() {
         rec.notes_edit.slide = slide_id;
+        rec.notes_edit.instance = slide_instance;
+    }
+    if stale || replaced || (rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited) {
+        rec.notes_edit.slide = slide_id;
+        rec.notes_edit.instance = slide_instance;
         rec.notes_edit.draft = Draft::new(&notes);
         // The editor's undo history belongs to the text it just left behind.
         rec.notes_edit.undo_for = None;
@@ -117,7 +126,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
 
     let look = Look { size: rec.notes_px, color: Some(Color32::from_gray(224)) };
     let output = notes_editor(ui, &mut rec.notes_edit.draft, &look, |e| {
-        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text("Click to add notes")
+        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text(crate::tl!("Click to add notes"))
     });
 
     if rec.notes_edit.draft.edited {
@@ -170,6 +179,14 @@ fn save_inner(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<
         },
         None => slide,
     };
+    // A replacement slide can reuse the numeric id: refuse to write the old draft onto it.
+    if let Some(instance) = rec.notes_edit.instance
+        && app.session.documents()[target_idx].doc.slides.get(index).map(|slide| slide.instance_id()) != Some(instance)
+    {
+        let reason = "the slide this note was written on was replaced; discard the draft".to_string();
+        log::warn!("record notes: {reason}");
+        return Err(reason);
+    }
     // A newer edit to the same slide's notes wins: an edited draft may not overwrite it.
     let current = app.session.documents()[target_idx].doc.slides.get(index).map(|slide| slide.notes.clone()).unwrap_or_default();
     if current != rec.notes_edit.draft.base {
@@ -337,7 +354,14 @@ mod tests {
     fn reset_moves_the_draft_to_the_new_slide_and_clears_it() {
         let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
         let mut rec = RecordView {
-            notes_edit: State { slide: Some(first), doc: None, error: None, undo_for: None, draft: Draft::new(&TextBody::from_text("first")) },
+            notes_edit: State {
+                slide: Some(first),
+                instance: None,
+                doc: None,
+                error: None,
+                undo_for: None,
+                draft: Draft::new(&TextBody::from_text("first")),
+            },
             ..Default::default()
         };
 
