@@ -53,6 +53,20 @@ fn split_at(p: &mut Paragraph, at: usize) -> usize {
     p.runs.len()
 }
 
+/// Where the field, equation or break around char `at` starts and ends, when `at` falls inside one:
+/// they are a single thing, so nothing is typed in the middle and deleting a part takes it whole.
+fn around(p: &Paragraph, at: usize) -> (usize, usize) {
+    let mut pos = 0;
+    for r in &p.runs {
+        let end = pos + r.char_len();
+        if r.kind != RunKind::Text && pos < at && at < end {
+            return (pos, end);
+        }
+        pos = end;
+    }
+    (at, at)
+}
+
 /// The explicit run properties in effect at `pos` (the run before the caret, or the end mark).
 pub fn props_at(body: &TextBody, pos: Pos) -> RunProps {
     let (pi, ch) = clamp(body, pos);
@@ -80,6 +94,7 @@ pub fn insert(body: &mut TextBody, pos: Pos, text: &str, props: Option<RunProps>
         body.paragraphs.push(Paragraph::default());
     }
     let (pi0, mut ch) = clamp(body, pos);
+    ch = body.paragraphs.get(pi0).map_or(ch, |p| around(p, ch).1);
     let props = props.unwrap_or_else(|| props_at(body, (pi0, ch)));
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     // Work on the paragraph being edited apart from the body, so each new paragraph is pushed to a
@@ -138,10 +153,12 @@ pub fn delete(body: &mut TextBody, a: Pos, b: Pos) -> Pos {
     if body.paragraphs.is_empty() {
         return (0, 0);
     }
-    let (s, e) = order(clamp(body, a), clamp(body, b));
+    let (mut s, mut e) = order(clamp(body, a), clamp(body, b));
     if s == e {
         return s;
     }
+    s.1 = body.paragraphs.get(s.0).map_or(s.1, |p| around(p, s.1).0);
+    e.1 = body.paragraphs.get(e.0).map_or(e.1, |p| around(p, e.1).1);
     if s.0 == e.0 {
         if let Some(p) = body.paragraphs.get_mut(s.0) {
             let end_props = props_of_range(p, s.1);
@@ -265,6 +282,7 @@ pub fn slice(body: &TextBody, a: Pos, b: Pos) -> TextBody {
 /// Insert a formatted body at `pos` (paste): first paragraph merges into the current one.
 pub fn insert_body(body: &mut TextBody, pos: Pos, src: &TextBody) -> Pos {
     let mut caret = clamp(body, pos);
+    caret.1 = body.paragraphs.get(caret.0).map_or(caret.1, |p| around(p, caret.1).1);
     // Plain text runs go straight in at the run index after the previous one and the paragraph is
     // normalized once, not rescanned and merged for every source run.
     let mut next: Option<usize> = None;
@@ -608,6 +626,31 @@ mod tests {
         assert_eq!(change_case_parts(&["ΟΣ", "\u{301}", "Α"], "lower"), ["οσ", "\u{301}", "α"]);
         assert_eq!(change_case_parts(&["", "", ""], "lower"), ["", "", ""]);
         assert!(change_case_parts(&[], "lower").is_empty());
+    }
+
+    /// A slide number "12": typed letters go after it in order, and deleting any of it takes it all.
+    #[test]
+    fn a_field_is_one_thing() {
+        let field = || {
+            let mut body = TextBody::from_text("12");
+            body.paragraphs[0].runs[0].kind = RunKind::Field { field: "slidenum".into() };
+            body
+        };
+        let mut b = field();
+        let mut c = (0, 1);
+        for letter in ["a", "b", "c"] {
+            c = insert(&mut b, c, letter, None);
+        }
+        assert_eq!((b.text().as_str(), c), ("12abc", (0, 5)));
+        let mut b = field();
+        assert_eq!(insert_body(&mut b, (0, 1), &TextBody::from_text("ab\nc")), (1, 1));
+        assert_eq!(b.text(), "12ab\nc");
+        // Backspace after it, Delete before it.
+        for (from, to) in [((0, 1), (0, 2)), ((0, 0), (0, 1))] {
+            let mut b = field();
+            assert_eq!(delete(&mut b, from, to), (0, 0));
+            assert_eq!(b.text(), "");
+        }
     }
 
     #[test]
