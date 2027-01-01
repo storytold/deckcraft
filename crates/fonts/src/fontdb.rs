@@ -591,6 +591,14 @@ const SYSTEM_FALLBACKS: &[&str] = &[
     "Noto Color Emoji",
 ];
 
+/// The font macOS has for characters no other font draws (`LastResort.otf`, and Unicode's own): it
+/// maps them all, to a box for their block.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_last_resort(family: &str) -> bool {
+    let name = family.trim_start_matches('.').replace(' ', "");
+    name.get(..10).is_some_and(|start| start.eq_ignore_ascii_case("LastResort"))
+}
+
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 const OUTLINE_CACHE_MAX: usize = 50_000;
 /// Most path elements one glyph outline may expand to. Composite and `VARC` glyphs can draw a
@@ -1540,7 +1548,7 @@ impl FontDb {
         // a collection or variable font's data instead of reading it once per named instance.
         let mut previous_bytes = None;
         for info in candidates {
-            if info.file_bytes.is_some_and(|size| size > max_bytes) {
+            if info.file_bytes.is_some_and(|size| size > max_bytes) || is_last_resort(&info.family) {
                 continue;
             }
             let Ok(data) = self.catalog.load(info) else { continue };
