@@ -7,8 +7,8 @@ use crate::show::Show;
 /// The button's face. A paused take offers Resume; otherwise the button pauses.
 pub(super) fn label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Paused => "Resume",
-        RecordStatus::Idle | RecordStatus::Recording => "Pause",
+        RecordStatus::Paused => crate::tl!("Resume"),
+        RecordStatus::Idle | RecordStatus::Recording => crate::tl!("Pause"),
     }
 }
 

@@ -443,8 +443,12 @@ impl MatteService for Service {
             None => return Err(MatteError::Unavailable("worker did not start".into())),
         };
         // The worker's own load failed: say so in the model state, and keep the error on the
-        // worker so the 191 MB file is not re-verified on every frame.
-        if let Err(MatteError::Unavailable(detail)) = &result {
+        // worker so the 191 MB file is not re-verified on every frame. A sticky repair-job error
+        // already published by `poll_job` wins, as in `refresh`, so processing another frame does
+        // not replace it with the older worker error.
+        if let Err(MatteError::Unavailable(detail)) = &result
+            && !self.job_failed
+        {
             if let ModelState::Ready { root, .. } = &self.state {
                 self.failed_load_path = Some(deckcraft_matte::manifest::MANIFEST.path_in(root));
                 self.failed_load_identity = self.worker_identity;

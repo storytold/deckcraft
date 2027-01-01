@@ -237,9 +237,8 @@ impl SlideApp {
                                 if show.mic_tried {
                                     self.stop_mic();
                                 }
-                                self.media.stop_owned(crate::media::Owner::Show);
-                                show.held_media = true;
-                                show.hold_after_failed_close(show.close_time());
+                                let now = show.close_time();
+                                crate::show::hold_recording_media(self, &mut show, now);
                                 let msg = crate::show::HELD_CLOSE.to_string();
                                 show.set_record_notice(&msg);
                                 self.show = Some(show);
@@ -285,9 +284,8 @@ impl SlideApp {
                                 if show.mic_tried {
                                     self.stop_mic();
                                 }
-                                self.media.stop_owned(crate::media::Owner::Show);
-                                show.held_media = true;
-                                show.hold_after_failed_close(show.close_time());
+                                let now = show.close_time();
+                                crate::show::hold_recording_media(self, &mut show, now);
                                 let msg = crate::show::HELD_CLOSE.to_string();
                                 show.set_record_notice(&msg);
                                 self.show = Some(show);

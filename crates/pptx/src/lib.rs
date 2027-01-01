@@ -494,7 +494,11 @@ const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed"
 
 fn collect_cameos(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo)>) {
     assign_spids(shapes, |spid, s| {
-        if let Some(c) = s.cameo.clone() {
+        // Only a picture is a Cameo: a connector or shape converted from one can retain the
+        // metadata, and patching its spid would hit the next picture's `p:cNvPicPr`.
+        if s.is_cameo()
+            && let Some(c) = s.cameo.clone()
+        {
             out.push((spid, c));
         }
     });

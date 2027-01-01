@@ -80,7 +80,7 @@ alignment runs once per transition (#67), and the decoders run in software.
 | 2026-10-14 | minor | A two-finger twist on the trackpad rotates the selected shapes, as one undo step. Pinch-zoom is unchanged |
 | 2026-10-14 | minor | A sideways trackpad swipe turns the page in Normal view (when the slide fits) and in the show. Pinch-zoom is unchanged |
 | 2026-10-14 | minor | Pen pressure scales ink width; tilt, pinch zoom and trackpad gestures remain (estimate 3–6 h → 2–5 h) |
-| 2026-11-03 | minor | Record ▸ Audio records from the default microphone and inserts the take as a WAV on the slide where recording started, beside Record Slide Show's per-slide narration. The macOS bundle declares microphone use and the hardened runtime grants audio input |
+| 2026-11-03 | minor | The Record ▸ Audio capture/insert helper records from the default microphone and inserts the take as a WAV on the slide where recording started, beside Record Slide Show's per-slide narration; the ribbon does not expose it in this revision. The macOS bundle declares microphone use and the hardened runtime grants audio input |
 | 2026-10-14 | minor | Record Slide Show captures the default microphone |
 | 2026-10-12 | minor | IME input methods (#101) |
 | 2026-10-10 | major | Created: rendering, media, displays, input and performance against PowerPoint 16.113 |

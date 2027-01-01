@@ -93,9 +93,9 @@ fn a_queued_dialog_keeps_the_deck_that_resolved_its_ids() {
     // The request is queued for deck A, and deck B becomes active before the pump opens it.
     h.state_mut().run("shape.sizePosition", json!({"ids": [id], "lockAspect": true})).unwrap();
     h.state_mut().session.execute("file.new", &json!({})).unwrap();
-    let other = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 50.0, 200.0, 100.0]})).unwrap()["id"]
-        .as_u64()
-        .unwrap();
+    // Different geometry from deck A's shape, so a wrong-deck write would be visible.
+    let other =
+        h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 20.0, 60.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
     h.state_mut().session.execute("edit.select", &json!({"ids": []})).unwrap();
     h.run_steps(2);
     assert_ne!(h.state().session.active().unwrap().uid, deck_a, "deck B is active when the dialog opens");

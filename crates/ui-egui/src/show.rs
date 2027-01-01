@@ -2098,7 +2098,7 @@ pub(crate) const HELD_CLOSE: &str = "Could not save the take to disk; close is h
 /// Hold Show-owned media with a failed close: the take's clock stops, so the Show's media stops
 /// with it. A Record view that can resume the take keeps the paused voices and their playback
 /// generations, so Resume continues exactly those; without one the media is stopped.
-fn hold_recording_media(app: &mut SlideApp, show: &mut Show, now: f64) {
+pub(crate) fn hold_recording_media(app: &mut SlideApp, show: &mut Show, now: f64) {
     let resumable = show.record && matches!(show.record_view.status, record::RecordStatus::Recording | record::RecordStatus::Paused);
     if resumable {
         let held = app.media.pause_show_playing();

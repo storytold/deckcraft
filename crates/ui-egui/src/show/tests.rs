@@ -2708,17 +2708,17 @@ fn a_failed_take_batch_keeps_the_original_recording() {
         json!({"id": "show.clearRecording", "params": {"scope": "current", "index": 0, "cameo": false}}),
         json!({"id": "show.thisCommandDoesNotExist", "params": {}}),
     ];
-    {
+    let slot = {
         let mut pending = super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending.clear();
         pending.push(commands.clone());
-    }
-    show.detached_pending = Some(0);
+        pending.len() - 1
+    };
+    show.detached_pending = Some(slot);
     let failed = super::run_take_batch(&mut app, &mut show, &commands);
     assert!(!failed.is_empty(), "the batch failed: {failed:?}");
     assert_eq!(strokes(&app), 1, "the original recording is untouched");
-    assert_eq!(show.detached_pending, Some(0), "a failed preflight keeps the pending take");
-    assert!(!super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
+    assert_eq!(show.detached_pending, Some(slot), "a failed preflight keeps the pending take");
+    assert!(!super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot].is_empty(), "and its payload");
     // The cleanup command does clear the recording when the batch itself succeeds, and a clean
     // commit clears the pending recovery slot.
     let cleared = super::run_take_batch(
@@ -2729,8 +2729,8 @@ fn a_failed_take_batch_keeps_the_original_recording() {
     assert!(cleared.is_empty(), "{cleared:?}");
     assert_eq!(strokes(&app), 0, "the recording is cleared by a batch that succeeds");
     assert_eq!(show.detached_pending, None, "a clean commit clears the pending slot");
-    assert!(super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
-    super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    assert!(super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot].is_empty(), "and its payload");
+    super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot].clear();
 }
 
 /// A replacement command that cannot allocate an id fails preflight: the batch's earlier cleanup
@@ -2773,24 +2773,24 @@ fn an_exhausted_id_space_leaves_a_take_batch_unapplied() {
 fn a_failed_commit_keeps_the_pending_take() {
     let doc = deckcraft_model::Presentation::default();
     let mut show = Show::new(&doc, 0, false, false);
-    {
+    let slot = {
         let mut pending = super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending.clear();
         pending.push(vec![json!({"id": "transition.timing", "params": {}})]);
-    }
-    show.detached_pending = Some(0);
+        pending.len() - 1
+    };
+    show.detached_pending = Some(slot);
     let failed = super::take_batch_result(&mut show, Ok(json!({"ran": 1, "failed": ["ink.stroke: no id space"]})));
     assert_eq!(failed, vec!["ink.stroke: no id space"]);
-    assert_eq!(show.detached_pending, Some(0), "a failed commit keeps the pending slot");
-    assert!(!super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
+    assert_eq!(show.detached_pending, Some(slot), "a failed commit keeps the pending slot");
+    assert!(!super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot].is_empty(), "and its payload");
     let failed = super::take_batch_result(&mut show, Err("engine refused".into()));
     assert_eq!(failed, vec!["engine refused"]);
-    assert_eq!(show.detached_pending, Some(0), "an engine refusal keeps the pending slot too");
+    assert_eq!(show.detached_pending, Some(slot), "an engine refusal keeps the pending slot too");
     let failed = super::take_batch_result(&mut show, Ok(json!({"ran": 1, "failed": []})));
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(show.detached_pending, None, "a clean commit clears the pending slot");
-    assert!(super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0].is_empty(), "and its payload");
-    super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    assert!(super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot].is_empty(), "and its payload");
+    super::PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[slot].clear();
 }
 
 /// A generic `show.end` while the window is hidden includes the quiet interval since the last

@@ -108,6 +108,8 @@ struct FxSource<'a> {
     fill_alpha: Option<f64>,
     outline: Option<Caster<'a>>,
     content: Option<&'a deckcraft_model::style::PictureFill>,
+    /// A live Cameo's camera frame, used instead of the saved picture by the shadow and reflection.
+    frame: Option<&'a crate::Image>,
     m: Affine,
     w: f64,
     h: f64,
@@ -720,7 +722,8 @@ impl Renderer {
                 let outside = if border_outside(is_pic, effects.as_ref()) { outside_line(line, lw) } else { None };
                 Caster { line: outside.map_or(std::borrow::Cow::Borrowed(line), std::borrow::Cow::Owned), ph: line_ph, alpha: a, base, rel }
             });
-            self.effects_below(ctx, rctx, e, fx_ph, FxSource { geo, fill, fill_alpha, outline, content: content.as_ref(), m, w, h });
+            let frame = d.f.opts.camera_frames.iter().find(|(id, _)| *id == s.id).map(|(_, frame)| *frame);
+            self.effects_below(ctx, rctx, e, fx_ph, FxSource { geo, fill, fill_alpha, outline, content: content.as_ref(), frame, m, w, h });
         }
     }
 
@@ -1150,7 +1153,7 @@ impl Renderer {
     }
 
     fn effects_below(&mut self, ctx: &mut RenderContext, rctx: &Ctx, e: &Effects, ph: Option<Rgba>, src: FxSource) {
-        let FxSource { geo, fill, fill_alpha, outline, content, m, w, h } = src;
+        let FxSource { geo, fill, fill_alpha, outline, content, frame, m, w, h } = src;
         let silhouette = {
             let mut p = BezPath::new();
             for sp in &geo.paths {
@@ -1178,7 +1181,11 @@ impl Renderer {
                 // shape, recoloured to the shadow colour.
                 Some(pf) => {
                     ctx.push_clip_layer(&silhouette);
-                    paint::picture(ctx, rctx.pres, pf, Rect::new(0.0, 0.0, w, h), sm, None);
+                    if let Some(frame) = frame {
+                        paint::picture_frame(ctx, frame, pf, Rect::new(0.0, 0.0, w, h), sm);
+                    } else {
+                        paint::picture(ctx, rctx.pres, pf, Rect::new(0.0, 0.0, w, h), sm, None);
+                    }
                     // Drawing the picture leaves its own pixel transform set: back to the shape's,
                     // or the recolouring below covers only part of a large picture's shadow.
                     ctx.set_transform(sm);
@@ -1257,7 +1264,11 @@ impl Renderer {
                 // A picture reflects its pixels (it has no fill of its own).
                 Some(pf) => {
                     ctx.push_clip_layer(&silhouette);
-                    paint::picture(ctx, rctx.pres, pf, Rect::new(0.0, 0.0, w, h), mm, None);
+                    if let Some(frame) = frame {
+                        paint::picture_frame(ctx, frame, pf, Rect::new(0.0, 0.0, w, h), mm);
+                    } else {
+                        paint::picture(ctx, rctx.pres, pf, Rect::new(0.0, 0.0, w, h), mm, None);
+                    }
                     ctx.pop_layer();
                 }
                 None => {

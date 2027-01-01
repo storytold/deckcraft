@@ -1654,8 +1654,12 @@ fn reset_cameo(s: &mut Session, p: &Value) -> Result<Value> {
                     media.push(m);
                 }
                 c.live = true;
-                let xfrm = sh.xfrm.unwrap_or_default();
-                sh.xfrm = Some(Xfrm { rot: xfrm.rot, flip_h: xfrm.flip_h, flip_v: xfrm.flip_v, ..default });
+                // A locked Cameo keeps its geometry, as `shape.lock` promises; the recording reset
+                // still applies.
+                if !sh.locked {
+                    let xfrm = sh.xfrm.unwrap_or_default();
+                    sh.xfrm = Some(Xfrm { rot: xfrm.rot, flip_h: xfrm.flip_h, flip_v: xfrm.flip_v, ..default });
+                }
                 n = n.saturating_add(1);
             }
             if n > 0 {
@@ -2587,6 +2591,20 @@ mod tests {
         let v = s.execute("show.resetCameo", &json!({"scope": "current"})).unwrap();
         assert_eq!((v["reset"].as_u64(), v["slides"].as_u64()), (Some(0), Some(0)));
         assert!(s.execute("show.resetCameo", &json!({"scope": "all", "index": 99})).is_err());
+    }
+
+    #[test]
+    fn reset_cameo_keeps_a_locked_cameos_placement() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let id = s.execute("insert.cameo", &json!({"slide": 0})).unwrap();
+        let id = ShapeId(id["id"].as_u64().unwrap() as u32);
+        s.execute("shape.setBounds", &json!({"x": 20.0, "y": 30.0, "w": 220.0, "h": 160.0, "ids": [id.0]})).unwrap();
+        let moved = doc_shape(&s, id).and_then(|sh| sh.xfrm);
+        s.execute("shape.lock", &json!({"locked": true, "ids": [id.0]})).unwrap();
+        let v = s.execute("show.resetCameo", &json!({"scope": "current"})).unwrap();
+        assert_eq!(v["reset"].as_u64(), Some(1), "{v}");
+        assert_eq!(doc_shape(&s, id).and_then(|sh| sh.xfrm), moved, "a locked Cameo keeps its placement");
     }
 
     #[test]

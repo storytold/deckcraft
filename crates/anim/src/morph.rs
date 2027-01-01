@@ -460,6 +460,16 @@ fn split_ink_fragments(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape,
     let (ShapeKind::Ink { strokes: os }, ShapeKind::Ink { strokes: ns }) = (&old.kind, &new.kind) else {
         return Vec::new();
     };
+    // Stroke-free templates of both sides, cloned once per fragment: a fragment must not clone
+    // the complete stroke vectors only to discard them.
+    let bare = |s: &Shape| {
+        let mut template = s.clone();
+        if let ShapeKind::Ink { strokes } = &mut template.kind {
+            strokes.clear();
+        }
+        template
+    };
+    let (old_template, new_template) = (bare(old), bare(new));
     let mut frags: Vec<(Shape, bool)> = Vec::new();
     let mut run: Vec<deckcraft_model::InkStroke> = Vec::new();
     let mut side = false;
@@ -467,7 +477,7 @@ fn split_ink_fragments(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape,
         if run.is_empty() {
             return;
         }
-        let mut shape = if side { old.clone() } else { new.clone() };
+        let mut shape = if side { old_template.clone() } else { new_template.clone() };
         if let ShapeKind::Ink { strokes } = &mut shape.kind {
             *strokes = std::mem::take(run);
         }
@@ -563,6 +573,9 @@ fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> 
             if let ShapeKind::Group { children, .. } = &frag.kind {
                 for c in children.iter().filter(|c| !c.shadow_only) {
                     let mut c = c.clone();
+                    // A nested carrier beside its visible fragments would cast the same children
+                    // twice in an ancestor's shadow pass; keep the carriers in the fragments only.
+                    strip_shadow_carriers(&mut c, 0);
                     // The fragments already hold only the strokes their clock shows: the carrier
                     // casts them all, whatever clock it is resolved under.
                     clear_ink_clock(&mut c);
@@ -586,6 +599,19 @@ fn split_group(old: &Shape, new: &Shape, ink: InkCutoffs) -> Vec<(Shape, bool)> 
         frags.insert(0, (carrier, side));
     }
     frags
+}
+
+/// Remove shadow carriers below `s`, so a carrier copy casts the visible children once.
+fn strip_shadow_carriers(s: &mut Shape, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    if let ShapeKind::Group { children, .. } = &mut s.kind {
+        children.retain(|c| !c.shadow_only);
+        for c in children {
+            strip_shadow_carriers(c, depth + 1);
+        }
+    }
 }
 
 /// Drop the recording clock of the ink in `s` and below, so a shadow silhouette draws every

@@ -40,6 +40,10 @@ pub struct CameraHost {
     frame: Option<Arc<CameraFrame>>,
     /// The uploaded frame's sequence and its texture.
     texture: Option<(u64, TextureHandle)>,
+    /// The editor's greyscale texture of the latest frame, keyed by the frame sequence.
+    gray: Option<(u64, TextureHandle)>,
+    /// The context the last `tick` saw, for building the greyscale texture on demand.
+    ctx: Option<egui::Context>,
     /// The Cameo Preview toggle in the Camera Format tab.
     preview: bool,
     /// The running show's identity and current slide, so a new show — or an explicit jump to a
@@ -74,6 +78,8 @@ impl Default for CameraHost {
             request: CameraRequest::default(),
             frame: None,
             texture: None,
+            gray: None,
+            ctx: None,
             preview: false,
             show_instance: None,
             show_wants: false,
@@ -119,6 +125,32 @@ impl CameraHost {
 
     pub fn texture(&self) -> Option<&TextureHandle> {
         self.texture.as_ref().map(|(_, t)| t)
+    }
+
+    /// The live frame's texture for the editor canvas: greyscale while the editor view is grey,
+    /// the ordinary coloured texture for the slideshow. The frame sequence keys the cache.
+    pub fn editor_texture(&mut self, gray: bool) -> Option<TextureHandle> {
+        if !gray {
+            return self.texture.as_ref().map(|(_, t)| t.clone());
+        }
+        let frame = self.frame.clone()?;
+        let seq = frame.seq;
+        if self.gray.as_ref().is_none_or(|(s, _)| *s != seq) {
+            let mut image = color_image(&frame)?;
+            for px in &mut image.pixels {
+                let l = (0.299 * f32::from(px.r()) + 0.587 * f32::from(px.g()) + 0.114 * f32::from(px.b())).round() as u8;
+                *px = Color32::from_rgba_premultiplied(l, l, l, px.a());
+            }
+            let ctx = self.ctx.as_ref()?;
+            self.gray = Some(match self.gray.take() {
+                Some((_, mut texture)) => {
+                    texture.set(image, TextureOptions::LINEAR);
+                    (seq, texture)
+                }
+                None => (seq, ctx.load_texture("cameo-preview-gray", image, TextureOptions::LINEAR)),
+            });
+        }
+        self.gray.as_ref().map(|(_, t)| t.clone())
     }
 
     /// A sentence for a tooltip or the status bar.
@@ -243,6 +275,7 @@ impl CameraHost {
     /// Drain events and upload the newest frame. Returns a one-shot message for the status bar.
     /// Call once per logic pass; it never blocks.
     pub fn tick(&mut self, ctx: &egui::Context) -> Option<String> {
+        self.ctx = Some(ctx.clone());
         let mut ended = false;
         if let Some(session) = self.session.as_ref() {
             loop {
@@ -286,6 +319,7 @@ impl CameraHost {
             self.session = None;
             self.frame = None;
             self.texture = None;
+            self.gray = None;
             // A terminal end leaves the preview off, not stranded on: the toggle and its tooltip
             // stay honest, and the next click starts a fresh attempt from the off state.
             self.preview = false;
@@ -337,6 +371,7 @@ impl CameraHost {
     fn start(&mut self) {
         self.frame = None;
         self.texture = None;
+        self.gray = None;
         self.status = CameraStatus::Starting;
         let Some(source) = self.source.as_mut() else {
             self.status = CameraStatus::Failed(CameraError::Unsupported);
@@ -364,6 +399,7 @@ impl CameraHost {
         self.status = CameraStatus::Off;
         self.frame = None;
         self.texture = None;
+        self.gray = None;
     }
 
     fn upload(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
@@ -628,7 +664,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         app.camera.over.clear();
         return vec![];
     }
-    let Some(texture) = app.camera.texture().cloned() else { return vec![] };
+    let gray = app.ui.grayscale;
+    let Some(texture) = app.camera.editor_texture(gray) else { return vec![] };
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
