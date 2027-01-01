@@ -1189,6 +1189,45 @@ fn playing_a_custom_show_stays_on_its_slides() {
 }
 
 #[test]
+fn a_slide_listed_twice_in_a_custom_show_is_shown_in_both_places() {
+    use deckcraft_model::text::Action;
+    let mut p = pres(4);
+    // Slides 1, 2, 1, 1, 3.
+    let slides = [1000, 1001, 1000, 1000, 1002].map(SlideId).to_vec();
+    p.custom_shows = vec![CustomShow { name: "Twice".into(), slides }];
+    p.show.custom_show = Some("Twice".into());
+
+    let mut s = ShowState::new(&p);
+    let forward: Vec<_> = (0..5).map(|_| s.next(&p)).collect();
+    assert_eq!(forward, [ShowAction::Slide(1), ShowAction::Slide(0), ShowAction::Slide(0), ShowAction::Slide(2), ShowAction::End]);
+    assert_eq!(s.prev(&p), ShowAction::Slide(2), "back from the end screen");
+    let back: Vec<_> = (0..5).map(|_| s.prev(&p)).collect();
+    assert_eq!(back, [ShowAction::Slide(0), ShowAction::Slide(0), ShowAction::Slide(1), ShowAction::Slide(0), ShowAction::None]);
+
+    // The pointer wheel, links, and the first and last slides keep count too.
+    assert_eq!(s.turn(&p, true, 2), ShowAction::Slide(0));
+    assert_eq!(s.turn(&p, true, 9), ShowAction::Slide(2));
+    assert_eq!(s.turn(&p, true, 1), ShowAction::None);
+    assert_eq!(s.turn(&p, false, 1), ShowAction::Slide(0));
+    assert_eq!(s.follow(&p, &Action::NextSlide, None), LinkJump::Show(ShowAction::Slide(2)));
+    assert_eq!(s.first(&p), ShowAction::Slide(0));
+    assert_eq!(s.peek_next(&p), Some(1));
+    // Jumping to a slide goes to the first place it has.
+    s.last(&p);
+    s.goto(&p, 0);
+    assert_eq!(s.next(&p), ShowAction::Slide(1));
+
+    // A looping show that begins and ends with the same slide goes round both ways.
+    p.custom_shows[0].slides = [1000, 1001, 1000].map(SlideId).to_vec();
+    p.show.loop_until_esc = true;
+    let mut s = ShowState::new(&p);
+    assert_eq!(s.prev(&p), ShowAction::Slide(0));
+    assert_eq!(s.prev(&p), ShowAction::Slide(1));
+    let round: Vec<_> = (0..3).map(|_| s.next(&p)).collect();
+    assert_eq!(round, [ShowAction::Slide(0), ShowAction::Slide(0), ShowAction::Slide(1)]);
+}
+
+#[test]
 fn show_steps_through_builds() {
     let mut p = pres(2);
     Arc::make_mut(&mut p.slides[0]).shapes = vec![shape(1, "A")];

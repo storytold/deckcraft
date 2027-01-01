@@ -70,6 +70,9 @@ pub struct ShowState {
     pub(crate) runs: BTreeMap<usize, SlideRun>,
     /// One-shot visit order (Custom Show from the dialog or a click). `None` uses [`show_order`].
     order: Option<Vec<usize>>,
+    /// Which entry of the visit order is shown. A custom show can list a slide more than once, so
+    /// the slide alone doesn't tell. `None` after a jump to a slide: its first entry.
+    place: Option<usize>,
     /// Name of the custom show being played, when there is one.
     custom: Option<String>,
     /// Return to Zoom: (zoom slide, last zoomed slide). Advancing past the last zoomed slide goes
@@ -211,6 +214,7 @@ impl ShowState {
         self.leave(pres);
         self.active = true;
         self.slide = i;
+        self.place = None;
         self.ended = false;
         self.backward = false;
         // Time spent elsewhere never counts for this slide's triggered animations.
@@ -239,8 +243,39 @@ impl ShowState {
         self.visible_step(pres, self.slide, true, 1)
     }
 
-    fn prev_index(&self, pres: &Presentation) -> Option<usize> {
-        self.visible_step(pres, self.slide, false, 1)
+    /// The entry of `order` that shows slide `from`: the one the show is at, or the first.
+    fn place_of(&self, order: &[usize], from: usize) -> Option<usize> {
+        let here = self.place.filter(|&p| from == self.slide && order.get(p) == Some(&from));
+        here.or_else(|| order.iter().position(|&i| i == from))
+    }
+
+    /// Jump to entry `place` of `order`. Unlike [`Self::goto`], it tells a repeated slide's
+    /// entries apart.
+    fn goto_place(&mut self, pres: &Presentation, order: &[usize], place: Option<usize>) -> ShowAction {
+        let Some((place, &i)) = place.and_then(|p| Some((p, order.get(p)?))) else { return ShowAction::None };
+        self.zoom = None;
+        self.enter(pres, i);
+        self.place = Some(place);
+        ShowAction::Slide(i)
+    }
+
+    /// Jump to the first slide of the show.
+    pub fn first(&mut self, pres: &Presentation) -> ShowAction {
+        self.goto_place(pres, &self.visit(pres), Some(0))
+    }
+
+    /// Jump to the last slide of the show.
+    pub fn last(&mut self, pres: &Presentation) -> ShowAction {
+        let order = self.visit(pres);
+        self.goto_place(pres, &order, order.len().checked_sub(1))
+    }
+
+    /// Turn `slides` slides at once, without their animations, stopping at the first or last one
+    /// (the pointer wheel). `ShowAction::None` when the show is already there.
+    pub fn turn(&mut self, pres: &Presentation, forward: bool, slides: usize) -> ShowAction {
+        let order = self.visit(pres);
+        let target = self.walk(&order, self.slide, forward, slides, true).filter(|&p| Some(p) != self.place_of(&order, self.slide));
+        self.goto_place(pres, &order, target)
     }
 
     /// Show the end screen without advancing a step (the pointer wheel past the last visible
@@ -264,13 +299,18 @@ impl ShowState {
     }
 
     fn visible_step_in(&self, pres: &Presentation, from: usize, forward: bool, steps: usize, clamp: bool) -> Option<usize> {
+        let order = self.visit(pres);
+        self.walk(&order, from, forward, steps, clamp).and_then(|p| order.get(p).copied())
+    }
+
+    /// The entry of `order` that is `steps` after or before slide `from`.
+    fn walk(&self, order: &[usize], from: usize, forward: bool, steps: usize, clamp: bool) -> Option<usize> {
         if steps == 0 {
             return None;
         }
-        let order = self.visit(pres);
         // A `from` that is not in the order (a hidden slide opened by number) reaches the
         // nearest visible slide in the direction, which counts as the first step.
-        let (start, used) = match order.iter().position(|&i| i == from) {
+        let (start, used) = match self.place_of(order, from) {
             Some(p) => (p, 0),
             None if forward => (order.iter().position(|&i| i > from)?, 1),
             None => (order.iter().rposition(|&i| i < from)?, 1),
@@ -283,7 +323,7 @@ impl ShowState {
         } else {
             start.checked_sub(rest)?
         };
-        order.get(q).copied()
+        (q < order.len()).then_some(q)
     }
 
     /// Click / → / Space: finish the playing step, else play the next step, else go to the next slide.
@@ -313,21 +353,14 @@ impl ShowState {
             self.playing = false;
             return ShowAction::Slide(back);
         }
-        match self.next_index(pres) {
-            Some(i) => {
+        let order = self.visit(pres);
+        let place = self.walk(&order, self.slide, true, 1, false).or_else(|| looping(pres).then_some(0));
+        match place.and_then(|p| Some((p, *order.get(p)?))) {
+            Some((place, i)) => {
                 self.enter_forward(pres, i);
+                self.place = Some(place);
                 ShowAction::Slide(i)
             }
-            None if looping(pres) => match self.visit(pres).first() {
-                Some(&i) => {
-                    self.enter_forward(pres, i);
-                    ShowAction::Slide(i)
-                }
-                None => {
-                    self.ended = true;
-                    ShowAction::End
-                }
-            },
             None => {
                 self.ended = true;
                 self.playing = false;
@@ -371,17 +404,19 @@ impl ShowState {
             self.step = k;
             return ShowAction::StepBack(k);
         }
-        let target = match self.prev_index(pres) {
-            Some(i) => Some(i),
-            None if looping(pres) => self.visit(pres).last().copied().filter(|&i| i != self.slide),
+        let order = self.visit(pres);
+        let target = match self.walk(&order, self.slide, false, 1, false) {
+            Some(p) => Some(p),
+            None if looping(pres) => order.len().checked_sub(1).filter(|&p| Some(p) != self.place_of(&order, self.slide)),
             None => None,
         };
-        match target {
-            Some(i) => {
+        match target.and_then(|p| Some((p, *order.get(p)?))) {
+            Some((place, i)) => {
                 // A slide the show has been to looks as it was left; one it has not been to is
-                // shown fully built.
-                let seen = self.runs.get(&i).is_some_and(|r| r.visited);
+                // shown fully built, and so is the same slide listed twice in a row.
+                let seen = i != self.slide && self.runs.get(&i).is_some_and(|r| r.visited);
                 self.enter(pres, i);
+                self.place = Some(place);
                 if !seen {
                     self.step = ShowState::steps(pres, i);
                     self.playing = false;
@@ -399,28 +434,34 @@ impl ShowState {
             return ShowAction::None;
         }
         self.zoom = None;
+        // The slide already shown keeps its place in the show.
+        let place = self.place.filter(|_| i == self.slide);
         self.enter(pres, i);
+        self.place = place;
         ShowAction::Slide(i)
     }
 
     /// Follow a clicked hyperlink or shape action. `last_viewed` is the slide shown before the
     /// current one (Last Slide Viewed). Moves to slide targets; everything else is for the UI.
     pub fn follow(&mut self, pres: &Presentation, action: &Action, last_viewed: Option<usize>) -> LinkJump {
+        let jump = |action| if action == ShowAction::None { LinkJump::None } else { LinkJump::Show(action) };
         let target = match action {
             Action::Url { url } => return if safe_url(url) { LinkJump::Open(url.trim().to_string()) } else { LinkJump::None },
             Action::EndShow => return LinkJump::Exit,
             Action::Slide { slide } => pres.slides.iter().position(|s| s.id == *slide),
-            Action::NextSlide => self.next_index(pres),
-            Action::PreviousSlide => self.prev_index(pres),
-            Action::FirstSlide => self.visit(pres).first().copied(),
-            Action::LastSlide => self.visit(pres).last().copied(),
+            Action::NextSlide | Action::PreviousSlide => {
+                let order = self.visit(pres);
+                let place = self.walk(&order, self.slide, matches!(action, Action::NextSlide), 1, false);
+                return jump(self.goto_place(pres, &order, place));
+            }
+            Action::FirstSlide => return jump(self.first(pres)),
+            Action::LastSlide => return jump(self.last(pres)),
             Action::LastViewed => last_viewed,
             Action::CustomShow { name, .. } => {
                 let Some(order) = custom_indices(pres, name) else { return LinkJump::None };
-                let Some(&i) = order.first() else { return LinkJump::None };
                 self.order = Some(order);
                 self.custom = Some(name.clone());
-                return LinkJump::Show(self.goto(pres, i));
+                return jump(self.first(pres));
             }
             // Programs and media actions aren't followed.
             Action::Program { .. } | Action::PlayMedia => None,

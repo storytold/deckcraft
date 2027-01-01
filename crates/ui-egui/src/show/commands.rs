@@ -193,8 +193,8 @@ pub(crate) fn run_command(
             }
             None
         }
-        First => show.state.first_index(doc).map(|i| show.state.goto(doc, i)),
-        Last => show.state.last_index(doc).map(|i| show.state.goto(doc, i)),
+        First => Some(show.state.first(doc)),
+        Last => Some(show.state.last(doc)),
         Pen => {
             show.set_pen(!show.pen);
             None
