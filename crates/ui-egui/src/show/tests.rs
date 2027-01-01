@@ -98,6 +98,27 @@ fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
     assert!(!upper.contains(&ids[4]), "the shape above the top frame stays in its overlay: {upper:?}");
 }
 
+/// A foreground shape that crosses the slide edge draws on the pasteboard, which the editor's
+/// slide-sized live overlays do not cover: the base raster must keep it.
+#[test]
+fn a_foreground_shape_crossing_the_slide_edge_stays_in_the_base() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let slide = session.active().expect("document").selection.slide;
+    let cameo = session.execute("insert.cameo", &json!({"rect": [200.0, 100.0, 100.0, 100.0]})).expect("cameo")["id"].as_u64().expect("an id") as u32;
+    let edge =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [900.0, 210.0, 200.0, 60.0]})).expect("a shape crossing the edge")["id"]
+            .as_u64()
+            .expect("an id") as u32;
+    let doc = session.active().expect("document").doc.clone();
+    let masks = live_masks(&doc, slide, &[ShapeId(cameo)]);
+    assert!(masks.base_skip.contains(&ShapeId(edge)), "the base frame omits the foreground shape");
+    let off = crate::show::render::shapes_off_slide(&doc, slide);
+    assert!(off.contains(&ShapeId(edge)), "the shape reaches past the slide's right edge");
+    let kept: Vec<ShapeId> = masks.base_skip.into_iter().filter(|id| !off.contains(id)).collect();
+    assert!(!kept.contains(&ShapeId(edge)), "the editor keeps an edge-crossing shape in its base raster");
+}
+
 /// The resampler never allocates more than the narration limit: a fresh 192 kHz buffer would
 /// otherwise hold 115 million samples before the cap applies.
 #[test]

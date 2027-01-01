@@ -153,20 +153,68 @@ fn collect_above(shapes: &[deckcraft_model::Shape], target: ShapeId, above: &mut
     found
 }
 
-fn collect_ancestors(shapes: &[deckcraft_model::Shape], target: ShapeId, out: &mut std::collections::HashSet<ShapeId>) -> bool {
-    for s in shapes {
-        if s.id == target {
-            return true;
-        }
-        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
-            && has_shape(children, target)
-            && collect_ancestors(children, target, out)
-        {
-            out.insert(s.id);
-            return true;
+/// Every shape's ancestors on the slide, collected in one traversal.
+type AncestorMap = std::collections::HashMap<ShapeId, Vec<ShapeId>>;
+
+fn ancestor_map(shapes: &[deckcraft_model::Shape]) -> AncestorMap {
+    fn walk(shapes: &[deckcraft_model::Shape], chain: &mut Vec<ShapeId>, out: &mut AncestorMap) {
+        for s in shapes {
+            out.insert(s.id, chain.clone());
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+                chain.push(s.id);
+                walk(children, chain, out);
+                chain.pop();
+            }
         }
     }
-    false
+    let mut out = AncestorMap::new();
+    walk(shapes, &mut Vec::new(), &mut out);
+    out
+}
+
+/// The ids of shapes whose box reaches past the slide's edge (a shape above a live Cameo that
+/// draws on the pasteboard): the base raster must keep them so their off-slide part stays visible.
+pub(crate) fn shapes_off_slide(doc: &Presentation, idx: usize) -> std::collections::HashSet<ShapeId> {
+    fn walk(
+        shapes: &[deckcraft_model::Shape],
+        parent: deckcraft_geom::Affine,
+        slide: (f64, f64),
+        out: &mut std::collections::HashSet<ShapeId>,
+    ) -> bool {
+        let mut crossing = false;
+        for s in shapes {
+            let Some(x) = s.xfrm else {
+                if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+                    crossing |= walk(children, parent, slide, out);
+                }
+                continue;
+            };
+            let m = parent * x.affine();
+            let corners = [
+                m * deckcraft_geom::Point::new(0.0, 0.0),
+                m * deckcraft_geom::Point::new(x.w, 0.0),
+                m * deckcraft_geom::Point::new(0.0, x.h),
+                m * deckcraft_geom::Point::new(x.w, x.h),
+            ];
+            let off = corners.iter().any(|p| p.x < -0.01 || p.y < -0.01 || p.x > slide.0 + 0.01 || p.y > slide.1 + 0.01);
+            if off {
+                deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| {
+                    out.insert(sh.id);
+                });
+                crossing = true;
+            } else if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
+                && walk(children, m, slide, out)
+            {
+                crossing = true;
+            }
+        }
+        crossing
+    }
+    let mut out = std::collections::HashSet::new();
+    if let Some(slide) = doc.slides.get(idx) {
+        walk(&slide.shapes, deckcraft_geom::Affine::IDENTITY, (doc.slide_size.width, doc.slide_size.height), &mut out);
+    }
+    out
 }
 
 /// The skip lists for a slide's live layers (`live`, in paint order) and its base frame.
@@ -190,6 +238,7 @@ pub(crate) fn live_masks(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Li
     }
     let mut all_ids = Vec::new();
     deckcraft_model::walk(&slide.shapes, &mut |sh, _| all_ids.push(sh.id));
+    let ancestors = ancestor_map(&slide.shapes);
     let live_set: std::collections::HashSet<ShapeId> = live.iter().copied().collect();
     // A live group's descendants are part of that live layer, not foreground buckets.
     let mut live_subtree = std::collections::HashSet::new();
@@ -232,10 +281,10 @@ pub(crate) fn live_masks(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Li
     let mut base_skip: std::collections::HashSet<ShapeId> = buckets.iter().flatten().copied().collect();
     base_skip.retain(|id| !live_subtree.contains(id));
     for target in live {
-        let mut ancestors = std::collections::HashSet::new();
-        collect_ancestors(&slide.shapes, *target, &mut ancestors);
-        for ancestor in ancestors {
-            base_skip.remove(&ancestor);
+        if let Some(chain) = ancestors.get(target) {
+            for ancestor in chain {
+                base_skip.remove(ancestor);
+            }
         }
     }
     let mut overlays = Vec::with_capacity(live.len());
@@ -247,7 +296,9 @@ pub(crate) fn live_masks(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Li
         let mut allowed = bucket;
         let current: Vec<ShapeId> = allowed.iter().copied().collect();
         for id in current {
-            collect_ancestors(&slide.shapes, id, &mut allowed);
+            if let Some(chain) = ancestors.get(&id) {
+                allowed.extend(chain.iter().copied());
+            }
         }
         let skip: Vec<ShapeId> = all_ids.iter().copied().filter(|id| !allowed.contains(id)).collect();
         overlays.push(Some(skip));

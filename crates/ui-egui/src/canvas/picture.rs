@@ -87,7 +87,11 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let editing_text = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
     let (live_cameos, live_ids) =
         if target == Target::Slides { super::media::editor_live_frames(app, &doc, index, anim) } else { (Vec::new(), Vec::new()) };
-    let base_skip = crate::show::render::live_masks(&doc, index, &live_ids).base_skip;
+    // Shapes that reach past the slide edge draw on the pasteboard, which the slide-sized live
+    // overlays do not cover: keep them in the base raster so their off-slide part stays visible.
+    let off_slide = crate::show::render::shapes_off_slide(&doc, index);
+    let base_skip: Vec<deckcraft_model::ShapeId> =
+        crate::show::render::live_masks(&doc, index, &live_ids).base_skip.into_iter().filter(|id| !off_slide.contains(id)).collect();
     let (page, slide, master, layout) = match target {
         Target::Slides => {
             let Some(slide) = doc.slides.get(index).cloned() else { return };
