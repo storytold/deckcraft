@@ -43,13 +43,9 @@ fn draws_nothing(bytes: &[u8]) -> bool {
 /// Draw the metafile `bytes` into straight RGBA with its longer side `side` px (transparent where
 /// it draws nothing). `None` when it doesn't parse or has no size.
 pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
-    if draws_nothing(bytes) {
-        return Some(image::RgbaImage::new(1, 1));
-    }
-    let mut pic = craft_metafile::parse(bytes).ok()?;
-    if !pic.has_size() {
-        return None;
-    }
+    let Some(mut pic) = craft_metafile::parse(bytes).ok().filter(|pic| pic.has_size()) else {
+        return draws_nothing(bytes).then(|| image::RgbaImage::new(1, 1));
+    };
     let side = side.clamp(16, MAX_SIDE) as f64;
     let (pw, ph) = (pic.width as f64, pic.height as f64);
     let k = side / pw.max(ph);
