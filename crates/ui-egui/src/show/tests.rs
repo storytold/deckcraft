@@ -1935,6 +1935,31 @@ fn the_base_frame_leaves_upper_shapes_to_the_overlays() {
     assert_ne!(base.pixels, full.pixels, "the base frame omitted the upper shape and the live fill");
 }
 
+/// A live shape nested in a group above an earlier live layer still needs its ancestor group
+/// traversed by the base pass, so the renderer reaches the live shape's outline; the group's
+/// other, non-live descendants stay skipped.
+#[test]
+fn base_skip_keeps_ancestors_of_retained_live_shapes() {
+    use deckcraft_model::{Shape, ShapeKind, Xfrm};
+    let mut p = Presentation::default();
+    let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+    let shape = |id: u32| Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() };
+    let live_b = shape(2);
+    let other = shape(3);
+    let group = Shape {
+        id: ShapeId(4),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+        kind: ShapeKind::Group { children: vec![live_b, other], child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+        ..Default::default()
+    };
+    // Stack: live A, group G(live B, other T).
+    slide.shapes = vec![shape(1), group];
+    let skip = super::frames::base_skip(&p, 0, &[ShapeId(1), ShapeId(2)]);
+    assert!(!skip.contains(&ShapeId(4)), "the ancestor group of retained live B stays traversable: {skip:?}");
+    assert!(skip.contains(&ShapeId(3)), "the ancestor's non-live child T is still skipped: {skip:?}");
+    assert!(!skip.contains(&ShapeId(1)) && !skip.contains(&ShapeId(2)), "live shapes stay for skip_fill: {skip:?}");
+}
+
 /// A shape between two live frames is not overlay content for the final overlay: it belongs to
 /// the prefix overlay after the lower live frame and must not paint over the upper one.
 #[test]

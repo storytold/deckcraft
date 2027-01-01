@@ -864,10 +864,33 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     }
 }
 
+/// `targets` and every group above them: the shapes a skip list must keep in the walk so the
+/// renderer reaches a target nested in a group (a skipped group returns before its children).
+fn with_ancestors(shapes: &[deckcraft_model::Shape], targets: &[ShapeId]) -> Vec<ShapeId> {
+    fn walk(shapes: &[deckcraft_model::Shape], targets: &[ShapeId], keep: &mut Vec<ShapeId>) -> bool {
+        let mut holds = false;
+        for shape in shapes {
+            let child_holds = match &shape.kind {
+                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, targets, keep),
+                _ => false,
+            };
+            if child_holds || targets.contains(&shape.id) {
+                keep.push(shape.id);
+                holds = true;
+            }
+        }
+        holds
+    }
+    let mut keep = Vec::new();
+    walk(shapes, targets, &mut keep);
+    keep
+}
+
 /// The shapes the base frame leaves out when live frames are painted over it: everything from
 /// the lowest live shape upward, except the live shapes themselves (their fill is skipped with
-/// `skip_fill`). Content below the lowest live frame stays baked in; the band overlays paint the
-/// rest once over the live frames, so a translucent live layer never blends an upper shape twice.
+/// `skip_fill`) and the ancestors needed to reach a live shape inside a group. Content below the
+/// lowest live frame stays baked in; the band overlays paint the rest once over the live frames,
+/// so a translucent live layer never blends an upper shape twice.
 pub(super) fn base_skip(doc: &Presentation, slide: usize, live: &[ShapeId]) -> Vec<ShapeId> {
     if live.is_empty() {
         return Vec::new();
@@ -876,29 +899,15 @@ pub(super) fn base_skip(doc: &Presentation, slide: usize, live: &[ShapeId]) -> V
     let mut all = Vec::new();
     deckcraft_model::walk(&s.shapes, &mut |sh, _| all.push(sh.id));
     let low = all.iter().position(|id| live.contains(id)).unwrap_or(all.len());
-    all[low..].iter().copied().filter(|id| !live.contains(id)).collect()
+    let keep = with_ancestors(&s.shapes, live);
+    all[low..].iter().copied().filter(|id| !keep.contains(id)).collect()
 }
 
 /// The skip list for a band overlay: everything outside the band, except the ancestors of band
 /// members. A skipped group would make the renderer return before its band child is reached.
 pub(super) fn band_skip(doc: &Presentation, slide: usize, band: &[ShapeId]) -> Vec<ShapeId> {
-    fn keep_band(shapes: &[deckcraft_model::Shape], band: &[ShapeId], keep: &mut Vec<ShapeId>) -> bool {
-        let mut holds = false;
-        for shape in shapes {
-            let child_holds = match &shape.kind {
-                deckcraft_model::ShapeKind::Group { children, .. } => keep_band(children, band, keep),
-                _ => false,
-            };
-            if child_holds || band.contains(&shape.id) {
-                keep.push(shape.id);
-                holds = true;
-            }
-        }
-        holds
-    }
     let Some(slide_doc) = doc.slides.get(slide) else { return vec![] };
-    let mut keep = Vec::new();
-    keep_band(&slide_doc.shapes, band, &mut keep);
+    let keep = with_ancestors(&slide_doc.shapes, band);
     let mut all = Vec::new();
     deckcraft_model::walk(&slide_doc.shapes, &mut |sh, _| all.push(sh.id));
     all.into_iter().filter(|id| !keep.contains(id)).collect()
