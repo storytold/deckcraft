@@ -2278,6 +2278,19 @@ fn text_after_a_symbol_code_keeps_its_font() {
     assert_eq!(last("\u{F06D} 5"), last("a 5"));
 }
 
+/// Each code of a row of them is drawn in the symbol font's own stand-in, not in the font before it.
+#[test]
+fn symbol_codes_in_a_row_are_drawn_alike() {
+    let (p, mut sh) = setup("a\u{F06D}\u{F06D}", 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    (para.runs[0].props.font, para.runs[0].props.font_sym) = (Some("Arial".into()), Some("Symbol".into()));
+    let l = lay(&p, &sh, 900.0, 300.0);
+    let drawn: Vec<_> = l.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (r.face.family.clone(), g.0)).collect::<Vec<_>>()).collect();
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(drawn[1], drawn[2]);
+}
+
 #[test]
 fn symbols_are_no_small_capitals() {
     let (p, mut sh) = setup("m\u{F06D}", 900.0, 300.0);

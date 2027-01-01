@@ -212,6 +212,7 @@ fn shape_cells(
             (Some(f), _) => f,
             (None, Some(p))
                 if neutral
+                    && code.is_none()
                     && !p.is_color()
                     && !is_symbol_font(&p.family)
                     && deckcraft_fonts::covers_cluster(p, cluster)
