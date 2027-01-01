@@ -2112,6 +2112,51 @@ fn connectors_follow_glued_shapes() {
     assert!(matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: None, end: Some(_) }));
 }
 
+/// A file may have a connector away from the shapes it is glued to.
+#[test]
+fn an_edit_elsewhere_leaves_connectors_where_the_file_has_them() {
+    use deckcraft_model::ShapeKind;
+    let mut s = session();
+    let insert = |s: &mut Session, rect| s.execute("shape.insert", &json!({"preset": "rect", "rect": rect})).unwrap()["id"].as_u64().unwrap();
+    let (a, b) = (insert(&mut s, [100, 100, 100, 50]), insert(&mut s, [400, 300, 100, 50]));
+    let c = s.execute("shape.connect", &json!({"from": a, "to": b})).unwrap()["id"].as_u64().unwrap();
+    let lost = s.execute("shape.connect", &json!({"from": a, "to": b})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let slide = std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut st.doc).slides[0]);
+        deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(c as u32)).unwrap().xfrm.as_mut().unwrap().w = 60.0;
+        let lost = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(lost as u32)).unwrap();
+        lost.kind = ShapeKind::Connector { start: Some((ShapeId(a as u32), 3)), end: Some((ShapeId(9_999), 1)) };
+    }
+    let connector = |s: &Session, slide: usize, id: u64| {
+        let shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[slide].shapes, ShapeId(id as u32)).unwrap();
+        (shape.xfrm.unwrap(), shape.kind.clone())
+    };
+    let before = (connector(&s, 0, c), connector(&s, 0, lost));
+    for (command, params) in [
+        ("edit.select", json!({"ids": [a]})),
+        ("shape.fill", json!({"color": "#ff0000"})),
+        ("edit.select", json!({"ids": [c]})),
+        ("shape.line", json!({"color": "#00ff00", "width": 3})),
+        ("insert.textBox", json!({"rect": [10, 10, 100, 30], "text": "Note"})),
+        ("slide.duplicate", json!({})),
+        ("slide.move", json!({"from": 0, "to": 1})),
+    ] {
+        s.execute(command, &params).unwrap();
+        for slide in 0..s.doc().unwrap().doc.slides.len() {
+            let kinds = s.doc().unwrap().doc.slides[slide].shapes.iter().filter(|s| matches!(s.kind, ShapeKind::Connector { .. }));
+            let boxes: Vec<_> = kinds.map(|s| s.xfrm.unwrap()).collect();
+            assert_eq!(boxes, [before.0.0, before.1.0], "{command} moved a connector on slide {slide}");
+        }
+    }
+    let slide = s.doc().unwrap().selection.slide;
+    assert_eq!((connector(&s, slide, c), connector(&s, slide, lost)), before);
+    // Moving what it is glued to routes it again.
+    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+    s.execute("arrange.nudge", &json!({"dx": 0, "dy": 10})).unwrap();
+    assert!((connector(&s, slide, c).0.w - 200.0).abs() < 1e-6);
+}
+
 #[test]
 fn glued_bent_connector_turns_off_vertical_sites_and_survives_pptx_reopen() {
     use deckcraft_geom::{PathEl, Point};

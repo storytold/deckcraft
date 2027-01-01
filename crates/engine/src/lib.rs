@@ -880,7 +880,9 @@ impl Session {
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
         cmd::arrange::refit_groups(&st.doc, &mut doc);
-        connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
+        // A drag is measured from where it began, not from its last step.
+        let before = st.interaction.as_ref().map_or(&st.doc, |i| &i.doc);
+        connect::reroute(before, &mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.revision += 1;
