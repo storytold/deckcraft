@@ -805,6 +805,7 @@ impl Session {
             && outer
         {
             let joins_notes = id == "slide.notes"
+                && !Arc::ptr_eq(&old, &st.saved_doc)
                 && st.notes_run.is_some()
                 && st.notes_before.as_ref().is_some_and(|first| st.history.undo.last().is_some_and(|e| Arc::ptr_eq(first, &e.doc)));
             if joins_notes {
