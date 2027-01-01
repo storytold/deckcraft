@@ -268,6 +268,48 @@ fn escape_keeps_a_foreign_notes_draft_open() {
     assert_eq!(show.record_view.notes_edit.draft.text, "Doc A script edit", "the edited text is kept");
 }
 
+/// A hidden notes pane rewinds the teleprompter once per slide change: the script keeps
+/// scrolling afterwards instead of being rewound on every frame.
+#[test]
+fn a_hidden_notes_pane_rewinds_the_teleprompter_once_per_slide_change() {
+    let mut h = shell(&["First script", "Second script"]);
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(6);
+    assert!(view(&h).teleprompter.offset > 0.0, "the script scrolls while recording");
+    // The pane is hidden: the script still follows the slide.
+    h.state_mut().show.as_mut().unwrap().record_view.notes_open = false;
+    h.run_steps(2);
+    h.get_by_label("Next slide").click();
+    h.run_steps(3);
+    let after = view(&h).teleprompter.offset;
+    h.run_steps(10);
+    assert!(
+        view(&h).teleprompter.offset > after,
+        "the hidden script keeps scrolling after the slide change: {} vs {after}",
+        view(&h).teleprompter.offset
+    );
+}
+
+/// Discarding a take with an unsaved script edit is refused: the edit would be lost.
+#[test]
+fn discarding_a_take_keeps_a_pending_notes_edit() {
+    let mut h = shell(&["Keep this"]);
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(2);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    assert!(view(&h).has_pending_notes());
+    let err = h.state_mut().run("show.discardTake", json!({})).expect_err("the pending edit blocks the discard");
+    assert!(err.contains("finish the notes edit"), "{err}");
+    assert!(h.state().show.is_some(), "the show stays open");
+    assert!(view(&h).has_pending_notes(), "the pending edit is kept");
+    assert_eq!(view(&h).notes_edit.draft.text, "Keep this edit");
+}
+
 #[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = shell(&["Keep this"]);

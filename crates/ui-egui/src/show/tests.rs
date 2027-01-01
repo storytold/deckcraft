@@ -4,7 +4,7 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{live_masks, render_frame};
+use super::render::{live_masks, render_frame, render_overlay};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -96,6 +96,109 @@ fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
     let upper = masks.overlays[1].as_ref().expect("content above the upper frame");
     assert!(upper.contains(&ids[0]) && upper.contains(&ids[1]) && upper.contains(&ids[2]) && upper.contains(&ids[3]), "{upper:?}");
     assert!(!upper.contains(&ids[4]), "the shape above the top frame stays in its overlay: {upper:?}");
+}
+
+/// The resampler never allocates more than the narration limit: a fresh 192 kHz buffer would
+/// otherwise hold 115 million samples before the cap applies.
+#[test]
+fn resampling_stops_at_the_narration_limit() {
+    let (out, capped) = super::resample_limited(&[0.5; 100], 8_000, 192_000, 40);
+    assert_eq!(out.len(), 40, "the resampled buffer is capped");
+    assert!(capped, "the truncation is reported");
+    let (out, capped) = super::resample_limited(&[0.5; 100], 8_000, 16_000, 1_000);
+    assert_eq!(out.len(), 200);
+    assert!(!capped, "a buffer within the limit is not cut");
+    let (out, capped) = super::resample_limited(&[0.5; 10], 8_000, 8_000, 5);
+    assert_eq!((out.len(), capped), (5, true), "the same rate is capped too");
+}
+
+/// A take that replaces a recording and fails keeps the recording it was going to replace: the
+/// batch clears the old ink before the new stroke cannot be written.
+#[test]
+fn a_failed_recording_replacement_keeps_the_previous_recording() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    session.execute("ink.stroke", &json!({"index": 0, "points": [[10.0, 10.0], [40.0, 40.0]], "width": 2.0})).expect("a recorded stroke");
+    // The deck has no free object id left, so the replacement stroke cannot be written.
+    {
+        let st = session.active_mut().expect("document");
+        let mut doc = (*st.doc).clone();
+        doc.next_id = u32::MAX;
+        st.doc = Arc::new(doc);
+    }
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let strokes = |app: &SlideApp| -> usize {
+        let d = app.session.active().expect("document");
+        let mut n = 0;
+        deckcraft_model::walk(&d.doc.slides[0].shapes, &mut |sh, _| {
+            if let deckcraft_model::ShapeKind::Ink { strokes } = &sh.kind {
+                n += strokes.len();
+            }
+        });
+        n
+    };
+    assert_eq!(strokes(&app), 1, "the deck holds a recorded stroke");
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.bind_take_doc(uid);
+    show.refresh_take_slides(&doc, uid);
+    show.recorded = vec![(0, vec![(5.0, 5.0), (15.0, 15.0)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(0, 0, 0), 2.0, 0)];
+    show.slide_start = 0.0;
+    assert!(!super::save_take(&mut app, &mut show, &doc, 1.0), "the take cannot be saved");
+    assert_eq!(strokes(&app), 1, "the previous recording survives the failed replacement");
+}
+
+/// A foreground shape stacked above a live Cameo is left out of the base frame and painted by
+/// the live layer's overlay instead: it therefore stays over the Cameo's reflection and
+/// composes over it exactly once.
+#[test]
+fn a_foreground_shape_is_painted_by_the_live_overlay_not_the_base() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let slide = session.active().expect("document").selection.slide;
+    let cameo = session.execute("insert.cameo", &json!({"rect": [200.0, 100.0, 100.0, 100.0]})).expect("cameo")["id"].as_u64().expect("an id") as u32;
+    let fore =
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 210.0, 100.0, 60.0]})).expect("a shape above the Cameo")["id"]
+            .as_u64()
+            .expect("an id") as u32;
+    session
+        .edit(|doc, _| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[slide]);
+            for sh in &mut sl.shapes {
+                if sh.id.0 == cameo {
+                    sh.effects = Some(deckcraft_model::style::Effects {
+                        reflection: Some(deckcraft_model::style::Reflection { start_alpha: 1.0, end_pos: 1.0, dist: 0.0, ..Default::default() }),
+                        ..Default::default()
+                    });
+                } else if sh.id.0 == fore {
+                    sh.fill = Some(deckcraft_model::style::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 0))));
+                    sh.line = Some(deckcraft_model::style::Line::none());
+                }
+            }
+            Ok(())
+        })
+        .expect("the deck is edited");
+    let doc = session.active().expect("document").doc.clone();
+    let live = vec![ShapeId(cameo)];
+    let masks = live_masks(&doc, slide, &live);
+    assert_eq!(masks.base_skip, vec![ShapeId(fore)], "the base frame leaves the foreground out");
+    let size = (doc.slide_size.width as u32, doc.slide_size.height as u32);
+    let tl = ShowState::timeline(&doc, slide);
+    let base = render_frame(&doc, slide, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, &[ShapeId(cameo)], &masks.base_skip, None);
+    let skip = masks.overlays[0].clone().expect("the foreground is the live layer's overlay");
+    let overlay = render_overlay(&doc, slide, tl, 0, 0.0, size, vec![], &skip, &[], 0, &[], &[], None);
+    let px = |img: &egui::ColorImage, x: f64, y: f64| -> egui::Color32 {
+        let i = (y as usize * img.width() + x as usize).min(img.pixels.len() - 1);
+        img.pixels[i]
+    };
+    // The point is inside the foreground rectangle, which reaches into the reflection below
+    // the Cameo's face and touches no other shape.
+    let (x, y) = (250.0, 240.0);
+    assert_ne!(px(&base, x, y), egui::Color32::from_rgb(0, 0, 0), "the base frame does not carry the foreground");
+    assert_eq!(px(&overlay, x, y), egui::Color32::from_rgb(0, 0, 0), "the live layer's overlay paints the foreground");
 }
 
 /// A rehearsal that revisits one slide past the batch limit consolidates to one timing command

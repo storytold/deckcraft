@@ -276,6 +276,40 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
     );
 }
 
+/// An ordinary show does not own the microphone: discarding a take that does not exist must
+/// leave the standalone recorder running.
+#[test]
+fn discarding_a_take_without_one_leaves_the_standalone_recorder_running() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct StopFlag(Arc<AtomicBool>);
+    impl MicIn for StopFlag {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, vec![0.0; 8_000])
+        }
+        fn stop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let stopped = Arc::new(AtomicBool::new(false));
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(StopFlag(stopped.clone()))), ..Default::default() });
+    let doc = app.session.active().unwrap().doc.clone();
+    // An ordinary show: no take is open, so it does not own the shared microphone.
+    app.show = Some(crate::show::Show::new(&doc, 0, false, false));
+    app.start_audio_recording().expect("the standalone take starts");
+    let err = app.run("show.discardTake", json!({})).expect_err("there is no take to discard");
+    assert!(err.contains("no recording is open"), "{err}");
+    assert!(!stopped.load(Ordering::SeqCst), "the microphone keeps running");
+    assert!(app.record.is_recording(), "the standalone take is still recording");
+}
+
 #[test]
 fn a_microphone_supplied_by_the_platform_reaches_the_app() {
     let app = crate::test_harness::test_app(Session::new(), Services { mic: Some(Box::new(FakeMic::ok(8_000, Vec::new()))), ..Default::default() });

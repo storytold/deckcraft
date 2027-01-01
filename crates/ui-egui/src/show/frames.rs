@@ -772,12 +772,6 @@ pub(super) fn slide_has_timed_ink(doc: &Presentation, slide: usize) -> bool {
     timed
 }
 
-/// Adds a live-frame overlay clipped to the slide: foreground shapes above a Cameo must not
-/// extend into a letterboxed show's black bars.
-fn add_clipped_overlay(painter: &egui::Painter, slide_rect: Rect, shape: egui::Shape) {
-    painter.with_clip_rect(slide_rect).add(shape);
-}
-
 /// Paints this pass's frame and media through the document view, followed by transition layers.
 pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, cx: &ContentPainterCx<'_>, view: CanvasView) {
     let (Some(store), Some(frame)) = (&frames.store, &frames.prepared) else { return };
@@ -940,30 +934,5 @@ mod tests {
         }
         let no_cameo = Key { skip_picture_fill: vec![], ..key };
         assert!(poster_key(&no_cameo, true, true, true).is_none(), "without a live Cameo the base already has the poster");
-    }
-
-    #[test]
-    fn the_live_overlay_is_clipped_to_the_slide_rect() {
-        let ctx = Context::default();
-        let slide = Rect::from_min_max(egui::pos2(100.0, 80.0), egui::pos2(500.0, 380.0));
-        let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
-        let mut out = ctx.run_ui(raw(), |ui| {
-            add_clipped_overlay(
-                ui.painter(),
-                slide,
-                egui::Shape::rect_filled(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 1000.0)), 0.0, Color32::WHITE),
-            );
-        });
-        out.textures_delta.clear();
-        let painted: Vec<_> = out.shapes.iter().filter(|cs| matches!(cs.shape, egui::Shape::Rect(_))).collect();
-        assert_eq!(painted.len(), 1, "the overlay shape is painted");
-        let clip = painted[0].clip_rect;
-        assert!(
-            (clip.min.x - slide.min.x).abs() < 0.01
-                && (clip.min.y - slide.min.y).abs() < 0.01
-                && (clip.max.x - slide.max.x).abs() < 0.01
-                && (clip.max.y - slide.max.y).abs() < 0.01,
-            "the foreground overlay is clipped to the slide: {clip:?} vs {slide:?}"
-        );
     }
 }

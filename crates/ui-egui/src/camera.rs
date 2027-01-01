@@ -2838,6 +2838,58 @@ mod tests {
         assert!(turned.vertices.iter().any(outside), "the frame did not turn with the shape");
     }
 
+    /// The reflection fades by its own depth in the shape's coordinates: a placement that shears
+    /// the screen mapping must not fade the reflection across its width.
+    #[test]
+    fn a_reflection_fades_by_its_shape_local_depth() {
+        let (mut shape, mut x) = cameo("rect");
+        x.w = 100.0;
+        x.h = 100.0;
+        shape.effects = Some(deckcraft_model::style::Effects {
+            reflection: Some(deckcraft_model::style::Reflection { start_alpha: 1.0, end_pos: 1.0, dist: 0.0, ..Default::default() }),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("live", ColorImage::new([2, 2], vec![Color32::WHITE; 4]), TextureOptions::NEAREST);
+        let scheme = deckcraft_model::Theme::default().colors;
+        // A placement that shears: the reflection's axis on screen no longer matches the
+        // shape's own vertical direction.
+        let to_screen = |p: Point| -> Pos2 { pos2((p.x + 0.6 * p.y) as f32, p.y as f32) };
+        let shapes = cameo_shapes(&texture, &shape, x, 1.0, true, None, &to_screen, &scheme);
+        let egui::Shape::Mesh(reflection) = &shapes[0] else { panic!("the reflection is the first mesh") };
+        assert!(!reflection.vertices.is_empty(), "the reflection paints");
+        for v in &reflection.vertices {
+            let source_y = 2.0 * x.h - f64::from(v.pos.y);
+            let fade = (source_y / x.h).clamp(0.0, 1.0);
+            let want = (255.0 * 0.6 * fade).round() as i32;
+            assert!((i32::from(v.color.a()) - want).abs() <= 3, "the fade at depth {source_y} is {}, expected {want}", v.color.a());
+        }
+    }
+
+    /// egui stores premultiplied channels: a white reflection keeps its colour at its own
+    /// alpha instead of being darkened a second time.
+    #[test]
+    fn a_reflection_tint_keeps_its_premultiplied_channels() {
+        let (mut shape, mut x) = cameo("rect");
+        x.w = 100.0;
+        x.h = 100.0;
+        shape.effects = Some(deckcraft_model::style::Effects {
+            reflection: Some(deckcraft_model::style::Reflection { start_alpha: 1.0, end_pos: 1.0, dist: 0.0, ..Default::default() }),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("live", ColorImage::new([2, 2], vec![Color32::WHITE; 4]), TextureOptions::NEAREST);
+        let scheme = deckcraft_model::Theme::default().colors;
+        let shapes = cameo_shapes(&texture, &shape, x, 0.5, true, None, &placed(x), &scheme);
+        let egui::Shape::Mesh(reflection) = &shapes[0] else { panic!("the reflection is the first mesh") };
+        for v in &reflection.vertices {
+            assert_eq!(v.color.r(), v.color.a(), "the white tint keeps its colour at its own alpha: {v:?}");
+            assert_eq!(v.color.g(), v.color.a(), "the white tint keeps its colour at its own alpha: {v:?}");
+            assert_eq!(v.color.b(), v.color.a(), "the white tint keeps its colour at its own alpha: {v:?}");
+            assert!(v.color.a() <= 128, "the half opacity is kept: {v:?}");
+        }
+    }
+
     /// The mesh callback owns the shape transform exactly once: a translated Cameo paints at
     /// its slide position, not at the origin and not twice-translated.
     #[test]

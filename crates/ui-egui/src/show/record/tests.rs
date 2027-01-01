@@ -555,6 +555,53 @@ fn an_asynchronous_microphone_start_pads_narration_to_the_slide_clock() {
     assert!(samples[1_200..].iter().all(|s| *s == 0.5));
 }
 
+/// A take that is paused and resumed keeps the narration it already recorded: only the interval
+/// the microphone needed to open again is padded, so the resumed speech keeps its slide time.
+#[test]
+fn a_resumed_take_pads_only_the_missing_interval() {
+    use crate::show::MicSlot;
+    use deckcraft_media::MicIn;
+
+    struct DelayedMic {
+        delay: Option<f64>,
+        takes: std::collections::VecDeque<Vec<f32>>,
+    }
+    impl MicIn for DelayedMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, self.takes.pop_front().unwrap_or_default())
+        }
+        fn startup_delay(&self) -> Option<f64> {
+            self.delay
+        }
+        fn stop(&mut self) {}
+    }
+
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    let mut mic: MicSlot =
+        Some(Box::new(DelayedMic { delay: Some(0.25), takes: std::collections::VecDeque::from([vec![0.5; 14_000], vec![0.5; 16]]) }));
+    show.begin_recording_with_mic(&mut mic, true, 0.0);
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    assert_eq!(show.narration[0].2.len(), 16_000, "the device delay is padded once at the start");
+
+    // The take is paused at 2 s and resumed at 12 s: the slide's entry moves to 10 s and the
+    // retained two seconds of narration stay where they were.
+    show.pause_recording(2.0);
+    show.resume_recording(12.0);
+    assert_eq!(show.slide_start, 10.0, "the pause shifts the visit's entry");
+    show.start_mic(&mut mic, true, 12.0);
+    take_narration(mic.as_deref_mut(), &mut show, 0);
+    let (_, rate, samples) = &show.narration[0];
+    assert_eq!(*rate, 8_000);
+    assert_eq!(samples.len(), 16_000 + 2_000 + 16, "only the 0.25 s the device needed again is padded");
+    assert!(samples[16_000..18_000].iter().all(|s| *s == 0.0), "the gap is silence");
+    assert!(samples[18_000..].iter().all(|s| *s == 0.5), "the resumed speech keeps its place");
+}
+
 #[test]
 fn a_microphone_failure_during_the_take_is_reported_while_recording() {
     use deckcraft_media::MicIn;

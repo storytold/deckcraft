@@ -2950,7 +2950,12 @@ mod accessibility_contrast_tests {
         pptx_round_trip(&mut s);
 
         let doc = s.execute("document.inspect", &json!({})).unwrap();
-        assert!(doc["media"].as_array().unwrap().iter().any(|m| m["name"] == "image1.png"), "the round trip renamed the media item: {doc}");
+        // The package keeps the original file name in the presentation extension, so the media
+        // item still carries it after the round trip and the exact-name rule reports it.
+        assert!(
+            doc["media"].as_array().unwrap().iter().any(|m| m["name"] == "Screenshot 2024 at 10.00.png"),
+            "the round trip kept the media item's name: {doc}"
+        );
         let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
         assert!(
             slide["shapes"].as_array().unwrap().iter().any(|sh| sh["altText"] == "Screenshot 2024 at 10.00.png"),
@@ -3109,8 +3114,8 @@ mod accessibility_contrast_tests {
         let doc = s.execute("document.inspect", &json!({})).unwrap();
         let media_names: Vec<&str> = doc["media"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
         assert!(
-            media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
-            "the round trip renamed the media item, as it does a picture's: {doc}"
+            media_names.iter().any(|name| name.eq_ignore_ascii_case("Podcast Episode 12.mka")),
+            "the round trip kept the media item's name: {doc}"
         );
         assert!(
             media_names.iter().all(|name| !name.eq_ignore_ascii_case("Podcast Episode 12.wma")),
