@@ -2,6 +2,7 @@
 //! keyboard focus, and the Teleprompter view.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use egui::Rect;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -268,27 +269,42 @@ fn escape_keeps_a_foreign_notes_draft_open() {
     assert_eq!(show.record_view.notes_edit.draft.text, "Doc A script edit", "the edited text is kept");
 }
 
-/// A hidden notes pane rewinds the teleprompter once per slide change: the script keeps
-/// scrolling afterwards instead of being rewound on every frame.
+/// A hidden notes pane rewinds the script once per slide change: the script it shows follows the
+/// slide, and the teleprompter is not rewound again on every frame.
 #[test]
-fn a_hidden_notes_pane_rewinds_the_teleprompter_once_per_slide_change() {
-    let mut h = shell(&["First script", "Second script"]);
-    open_record(&mut h, 0);
-    h.get_by_label("Record").click();
-    h.run_steps(6);
-    assert!(view(&h).teleprompter.offset > 0.0, "the script scrolls while recording");
-    // The pane is hidden: the script still follows the slide.
-    h.state_mut().show.as_mut().unwrap().record_view.notes_open = false;
-    h.run_steps(2);
-    h.get_by_label("Next slide").click();
-    h.run_steps(3);
-    let after = view(&h).teleprompter.offset;
-    h.run_steps(10);
-    assert!(
-        view(&h).teleprompter.offset > after,
-        "the hidden script keeps scrolling after the slide change: {} vs {after}",
-        view(&h).teleprompter.offset
-    );
+fn a_hidden_notes_pane_rewinds_the_script_once_per_slide_change() {
+    let session = session_with(&["First script", "Second script"]);
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let doc = app.session.active().unwrap().doc.clone();
+    let uid = app.session.active().unwrap().uid;
+    let mut show = crate::show::Show::new(&doc, 0, false, false);
+    let mut rec = RecordView::default();
+    // The pane is hidden: only the script identity matters.
+    let layout = RecordLayout {
+        full: Rect::NOTHING,
+        top: Rect::NOTHING,
+        notes: Rect::NOTHING,
+        slide: Rect::NOTHING,
+        bottom: Rect::NOTHING,
+        camera: Rect::NOTHING,
+        camera_preview: Rect::NOTHING,
+        views: Rect::NOTHING,
+        next: None,
+    };
+    let ctx = egui::Context::default();
+    let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
+    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    assert_eq!(rec.notes_script, Some((uid, Some(doc.slides[0].id))), "the hidden pane records the script it shows");
+    rec.teleprompter.offset = 42.0;
+    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    assert_eq!(rec.teleprompter.offset, 42.0, "the same script is not rewound again");
+    show.state.slide = 1;
+    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    assert_eq!(rec.teleprompter.offset, 0.0, "the next slide's script starts at the top");
+    assert_eq!(rec.notes_script, Some((uid, Some(doc.slides[1].id))), "the identity follows the slide");
+    rec.teleprompter.offset = 42.0;
+    let _ = ctx.run_ui(raw(), |ui| super::ui(&mut app, ui, &mut show, &mut rec, &doc, &layout));
+    assert_eq!(rec.teleprompter.offset, 42.0, "the new script is not rewound again");
 }
 
 /// Discarding a take with an unsaved script edit is refused: the edit would be lost.

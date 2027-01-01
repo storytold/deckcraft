@@ -281,10 +281,12 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
 #[test]
 fn discarding_a_take_without_one_leaves_the_standalone_recorder_running() {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct StopFlag(Arc<AtomicBool>);
-    impl MicIn for StopFlag {
+    // The recorder stops the device once before it opens it, so the count is the measure: the
+    // discard must not add another stop.
+    struct StopCount(Arc<AtomicUsize>);
+    impl MicIn for StopCount {
         fn start(&mut self) -> Result<(), String> {
             Ok(())
         }
@@ -292,21 +294,22 @@ fn discarding_a_take_without_one_leaves_the_standalone_recorder_running() {
             (8_000, vec![0.0; 8_000])
         }
         fn stop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
-    let stopped = Arc::new(AtomicBool::new(false));
-    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(StopFlag(stopped.clone()))), ..Default::default() });
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(StopCount(stops.clone()))), ..Default::default() });
     let doc = app.session.active().unwrap().doc.clone();
     // An ordinary show: no take is open, so it does not own the shared microphone.
     app.show = Some(crate::show::Show::new(&doc, 0, false, false));
     app.start_audio_recording().expect("the standalone take starts");
+    let before = stops.load(Ordering::SeqCst);
     let err = app.run("show.discardTake", json!({})).expect_err("there is no take to discard");
     assert!(err.contains("no recording is open"), "{err}");
-    assert!(!stopped.load(Ordering::SeqCst), "the microphone keeps running");
+    assert_eq!(stops.load(Ordering::SeqCst), before, "the microphone was not stopped");
     assert!(app.record.is_recording(), "the standalone take is still recording");
 }
 
