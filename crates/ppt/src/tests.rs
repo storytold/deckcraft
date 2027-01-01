@@ -959,3 +959,24 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// A slide's comments come with who wrote them, when and where.
+#[test]
+fn comments_are_read() {
+    let comment = |month: u16| {
+        let when: Vec<u8> = [2010, month, 2, 5, 9, 30, 15, 250].iter().flat_map(|v: &u16| v.to_le_bytes()).collect();
+        let atom10 = atom(rt::COMMENT10_ATOM, 0, &[le32(&[1]), when, le32(&[80, 160])].concat());
+        let string = |instance, text| atom(rt::CSTRING, instance, &utf16(text));
+        container(rt::COMMENT10, 0, &[string(0, "Ana Ruiz"), string(1, "Two\rlines"), string(2, "AR"), atom10])
+    };
+    let data = [comment(10), comment(13)].concat();
+    let tag = container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &utf16("___PPT10")), atom(rt::BINARY_TAG_DATA, 0, &data)]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[]), container(rt::PROG_TAGS, 0, &[tag])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[]));
+    let [first, second] = &p.slides[0].comments[..] else { panic!("{:?}", p.slides[0].comments) };
+    assert_eq!((first.author.as_str(), first.initials.as_str(), first.text.as_str()), ("Ana Ruiz", "AR", "Two\nlines"));
+    assert_eq!(first.date, "2010-10-05T09:30:15.250");
+    assert_eq!((first.x, first.y), (10.0, 20.0));
+    // There is no month 13: the comment stays, with no date.
+    assert_eq!((second.text.as_str(), second.date.as_str()), ("Two\nlines", ""));
+}

@@ -5,6 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::NaiveDate;
+use deckcraft_model::Comment;
+
 use crate::PptError;
 use crate::record::{Rec, Records};
 
@@ -52,6 +55,8 @@ pub mod rt {
     pub const GENERIC_DATE_MC: u16 = 0x0FF8;
     pub const PLACEHOLDER_ATOM: u16 = 0x0BC3;
     pub const PERSIST_DIRECTORY: u16 = 0x1772;
+    pub const COMMENT10: u16 = 0x2EE0;
+    pub const COMMENT10_ATOM: u16 = 0x2EE1;
     pub const CRYPT_SESSION: u16 = 0x2F14;
 
     pub const DGG_CONTAINER: u16 = 0xF000;
@@ -349,19 +354,55 @@ pub fn headers_footers(container: &Rec) -> Option<HeadersFooters> {
     })
 }
 
+/// The records of the tag called `name` in `parent`, which hold what a later version added to it.
+fn binary_tag<'a>(parent: &Rec<'a>, name: &str) -> Option<Records<'a>> {
+    let tag = parent
+        .child(rt::PROG_TAGS)?
+        .children_of(rt::PROG_BINARY_TAG)
+        .find(|tag| tag.child(rt::CSTRING).is_some_and(|c| cstring_units(c.data).eq(name.encode_utf16())))?;
+    // The tag's data is an atom whose body holds records.
+    tag.child(rt::BINARY_TAG_DATA).map(|data| Records::new(data.data))
+}
+
+/// A slide's comments (`Comment10Container`), in the slide's `___PPT10` tag.
+pub fn comments(slide: &Rec) -> Vec<Comment> {
+    let Some(ppt10) = binary_tag(slide, "___PPT10") else { return vec![] };
+    ppt10.filter(|r| r.kind == rt::COMMENT10).filter_map(|r| comment(&r)).collect()
+}
+
+fn comment(r: &Rec) -> Option<Comment> {
+    let atom = r.child(rt::COMMENT10_ATOM)?;
+    let string = |instance| {
+        let found = r.children_of(rt::CSTRING).find(|c| c.instance == instance);
+        found.map(|c| String::from_utf16_lossy(&cstring_units(c.data).collect::<Vec<u16>>())).unwrap_or_default()
+    };
+    // A SYSTEMTIME at 4: year, month, weekday, day, hour, minute, second, milliseconds.
+    let part = |i: usize| atom.u16(4 + i * 2).map(u32::from);
+    let date = || {
+        let day = NaiveDate::from_ymd_opt(i32::from(atom.u16(4)?), part(1)?, part(3)?)?;
+        day.and_hms_milli_opt(part(4)?, part(5)?, part(6)?, part(7)?)
+    };
+    // The position is in master units, 576 per inch.
+    let point = |at| atom.i32(at).map_or(0.0, |v| f64::from(v) / 8.0);
+    Some(Comment {
+        author: string(0),
+        initials: string(2),
+        // Lines end in a carriage return.
+        text: string(1).replace("\r\n", "\n").replace(['\r', '\u{b}'], "\n"),
+        date: date().map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()).unwrap_or_default(),
+        x: point(20),
+        y: point(24),
+        ..Default::default()
+    })
+}
+
 /// The PowerPoint 2000 paragraph formatting of the slides' outline text ([MS-PPT] §2.4.22.10,
 /// the document's `___PPT9` tag): by slide id and text type, one `StyleTextProp9Atom` for each of
 /// the slide's outline blocks of that type, in order.
 pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> {
     let mut out: HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> = HashMap::new();
-    let tags = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS));
-    let Some(tags) = tags else { return out };
-    let ppt9 = tags
-        .children_of(rt::PROG_BINARY_TAG)
-        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())));
-    let Some(data) = ppt9.and_then(|t| t.child(rt::BINARY_TAG_DATA)) else { return out };
-    // The tag's data is an atom whose body holds records.
-    for props in Records::new(data.data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
+    let Some(ppt9) = document.child(rt::LIST).and_then(|l| binary_tag(&l, "___PPT9")) else { return out };
+    for props in ppt9.filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
         let mut header = None;
         for r in props.children() {
             if r.kind == rt::OUTLINE_TEXT_PROPS_HEADER {
