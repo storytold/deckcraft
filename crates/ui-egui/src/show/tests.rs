@@ -2553,6 +2553,8 @@ fn a_later_visit_replaces_the_ink_of_an_earlier_one() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.record_view.captured = true;
+    show.record_view.status = super::record::RecordStatus::Recording;
+    show.set_ink_mode(super::InkMode::Pen);
     show.apply(ShowAction::Slide(0), &doc, 0.0);
     show.record_ink(&doc, &[craft::behavior::kurbo::Point::new(10.0, 10.0), craft::behavior::kurbo::Point::new(80.0, 60.0)], 1.0);
     show.apply(ShowAction::Slide(1), &doc, 2.0);
