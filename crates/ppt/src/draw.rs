@@ -99,7 +99,7 @@ impl<'a> Props<'a> {
             let is_complex = id & 0x8000 != 0;
             let pid = id & 0x3FFF;
             let complex = if is_complex {
-                let len = array_len(pid, r, complex_at).unwrap_or(op as usize);
+                let len = array_len(pid, r, complex_at).filter(|_| op != 0).unwrap_or(op as usize);
                 let data = r.data.get(complex_at..complex_at.saturating_add(len).min(r.data.len()));
                 complex_at = complex_at.saturating_add(len);
                 data

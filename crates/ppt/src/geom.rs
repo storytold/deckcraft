@@ -171,12 +171,9 @@ pub fn is_connector(shape_type: u16) -> bool {
 /// DeckCraft draws) with its adjustments, else a rectangle.
 pub fn geometry(shape_type: u16, props: &Props, w: f64, h: f64) -> Geom {
     let value = |i: usize| u16::try_from(i).ok().and_then(|i| props.get(prop::ADJUST_VALUE + i)).map(|v| v as i32);
-    if let Some(paths) = adjust::outline(shape_type, value, props.get(prop::GEO_RIGHT), props.get(prop::GEO_BOTTOM)) {
-        return Geom::Custom { paths };
-    }
     // A shape with vertices of its own is a freeform, whatever its type: newer versions save the ones
     // that older versions had no type for as one they won't change.
-    if let Some(paths) = custom_path(props) {
+    if let Some(paths) = custom_path(props).or_else(|| adjust::outline(shape_type, value, props.get(prop::GEO_RIGHT), props.get(prop::GEO_BOTTOM))) {
         return Geom::Custom { paths };
     }
     if let Some(name) = preset_name(shape_type).filter(|n| deckcraft_geom::preset::build(n, 100.0, 100.0, &[]).is_some()) {
@@ -273,7 +270,18 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
                                     }
                                 }
                             }
-                            1 | 2 | 7..=9 => pts.by_ref().take(count).for_each(drop),
+                            // Quarters of ellipses, each to the next point. The first sets off
+                            // across (7) or down (8), and each of the others the other way.
+                            escape @ 7..=8 => {
+                                for i in 0..count {
+                                    let Some(to) = pts.next() else { break };
+                                    match last_point(&path.d) {
+                                        Some(from) => push(&mut path, "C", &quarter(from, to, (usize::from(escape) + i) % 2 == 1)),
+                                        None => push(&mut path, "M", &[to]),
+                                    }
+                                }
+                            }
+                            1 | 2 | 9 => pts.by_ref().take(count).for_each(drop),
                             10 => path.fill = FillMode::None,
                             11 => path.stroke = false,
                             // How the points can be edited.
@@ -296,14 +304,35 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
     Some(paths).filter(|p| !p.is_empty())
 }
 
+/// Where a path is at: the last point of its last command, `None` at its start or once closed.
+fn last_point(d: &str) -> Option<(f64, f64)> {
+    let mut back = d.rsplit(' ');
+    let y = back.next()?.parse().ok()?;
+    Some((back.next()?.parse().ok()?, y))
+}
+
+/// A quarter of an ellipse as a curve's points: it sets off across or down, and ends the other way.
+fn quarter((x0, y0): (f64, f64), (x1, y1): (f64, f64), across: bool) -> [(f64, f64); 3] {
+    // How far along its tangent a control point of a quarter of a circle is.
+    const K: f64 = 0.552_284_75;
+    let (near, far) = (K, 1.0 - K);
+    let at = |t: f64, u: f64| (x0 + (x1 - x0) * t, y0 + (y1 - y0) * u);
+    if across { [at(near, 0.0), at(1.0, far), (x1, y1)] } else { [at(0.0, near), at(far, 1.0), (x1, y1)] }
+}
+
 /// Points along the ellipse in the box from `a` to `b`, from where the line from its middle to `start`
-/// crosses it to where the one to `end` does.
+/// crosses it to where the one to `end` does. All of it when those are the same place.
 fn arc([a, b, start, end]: [(f64, f64); 4], clockwise: bool) -> Vec<(f64, f64)> {
     let (cx, cy) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
     let (rx, ry) = (((b.0 - a.0) / 2.0).abs().max(0.5), ((b.1 - a.1) / 2.0).abs().max(0.5));
     let angle = |p: (f64, f64)| ((p.1 - cy) / ry).atan2((p.0 - cx) / rx).to_degrees();
     let (from, to) = if clockwise { (start, end) } else { (end, start) };
-    let mut points: Vec<_> = adjust::around((0.0, 0.0), 1.0, angle(from), angle(to)).iter().map(|(x, y)| (cx + x * rx, cy + y * ry)).collect();
+    let (from, to) = (angle(from), angle(to));
+    let mut round = adjust::around((0.0, 0.0), 1.0, from, if start == end { from + 180.0 } else { to });
+    if start == end {
+        round.extend(adjust::around((0.0, 0.0), 1.0, from + 180.0, from + 360.0).into_iter().skip(1));
+    }
+    let mut points: Vec<_> = round.iter().map(|(x, y)| (cx + x * rx, cy + y * ry)).collect();
     if !clockwise {
         points.reverse();
     }
@@ -374,6 +403,53 @@ mod tests {
         let ((from, over, to), (_, under, _)) = (through(6), through(4));
         assert!((from - 50.0).abs() < 1.0 && (to - 50.0).abs() < 1.0, "{from} {to}");
         assert!(over < 1.0 && under > 99.0, "{over} {under}");
+    }
+
+    /// One that ends where it starts goes all the way round.
+    #[test]
+    fn an_arc_to_where_it_starts_is_the_whole_ellipse() {
+        let paths = freeform(&[(0, 0), (100, 100), (100, 50), (100, 50)], &[0xA604, 0x8000]);
+        let v: Vec<f64> = paths[0].d.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        for side in [0, 1] {
+            let along = || v.iter().skip(side).step_by(2);
+            assert!(along().any(|v| *v < 1.0) && along().any(|v| *v > 99.0), "{}", paths[0].d);
+        }
+    }
+
+    /// Two quarters of a circle, from the left over the top to the right.
+    #[test]
+    fn quarters_of_an_ellipse_are_drawn() {
+        let paths = freeform(&[(0, 50), (50, 0), (100, 50)], &[0x4000, 0xA802, 0x8000]);
+        let v: Vec<f64> = paths[0].d.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        assert_eq!(paths[0].d.matches('C').count(), 2);
+        assert_eq!((v[2], v[5], v[6], v[7]), (0.0, 0.0, 50.0, 0.0), "up, then across: {}", paths[0].d);
+        assert_eq!((v[9], v[10], v[12], v[13]), (0.0, 100.0, 100.0, 50.0), "across, then down: {}", paths[0].d);
+        // Setting off across from there first.
+        let paths = freeform(&[(0, 50), (50, 0)], &[0x4000, 0xA701, 0x8000]);
+        assert!(paths[0].d.starts_with("M 0 50 C 27.6"), "{}", paths[0].d);
+    }
+
+    /// The points of its own that a shape has are its outline, whatever its type draws.
+    #[test]
+    fn points_of_its_own_go_before_the_outline_of_its_type() {
+        let verts = array(4, &[0i16, 100, 50, 0, 100, 100].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        let t = props(&[(prop::GEO_RIGHT, 100), (prop::GEO_BOTTOM, 100), (0x8000 | prop::VERTICES, verts.len() as u32)], &verts);
+        let mut p = Props::default();
+        p.add_table(&Rec::at(&t, 0).unwrap());
+        for shape_type in [0, 8, 19, 99] {
+            let Geom::Custom { paths } = geometry(shape_type, &p, 100.0, 100.0) else { panic!("not custom") };
+            assert_eq!(paths[0].d, "M 0 100 L 50 0 L 100 100", "{shape_type}");
+        }
+    }
+
+    /// An array of no bytes takes none from what follows it.
+    #[test]
+    fn an_empty_array_leaves_the_next_value_alone() {
+        let name: Vec<u8> = [0x41u16, 0x42, 0xFFF0, 0x43].iter().flat_map(|u| u.to_le_bytes()).collect();
+        let t = props(&[(0x8000 | prop::VERTICES, 0), (0x8000 | prop::NAME, name.len() as u32)], &name);
+        let mut p = Props::default();
+        p.add_table(&Rec::at(&t, 0).unwrap());
+        assert_eq!(p.string(prop::NAME).as_deref(), Some("AB\u{FFF0}C"));
     }
 
     #[test]

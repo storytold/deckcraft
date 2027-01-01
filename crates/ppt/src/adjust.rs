@@ -68,8 +68,8 @@ pub fn preset_adj(shape_type: u16, w: f64, h: f64, get: impl Fn(usize) -> Option
             let points = [(7, 4050), (6, 23400), (5, 4050), (4, 25200), (3, 21600), (2, 25200), (1, 24400), (0, 23400)];
             points.map(|(i, usual)| part(a(i, usual))).to_vec()
         }
-        53 => vec![clear(a(1, 18900)), centred(a(0, 5400))],
-        54 => vec![part(a(1, 2700)), centred(a(0, 5400))],
+        53 => vec![part(a(1, 2700)), centred(a(0, 5400))],
+        54 => vec![clear(a(1, 18900)), centred(a(0, 5400))],
         107 => vec![part(a(1, 5400)), centred(a(0, 5400)), clear(a(2, 18900))],
         108 => vec![clear(a(1, 16200)), centred(a(0, 5400)), part(a(2, 2700))],
         57 => vec![part(a(0, 2700))],
@@ -155,6 +155,15 @@ mod tests {
         assert_eq!(head(66, 400.0, 100.0, 5400), 100.0);
         assert_eq!(head(67, 100.0, 400.0, 16200), 100.0);
         assert_eq!(head(68, 100.0, 400.0, 2700), 50.0);
+    }
+
+    /// A ribbon that goes up has its fold from the top, and one that goes down from the foot.
+    #[test]
+    fn a_ribbons_fold_keeps_its_height() {
+        let fold = |shape_type: u16, at: i32| preset_adj(shape_type, 300.0, 100.0, |i| (i == 1).then_some(at))[0];
+        for (shape_type, at) in [(53, 3600), (54, 18000)] {
+            assert!((fold(shape_type, at) - 16_666.67).abs() < 0.01, "{shape_type}");
+        }
     }
 
     #[test]
