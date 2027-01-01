@@ -1016,6 +1016,11 @@ fn a_ruler_with_impossible_margins_is_ignored() {
         slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().paragraphs[0].props.clone()
     };
     assert_eq!(shape(&[atom(rt::TEXT_RULER, 0, &ruler)]), shape(&[]));
+    // A level that is fine stays, whatever the others have.
+    let first = [&0x0000_0018u32.to_le_bytes()[..], &226u16.to_le_bytes(), &0x5D56u16.to_le_bytes()].concat();
+    let alone = [&0x0000_0008u32.to_le_bytes()[..], &226u16.to_le_bytes()].concat();
+    assert_ne!(shape(&[atom(rt::TEXT_RULER, 0, &first)]), shape(&[]));
+    assert_eq!(shape(&[atom(rt::TEXT_RULER, 0, &first)]), shape(&[atom(rt::TEXT_RULER, 0, &alone)]));
     // Ten inches are fine on a wide slide.
     let wide = [&0x0000_0008u32.to_le_bytes()[..], &5760u16.to_le_bytes()].concat();
     assert_ne!(shape(&[atom(rt::TEXT_RULER, 0, &wide)]), shape(&[]));

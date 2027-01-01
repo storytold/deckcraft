@@ -504,16 +504,18 @@ fn read_style_runs(r: &Rec, total: u32, b: &mut TextBlock) {
     }
 }
 
-/// The width of the widest slide there can be, 56 inches, in master units.
-const WIDEST_SLIDE: u16 = 32_256;
+/// The widest margin taken, 28 inches in master units: half of the widest slide there can be. What
+/// PowerPoint leaves in the levels a ruler doesn't use starts at about 36.
+const WIDEST_MARGIN: u16 = 16_128;
 
-/// A margin or indent in master units. One below zero or wider than any slide is damage, and would
-/// push the text off its box.
+/// A margin or indent in master units. One below zero or too wide is no margin, and would push the
+/// text off its box.
 fn margin(v: u16) -> Option<u16> {
-    (v <= WIDEST_SLIDE).then_some(v)
+    (v <= WIDEST_MARGIN).then_some(v)
 }
 
-/// The margins of a ruler, or none when one of them is damaged: the others can't be trusted then.
+/// The margins and indents of a ruler. A level with one that can't be has neither: PowerPoint leaves
+/// anything in those the text doesn't use, beside sound ones in the others.
 fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     let mut out = [(None, None); 5];
     let mut c = Cursor::new(r.data);
@@ -537,7 +539,7 @@ fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
         }
     }
     let sound = |v: Option<u16>| v.is_none_or(|v| margin(v).is_some());
-    if out.iter().all(|(left, indent)| sound(*left) && sound(*indent)) { out } else { [(None, None); 5] }
+    out.map(|(left, indent)| if sound(left) && sound(indent) { (left, indent) } else { (None, None) })
 }
 
 #[cfg(test)]
