@@ -171,9 +171,12 @@ pub fn is_connector(shape_type: u16) -> bool {
 /// DeckCraft draws) with its adjustments, else a rectangle.
 pub fn geometry(shape_type: u16, props: &Props, w: f64, h: f64) -> Geom {
     let value = |i: usize| u16::try_from(i).ok().and_then(|i| props.get(prop::ADJUST_VALUE + i)).map(|v| v as i32);
+    let of_its_type = || adjust::outline(shape_type, value, props.get(prop::GEO_RIGHT), props.get(prop::GEO_BOTTOM));
+    // An arc's points without segments are the boxes and ends of its two arcs, not a line through them.
+    let arc = if shape_type == 19 && props.array(prop::SEGMENT_INFO).is_none() { of_its_type() } else { None };
     // A shape with vertices of its own is a freeform, whatever its type: newer versions save the ones
     // that older versions had no type for as one they won't change.
-    if let Some(paths) = custom_path(props).or_else(|| adjust::outline(shape_type, value, props.get(prop::GEO_RIGHT), props.get(prop::GEO_BOTTOM))) {
+    if let Some(paths) = arc.or_else(|| custom_path(props)).or_else(of_its_type) {
         return Geom::Custom { paths };
     }
     if let Some(name) = preset_name(shape_type).filter(|n| deckcraft_geom::preset::build(n, 100.0, 100.0, &[]).is_some()) {
@@ -436,10 +439,22 @@ mod tests {
         let t = props(&[(prop::GEO_RIGHT, 100), (prop::GEO_BOTTOM, 100), (0x8000 | prop::VERTICES, verts.len() as u32)], &verts);
         let mut p = Props::default();
         p.add_table(&Rec::at(&t, 0).unwrap());
-        for shape_type in [0, 8, 19, 99] {
+        for shape_type in [0, 8, 99] {
             let Geom::Custom { paths } = geometry(shape_type, &p, 100.0, 100.0) else { panic!("not custom") };
             assert_eq!(paths[0].d, "M 0 100 L 50 0 L 100 100", "{shape_type}");
         }
+    }
+
+    /// An arc of PowerPoint 97 has its points without segments: two boxes, and where each arc starts
+    /// and ends in them.
+    #[test]
+    fn an_arc_with_points_and_no_segments_is_an_arc() {
+        let points = [0i16, 0, 21600, 21600, 0, 10800, 21600, 10800, 0, 0, 21600, 21600, 0, 10800, 21600, 10800, 10800, 10800];
+        let verts = array(4, &points.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        let t = props(&[(0x8000 | prop::VERTICES, verts.len() as u32)], &verts);
+        let mut p = Props::default();
+        p.add_table(&Rec::at(&t, 0).unwrap());
+        assert_eq!(geometry(19, &p, 100.0, 100.0), geometry(19, &Props::default(), 100.0, 100.0));
     }
 
     /// An array of no bytes takes none from what follows it.
