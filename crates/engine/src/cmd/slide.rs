@@ -640,19 +640,34 @@ fn apply_layout_with(doc: &mut Presentation, index: usize, layout: LayoutId, lef
     // its own becomes an orphan (it pairs with nothing, on this layout or the next), a footer, date
     // or slide number the new layout lacks included, and is moved against the side edge of the
     // slide nearer its centre.
+    let mut taken: Vec<u32> = lay_shapes.iter().chain(&out).chain(&old).filter_map(|s| s.ph.as_ref()).map(|p| p.idx).collect();
+    let slide_idx: Vec<u32> = out.iter().chain(&old).filter_map(|s| s.ph.as_ref()).map(|p| p.idx).collect();
     for mut o in old {
         let empty_ph = o.ph.is_some() && o.text.as_ref().is_none_or(|t| t.is_empty()) && matches!(o.kind, deckcraft_model::ShapeKind::Shape);
         if empty_ph {
             continue;
         }
-        let footer_pairs =
-            o.ph.as_ref().is_some_and(|p| p.kind.is_footer_kind() && lay_shapes.iter().any(|l| l.ph.as_ref().is_some_and(|q| q.idx == p.idx)));
+        // An orphaned footer, date or slide number pairs again once a layout has one of its kind.
+        if let Some(p) = o.ph.as_mut().filter(|p| p.kind.is_footer_kind() && p.idx == deckcraft_model::resolve::ORPHAN_IDX)
+            && let Some(back) = lay_shapes.iter().filter_map(|l| l.ph.as_ref()).find(|q| q.kind == p.kind && !slide_idx.contains(&q.idx))
+        {
+            p.idx = back.idx;
+        }
+        let in_layout = |idx: u32| lay_shapes.iter().any(|l| l.ph.as_ref().is_some_and(|q| q.idx == idx));
+        let footer_pairs = o.ph.as_ref().is_some_and(|p| p.kind.is_footer_kind() && in_layout(p.idx));
         if footer_pairs {
             // A footer, date or slide number the new layout has too takes its frame.
             o.xfrm = None;
         } else if leftovers_to_the_edges && let (Some(p), Some(x)) = (o.ph.as_mut(), o.xfrm) {
             p.idx = deckcraft_model::resolve::ORPHAN_IDX;
             o.xfrm = Some(nearest_side(x, width));
+        } else if o.xfrm.is_none()
+            && let Some(p) = o.ph.as_mut().filter(|p| p.idx != deckcraft_model::resolve::ORPHAN_IDX && in_layout(p.idx))
+            && let Some(free) = (1..deckcraft_model::resolve::ORPHAN_IDX).find(|i| !taken.contains(i))
+        {
+            // It was not drawn and the slot with its idx turned it down: it must not take that frame.
+            p.idx = free;
+            taken.push(free);
         }
         out.push(o);
     }
@@ -1849,6 +1864,55 @@ mod tests {
         let case = Case { width: 960.0, b: frame(60.0, 840.0), c: frame(318.0, 324.0), target: vec![(10, frame(60.0, 840.0))], explicit: None };
         let s = move_to_dst(&case);
         assert_eq!(left_of(&s, "C"), Some(0.0));
+    }
+
+    #[test]
+    fn an_orphaned_footer_pairs_again_when_its_layout_comes_back() {
+        let mut s = Session::with_new();
+        s.execute("design.headerFooter", &json!({"footer": true, "footerText": "FOOT"})).expect("footer");
+        s.edit(|doc, _| {
+            add_layout(doc, "NOFOOT", &[(10, frame(60.0, 840.0))]);
+            Ok(())
+        })
+        .expect("layout");
+        let first = s.doc().expect("doc").doc.slides.first().map(|x| x.layout).expect("slide");
+        let footer = |s: &Session| {
+            let slide = s.doc().expect("doc").doc.slides.first().cloned().expect("slide");
+            slide.shapes.iter().find(|x| x.ph.as_ref().is_some_and(|p| p.kind.xml() == "ftr")).cloned().expect("footer")
+        };
+        let before = footer(&s);
+        s.execute("slide.layout", &json!({"layout": "NOFOOT"})).expect("away");
+        s.execute("slide.layout", &json!({"layout": first})).expect("back");
+        let after = footer(&s);
+        assert_eq!(after.ph.map(|p| p.idx), before.ph.map(|p| p.idx));
+        assert_eq!(after.xfrm, None);
+    }
+
+    #[test]
+    fn a_leftover_with_no_frame_takes_none_from_the_slot_that_turned_it_down() {
+        // "C" (idx 11) has no frame and its layout has no idx 11; the new one has a picture there.
+        let case = Case { width: 960.0, b: frame(60.0, 405.0), c: frame(495.0, 405.0), target: vec![(10, frame(60.0, 840.0))], explicit: None };
+        let mut s = seeded(&case);
+        s.edit(|doc, _| {
+            let mut dst = None;
+            for m in &mut doc.masters {
+                for l in &mut Arc::make_mut(m).layouts {
+                    if l.name == "DST" {
+                        dst = Some(l.id);
+                        let ph = Some(Placeholder { kind: PhType::Picture, idx: 11, ..Default::default() });
+                        l.shapes.push(Shape { id: ShapeId(990_001), ph, xfrm: Some(frame(10.0, 100.0)), ..Default::default() });
+                    } else {
+                        l.shapes.retain(|x| x.ph.as_ref().is_none_or(|p| p.idx != 11));
+                    }
+                }
+            }
+            super::apply_layout(doc, 0, dst.expect("DST"))
+        })
+        .expect("apply");
+        let st = s.doc().expect("doc");
+        let slide = st.doc.slides.first().expect("slide");
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&st.doc, slide).expect("ctx");
+        assert!(deckcraft_model::resolve::lacks_frame(&ctx, &shape_with(&s, "C")));
     }
 
     #[test]
