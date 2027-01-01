@@ -126,6 +126,13 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         };
     }
 
+    // Every slide's id before any slide or master, as links of both point at them.
+    let slides: Vec<(&Listed, SlideId)> =
+        d.slides.iter().filter(|s| s.rec.kind == rt::SLIDE).filter_map(|s| cx.alloc().map(|id| (s, SlideId(id)))).collect();
+    for (s, id) in &slides {
+        cx.slide_ids.entry(s.slide_id).or_insert(*id);
+    }
+
     // Main masters first, then title masters as layouts of theirs.
     let mut masters: HashMap<u32, MasterInfo> = HashMap::new();
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::MAIN_MASTER) {
@@ -151,12 +158,6 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         {
             notes_of.entry(id).or_insert(i);
         }
-    }
-    // Every slide's id before any slide, as links point forwards too.
-    let slides: Vec<(&Listed, SlideId)> =
-        d.slides.iter().filter(|s| s.rec.kind == rt::SLIDE).filter_map(|s| cx.alloc().map(|id| (s, SlideId(id)))).collect();
-    for (s, id) in &slides {
-        cx.slide_ids.entry(s.slide_id).or_insert(*id);
     }
     for (s, id) in slides {
         if let Some(slide) = cx.slide(d, s, id, &masters, &notes_of) {
@@ -479,6 +480,11 @@ impl<'a> Ctx<'a> {
             hidden: props.flag(prop::GROUP_BOOLS, 1).unwrap_or(false),
             ..Default::default()
         };
+        for i in &raw.interactions {
+            let link = self.hyperlink(i);
+            let slot = if i.hover { &mut s.hover } else { &mut s.click };
+            *slot = slot.take().or(link);
+        }
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
@@ -520,11 +526,6 @@ impl<'a> Ctx<'a> {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
-        for i in &raw.interactions {
-            let link = self.hyperlink(i);
-            let slot = if i.hover { &mut s.hover } else { &mut s.click };
-            *slot = slot.take().or(link);
-        }
         Some(s)
     }
 
@@ -534,7 +535,7 @@ impl<'a> Ctx<'a> {
         let link = self.links.get(&i.link);
         let action = match i.action {
             // InteractiveInfoActionEnum: a program, a jump, a hyperlink.
-            2 => Action::Program { path: link.map(|l| l.target.clone()).filter(|t| !t.is_empty())? },
+            2 => Action::Program { path: Some(i.name.clone()).filter(|t| !t.is_empty())? },
             3 => match i.jump {
                 1 => Action::NextSlide,
                 2 => Action::PreviousSlide,
@@ -559,15 +560,16 @@ impl<'a> Ctx<'a> {
         Some(Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None })
     }
 
-    /// The links on a text block, in order and not overlapping: (start, end, hover, link).
-    fn text_links(&self, block: &TextBlock) -> Vec<(usize, usize, bool, Hyperlink)> {
+    /// The links on a text block for a click or for the pointer over them, in order and not
+    /// overlapping: (start, end, link). The same text can have one of each.
+    fn text_links(&self, block: &TextBlock, hover: bool) -> Vec<(usize, usize, Hyperlink)> {
         let mut out: Vec<_> = block
             .links
             .iter()
-            .filter(|(from, to, _)| from < to)
-            .filter_map(|(from, to, i)| Some((*from as usize, *to as usize, i.hover, self.hyperlink(i)?)))
+            .filter(|(from, to, i)| from < to && i.hover == hover)
+            .filter_map(|(from, to, i)| Some((*from as usize, *to as usize, self.hyperlink(i)?)))
             .collect();
-        out.sort_by_key(|l| (l.0, l.2));
+        out.sort_by_key(|l| l.0);
         let mut end = 0;
         out.retain(|l| {
             let keep = l.0 >= end;
@@ -765,7 +767,7 @@ impl<'a> Ctx<'a> {
                 .and_then(|r| text::read_block(r.clone()))
                 .map(|mut b| {
                     b.outline_index = Some(i as usize);
-                    b.links.extend(own.links.iter().copied());
+                    b.links.extend(own.links.iter().cloned());
                     b
                 })
                 .or(Some(own)),
@@ -816,7 +818,7 @@ impl<'a> Ctx<'a> {
         // run, break and field made text with many runs quadratic: 1M one-character runs, about 10 MB
         // of file, took minutes.
         let run_at = |starts: &[usize], i: usize| starts.partition_point(|&s| s <= i).checked_sub(1);
-        let links = self.text_links(block);
+        let links = [false, true].map(|hover| (hover, self.text_links(block, hover)));
         let mut out = vec![];
         let mut start = 0usize;
         loop {
@@ -860,20 +862,20 @@ impl<'a> Ctx<'a> {
             let mut i = start;
             while i < end {
                 let mut props = self.run_props(&cf_at(i), &scope.scheme);
-                // The link here, and where it next starts or ends.
-                let next_link = links.partition_point(|l| l.1 <= i);
-                let link_change = match links.get(next_link) {
-                    Some((from, to, hover, link)) if *from <= i => {
-                        *(if *hover { &mut props.hover } else { &mut props.link }) = Some(link.clone());
-                        // A link is underlined without its text saying so.
-                        if !*hover && props.underline.as_deref() == Some("none") {
-                            props.underline = None;
-                        }
-                        *to
+                // The links here, and where one next starts or ends.
+                let mut link_change = end;
+                for (hover, links) in &links {
+                    let Some((from, to, link)) = links.get(links.partition_point(|l| l.1 <= i)) else { continue };
+                    link_change = link_change.min(if *from <= i { *to } else { *from });
+                    if *from > i {
+                        continue;
                     }
-                    Some((from, ..)) => *from,
-                    None => end,
-                };
+                    *(if *hover { &mut props.hover } else { &mut props.link }) = Some(link.clone());
+                    // A link is underlined without its text saying so.
+                    if !*hover && props.underline.as_deref() == Some("none") {
+                        props.underline = None;
+                    }
+                }
                 let c = chars.get(i).copied().unwrap_or(0);
                 if let Some(k) = fields.get(&i) {
                     let field = match k {
