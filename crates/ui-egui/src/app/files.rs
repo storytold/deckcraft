@@ -827,42 +827,40 @@ impl SlideApp {
         let Some(idx) = self.session.documents().iter().position(|d| d.uid == *doc) else {
             return Err(format!("{name} was not applied: the presentation it was chosen for is closed"));
         };
-        let view = self.session.active_index();
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
         let viewed = self.session.documents().get(idx).and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| s.id);
-        self.session.set_active(idx);
-        let located = match self.locate_place(place) {
-            Ok(located) => located,
-            Err(e) => {
-                self.restore_file_view(view);
-                return Err(format!("{name} was not applied: {e}"));
+        // `with_active` preserves the user's active document and its open text-edit session while
+        // the command runs on the captured destination.
+        self.session.with_active(idx, |session| {
+            let located = match Self::locate_place(session, place) {
+                Ok(located) => located,
+                Err(e) => return Err(format!("{name} was not applied: {e}")),
+            };
+            if let Some(st) = session.active_mut() {
+                st.selection.target = located.target;
+                if let Some(slide) = located.slide {
+                    st.selection.slide = slide;
+                    st.selection.slides = slides.iter().copied().filter(|id| st.doc.slide(*id).is_some()).collect();
+                }
+                st.selection.shapes.clear();
+                st.selection.text = None;
+                st.selection.cells = None;
             }
-        };
-        if let Some(st) = self.session.active_mut() {
-            st.selection.target = located.target;
-            if let Some(slide) = located.slide {
-                st.selection.slide = slide;
-                st.selection.slides = slides.iter().copied().filter(|id| st.doc.slide(*id).is_some()).collect();
+            let result = Self::validate_file_shapes(session, cmd, params).and_then(|()| session.execute(cmd, params).map_err(|e| e.to_string()));
+            if let (Some(mut sel), Some(st)) = (saved, session.active_mut()) {
+                // Restore A's selection; insertion can have shifted its viewed slide.
+                if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
+                    sel.slide = i;
+                }
+                st.selection = sel;
             }
-            st.selection.shapes.clear();
-            st.selection.text = None;
-            st.selection.cells = None;
-        }
-        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
-        if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
-            // Restore A before reactivating B; insertion can have shifted A's viewed slide.
-            if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
-                sel.slide = i;
-            }
-            st.selection = sel;
-        }
-        self.restore_file_view(view);
-        result
+            result
+        })
     }
 
-    fn validate_file_shapes(&self, command: &str, params: &Value) -> Result<(), String> {
+    fn validate_file_shapes(session: &deckcraft_engine::Session, command: &str, params: &Value) -> Result<(), String> {
         if captures_shapes(command) {
-            let d = self.session.doc().map_err(|e| e.to_string())?;
+            let d = session.doc().map_err(|e| e.to_string())?;
             let ids = params.get("ids").and_then(Value::as_array).map(Vec::as_slice);
             let single = params.get("id").map(std::slice::from_ref);
             for id in ids.or(single).unwrap_or_default() {
@@ -876,16 +874,8 @@ impl SlideApp {
         Ok(())
     }
 
-    fn restore_file_view(&mut self, view: Option<usize>) {
-        if let Some(i) = view
-            && i < self.session.documents().len()
-        {
-            self.session.set_active(i);
-        }
-    }
-
-    fn locate_place(&self, place: &FilePlace) -> Result<LocatedPlace, String> {
-        let d = self.session.doc().map_err(|e| e.to_string())?;
+    fn locate_place(session: &deckcraft_engine::Session, place: &FilePlace) -> Result<LocatedPlace, String> {
+        let d = session.doc().map_err(|e| e.to_string())?;
         match place {
             FilePlace::Slide(id) => {
                 let slide = d.doc.slide_index(*id).ok_or_else(|| "the slide it was chosen for was deleted".to_string())?;

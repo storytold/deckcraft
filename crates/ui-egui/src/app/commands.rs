@@ -199,6 +199,10 @@ struct BatchResolution {
     text_cell: Option<(usize, usize)>,
     range_anchor: Option<(SlideId, SlideId)>,
     slides: Vec<SlideId>,
+    cells: Option<(ShapeId, (usize, usize), (usize, usize))>,
+    /// An implicit Cut already copied its content before removing it: the clipboard arm must not
+    /// recompute it from the post-removal selection.
+    clipboard_ready: bool,
     clipboard_slides: bool,
     clipboard_text: bool,
     clipboard_shapes: bool,
@@ -244,6 +248,8 @@ impl BatchResolution {
             text_cell: d.selection.text.as_ref().and_then(|t| t.cell),
             range_anchor: d.selection.range_anchor,
             slides: d.selection.slides.clone(),
+            cells: d.selection.cells,
+            clipboard_ready: false,
             clipboard_slides: !session.clipboard.slides.is_empty(),
             clipboard_text: session.clipboard.text.is_some(),
             clipboard_shapes: !session.clipboard.shapes.is_empty(),
@@ -581,7 +587,9 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             }
             "edit.copy" | "edit.cut" => {
                 let explicit_shapes = id == "edit.cut" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
-                if explicit_shapes {
+                if state.clipboard_ready {
+                    state.clipboard_ready = false;
+                } else if explicit_shapes {
                     // Copy precedence: explicit slide scope wins, then the pre-Cut selection.
                     if params.get("scope").and_then(Value::as_str) == Some("slides") || (state.slide_scope() && !state.cut_had_shape) {
                         state.clipboard_slides = true;
@@ -601,6 +609,12 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.clipboard_text = true;
                     state.clipboard_shapes = false;
                     state.clipboard_plain = String::new();
+                    if id == "edit.cut" {
+                        let at = state.text_anchor.min(state.text_caret);
+                        state.text_anchor = at;
+                        state.text_caret = at;
+                        state.text_range = false;
+                    }
                 } else if params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope() {
                     state.clipboard_slides = true;
                     state.clipboard_text = false;
@@ -618,6 +632,16 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 state.text_range = false;
                 state.text_anchor = state.text_caret;
                 state.unsettled = true;
+            }
+            "text.delete" => {
+                // Deletion collapses the selection to a caret in the engine; a later Copy is a
+                // caret no-op and keeps whatever clipboard (e.g. slides) was already there.
+                if state.text_editing {
+                    let at = state.text_anchor.min(state.text_caret);
+                    state.text_anchor = at;
+                    state.text_caret = at;
+                    state.text_range = false;
+                }
             }
             "review.compare" => state.comparing = true,
             _ => {}
@@ -655,6 +679,7 @@ fn apply_edit_select(app: &SlideApp, state: &mut BatchResolution, params: &Value
     state.text_editing = false;
     state.text_notes = false;
     state.text_shape = None;
+    state.cells = None;
 }
 
 /// Whether this batch child can change the deck's slides once earlier children have run.
@@ -670,6 +695,39 @@ fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, stat
     }
     if changes_deck_order(id) {
         return true;
+    }
+    // Implicit Delete/Cut (no `ids`) follows the engine's own branch before a later child reads
+    // the selection: text editing keeps the text state, a selected table cell clears its text
+    // without touching shapes, and shapes are removed from the simulated selection.
+    if matches!(id, "edit.delete" | "edit.cut") && params.get("ids").and_then(Value::as_array).is_none() {
+        if state.text_editing {
+            if id == "edit.delete" {
+                let at = state.text_anchor.min(state.text_caret);
+                state.text_anchor = at;
+                state.text_caret = at;
+                state.text_range = false;
+            }
+            return false;
+        }
+        if state.cells.is_some_and(|(table, _, _)| state.shapes == [table]) {
+            if id == "edit.cut" {
+                state.clipboard_slides = false;
+                state.clipboard_text = true;
+                state.clipboard_shapes = false;
+                state.clipboard_plain = String::new();
+                state.clipboard_ready = true;
+            }
+            return false;
+        }
+        if id == "edit.cut" {
+            state.clipboard_slides = false;
+            state.clipboard_text = false;
+            state.clipboard_shapes = !state.shapes.is_empty();
+            state.clipboard_plain = String::new();
+            state.clipboard_ready = true;
+        }
+        state.shapes.clear();
+        return slide_scope;
     }
     // A successful shape Delete/Cut removes those shapes from the simulated selection before a
     // later child is classified: otherwise a second Delete would look like a slide deletion.
@@ -746,8 +804,10 @@ impl SlideApp {
         // Microphone capture is the person's decision: folder-confined agent requests can edit
         // and navigate the open presentation, but cannot start the host microphone.
         if deckcraft_engine::file_access::current().is_some() {
-            let captures =
-                id == "audio.record" || id == "show.record" || (id == "show.start" && params.get("rehearse").and_then(Value::as_bool) == Some(true));
+            let captures = id == "audio.record"
+                || id == "show.record"
+                || id == "record.start"
+                || (id == "show.start" && params.get("rehearse").and_then(Value::as_bool) == Some(true));
             if captures {
                 let message = "Microphone recording is not available to agent requests: start it in the app".to_string();
                 self.set_status(message.clone());
@@ -1002,6 +1062,78 @@ impl SlideApp {
             "show.end" => {
                 let now = self.frame_time;
                 crate::show::end_show(self, now)?;
+            }
+            "record.start" => {
+                if self.audio_recording() {
+                    let message = "Stop or cancel the audio recording first: it owns the microphone".to_string();
+                    self.set_status(message.clone());
+                    return Err(message);
+                }
+                if self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+                    let message = "Finish the recording before starting another show".to_string();
+                    self.set_status(message.clone());
+                    return Err(message);
+                }
+                let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
+                let slides = self.session.active().map_or(0, |d| d.doc.slides.len());
+                if slides == 0 {
+                    return Err("no slides".into());
+                }
+                if from >= slides {
+                    return Err(format!("`from` is not a slide: {from}"));
+                }
+                let presenter = if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                self.try_start_show_with(from, false, presenter)?;
+                let now = self.frame_time;
+                let ui_caller = self.session.ui_caller();
+                if let Some(show) = self.show.as_mut() {
+                    show.record = true;
+                    show.recording_preview = false;
+                    show.start_record_view(now);
+                    show.record_view.mic_authorized = ui_caller;
+                }
+                if ui_caller && let Some(show) = self.show.as_mut() {
+                    crate::show::start_show_mic(&mut self.services.mic, show);
+                }
+                let show = self.show.as_ref().ok_or_else(|| "no presentation open".to_string())?;
+                return Ok(show.record_view.state_json(show.state.slide, now));
+            }
+            "record.toggle" | "record.pause" | "record.resume" | "record.stop" | "record.reset" | "record.undo" => {
+                let cmd = match id {
+                    "record.toggle" => crate::show::record::RecordControl::Toggle,
+                    "record.pause" => crate::show::record::RecordControl::Pause,
+                    "record.resume" => crate::show::record::RecordControl::Resume,
+                    "record.stop" => crate::show::record::RecordControl::Stop,
+                    "record.reset" => crate::show::record::RecordControl::Reset,
+                    _ => crate::show::record::RecordControl::Undo,
+                };
+                let raw = self.frame_time;
+                let mut show = self.show.take().ok_or_else(|| "the Record view is not open".to_string())?;
+                let now = show.clock(raw);
+                let result = crate::show::record::control_now(self, &mut show, cmd, now);
+                self.show = Some(show);
+                return result;
+            }
+            "record.discard" => {
+                if !self.session.ui_caller() {
+                    return Err("the retained recording can only be discarded from the DeckCraft window".into());
+                }
+                let discarded = if let Some(show) = self.show.as_mut() {
+                    let was = show.record_view.awaiting_retry || show.record_view.captured;
+                    if was {
+                        let mut rec = std::mem::take(&mut show.record_view);
+                        rec.discard(show);
+                        show.record_view = rec;
+                    }
+                    was
+                } else {
+                    false
+                };
+                if discarded {
+                    self.set_status(crate::tl!("The retained recording was discarded."));
+                    return Ok(json!({"discarded": true}));
+                }
+                return Err("no retained recording to discard".into());
             }
             "animation.preview" => {
                 if p.get("on").and_then(Value::as_bool) == Some(false) {

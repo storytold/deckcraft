@@ -226,6 +226,69 @@ fn a_microphone_lost_mid_take_keeps_the_samples_and_says_why() {
     let toast = app.toast.as_ref().expect("a notice the user must see");
     assert!(toast.sticky, "the notice stays until it is closed");
     assert!(toast.text.contains("unplugged"), "{}", toast.text);
+    let d = app.session.active().expect("doc");
+    let clips: Vec<_> = d
+        .doc
+        .slides
+        .iter()
+        .flat_map(|sl| sl.shapes.iter())
+        .filter_map(|sh| match &sh.kind {
+            ShapeKind::Media(clip) => Some(clip),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clips.len(), 1, "the recovered samples become one clip");
+    let item = d.doc.media(clips[0].media).expect("media item");
+    let info = deckcraft_media::probe(&item.data).expect("probe");
+    assert!(info.playable() && info.audio.is_some(), "the recovered clip is playable audio");
+    assert!(info.duration() >= 0.4, "the captured duration survives: {}", info.duration());
+}
+
+#[test]
+fn stop_detects_a_microphone_failure_before_the_next_tick_and_warns() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic { lost: true })), ..Default::default() });
+    app.start_audio_recording().expect("start");
+    assert!(app.record.is_recording());
+    app.stop_audio_recording().expect("Stop recovers the buffered samples");
+    let status = app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    assert!(status.contains("microphone stopped") && status.contains("unplugged"), "{status}");
+    let toast = app.toast.as_ref().expect("sticky warning");
+    assert!(toast.sticky && toast.text.contains("unplugged"), "{}", toast.text);
+    let d = app.session.active().expect("doc");
+    let clip = d
+        .doc
+        .slides
+        .iter()
+        .flat_map(|sl| sl.shapes.iter())
+        .find_map(|sh| match &sh.kind {
+            ShapeKind::Media(clip) => Some(clip),
+            _ => None,
+        })
+        .expect("recovered audio inserted");
+    let item = d.doc.media(clip.media).expect("media");
+    let info = deckcraft_media::probe(&item.data).expect("probe");
+    assert!(info.playable() && info.duration() >= 0.4);
+}
+
+#[test]
+fn a_recording_name_checks_the_destination_presentation() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let wav = encode(8_000, &vec![0.0f32; 4_000]).expect("wav");
+    s.execute("insert.audio", &json!({"name": "Recording 1.wav", "data": deckcraft_engine::cmd::base64_encode(&wav)})).expect("existing audio");
+    let a_uid = s.active().expect("doc").uid;
+    let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.start_audio_recording().expect("start on A");
+    app.tick_audio_recording();
+    app.session.execute("file.new", &json!({})).expect("switch to B");
+    assert_ne!(app.session.active().unwrap().uid, a_uid);
+    app.stop_audio_recording().expect("stop inserts into A");
+    let a = app.session.documents().iter().find(|d| d.uid == a_uid).expect("A stays open");
+    let names: Vec<&str> = a.doc.media.iter().map(|m| m.name.as_str()).collect();
+    assert!(names.contains(&"Recording 2.wav"), "the destination already owns Recording 1.wav: {names:?}");
 }
 
 #[test]

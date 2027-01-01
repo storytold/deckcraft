@@ -385,23 +385,24 @@ impl SlideApp {
         if let Some(e) = self.services.mic.as_ref().and_then(|m| m.failure()) {
             // Samples captured since the last frame are still in the device buffer.
             self.drain_audio_recording();
+            let stopped = crate::i18n::fmt(crate::tl!("The microphone stopped: {e}"), &[("e", e.as_str())]);
             let text = if self.record.take_empty() {
                 // Nothing was captured before the device failed: clear the dead take instead of
                 // leaving the record bar counting over a stream that produced no samples.
                 self.cancel_audio_recording();
-                format!("The microphone stopped: {e}. The take was cancelled.")
+                format!("{stopped}. {}", crate::tl!("The take was cancelled."))
             } else {
                 // Keep what was already captured: finishing the take turns the samples collected
                 // before the failure into an audio clip instead of discarding them with the device.
                 match self.stop_audio_recording() {
-                    Ok(()) => format!("The microphone stopped: {e}. The take was kept."),
+                    Ok(()) => format!("{stopped}. {}", crate::tl!("The take was kept.")),
                     // `finish_captured` restored the take because it is unusable: clear it rather
                     // than leave a dead device behind a recording state.
                     Err(_) if self.record.is_recording() => {
                         self.cancel_audio_recording();
-                        format!("The microphone stopped: {e}. The take was cancelled.")
+                        format!("{stopped}. {}", crate::tl!("The take was cancelled."))
                     }
-                    Err(err) => format!("The microphone stopped: {e}. {err}"),
+                    Err(err) => format!("{stopped}. {err}"),
                 }
             };
             // The status bar expires and the File tab hides it: keep a notice up until dismissed.
@@ -415,18 +416,20 @@ impl SlideApp {
 
     /// Stop the take, validate it and insert it as audio on the current slide (one undo step).
     pub(crate) fn stop_audio_recording(&mut self) -> Result<(), String> {
-        let (wav, target) = if let Some(pending) = self.record.take_pending() {
-            (pending.wav, pending.target)
+        let (wav, target, failure) = if let Some(pending) = self.record.take_pending() {
+            (pending.wav, pending.target, None)
         } else {
             // `finish` stops the device, which clears its recorded failure; capture it first.
-            let device_failed = self.services.mic.as_ref().and_then(|m| m.failure()).is_some();
+            let mic_failure = self.services.mic.as_ref().and_then(|m| m.failure());
             match self.record.finish(self.services.mic.as_deref_mut()) {
-                Ok(done) => done,
+                Ok(done) => (done.0, done.1, None),
                 Err(e) => {
                     // A lost device makes `finish` refuse; the samples collected before it failed are
                     // still in the take, so encode those instead of discarding them.
-                    if device_failed && let Ok(done) = self.record.finish_captured() {
-                        done
+                    if let Some(reason) = mic_failure
+                        && let Ok(done) = self.record.finish_captured()
+                    {
+                        (done.0, done.1, Some(reason))
                     } else {
                         self.set_status(e.clone());
                         return Err(e);
@@ -434,7 +437,7 @@ impl SlideApp {
                 }
             }
         };
-        let name = self.next_recording_name();
+        let name = self.next_recording_name_for(&target);
         let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
         // Inserted where the take started, not wherever the user happens to be now. When that
         // destination has gone the WAV is retained for an explicit destination choice.
@@ -445,7 +448,13 @@ impl SlideApp {
         };
         match primary {
             Ok(()) => {
-                self.set_status("Recording inserted on the slide it was made for");
+                if let Some(reason) = failure {
+                    let text = format!("Recording inserted, but the microphone stopped: {reason}");
+                    self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
+                    self.set_status(text);
+                } else {
+                    self.set_status(crate::tl!("Recording inserted on the slide it was made for"));
+                }
             }
             Err(e) => {
                 let gone = target_gone(&e);
@@ -466,16 +475,18 @@ impl SlideApp {
     /// Insert the retained or active recording on the active slide (or a new presentation) —
     /// an explicit destination choice for a take whose recorded slide or presentation is gone.
     pub(crate) fn insert_audio_recording_here(&mut self) -> Result<(), String> {
-        let wav = if let Some(pending) = self.record.take_pending() {
-            pending.wav
+        let (wav, target, failure) = if let Some(pending) = self.record.take_pending() {
+            (pending.wav, pending.target, None)
         } else {
             // `finish` stops the device, which clears its recorded failure; capture it first.
-            let device_failed = self.services.mic.as_ref().and_then(|m| m.failure()).is_some();
+            let mic_failure = self.services.mic.as_ref().and_then(|m| m.failure());
             match self.record.finish(self.services.mic.as_deref_mut()) {
-                Ok((wav, _)) => wav,
+                Ok(done) => (done.0, done.1, None),
                 Err(e) => {
-                    if device_failed && let Ok((wav, _)) = self.record.finish_captured() {
-                        wav
+                    if let Some(reason) = mic_failure
+                        && let Ok(done) = self.record.finish_captured()
+                    {
+                        (done.0, done.1, Some(reason))
                     } else {
                         self.set_status(e.clone());
                         return Err(e);
@@ -486,12 +497,17 @@ impl SlideApp {
         if self.session.active().is_none() {
             self.session.execute("file.new", &serde_json::json!({})).map_err(|e| e.to_string())?;
         }
-        let target = self.capture_file_target();
-        let name = self.next_recording_name();
+        let name = self.next_recording_name_for(&target);
         let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
         match self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string()) {
             Ok(()) => {
-                self.set_status("Recording inserted on the current slide");
+                if let Some(reason) = failure {
+                    let text = format!("Recording inserted, but the microphone stopped: {reason}");
+                    self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
+                    self.set_status(text);
+                } else {
+                    self.set_status(crate::tl!("Recording inserted on the current slide"));
+                }
                 Ok(())
             }
             Err(e) => {
@@ -509,12 +525,18 @@ impl SlideApp {
         self.set_status("Recording cancelled");
     }
 
-    /// `Recording 1.wav`, `Recording 2.wav`… avoiding the names already in the presentation.
-    fn next_recording_name(&self) -> String {
+    /// `Recording 1.wav`, `Recording 2.wav`… avoiding the names already in the destination
+    /// presentation (`target`), which is the take's own deck even when another tab is active.
+    fn next_recording_name_for(&self, target: &crate::FileTarget) -> String {
+        let doc = match target {
+            crate::FileTarget::Document { doc, .. } => self.session.documents().iter().find(|d| d.uid == *doc).map(|d| &d.doc),
+            crate::FileTarget::Absent => None,
+        }
+        .or_else(|| self.session.active().map(|d| &d.doc));
         let mut n = 1u32;
         loop {
             let name = format!("Recording {n}.wav");
-            let taken = self.session.active().is_some_and(|d| d.doc.media.iter().any(|m| m.name == name));
+            let taken = doc.is_some_and(|d| d.media.iter().any(|m| m.name == name));
             if !taken || n == u32::MAX {
                 return name;
             }
@@ -538,11 +560,15 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(if target_live { "Recording ready to insert" } else { "Recording kept: its slide is gone" });
-                            if ui.button(if target_live { "Retry" } else { "Insert on current slide" }).clicked() {
+                            ui.label(if target_live {
+                                crate::tl!("Recording ready to insert")
+                            } else {
+                                crate::tl!("Recording kept: its slide is gone")
+                            });
+                            if ui.button(if target_live { crate::tl!("Retry") } else { crate::tl!("Insert on current slide") }).clicked() {
                                 let _ = if target_live { app.stop_audio_recording() } else { app.insert_audio_recording_here() };
                             }
-                            if ui.button("Discard").clicked() {
+                            if ui.button(crate::tl!("Discard")).clicked() {
                                 app.cancel_audio_recording();
                             }
                         });
@@ -568,16 +594,16 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         let dot = egui::RichText::new("●").color(egui::Color32::from_rgb(0xE0, 0x3B, 0x3B));
                         ui.label(dot);
-                        ui.label("Recording audio");
+                        ui.label(crate::tl!("Recording audio"));
                         let seconds = if app.record.elapsed() > 0.0 { app.record.elapsed() } else { app.record.started_ago(monotonic_secs()) };
                         ui.monospace(elapsed_text(seconds));
                         if app.record.full() {
-                            ui.label("maximum length reached");
+                            ui.label(crate::tl!("maximum length reached"));
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button(crate::tl!("Stop")).clicked() {
                             let _ = app.stop_audio_recording();
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::tl!("Cancel")).clicked() {
                             app.cancel_audio_recording();
                         }
                     });

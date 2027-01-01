@@ -95,11 +95,15 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let Some(st) = app.session.active() else { return };
     let (uid, target, slide) = (st.uid, st.selection.target, st.selection.slide);
     let Some(sh) = st.selected_shapes().first().map(|s| (*s).clone()) else {
-        ui.label(egui::RichText::new("Select an object to describe it.").color(t.text_dim));
+        ui.label(egui::RichText::new(crate::tl!("Select an object to describe it.")).color(t.text_dim));
         return;
     };
-    let what = if sh.is_cameo() { "camera" } else { "object" };
-    ui.label(format!("How would you describe this {what} and its context to someone who is blind or has low vision?"));
+    let question = if sh.is_cameo() {
+        crate::tl!("How would you describe this camera and its context to someone who is blind or has low vision?")
+    } else {
+        crate::tl!("How would you describe this object and its context to someone who is blind or has low vision?")
+    };
+    ui.label(question);
     ui.add_space(4.0);
 
     // The field keeps what is typed while the document still holds the text it started from, as
@@ -111,16 +115,19 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
         .filter(|d| d.uid == uid && d.shape == sh.id.0 && d.target == target && d.slide == slide)
         .map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = text_draft(stored, &sh.descr);
-    let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
+    let l = ui.label(egui::RichText::new(crate::tl!("Description")).color(t.text_dim));
     let r = ui
-        .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
+        .add_enabled(
+            !sh.decorative,
+            egui::TextEdit::multiline(&mut draft).hint_text(crate::tl!("Alt text")).desired_rows(5).desired_width(f32::INFINITY),
+        )
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
     app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, target, slide, base: sh.descr.clone(), text: draft.clone() });
 
     ui.add_space(6.0);
     let mut deco = sh.decorative;
-    let toggled = ui.checkbox(&mut deco, "Mark as decorative").changed();
+    let toggled = ui.checkbox(&mut deco, crate::tl!("Mark as decorative")).changed();
     // One command carries the typed description and the flag: the click that takes the field's
     // focus must not spend two undo steps.
     if toggled {
@@ -129,6 +136,6 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
         run(app, "shape.altText", json!({ "text": draft, "ids": [sh.id.0] }));
     }
     if sh.decorative || toggled && deco {
-        ui.label(egui::RichText::new("A decorative object needs no description: screen readers skip it.").color(t.text_dim));
+        ui.label(egui::RichText::new(crate::tl!("A decorative object needs no description: screen readers skip it.")).color(t.text_dim));
     }
 }
