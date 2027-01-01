@@ -929,7 +929,8 @@ fn compare(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         !crate::compare::align(&st.doc, &mut revised).ok_or_else(|| bad("review.compare", super::NO_ID_SPACE))?
     };
-    st.compare = Some(crate::compare::Compare { name, revised: Arc::new(revised), by_position, rejected: Default::default() });
+    st.compare =
+        Some(crate::compare::Compare { name, revised: Arc::new(revised), by_position, rejected: Default::default(), stay: Default::default() });
     s.ui_requests.push(UiRequest::Pane { id: "revisions".into() });
     revisions_json(s.doc()?)
 }
@@ -988,7 +989,9 @@ fn reject(s: &mut Session, p: &Value) -> Result<Value> {
     if picked.is_empty() {
         return Err(bad("review.reject", "no such revision"));
     }
-    c.rejected.extend(picked.iter().map(|ch| crate::compare::ChangeKey::of(&doc, ch)));
+    for ch in &picked {
+        c.reject(&doc, ch);
+    }
     Ok(json!({"rejected": picked.len()}))
 }
 

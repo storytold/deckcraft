@@ -26,6 +26,19 @@ pub struct Compare {
     pub by_position: bool,
     /// Revisions rejected: no longer listed and never accepted, the open deck left as it is.
     pub rejected: HashSet<ChangeKey>,
+    /// The open slides whose move was rejected: they stay where they are, and the others are
+    /// placed by those around them.
+    pub stay: HashSet<SlideId>,
+}
+
+impl Compare {
+    /// Keep the open deck as it is where `change` would alter it.
+    pub fn reject(&mut self, doc: &Presentation, change: &Change) {
+        self.rejected.insert(ChangeKey::of(doc, change));
+        if change.to.is_some() {
+            self.stay.extend(doc.slides.get(change.slide).map(|s| s.id));
+        }
+    }
 }
 
 /// What a revision is about, stable while slides move: the open slide (for changed and deleted)
@@ -49,7 +62,7 @@ impl ChangeKey {
 
 /// The revisions still to review: [`diff`] without the rejected ones.
 pub fn pending(doc: &Presentation, c: &Compare) -> Vec<Change> {
-    let mut out = diff(doc, &c.revised, c.by_position);
+    let mut out = diff(doc, &c.revised, c.by_position, &c.stay);
     out.retain(|ch| !is_rejected(doc, c, ch));
     out
 }
@@ -166,13 +179,15 @@ fn moves(pairs: &[(usize, usize)]) -> HashMap<usize, usize> {
     out
 }
 
-pub fn diff(cur: &Presentation, rev: &Presentation, by_position: bool) -> Vec<Change> {
+/// What makes `cur` into `rev`. The slides in `stay` keep their place whatever `rev` says.
+pub fn diff(cur: &Presentation, rev: &Presentation, by_position: bool, stay: &HashSet<SlideId>) -> Vec<Change> {
     let pairs = pairs(cur, rev, by_position);
+    let placed: Vec<_> = pairs.iter().copied().filter(|p| cur.slides.get(p.0).is_some_and(|s| !stay.contains(&s.id))).collect();
     let cur_matched: HashSet<usize> = pairs.iter().map(|p| p.0).collect();
     let rev_matched: HashSet<usize> = pairs.iter().map(|p| p.1).collect();
     let mut out = vec![];
     let mut media = Media::new(cur, rev);
-    let moves = if by_position { HashMap::new() } else { moves(&pairs) };
+    let moves = if by_position { HashMap::new() } else { moves(&placed) };
     for (i, j) in &pairs {
         let (Some(a), Some(b)) = (cur.slides.get(*i), rev.slides.get(*j)) else { continue };
         let mut details = slide_details(cur, a, rev, b, &mut media);
@@ -199,7 +214,7 @@ pub fn diff(cur: &Presentation, rev: &Presentation, by_position: bool) -> Vec<Ch
     }
     // Each revised slide's open match (the first pair naming it).
     let mut rev_to_cur: HashMap<usize, usize> = HashMap::new();
-    for p in &pairs {
+    for p in &placed {
         rev_to_cur.entry(p.1).or_insert(p.0);
     }
     // After the open slide that matches the nearest matched revised slide before it.
@@ -767,7 +782,7 @@ mod tests {
             let mut rev = other(&cur);
             let related = super::align(&cur, &mut rev).unwrap();
             assert_eq!(related, slides == 2, "a slide without words or pictures says nothing");
-            assert_eq!(super::diff(&cur, &rev, !related), []);
+            assert_eq!(super::diff(&cur, &rev, !related, &Default::default()), []);
             assert_eq!(rev.slides, cur.slides);
         }
         cur.next_id = u32::MAX - 50_000;
@@ -824,7 +839,7 @@ mod tests {
             s.id = SlideId(300_000 + k);
             rev.slides.push(Arc::new(s));
         }
-        let changes = super::diff(&cur, &rev, false);
+        let changes = super::diff(&cur, &rev, false, &Default::default());
         assert_eq!(changes.len(), 3000, "only the inserted slides differ");
         assert!(changes.iter().all(|c| c.kind == super::ChangeKind::Inserted && c.slide == 1));
     }
@@ -1085,6 +1100,38 @@ mod tests {
         assert!(s.execute("review.reject", &json!({})).is_err());
         s.execute("review.endCompare", &json!({})).unwrap();
         assert!(s.execute("review.reject", &json!({"index": 0})).is_err());
+    }
+
+    /// A slide whose move is rejected stays, and doesn't say where the others go.
+    #[test]
+    fn a_rejected_move_places_no_other_slide() {
+        let mut s = Session::with_new();
+        for _ in 0..2 {
+            s.execute("slide.new", &json!({})).unwrap();
+        }
+        let ids = |p: &deckcraft_model::Presentation| p.slides.iter().map(|x| x.id).collect::<Vec<_>>();
+        let doc = s.doc().unwrap().doc.clone();
+        let [a, b, _] = ids(&doc)[..] else { panic!("three slides") };
+        // The open deck is A, B; the revised one B, A, X.
+        let (mut open, mut revised) = (doc.as_ref().clone(), doc.as_ref().clone());
+        open.slides.truncate(2);
+        revised.slides.swap(0, 1);
+        let none = Default::default();
+        let change = super::diff(&open, &revised, false, &none).into_iter().find(|c| c.to.is_some()).unwrap();
+        let mut c = super::Compare {
+            name: "rev".into(),
+            revised: std::sync::Arc::new(revised),
+            by_position: false,
+            rejected: Default::default(),
+            stay: Default::default(),
+        };
+        c.reject(&open, &change);
+        let left = super::pending(&open, &c);
+        assert_eq!(left.len(), 1, "{left:?}");
+        super::accept(&mut open, &c.revised, &left[0]).unwrap();
+        assert_eq!(ids(&open)[..2], [a, b]);
+        assert_eq!(open.slides.len(), 3);
+        assert!(super::pending(&open, &c).is_empty());
     }
 
     #[test]
