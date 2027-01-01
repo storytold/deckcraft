@@ -40,6 +40,53 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, sco
     Ok(host.get::<UnsavedChangesDialog>().map(StackDialog::id))
 }
 
+/// Answer a discard for one document. A Quit keeps the presentation open until it commits, so the
+/// recovery, the live take and the notes draft are recorded and the capture is paused; a plain
+/// close drops the document.
+fn discard_document(app: &mut SlideApp, ctx: &Context, uid: u64, closing: &mut Closing) -> GuardStep {
+    if closing.scope != CloseScope::Close {
+        // Recovery stays until the Quit commits: a later Cancel keeps this presentation open.
+        if let Some(doc) = live_snapshot(app, uid) {
+            let take = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid));
+            let audio = app.audio_unsaved_version_for(uid);
+            let notes = crate::show::unsaved_notes_revision(app.show.as_ref(), app.session.active().map(|active| active.uid), uid);
+            // Keep the draft until Quit is confirmed: a later Cancel leaves this
+            // presentation open and its script must still be there.
+            closing.answered.push(Answered { uid, doc, discard: true, take, audio, notes });
+        }
+        // Don't Save for a live show take must not keep collecting speech while
+        // Quit waits on the other presentations. Pause the capture; a later Cancel
+        // resumes it only if this same take is still current.
+        let paused = app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid) && show.capturing);
+        // The show may own A while another document is active; pause using A's document
+        // dimensions, never the active document's.
+        if let Some(doc) = app.session.documents().iter().find(|doc| doc.uid == uid).map(|doc| doc.doc.clone())
+            && paused
+        {
+            let now = ctx.input(|input| input.time);
+            if let Some(mut show) = app.show.take() {
+                show.pause_capture(&doc, app.services.mic.as_deref_mut(), now);
+                let version = show.unsaved_take_version_for(uid);
+                app.show = Some(show);
+                closing.paused_capture = version.map(|version| (uid, version));
+                // The pause drains narration, which advances the take version the
+                // answered record must cover or the next prompt re-asks about it.
+                if let Some(answered) = closing.answered.last_mut()
+                    && answered.uid == uid
+                {
+                    answered.take = version;
+                }
+            }
+        }
+        closing.guard.discarded()
+    } else if let Err(reason) = close_document(app, uid) {
+        app.set_status(reason);
+        closing.guard.save_failed()
+    } else {
+        closing.guard.discarded()
+    }
+}
+
 /// Advances closing from consumed dialog answers and terminal save completions.
 pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     let answer = host.take::<UnsavedChangesDialog>();
@@ -129,49 +176,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 step = closing.guard.discarded();
                 continue;
             }
-            GuardStep::Discard(uid) => {
-                if closing.scope != CloseScope::Close {
-                    // Recovery stays until the Quit commits: a later Cancel keeps this presentation open.
-                    if let Some(doc) = live_snapshot(app, uid) {
-                        let take = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid));
-                        let audio = app.audio_unsaved_version_for(uid);
-                        let notes = crate::show::unsaved_notes_revision(app.show.as_ref(), app.session.active().map(|active| active.uid), uid);
-                        // Keep the draft until Quit is confirmed: a later Cancel leaves this
-                        // presentation open and its script must still be there.
-                        closing.answered.push(Answered { uid, doc, discard: true, take, audio, notes });
-                    }
-                    // Don't Save for a live show take must not keep collecting speech while
-                    // Quit waits on the other presentations. Pause the capture; a later Cancel
-                    // resumes it only if this same take is still current.
-                    let paused = app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid) && show.capturing);
-                    // The show may own A while another document is active; pause using A's document
-                    // dimensions, never the active document's.
-                    if let Some(doc) = app.session.documents().iter().find(|doc| doc.uid == uid).map(|doc| doc.doc.clone())
-                        && paused
-                    {
-                        let now = ctx.input(|input| input.time);
-                        if let Some(mut show) = app.show.take() {
-                            show.pause_capture(&doc, app.services.mic.as_deref_mut(), now);
-                            let version = show.unsaved_take_version_for(uid);
-                            app.show = Some(show);
-                            closing.paused_capture = version.map(|version| (uid, version));
-                            // The pause drains narration, which advances the take version the
-                            // answered record must cover or the next prompt re-asks about it.
-                            if let Some(answered) = closing.answered.last_mut()
-                                && answered.uid == uid
-                            {
-                                answered.take = version;
-                            }
-                        }
-                    }
-                    closing.guard.discarded()
-                } else if let Err(reason) = close_document(app, uid) {
-                    app.set_status(reason);
-                    closing.guard.save_failed()
-                } else {
-                    closing.guard.discarded()
-                }
-            }
+            GuardStep::Discard(uid) => discard_document(app, ctx, uid, &mut closing),
             GuardStep::Ask(uid) if uid == ORPHAN_AUDIO_UID => {
                 let note = if app.session.active().is_some() {
                     tl!("Save inserts the recording on the current slide.")

@@ -27,6 +27,8 @@ mod smartart;
 mod thesaurus;
 
 use alt_text::alt_text;
+/// The Description field's editor id, for the test that proves the field is per object.
+#[cfg(test)]
 pub(crate) use alt_text::description_field_id;
 use animation::animation;
 use background::background;

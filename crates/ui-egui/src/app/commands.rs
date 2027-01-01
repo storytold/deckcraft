@@ -365,145 +365,15 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 state.text_notes = false;
                 state.text_shape = None;
             }
-            "text.edit" => {
-                let notes = params.get("notes").and_then(Value::as_bool) == Some(true);
-                let id = params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId);
-                if notes {
-                    state.text_editing = true;
-                    state.text_notes = true;
-                    state.text_range = false;
-                    state.text_shape = None;
-                    state.shapes.clear();
-                } else if let Some(id) = id.filter(|id| state.shape_live(&app.session, *id)) {
-                    state.text_editing = true;
-                    state.text_notes = false;
-                    state.text_range = false;
-                    state.text_shape = Some(id);
-                    state.text_cell = params.get("cell").and_then(Value::as_array).and_then(|cell| {
-                        let row = cell.first()?.as_u64().and_then(|row| usize::try_from(row).ok())?;
-                        let col = cell.get(1)?.as_u64().and_then(|col| usize::try_from(col).ok())?;
-                        Some((row, col))
-                    });
-                    state.shapes = vec![id];
-                }
-                // An id that names no shape makes the child fail: leave the state as it was.
-                if state.text_editing {
-                    state.text_len = selected_text_len(&app.session, state).unwrap_or(0);
-                    // `text.edit` places the caret at the body end.
-                    state.text_anchor = state.text_len;
-                    state.text_caret = state.text_len;
-                    state.text_range = false;
-                }
-            }
+            "text.edit" => batch_text_edit(app, state, params),
             "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last" => {
-                let Some(d) = app.session.active() else { return false };
-                let next = match id {
-                    "slide.go" => params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).or_else(|| {
-                        params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).and_then(|id| d.doc.slide_index(SlideId(id)))
-                    }),
-                    "slide.next" => Some(state.slide.saturating_add(1)),
-                    "slide.prev" => Some(state.slide.saturating_sub(1)),
-                    "slide.first" => Some(0),
-                    "slide.last" => Some(d.doc.slides.len().saturating_sub(1)),
-                    _ => None,
-                };
-                // `slide.go` refuses an out-of-range index; only next/prev/first/last clamp.
-                let next = if id == "slide.go" {
-                    next.filter(|next| *next < d.doc.slides.len())
-                } else {
-                    next.map(|next| next.min(d.doc.slides.len().saturating_sub(1)))
-                };
-                if let Some(next) = next
-                    && let Some(slide) = d.doc.slides.get(next)
-                {
-                    state.slide = next;
-                    state.slides = vec![slide.id];
-                    state.shapes.clear();
-                    state.text_editing = false;
-                    state.text_notes = false;
-                    state.text_shape = None;
-                    state.range_anchor = None;
+                if !batch_slide_nav(app, state, id, params) {
+                    return false;
                 }
             }
             "slide.selectSlides" | "slide.selectRange" => {
-                let Some(d) = app.session.active() else { return false };
-                let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
-                let mut requested: Vec<SlideId> = Vec::new();
-                let mut last = None;
-                if id == "slide.selectSlides" {
-                    requested.extend(
-                        params
-                            .get("ids")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_u64)
-                            .filter_map(|id| u32::try_from(id).ok())
-                            .map(SlideId),
-                    );
-                    requested.extend(
-                        params
-                            .get("indices")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_u64)
-                            .filter_map(|index| usize::try_from(index).ok())
-                            .filter_map(|index| d.doc.slides.get(index))
-                            .map(|slide| slide.id),
-                    );
-                    last = requested.last().and_then(|id| d.doc.slide_index(*id));
-                } else if let Some(to) = params.get("to").and_then(Value::as_u64).and_then(|to| usize::try_from(to).ok()) {
-                    let from = params
-                        .get("from")
-                        .and_then(Value::as_u64)
-                        .and_then(|from| usize::try_from(from).ok())
-                        .or_else(|| {
-                            state
-                                .range_anchor
-                                .filter(|(_, end)| Some(*end) == d.doc.slides.get(state.slide).map(|slide| slide.id))
-                                .and_then(|(anchor, _)| d.doc.slide_index(anchor))
-                        })
-                        .unwrap_or(state.slide);
-                    if to < d.doc.slides.len() && from < d.doc.slides.len() {
-                        let (a, b) = (from.min(to), from.max(to));
-                        requested.extend(d.doc.slides.iter().skip(a).take(b - a + 1).map(|slide| slide.id));
-                        last = Some(to);
-                    }
-                }
-                if !requested.is_empty() || id == "slide.selectSlides" {
-                    if add {
-                        for id in requested {
-                            if !state.slides.contains(&id) {
-                                state.slides.push(id);
-                            }
-                        }
-                    } else {
-                        state.slides = requested;
-                    }
-                    if let Some(last) = last {
-                        state.slide = last;
-                    }
-                    state.range_anchor = if id == "slide.selectRange" {
-                        let anchor = params
-                            .get("anchor")
-                            .and_then(Value::as_u64)
-                            .and_then(|id| u32::try_from(id).ok())
-                            .map(SlideId)
-                            .or_else(|| d.doc.slides.get(state.slide).map(|slide| slide.id));
-                        anchor.and_then(|anchor| d.doc.slides.get(state.slide).map(|slide| (anchor, slide.id)))
-                    } else {
-                        params
-                            .get("anchor")
-                            .and_then(Value::as_u64)
-                            .and_then(|id| u32::try_from(id).ok())
-                            .map(SlideId)
-                            .zip(d.doc.slides.get(state.slide).map(|slide| slide.id))
-                    };
-                    state.shapes.clear();
-                    state.text_editing = false;
-                    state.text_notes = false;
-                    state.text_shape = None;
+                if !batch_select_slides(app, state, id, params) {
+                    return false;
                 }
             }
             "text.select" => {
@@ -633,6 +503,158 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         }
     }
     false
+}
+
+/// A `text.edit` child puts the batch into text editing: the notes pane, or the body of the shape
+/// it names. An id that names no shape makes the child fail, so the state stays as it was.
+fn batch_text_edit(app: &SlideApp, state: &mut BatchResolution, params: &Value) {
+    let notes = params.get("notes").and_then(Value::as_bool) == Some(true);
+    let id = params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId);
+    if notes {
+        state.text_editing = true;
+        state.text_notes = true;
+        state.text_range = false;
+        state.text_shape = None;
+        state.shapes.clear();
+    } else if let Some(id) = id.filter(|id| state.shape_live(&app.session, *id)) {
+        state.text_editing = true;
+        state.text_notes = false;
+        state.text_range = false;
+        state.text_shape = Some(id);
+        state.text_cell = params.get("cell").and_then(Value::as_array).and_then(|cell| {
+            let row = cell.first()?.as_u64().and_then(|row| usize::try_from(row).ok())?;
+            let col = cell.get(1)?.as_u64().and_then(|col| usize::try_from(col).ok())?;
+            Some((row, col))
+        });
+        state.shapes = vec![id];
+    }
+    if state.text_editing {
+        state.text_len = selected_text_len(&app.session, state).unwrap_or(0);
+        // `text.edit` places the caret at the body end.
+        state.text_anchor = state.text_len;
+        state.text_caret = state.text_len;
+        state.text_range = false;
+    }
+}
+
+/// A slide-navigation child moves the batch onto another slide. `false` means the batch cannot be
+/// read without an active document, so the caller stops classifying it.
+fn batch_slide_nav(app: &SlideApp, state: &mut BatchResolution, id: &str, params: &Value) -> bool {
+    let Some(d) = app.session.active() else { return false };
+    let next =
+        match id {
+            "slide.go" => params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).or_else(|| {
+                params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).and_then(|id| d.doc.slide_index(SlideId(id)))
+            }),
+            "slide.next" => Some(state.slide.saturating_add(1)),
+            "slide.prev" => Some(state.slide.saturating_sub(1)),
+            "slide.first" => Some(0),
+            "slide.last" => Some(d.doc.slides.len().saturating_sub(1)),
+            _ => None,
+        };
+    // `slide.go` refuses an out-of-range index; only next/prev/first/last clamp.
+    let next = if id == "slide.go" {
+        next.filter(|next| *next < d.doc.slides.len())
+    } else {
+        next.map(|next| next.min(d.doc.slides.len().saturating_sub(1)))
+    };
+    if let Some(next) = next
+        && let Some(slide) = d.doc.slides.get(next)
+    {
+        state.slide = next;
+        state.slides = vec![slide.id];
+        state.shapes.clear();
+        state.text_editing = false;
+        state.text_notes = false;
+        state.text_shape = None;
+        state.range_anchor = None;
+    }
+    true
+}
+
+/// A slide-selection child picks the slides the batch works on. `false` means the batch cannot be
+/// read without an active document, so the caller stops classifying it.
+fn batch_select_slides(app: &SlideApp, state: &mut BatchResolution, id: &str, params: &Value) -> bool {
+    let Some(d) = app.session.active() else { return false };
+    let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
+    let mut requested: Vec<SlideId> = Vec::new();
+    let mut last = None;
+    if id == "slide.selectSlides" {
+        requested.extend(
+            params
+                .get("ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(|id| u32::try_from(id).ok())
+                .map(SlideId),
+        );
+        requested.extend(
+            params
+                .get("indices")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(|index| usize::try_from(index).ok())
+                .filter_map(|index| d.doc.slides.get(index))
+                .map(|slide| slide.id),
+        );
+        last = requested.last().and_then(|id| d.doc.slide_index(*id));
+    } else if let Some(to) = params.get("to").and_then(Value::as_u64).and_then(|to| usize::try_from(to).ok()) {
+        let from = params
+            .get("from")
+            .and_then(Value::as_u64)
+            .and_then(|from| usize::try_from(from).ok())
+            .or_else(|| {
+                state
+                    .range_anchor
+                    .filter(|(_, end)| Some(*end) == d.doc.slides.get(state.slide).map(|slide| slide.id))
+                    .and_then(|(anchor, _)| d.doc.slide_index(anchor))
+            })
+            .unwrap_or(state.slide);
+        if to < d.doc.slides.len() && from < d.doc.slides.len() {
+            let (a, b) = (from.min(to), from.max(to));
+            requested.extend(d.doc.slides.iter().skip(a).take(b - a + 1).map(|slide| slide.id));
+            last = Some(to);
+        }
+    }
+    if !requested.is_empty() || id == "slide.selectSlides" {
+        if add {
+            for id in requested {
+                if !state.slides.contains(&id) {
+                    state.slides.push(id);
+                }
+            }
+        } else {
+            state.slides = requested;
+        }
+        if let Some(last) = last {
+            state.slide = last;
+        }
+        state.range_anchor = if id == "slide.selectRange" {
+            let anchor = params
+                .get("anchor")
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+                .map(SlideId)
+                .or_else(|| d.doc.slides.get(state.slide).map(|slide| slide.id));
+            anchor.and_then(|anchor| d.doc.slides.get(state.slide).map(|slide| (anchor, slide.id)))
+        } else {
+            params
+                .get("anchor")
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+                .map(SlideId)
+                .zip(d.doc.slides.get(state.slide).map(|slide| slide.id))
+        };
+        state.shapes.clear();
+        state.text_editing = false;
+        state.text_notes = false;
+        state.text_shape = None;
+    }
+    true
 }
 
 /// Apply `edit.select`'s add/toggle semantics to the simulated shape selection.

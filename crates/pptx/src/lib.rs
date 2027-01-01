@@ -627,8 +627,7 @@ fn decode_slide_xml(bytes: &[u8]) -> Option<(String, Option<bool>)> {
     if !rest.is_empty() {
         return None;
     }
-    let units: Vec<u16> =
-        units.iter().map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) }).collect();
+    let units: Vec<u16> = units.iter().map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) }).collect();
     Some((char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(), Some(le)))
 }
 
