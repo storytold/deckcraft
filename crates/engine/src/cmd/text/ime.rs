@@ -1,4 +1,4 @@
-use super::editing::unlinked_at_link_end;
+use super::editing::typing_props;
 use super::layout::{ctx_for, layout_for};
 use super::{DocState, Paragraph, Result, Session, TextBody, TextSel, Value, bad, body_of, ed, edit_text, json, str_param, xfrm_of};
 
@@ -191,7 +191,7 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
             let (start, props) = edit_text(s, |body, t| {
                 let (a, b) = t.ordered();
                 let at = ed::delete(body, a, b);
-                let props = if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) };
+                let props = if a != b { Some(ed::props_at(body, at)) } else { typing_props(body, t, at) };
                 let c = ed::insert(body, at, &text, props.clone());
                 t.anchor = c;
                 t.caret = c;
@@ -299,6 +299,9 @@ pub(super) fn replace_marked(s: &mut Session, from: super::Pos, to: super::Pos, 
             return Err(bad("text.replaceRange", "the range does not match the composition"));
         }
     } else if let Some(t) = s.doc_mut()?.selection.text.as_mut() {
+        if (t.anchor, t.caret) != (from, to) {
+            t.typing = None;
+        }
         t.anchor = from;
         t.caret = to;
         t.line_end = None;

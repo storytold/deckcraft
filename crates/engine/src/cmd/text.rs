@@ -174,6 +174,9 @@ pub(crate) fn replace_text_range(
             if let Some(t) = s.doc_mut()?.selection.text.as_mut() {
                 // Setting the replacement endpoints is part of this edit, not a selection command
                 // that could settle composition or seal the session's cancellation boundary.
+                if (t.anchor, t.caret) != (from, to) {
+                    t.typing = None;
+                }
                 t.anchor = from;
                 t.caret = to;
                 t.line_end = None;
@@ -290,6 +293,9 @@ pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut T
         let mut t = t0.clone();
         let body = body_mut(doc, sel, &t).ok_or_else(|| bad("text", "the text being edited is gone"))?;
         let r = f(body, &mut t);
+        if t.is_range() || t.caret != t0.caret {
+            t.typing = None;
+        }
         // The saved shrink-on-overflow scale was for the old text: fit the new text afresh. A
         // body whose file carried no `fontScale` keeps none (100 %) here; `fit_shrink_scale`
         // below fills in the computed scale when the new text overflows (#724).

@@ -43,8 +43,7 @@ impl Highlight {
             anchor: (para, number("start")?),
             caret: (para, number("end")?),
             cell,
-            notes: false,
-            line_end: None,
+            ..Default::default()
         };
         Some(Self { target, slide, generation: session.active_generation(), revision: state.revision, query: query.into(), options })
     }

@@ -199,8 +199,10 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     let mut d = (*st.doc).clone();
     let sel = st.selection.clone();
     if let Some(b) = body_mut(&mut d, &sel, &t) {
+        // The word's own formatting, not that of the text before it.
+        let props = ed::props_at(b, (t.caret.0, start + 1));
         ed::delete(b, (t.caret.0, start), (t.caret.0, word_end));
-        ed::insert(b, (t.caret.0, start), &rep, None);
+        ed::insert(b, (t.caret.0, start), &rep, Some(props));
     }
     st.doc = Arc::new(d);
     let c = (t.caret.0, (end as isize + delta).max(0) as usize);

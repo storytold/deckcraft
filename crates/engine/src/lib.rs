@@ -85,6 +85,9 @@ pub struct TextSel {
     /// start of the next line. Ignored once the caret moves anywhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_end: Option<(usize, usize)>,
+    /// Formatting chosen with nothing selected, for the text typed next. Gone once the caret moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing: Option<Box<model::text::RunProps>>,
 }
 
 impl TextSel {
@@ -926,9 +929,11 @@ impl Session {
     pub fn select(&mut self, f: impl FnOnce(&Presentation, &mut Selection)) -> Result<()> {
         let st = self.doc_mut()?;
         let doc = st.doc.clone();
-        // A caret placed anywhere starts downstream; only End puts it back at a line's end.
+        // A caret placed anywhere starts downstream; only End puts it back at a line's end. It also
+        // types in the formatting of the text there.
         if let Some(t) = st.selection.text.as_mut() {
             t.line_end = None;
+            t.typing = None;
         }
         let owner = |sel: &Selection| sel.text.as_ref().map(|t| (sel.slide, sel.target, t.shape, t.cell, t.notes));
         let before = owner(&st.selection);
@@ -1076,6 +1081,8 @@ mod soak_tests;
 mod tests;
 #[cfg(test)]
 mod tests_keys;
+#[cfg(test)]
+mod tests_typing_format;
 
 /// The kind of atomic replacement in the current edited text body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
