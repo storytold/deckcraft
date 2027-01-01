@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use crate::Services;
-use crate::show::commands::{ShowCommands, ShowWindow, run_command};
+use crate::show::commands::{ShowCommands, ShowWindow, run_command_with_mic};
 use crate::test_harness::harness_with;
 use deckcraft_engine::Session;
 
@@ -53,7 +53,7 @@ fn a_very_tall_slide_in_the_editor_views_and_presenter_view() {
     let zoom = crate::show::ShowZoomInputs { size, pixels_per_point, scheme: &scheme };
     let mut mic: crate::show::MicSlot = None;
     let show = h.state_mut().show.as_mut().unwrap();
-    assert!(run_command(show, &doc, now, ShowCommands::Grid, ShowWindow::Audience, &zoom, &mut mic));
+    assert!(run_command_with_mic(show, &doc, now, ShowCommands::Grid, ShowWindow::Audience, &zoom, &mut mic));
     h.run_steps(4);
     assert!(h.state().show.as_ref().is_some_and(|show| show.grid));
 }

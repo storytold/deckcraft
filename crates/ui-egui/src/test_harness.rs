@@ -49,21 +49,6 @@ fn app(ctx: &egui::Context, mut session: Session, services: Services, adjust: im
     app
 }
 
-/// A kittest harness whose window was built on the harness's own context, so its fonts, runtime
-/// and command registry are the ones the passes render with. `prepare` runs before the first pass.
-pub(crate) fn state_harness(
-    session: Session,
-    services: Services,
-    builder: egui_kittest::HarnessBuilder<SlideApp>,
-    prepare: impl FnOnce(&mut SlideApp),
-) -> egui_kittest::Harness<'static, SlideApp> {
-    builder.build_eframe(move |cc| {
-        let mut app = app(&cc.egui_ctx, session, services, |_| {});
-        prepare(&mut app);
-        app
-    })
-}
-
 /// The production window with the trial's own frame body, for trials that wrap the window's pass
 /// (inspection records, a discarded first pass). Derefs to the window.
 pub(crate) struct Framed {
