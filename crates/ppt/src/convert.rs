@@ -513,7 +513,8 @@ impl<'a> Ctx<'a> {
         let gain = props.fixed(prop::PICTURE_CONTRAST).unwrap_or(1.0).max(0.0);
         PictureAdjust {
             brightness: (props.fixed(prop::PICTURE_BRIGHTNESS).unwrap_or(0.0) * 2.0).clamp(-1.0, 1.0),
-            contrast: if gain > 1.0 { 1.0 - 1.0 / gain } else { gain - 1.0 },
+            // Drawing takes a contrast above 0 as a gain of 1 / (1 - 0.99 × it).
+            contrast: if gain > 1.0 { ((1.0 - 1.0 / gain) / 0.99).min(1.0) } else { gain - 1.0 },
             grayscale: props.flag(prop::PICTURE_BOOLS, 2).unwrap_or(false),
             bilevel: props.flag(prop::PICTURE_BOOLS, 1).filter(|&on| on).map(|_| 0.5),
             clear_color: props.get(prop::PICTURE_TRANSPARENT).filter(|&c| c != u32::MAX).map(|c| self.color(c, props, scope, 0)),

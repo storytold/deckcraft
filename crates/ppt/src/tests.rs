@@ -982,5 +982,8 @@ fn a_pictures_corrections_are_read() {
     let washed = picture(&[(prop::PICTURE_CONTRAST, 0x4CCD), (prop::PICTURE_BRIGHTNESS, 0x599A), (prop::PICTURE_TRANSPARENT, 0x00FF_FFFF)]);
     assert!(washed.brightness > 0.0 && washed.contrast < 0.0, "{washed:?}");
     assert_eq!(washed.clear_color, Some(Rgba::rgb(255, 255, 255)));
-    assert!(picture(&[(prop::PICTURE_CONTRAST, 0x2_0000)]).contrast > 0.0);
+    for gain in [2u16, 10, 100] {
+        let contrast = picture(&[(prop::PICTURE_CONTRAST, u32::from(gain) << 16)]).contrast;
+        assert!((1.0 / (1.0 - 0.99 * contrast) - f64::from(gain)).abs() < 1e-6, "{gain}: {contrast}");
+    }
 }
