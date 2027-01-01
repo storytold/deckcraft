@@ -1699,6 +1699,23 @@ fn a_built_in_style_draws_its_double_border() {
     assert_eq!(lines(&t), 1);
 }
 
+/// Under a merged cell the double line goes only over the cells that have it.
+#[test]
+fn a_merged_cell_keeps_its_line_where_there_is_no_double_one() {
+    let mut t = Table::new(3, 2, 200.0, 50.0);
+    t.style = "{912C8C85-51F0-491E-9774-3900AFEF0FD7}".into();
+    t.last_row = true;
+    assert!(t.merge(1, 0, 1, 1));
+    t.rows[2].cells[1].borders[2] = Some(deckcraft_model::Line::none());
+    let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
+    let lines = |x: u32| {
+        let column: Vec<bool> = (770..830).map(|y| img.pixel(x, y)[..3].iter().any(|v| *v < 200)).collect();
+        column.windows(2).filter(|w| !w[0] && w[1]).count()
+    };
+    assert_eq!((lines(600), lines(1000)), (2, 1));
+}
+
 #[test]
 fn a_table_fill_shows_behind_cells_without_their_own() {
     // `a:tblPr` solidFill (tdf#127237): cells with no fill show the table's blue.
