@@ -215,7 +215,8 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
                 let has = sl.shapes.iter().position(|x| x.ph_type() == Some(k));
                 match (has, want(k)) {
                     (Some(pos), false) => {
-                        sl.shapes.remove(pos);
+                        let gone = sl.shapes.remove(pos).id;
+                        crate::cmd::slide::drop_animations(sl, gone);
                     }
                     (None, true) => {
                         let lp = lay.as_ref().and_then(|l| l.shapes.iter().find(|x| x.ph_type() == Some(k)).cloned());

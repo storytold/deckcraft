@@ -521,6 +521,15 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// For a shape taken off `slide`. As on delete, its animations go with it, or the show would wait
+/// for a click that does nothing, and effects it triggered join the main sequence.
+pub(crate) fn drop_animations(slide: &mut deckcraft_model::Slide, shape: deckcraft_model::ShapeId) {
+    slide.animations.retain(|a| a.shape != shape);
+    for a in slide.animations.iter_mut().filter(|a| a.trigger == Some(shape)) {
+        a.trigger = None;
+    }
+}
+
 /// Re-map a slide's placeholders onto a new layout (content kept, matched by type/index).
 pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> Result<()> {
     let lay_shapes: Vec<deckcraft_model::Shape> =
@@ -579,12 +588,7 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
             }
             out.push(o);
         } else {
-            // As on delete: its animations go with it, or the show would wait for a click that
-            // does nothing, and effects it triggered join the main sequence.
-            slide.animations.retain(|a| a.shape != o.id);
-            for a in slide.animations.iter_mut().filter(|a| a.trigger == Some(o.id)) {
-                a.trigger = None;
-            }
+            drop_animations(slide, o.id);
         }
     }
     slide.shapes = out;

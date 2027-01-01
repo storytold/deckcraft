@@ -2061,20 +2061,29 @@ fn layout_change_keeps_text() {
     assert_eq!(v["layout"], "Two Content");
 }
 
-/// An empty placeholder the new layout has no room for goes with its animations.
+/// What a new layout has no room for, and a footer that is turned off, go with their animations,
+/// and what a click on them started joins the main sequence.
 #[test]
-fn layout_change_drops_the_animations_of_what_it_removes() {
-    let mut s = session();
-    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T"})).unwrap();
-    let slide = s.doc().unwrap().selection.slide;
-    let ids: Vec<u32> = s.doc().unwrap().doc.slides[slide].shapes.iter().map(|sh| sh.id.0).collect();
-    for id in &ids {
-        s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
+fn placeholders_taken_off_a_slide_leave_no_animations() {
+    for (command, params) in [("slide.layout", json!({"layout": "titleOnly"})), ("design.headerFooter", json!({"footer": false}))] {
+        let mut s = session();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T"})).unwrap();
+        s.execute("design.headerFooter", &json!({"footer": true, "footerText": "F"})).unwrap();
+        let at = s.doc().unwrap().selection.slide;
+        let ids: Vec<u32> = s.doc().unwrap().doc.slides[at].shapes.iter().map(|sh| sh.id.0).collect();
+        // Each shape's effect starts on a click on the next shape.
+        for (i, id) in ids.iter().enumerate() {
+            s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
+            s.execute("animation.timing", &json!({"index": i, "trigger": ids[(i + 1) % ids.len()]})).unwrap();
+        }
+        s.execute(command, &params).unwrap();
+        let slide = &s.doc().unwrap().doc.slides[at];
+        let there = |id| slide.shape(id).is_some();
+        assert_eq!(slide.shapes.len() + 1, ids.len(), "{command}");
+        assert_eq!(slide.animations.len(), slide.shapes.len(), "{command}");
+        assert!(slide.animations.iter().all(|a| there(a.shape) && a.trigger.is_none_or(there)), "{command}: {:?}", slide.animations);
+        assert!(slide.animations.iter().any(|a| a.trigger.is_none()), "{command}");
     }
-    s.execute("slide.layout", &json!({"layout": "titleOnly"})).unwrap();
-    let left = &s.doc().unwrap().doc.slides[slide];
-    assert!(left.shapes.len() < ids.len());
-    assert!(!left.animations.is_empty() && left.animations.iter().all(|a| left.shape(a.shape).is_some()), "{:?}", left.animations);
 }
 
 #[test]
