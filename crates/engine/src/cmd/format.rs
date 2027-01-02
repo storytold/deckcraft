@@ -8,7 +8,7 @@ use deckcraft_model::{ColorRef, ColorTransform, Effects, Fill, Line, SchemeSlot,
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use super::text::{format_body, format_para, format_run, format_run_levels};
+use super::text::{format_body, format_para, format_para_with_props, format_run, format_run_levels};
 use super::{
     CommandSpec, always, bad, base64_decode, bool_or, bool_param, cmd, color_param, edit_shapes, f64_or, f64_param, has_doc, has_text,
     has_text_or_shapes, ids_param, ok, require_any, str_param,
@@ -304,6 +304,9 @@ fn current_run(s: &Session) -> RunProps {
             let Some(body) = super::text::body_of(st, t) else { return RunProps::default() };
             let a = t.ordered().0;
             let rp = if t.is_range() { ed::props_at(body, (a.0, a.1 + 1)) } else { ed::props_at(body, a) };
+            if t.notes {
+                return rp;
+            }
             let para = body.paragraphs.get(a.0).cloned().unwrap_or_default();
             (st.shape(t.shape).cloned().unwrap_or_default(), para, rp)
         }
@@ -327,6 +330,12 @@ fn current_para(s: &Session) -> ParaProps {
     let (shape, para) = match &st.selection.text {
         Some(t) => {
             let para = super::text::body_of(st, t).and_then(|b| b.paragraphs.get(t.caret.0).cloned()).unwrap_or_default();
+            if t.notes {
+                // Notes have no owning shape. Match the Left fallback used by format.rtl.
+                let mut props = para.props;
+                props.align.get_or_insert(Align::Left);
+                return props;
+            }
             (st.shape(t.shape).cloned().unwrap_or_default(), para)
         }
         None => {
@@ -389,6 +398,55 @@ mod tests {
             .unwrap()
             .props
             .clone()
+    }
+
+    #[test]
+    fn notes_direction_ignores_slide_shape_zero_in_state_toggle_and_undo() -> crate::Result<()> {
+        use deckcraft_model::text::LevelStyle;
+
+        for id in [0, 2] {
+            let mut doc = (*Session::with_new().doc()?.doc).clone();
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            let mut text = TextBody::from_text("Slide text");
+            let mut style = LevelStyle::default();
+            style.para.rtl = Some(true);
+            style.para.align = Some(Align::Right);
+            style.run.bold = Some(true);
+            text.list_style.set(0, style);
+            slide.shapes = vec![Shape { id: ShapeId(id), text: Some(text), ..Default::default() }];
+            slide.notes = TextBody::from_text("Speaker note");
+
+            let bytes = deckcraft_format::save(&doc).unwrap();
+            let reopened = deckcraft_format::load(&bytes).unwrap();
+            let mut s = Session::new();
+            s.add_document(DocState::new(reopened, None, "Notes".into()));
+            s.execute("text.edit", &json!({"id": id}))?;
+            let shape = s.execute("format.state", &json!({}))?;
+            assert_eq!(shape["rtl"], true);
+            assert_eq!(shape["align"], "r");
+            assert_eq!(shape["bold"], true);
+
+            s.execute("text.edit", &json!({"notes": true}))?;
+            let before = s.execute("format.state", &json!({}))?;
+            assert!(before["rtl"].is_null());
+            assert_eq!(before["align"], "l");
+            assert_eq!(before["bold"], false);
+            let selection = s.doc()?.selection.text.clone();
+            assert!(selection.as_ref().is_some_and(|t| t.notes && t.caret == (0, 12)));
+            s.execute("format.rtl", &json!({}))?;
+            let props = &s.doc()?.current_slide().unwrap().notes.paragraphs[0].props;
+            assert_eq!((props.rtl, props.align), (Some(true), Some(Align::Right)));
+            let after = s.execute("format.state", &json!({}))?;
+            assert_eq!(after["rtl"], true);
+            assert_eq!(after["align"], "r");
+            s.execute("edit.undo", &json!({}))?;
+            assert_eq!(s.doc()?.selection.text, selection);
+            assert_eq!(s.execute("format.state", &json!({}))?, before);
+            let st = s.doc()?;
+            let props = &st.current_slide().unwrap().notes.paragraphs[0].props;
+            assert_eq!((props.rtl, props.align), (None, None));
+        }
+        Ok(())
     }
 
     /// #2643: with a table selected (no text edit open), `format.state` reports the first
