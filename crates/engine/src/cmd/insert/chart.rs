@@ -65,11 +65,30 @@ fn _kinds() -> RunKind {
     RunKind::Text
 }
 
+pub(crate) const CHART_PARTS_WARNING: &str = "Chart edit cleared retained package parts (such as an embedded workbook) because DeckCraft cannot synchronize them yet; undo restores them before saving.";
+
+/// Clears `raw` and `kept` together so native saves never keep a stale workbook beside edited chart state.
+pub(crate) fn clear_chart_raw(c: &mut Chart) -> usize {
+    let dropped = c.kept.parts.len() + c.kept.rels.iter().filter(|r| r.external).count();
+    c.raw = None;
+    c.kept = Default::default();
+    dropped
+}
+
 fn with_chart(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Chart) -> Result<()>) -> Result<Value> {
-    edit_shapes(s, p, cmd, |sh| match &mut sh.kind {
-        ShapeKind::Chart(c) => f(c),
+    let dropped = std::cell::Cell::new(0usize);
+    let out = edit_shapes(s, p, cmd, |sh| match &mut sh.kind {
+        ShapeKind::Chart(c) => {
+            f(c)?;
+            dropped.set(dropped.get() + clear_chart_raw(c));
+            Ok(())
+        }
         _ => Err(bad(cmd, "not a chart")),
-    })
+    })?;
+    if dropped.get() == 0 {
+        return Ok(out);
+    }
+    Ok(json!({"edited": out, "droppedChartParts": dropped.get(), "warning": CHART_PARTS_WARNING}))
 }
 
 pub(super) fn chart_type_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -85,7 +104,6 @@ pub(super) fn chart_type_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 c.gridlines_line = None;
             }
         }
-        c.raw = None;
         Ok(())
     })
 }
@@ -133,7 +151,6 @@ pub(super) fn chart_data(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect();
         }
-        c.raw = None;
         Ok(())
     })
 }
@@ -163,11 +180,9 @@ fn apply_subtotals_and_bars(c: &mut deckcraft_model::chart::Chart, p: &Value, su
     }
     if let Some(b) = p.get("upDownBars").and_then(Value::as_bool) {
         c.up_down_bars = b;
-        c.raw = None;
     }
     if let Some(q) = p.get("quartiles").and_then(Value::as_str) {
         c.inclusive_quartiles = q.eq_ignore_ascii_case("inclusive");
-        c.raw = None;
     }
 }
 
@@ -197,9 +212,6 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         apply_bin_options(c, bin_count, bin_size);
         apply_subtotals_and_bars(c, p, subtotals.as_deref());
-        if bin_count.is_some() || bin_size.is_some() || subtotals.is_some() {
-            c.raw = None;
-        }
         if let Some(t) = p.get("title") {
             c.title = t.as_str().map(String::from);
         }
@@ -222,7 +234,6 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(v) = str_param(p, "palette") {
             c.palette = v.to_string();
         }
-        c.raw = None;
         Ok(())
     })
 }

@@ -15,7 +15,7 @@ use super::{
 use crate::{EngineError, Result, Session};
 
 mod album;
-mod chart;
+pub(crate) mod chart;
 mod links;
 mod picture;
 mod text_fields;
