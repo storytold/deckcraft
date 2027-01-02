@@ -1,5 +1,8 @@
 //! Tables (graphic frames with `a:tbl`).
 
+mod builtin;
+
+pub use builtin::builtin_style;
 use serde::{Deserialize, Serialize};
 
 use crate::style::{ColorRef, Fill, Line};
