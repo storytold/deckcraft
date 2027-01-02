@@ -529,7 +529,7 @@ pub fn blank_presentation(size: Size, theme: Theme, title_slide: bool) -> Presen
     p
 }
 
-/// A slide for `layout` with its placeholders instantiated (empty, inheriting position). `None`
+/// A slide for `layout` with its placeholders instantiated (empty, inheriting position and outline). `None`
 /// when the deck has used every object id and cannot grow (#407).
 pub fn new_slide(p: &mut Presentation, layout: LayoutId) -> Option<Slide> {
     let id = SlideId(p.alloc_id()?);
@@ -546,6 +546,8 @@ pub fn new_slide(p: &mut Presentation, layout: LayoutId) -> Option<Slide> {
             name: ls.name.clone(),
             xfrm: None,
             kind: ShapeKind::Shape,
+            // An opened slide's placeholders have their layout's outline too.
+            geom: ls.geom.clone(),
             ph: Some(ph),
             text: Some(TextBody::default()),
             ..Default::default()
