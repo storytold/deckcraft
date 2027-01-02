@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use deckcraft_model::anim::{BuildRole, TextBuild, paragraph_build_roles};
+use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::style::Fill;
-use deckcraft_model::{AnimClass, AnimStart, Animation, ColorScheme, Rgba, SchemeSlot, Shape, ShapeId, Slide, Xfrm};
+use deckcraft_model::{AnimClass, AnimStart, Animation, ColorScheme, Presentation, Rgba, SchemeSlot, Shape, ShapeId, Slide, Xfrm};
 
 use crate::AnimState;
 use crate::effects::{EffectSpec, exit_base, motion_path};
@@ -189,9 +190,34 @@ impl Timeline {
         Timeline::with(slide, slide_w, slide_h, None, &|_| None)
     }
 
+    /// Build the timeline of a slide of `pres`: fills are the visible ones, also those from the
+    /// shape style or a layout or master placeholder, in the slide's theme colours (#2742).
+    pub fn for_slide(pres: &Presentation, slide: &Slide) -> Timeline {
+        let (w, h) = (pres.slide_size.width, pres.slide_size.height);
+        let Some(ctx) = Ctx::for_slide(pres, slide) else { return Timeline::new(slide, w, h) };
+        let solid_fill = |shape: &Shape| match resolve::fill(&ctx, shape) {
+            (Some(Fill::Solid { color }), ph) => Some(ctx.color(&color, ph)),
+            _ => None,
+        };
+        Timeline::build(slide, w, h, None, &|_| None, Some(&solid_fill))
+    }
+
     /// Build with a colour scheme for theme colours and a lookup for shape boxes (placeholders
     /// inherit their box from the layout; the lookup wins over `shape.xfrm`).
+    /// Only a shape's own solid fill counts; [`Timeline::for_slide`] also sees inherited ones.
     pub fn with(slide: &Slide, slide_w: f64, slide_h: f64, scheme: Option<&ColorScheme>, xfrm_of: &dyn Fn(ShapeId) -> Option<Xfrm>) -> Timeline {
+        Timeline::build(slide, slide_w, slide_h, scheme, xfrm_of, None)
+    }
+
+    /// `fill_of` gives a shape's visible solid fill colour; `None` reads `Shape::fill`.
+    fn build(
+        slide: &Slide,
+        slide_w: f64,
+        slide_h: f64,
+        scheme: Option<&ColorScheme>,
+        xfrm_of: &dyn Fn(ShapeId) -> Option<Xfrm>,
+        fill_of: Option<&dyn Fn(&Shape) -> Option<Rgba>>,
+    ) -> Timeline {
         let sw = finite_or(slide_w, 960.0).clamp(1.0, 1.0e7);
         let sh = finite_or(slide_h, 540.0).clamp(1.0, 1.0e7);
         let owned;
@@ -220,6 +246,18 @@ impl Timeline {
         // Every shape by id, built once: resolving each animation's target by tree search would
         // cost shapes x animations.
         let shapes = shape_index(&slide.shapes);
+        // The solid fill of each animated shape, resolved once: inherited fills take a search.
+        let mut fills: HashMap<ShapeId, Option<Rgba>> = HashMap::new();
+        for a in &slide.animations {
+            fills.entry(a.shape).or_insert_with(|| {
+                let shape = shapes.get(&a.shape).copied()?;
+                match (fill_of, &shape.fill) {
+                    (Some(fill_of), _) => fill_of(shape),
+                    (None, Some(Fill::Solid { color })) => Some(resolve(color)),
+                    _ => None,
+                }
+            });
+        }
         // Paragraph targets of each shape, worked out for its first by-paragraph animation only.
         let mut para_cache: HashMap<ShapeId, Arc<Vec<Option<usize>>>> = HashMap::new();
         // Group the animations by sequence in one pass, sequences in order of first appearance
@@ -281,7 +319,7 @@ impl Timeline {
                 };
                 let xf = xfrm_of(a.shape).or_else(|| shape.and_then(|s| s.xfrm)).unwrap_or(Xfrm::new(sw / 4.0, sh / 4.0, sw / 2.0, sh / 2.0));
                 let xf = sanitize_xfrm(xf, sw, sh);
-                let grays_own_fill = shape.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. })));
+                let grays_own_fill = shape.is_some_and(|s| !s.text_box) && fills.get(&a.shape).is_some_and(Option::is_some);
                 let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), grays_own_fill, &resolve));
                 let dur = secs(a.duration_ms);
                 let delay_ms = f64::from(a.delay_ms);
@@ -376,11 +414,7 @@ impl Timeline {
             if !colored.insert(id) {
                 continue;
             }
-            let c = match shapes.get(&id).copied().and_then(|s| s.fill.as_ref()) {
-                Some(Fill::Solid { color }) => resolve(color),
-                _ => accent,
-            };
-            tl.colors.push((id, c));
+            tl.colors.push((id, fills.get(&id).copied().flatten().unwrap_or(accent)));
         }
         tl.index = Arc::new(TimelineIndex::build(&tl.effects, &tl.groups, &tl.colors));
         tl
