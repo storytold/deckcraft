@@ -23,6 +23,7 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 /// Agents in the open window through the ArtCraft Launcher's switch (desktop).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod assistant;
 pub mod backstage;
 pub mod canvas;
 pub mod confined_files;
@@ -185,6 +186,8 @@ pub struct SlideApp {
     pub fill_editor: panels::fillui::FillEditorState,
     /// Comments pane's transient editing state.
     pub comments_pane: craft::review::ui::CommentsPanelState,
+    /// Built-in AI Assistant state and background worker channels.
+    pub assistant: assistant::AssistantState,
     pane_menu: Option<(String, u64)>,
     smartart_focus: Option<usize>,
     /// The Promote or Demote command whose button takes focus in the next Text Pane pass, because the button that

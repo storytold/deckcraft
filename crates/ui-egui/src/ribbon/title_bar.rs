@@ -27,6 +27,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             // Keep the appearance control visually quiet while exposing its current state and action to assistive technology.
             let appearance_label = if dark { tl!("Dark appearance, switch to light") } else { tl!("Light appearance, switch to dark") };
             switch_appearance = IconButton::new(IconId::new("contrast")).label(appearance_label).show(ui).clicked();
+            ToggleButton::command(CommandRef::new("app.aiAssistant")).label(tl!("AI Assistant")).icon(Icon::Sparkle.id()).show(ui);
             ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": "comments", "toggle": true})))
                 .label(tl!("Comments"))
                 .icon(Icon::CommentsBubble.id())
