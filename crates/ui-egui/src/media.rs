@@ -688,8 +688,9 @@ pub struct SlideMedia {
 /// the list so their frame is not painted over the base slide.
 pub fn slide_media(doc: &Presentation, index: usize) -> Vec<SlideMedia> {
     let Some(s) = doc.slides.get(index) else { return vec![] };
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, s);
     let mut out = Vec::new();
-    collect_media(&s.shapes, None, Affine::IDENTITY, false, &mut out);
+    collect_media(&s.shapes, None, Affine::IDENTITY, false, ctx.as_ref(), &mut out);
     out
 }
 
@@ -705,7 +706,14 @@ fn map_xfrm(parent: Affine, x: Xfrm) -> Xfrm {
 /// composed transform applied: a grouped Cameo still enters with its slide, takes its click
 /// where it is topmost, and paints in the box the group draws — including a parent group's turn
 /// and flips, which the live-camera path composes the same way.
-fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, group_hidden: bool, out: &mut Vec<SlideMedia>) {
+fn collect_media(
+    shapes: &[Shape],
+    group: Option<(Xfrm, Xfrm)>,
+    parent: Affine,
+    group_hidden: bool,
+    ctx: Option<&deckcraft_model::resolve::Ctx>,
+    out: &mut Vec<SlideMedia>,
+) {
     if out.len() >= 10_000 {
         return;
     }
@@ -713,14 +721,14 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, 
         let hidden = group_hidden || sh.hidden;
         match &sh.kind {
             ShapeKind::Group { children, child } => {
-                let gx = sh.xfrm.unwrap_or_default();
+                let gx = sh.xfrm.or_else(|| ctx.map(|c| deckcraft_model::resolve::xfrm(c, sh))).unwrap_or_default();
                 let placed = match group {
                     Some((pg, pch)) => deckcraft_engine::cmd::arrange::child_to_parent(&pg, &pch, &gx),
                     None => gx,
                 };
                 let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                 let base = parent * deckcraft_geom::group_child_affine(&gx, ch);
-                collect_media(children, Some((placed, *child)), base, hidden, out);
+                collect_media(children, Some((placed, *child)), base, hidden, ctx, out);
             }
             ShapeKind::Media(m) => {
                 // A direct hidden media shape keeps its base behavior (it can still play its
@@ -737,7 +745,8 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, 
                 }
             }
             ShapeKind::Picture { .. } if !hidden => {
-                if let Some(x) = sh.xfrm
+                let xfrm = sh.xfrm.or_else(|| ctx.map(|c| deckcraft_model::resolve::xfrm(c, sh)));
+                if let Some(x) = xfrm
                     && let Some(c) = cameo_clip(sh)
                 {
                     let placed = match group {

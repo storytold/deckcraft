@@ -716,25 +716,28 @@ pub(crate) fn prepare(
     let cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle, bool)> = if full_screen || !has_camera {
         vec![]
     } else {
-        crate::camera::cameo_boxes(&doc.slides[slide].shapes)
-            .into_iter()
-            .filter_map(|(shape, x)| {
-                let mut state = anim(shape.id);
-                for ancestor in ancestors_of(&doc.slides[slide].shapes, shape.id) {
-                    let parent = anim(ancestor);
-                    state.visible &= parent.visible && !hidden.contains(&ancestor);
-                    state.opacity *= parent.opacity;
-                }
-                crate::camera::live_opacity(&hidden, shape.id, &state)?;
-                let adjust = match &shape.kind {
-                    deckcraft_model::ShapeKind::Picture { fill } => fill.adjust.clone(),
-                    _ => deckcraft_model::style::PictureAdjust::default(),
-                };
-                let texture = camera.texture_for(ctx, &adjust)?;
-                let opaque = camera.frame_opaque();
-                Some((shape.id, x, state, texture, opaque))
-            })
-            .collect()
+        {
+            let _ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, &doc.slides[slide]);
+            crate::camera::cameo_boxes_with(&doc.slides[slide].shapes, _ctx.as_ref())
+        }
+        .into_iter()
+        .filter_map(|(shape, x)| {
+            let mut state = anim(shape.id);
+            for ancestor in ancestors_of(&doc.slides[slide].shapes, shape.id) {
+                let parent = anim(ancestor);
+                state.visible &= parent.visible && !hidden.contains(&ancestor);
+                state.opacity *= parent.opacity;
+            }
+            crate::camera::live_opacity(&hidden, shape.id, &state)?;
+            let adjust = match &shape.kind {
+                deckcraft_model::ShapeKind::Picture { fill } => fill.adjust.clone(),
+                _ => deckcraft_model::style::PictureAdjust::default(),
+            };
+            let texture = camera.texture_for(ctx, &adjust)?;
+            let opaque = camera.frame_opaque();
+            Some((shape.id, x, state, texture, opaque))
+        })
+        .collect()
     };
     // A fading live camera frame paints its translucent picture over the slide: the Cameo's poster
     // (its picture fill) must not sit behind it or it shows through instead of the slide. Only a
@@ -962,6 +965,7 @@ pub(crate) fn prepare(
             }
         }
     }
+    let animating = animating && show.record_paused_at.is_none();
     if animating || show.trans.is_some() || clips.iter().any(|m| media.is_playing_in(show.doc_uid, m.id)) { Some(0.0) } else { wake }
 }
 

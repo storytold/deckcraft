@@ -283,7 +283,8 @@ impl CameraHost {
         // preview request still reports it, so the toggle stays honest.
         let (wants, cameos) = match (instance, doc) {
             (Some((_, slide)), Some(doc)) => doc.slides.get(slide).filter(|s| !s.hidden).map_or((false, 0), |s| {
-                let n = cameo_boxes(&s.shapes).len();
+                let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, s);
+                let n = cameo_boxes_with(&s.shapes, ctx.as_ref()).len();
                 (n > 0, n)
             }),
             _ => (false, 0),
@@ -572,7 +573,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
-    for (shape, x) in cameo_boxes(&slide.shapes) {
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, slide);
+    for (shape, x) in cameo_boxes_with(&slide.shapes, ctx.as_ref()) {
         let st = frame.as_ref().map(|(tl, t)| effective_shape_state(tl, &slide.shapes, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
@@ -808,7 +810,13 @@ pub(crate) fn live_opacity(hidden: &[ShapeId], id: ShapeId, st: &ShapeState) -> 
 /// stacked above them go into the overlay that is drawn over their frames.
 #[cfg(test)]
 pub(crate) fn cameo_ids(doc: &Presentation, slide: usize) -> Vec<ShapeId> {
-    doc.slides.get(slide).map(|s| cameo_boxes(&s.shapes).into_iter().map(|(shape, _)| shape.id).collect()).unwrap_or_default()
+    doc.slides
+        .get(slide)
+        .map(|s| {
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, s);
+            cameo_boxes_with(&s.shapes, ctx.as_ref()).into_iter().map(|(shape, _)| shape.id).collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `p` after an animation state in shape-local space: scaled and turned about `centre` (shape
@@ -851,8 +859,15 @@ pub(crate) fn live_cameo_geometry(placement: &LiveCameo, state: &ShapeState) -> 
 /// renderer draws hidden frames, and a recorded Cameo plays its recording instead of showing a
 /// live camera frame (see `placed::place`).
 pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, LiveCameo)> {
+    cameo_boxes_with(shapes, None)
+}
+
+pub(crate) fn cameo_boxes_with(
+    shapes: &[deckcraft_model::Shape],
+    ctx: Option<&deckcraft_model::resolve::Ctx>,
+) -> Vec<(&deckcraft_model::Shape, LiveCameo)> {
     let mut out = vec![];
-    collect_live_cameos(shapes, Affine::IDENTITY, false, 0, &mut out);
+    collect_live_cameos(shapes, Affine::IDENTITY, false, 0, ctx, &mut out);
     out
 }
 
@@ -861,6 +876,7 @@ fn collect_live_cameos<'a>(
     parent: Affine,
     group_hidden: bool,
     depth: usize,
+    ctx: Option<&deckcraft_model::resolve::Ctx>,
     out: &mut Vec<(&'a deckcraft_model::Shape, LiveCameo)>,
 ) {
     if depth > 32 {
@@ -868,7 +884,8 @@ fn collect_live_cameos<'a>(
     }
     for sh in shapes {
         let hidden = group_hidden || sh.hidden;
-        let Some(x) = sh.xfrm else { continue };
+        let x = sh.xfrm.or_else(|| ctx.map(|c| deckcraft_model::resolve::xfrm(c, sh)));
+        let Some(x) = x else { continue };
         match &sh.kind {
             deckcraft_model::ShapeKind::Picture { .. } if !hidden => {
                 if sh.is_cameo() && crate::media::cameo_clip(sh).is_none() {
@@ -877,7 +894,7 @@ fn collect_live_cameos<'a>(
             }
             deckcraft_model::ShapeKind::Group { children, child } => {
                 let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
-                collect_live_cameos(children, parent * deckcraft_geom::group_child_affine(&x, ch), hidden, depth + 1, out);
+                collect_live_cameos(children, parent * deckcraft_geom::group_child_affine(&x, ch), hidden, depth + 1, ctx, out);
             }
             _ => {}
         }
@@ -1115,11 +1132,17 @@ pub(crate) fn cameo_shapes(
     };
     let opacity = opacity * alpha.clamp(0.0, 1.0);
     let tint = Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let crop = match &shape.kind {
-        deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
-        _ => [0.0; 4],
+    let (crop, fill_rect) = match &shape.kind {
+        deckcraft_model::ShapeKind::Picture { fill } => {
+            let fr = match &fill.mode {
+                deckcraft_model::PictureMode::Stretch { fill_rect } => *fill_rect,
+                deckcraft_model::PictureMode::Tile { .. } => [0.0; 4],
+            };
+            (fill.crop, fr)
+        }
+        _ => ([0.0; 4], [0.0; 4]),
     };
-    let mut mesh = cameo_mesh(&fills, (gw, gh), crop, texture.id(), texture.size(), tint, &to_screen_geometry);
+    let mut mesh = cameo_mesh(&fills, (gw, gh), crop, fill_rect, texture.id(), texture.size(), tint, &to_screen_geometry);
     if let Some(radius) = shape.effects.as_ref().and_then(|effects| effects.soft_edge).filter(|radius| *radius > 0.0) {
         let scale = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
         if scale.is_finite() && scale > 0.0 {
@@ -1220,14 +1243,20 @@ fn cameo_mesh(
     fills: &[CameoFill],
     local: (f64, f64),
     crop: [f64; 4],
+    fill_rect: [f64; 4],
     tex: egui::TextureId,
     tex_size: [usize; 2],
     tint: Color32,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
     let (w, h) = local;
-    if crop.iter().any(|v| v.is_finite() && *v < 0.0) {
-        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, w, h), crop);
+    let [fl, ft, fr, fb] = fill_rect.map(|v| if v.is_finite() { v } else { 0.0 });
+    let inner = deckcraft_geom::Rect::new(fl * w, ft * h, w - fr * w, h - fb * h);
+    // Apply fill_rect padding to crop by transforming into inner coordinates is handled by
+    // building dest from inner. For non-negative crops, adjust UV base.
+    let has_fill = fill_rect.iter().any(|v| *v != 0.0);
+    if has_fill || crop.iter().any(|v| v.is_finite() && *v < 0.0) {
+        let dest = deckcraft_render::crop_dest(inner, crop);
         let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
         let uv_at = |p: Point| {
             let u = ((p.x - dest.x0) / dw) as f32;

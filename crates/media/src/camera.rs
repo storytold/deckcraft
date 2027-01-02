@@ -863,7 +863,7 @@ impl CameoRecorder {
         let duration_ms = if self.capped == Some(CameoCap::Bytes) {
             u32::try_from(frames.saturating_mul(1000) / u64::from(self.fps)).unwrap_or(duration_ms).min(duration_ms)
         } else {
-            duration_ms
+            duration_ms.max(u32::try_from(frames.saturating_mul(1000) / u64::from(self.fps)).unwrap_or(duration_ms))
         };
         let width = self.width;
         let height = self.height;

@@ -122,7 +122,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         && let Some(slide) = slide.as_deref()
     {
         if app.camera.preview_on() && app.camera.texture().is_some() {
-            live_skip.extend(crate::camera::cameo_boxes(&slide.shapes).into_iter().filter_map(|(shape, _)| {
+            let _ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, slide);
+            live_skip.extend(crate::camera::cameo_boxes_with(&slide.shapes, _ctx.as_ref()).into_iter().filter_map(|(shape, _)| {
                 let alpha = match &shape.kind {
                     deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
                     _ => 1.0,

@@ -870,7 +870,43 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
                 let Some(media) = media else { continue };
                 recorded = Some(clip.media);
                 playback = Some(clip.clone());
-                Some(ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, crop: clip.crop, ..Default::default() } })
+                // Preserve picture-fill formatting from the shape's own fill when present.
+                let (alpha, adjust, upright, mode) = match &shape.fill {
+                    Some(deckcraft_model::Fill::Picture(pf)) => (pf.alpha, pf.adjust, pf.upright, pf.mode),
+                    _ => (
+                        None,
+                        deckcraft_model::style::PictureAdjust {
+                            brightness: 0.0,
+                            contrast: 0.0,
+                            saturation: None,
+                            grayscale: false,
+                            duotone: None,
+                            clear_color: None,
+                            sharpen: 0.0,
+                            bilevel: None,
+                            alpha_inv: false,
+                        },
+                        false,
+                        deckcraft_model::style::PictureMode::Stretch { fill_rect: [0.0; 4] },
+                    ),
+                };
+                let fill_mode = match mode {
+                    deckcraft_model::style::PictureMode::Stretch { fill_rect } => deckcraft_model::style::PictureMode::Stretch { fill_rect },
+                    deckcraft_model::style::PictureMode::Tile { tx, ty, sx, sy, flip, align } => {
+                        deckcraft_model::style::PictureMode::Tile { tx, ty, sx, sy, flip, align }
+                    }
+                };
+                Some(ShapeKind::Picture {
+                    fill: deckcraft_model::style::PictureFill {
+                        media,
+                        crop: clip.crop,
+                        mode: fill_mode,
+                        alpha,
+                        adjust,
+                        upright,
+                        ..Default::default()
+                    },
+                })
             }
             ShapeKind::Picture { .. } => None,
             // A picture the importer could not fill (an `asvg:svgBlip`-only placeholder, or a
@@ -1317,7 +1353,7 @@ fn collect_export_cameos(p: &Presentation, shapes: &[Shape]) -> Vec<CameoOut> {
             autoplay: c.autoplay,
             dur: c.duration_ms,
             vol: c.volume,
-            click_wait: c.recorded.is_some() && !c.autoplay && sh.click.is_none(),
+            click_wait: c.recorded.is_some() && !c.autoplay,
             svg_fill,
         });
     });
@@ -1430,6 +1466,14 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             Some((anchor, after, pic_end))
         };
         if cam.click_wait {
+            let Some((anchor, _, pic_end)) = locate(&xml) else { continue };
+            // Replace any existing click hyperlink with the PlayMedia action.
+            if let Some(pos) = xml[anchor..pic_end].find("<a:hlinkClick") {
+                let start = anchor + pos;
+                if let Some(end_rel) = xml[start..pic_end].find("/>") {
+                    xml.replace_range(start..start + end_rel + 2, "");
+                }
+            }
             let Some((anchor, _, _)) = locate(&xml) else { continue };
             if let Some(gt) = xml[anchor..].find('>') {
                 let gt = anchor + gt;

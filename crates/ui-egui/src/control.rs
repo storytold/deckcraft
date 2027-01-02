@@ -1048,8 +1048,15 @@ pub(crate) fn check_pending_take_save(
     // format; otherwise the engine rejects the save/export after the take is committed.
     let resolved = path.or_else(|| app.session.documents().iter().find(|d| d.uid == owner).and_then(|d| d.path.as_deref()));
     if is_export {
-        // Export paths are validated by the export scanner; an inherited path is not a
-        // save destination, so do not reject valid exports here.
+        // Validate the export destination and format before committing the take, so a refused
+        // export does not close the Record session.
+        let known = ["png", "jpeg", "jpg", "pptx", "potx", "ppsx", "deckcraft", "outline", "txt", "rtf", "pdf", "gif"];
+        let fmt = format.map(str::to_ascii_lowercase).or_else(|| resolved.and_then(|p| p.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())));
+        if let Some(f) = &fmt
+            && !known.contains(&f.as_str())
+        {
+            return Err("Finish or discard the recording before Save As".into());
+        }
         return Ok(());
     }
     if let Some(p) = resolved
@@ -1633,7 +1640,13 @@ fn mark_unmodeled_command(app: &SlideApp, id: &str, params: &Value, sim: &mut Sl
     }
     // A slide paste changes the document's slide list: simulate the structural paste so export
     // options validated after it (a PDF export naming a slide) see the pasted slides.
-    if id == "edit.paste" && simulate_pasted_slides(app, params, uid, sim) {
+    let paste_like = id == "edit.paste"
+        || (id == "edit.pasteSpecial"
+            && matches!(
+                params.get("as").and_then(Value::as_str).unwrap_or("destinationTheme"),
+                "destinationTheme" | "useDestinationTheme" | "keepSource" | "keepSourceFormatting"
+            ));
+    if paste_like && simulate_pasted_slides(app, params, uid, sim) {
         return;
     }
     // A command the engine rejects leaves the document alone, so it must not add a history entry
@@ -1727,8 +1740,10 @@ fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
             }
         }
         out
-    } else if let Some(index) = params.get("index").and_then(Value::as_u64) {
-        sim.ids.get(index as usize).copied().into_iter().collect()
+    } else if params.get("index").is_some() {
+        // Match the engine: an absent/null index falls back to the selection, but a present
+        // invalid index (negative, non-integer, out of range) deletes nothing.
+        params.get("index").and_then(Value::as_i64).and_then(|i| if i >= 0 { sim.ids.get(i as usize).copied() } else { None }).into_iter().collect()
     } else if !sim.selected.is_empty() {
         let mut out = Vec::new();
         for id in &sim.selected {
@@ -3631,8 +3646,9 @@ mod tests {
         let doc_state = app.session.active().expect("deck");
         let uid = doc_state.uid;
         let before = doc_state.doc.slides.len();
-        let mut sims: std::collections::HashMap<u64, SlideSim> =
-            std::iter::once((uid, SlideSim::from_doc(&doc_state.doc, &doc_state.selection))).collect();
+        let mut sim = SlideSim::from_doc(&doc_state.doc, &doc_state.selection);
+        sim.clipboard_slides = app.session.clipboard.slides.clone();
+        let mut sims: std::collections::HashMap<u64, SlideSim> = std::iter::once((uid, sim)).collect();
         let mut active = 0usize;
         let mut out = Vec::new();
         collect_serializing_targets(&app, "edit.paste", &json!({}), &[uid], &mut sims, &mut active, &mut out, true);

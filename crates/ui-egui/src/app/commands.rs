@@ -99,6 +99,24 @@ fn writable_destination(path: &str, format: Option<&str>) -> bool {
     deckcraft_engine::cmd::file::check_save_target(path, format).is_ok()
 }
 
+fn settling_save_info(id: &str, params: &Value) -> Option<(bool, Option<&str>, Option<&str>)> {
+    if is_serializing_save(id, params) {
+        return Some((id == "file.export", params.get("path").and_then(Value::as_str), params.get("format").and_then(Value::as_str)));
+    }
+    if id == "edit.batch" {
+        if let Some(commands) = params.get("commands").and_then(Value::as_array) {
+            for command in commands {
+                let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
+                let cparams = command.get("params").unwrap_or(&Value::Null);
+                if let Some(info) = settling_save_info(cid, cparams) {
+                    return Some(info);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn settles_take(id: &str, params: &Value) -> bool {
     if is_serializing_save(id, params) {
         return true;
@@ -209,12 +227,17 @@ impl SlideApp {
                     self.set_status(error.clone());
                     return Err(error);
                 }
+                let (is_export, nested_path, nested_format) = settling_save_info(id, &params).unwrap_or((
+                    id == "file.export",
+                    params.get("path").and_then(Value::as_str),
+                    params.get("format").and_then(Value::as_str),
+                ));
                 if let Err(error) = check_pending_take_save(
                     self,
                     uid,
-                    params.get("path").and_then(Value::as_str),
-                    id == "file.export",
-                    params.get("format").and_then(Value::as_str),
+                    nested_path.or_else(|| params.get("path").and_then(Value::as_str)),
+                    is_export,
+                    nested_format.or_else(|| params.get("format").and_then(Value::as_str)),
                 )
                 .and_then(|()| self.commit_take_before_save(uid))
                 {

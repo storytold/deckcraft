@@ -1151,12 +1151,12 @@ fn show_auto_advance() {
     let mut p = pres(2);
     Arc::make_mut(&mut p.slides[0]).transition = Some(Transition { advance_after_ms: Some(2000), ..Default::default() });
     let s = ShowState::new(&p);
-    assert_eq!(s.advance_after(&p), Some(2.0));
-    assert!(!s.auto_advance_due(&p, 1.0));
-    assert!(s.auto_advance_due(&p, 2.5));
-    assert!(!s.auto_advance_due(&p, f64::NAN));
+    assert_eq!(s.advance_after(&p, false), Some(2.0));
+    assert!(!s.auto_advance_due(&p, 1.0, false));
+    assert!(s.auto_advance_due(&p, 2.5, false));
+    assert!(!s.auto_advance_due(&p, f64::NAN, false));
     p.show.use_timings = false;
-    assert!(!s.auto_advance_due(&p, 5.0));
+    assert!(!s.auto_advance_due(&p, 5.0, false));
 }
 
 #[test]

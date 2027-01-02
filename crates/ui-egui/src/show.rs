@@ -551,7 +551,7 @@ impl Show {
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
             // The pass whose input cut the transition short draws the revealed slide first.
             let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
-            if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
+            if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle, self.recording_preview) && !self.ended)) {
                 actions.push(self.state.next(doc));
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
@@ -639,7 +639,7 @@ impl Show {
             && (self.state.playing
                 || self.trans.is_some()
                 || self.autoplay
-                || self.state.advance_after(doc).is_some()
+                || self.state.advance_after(doc, self.recording_preview).is_some()
                 || !self.pending_media.is_empty())
     }
     /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take.
@@ -813,6 +813,12 @@ impl Show {
         self.mic_started_ms = None;
         self.ink_strokes.clear();
         self.laser_live.clear();
+        // Delayed automatic starts count from the Record start, not from the slide entry.
+        for (_, due, _, _, scheduled_at) in &mut self.pending_media {
+            let delay = *due - *scheduled_at;
+            *scheduled_at = now;
+            *due = now + delay;
+        }
     }
 
     /// Hold the slide clocks while the recording is paused, shifting them on resume.
@@ -1289,7 +1295,7 @@ impl Show {
                 consider(now + 1.0 / 60.0);
             }
         }
-        if !self.state.playing && self.trans.is_none() {
+        if !self.state.playing && self.trans.is_none() && self.record_paused_at.is_none() {
             let idle_from = self.step_end.max(self.slide_start);
             if !self.clock_navigation_held() {
                 if self.autoplay && self.state.step < timeline.steps() {
@@ -1297,7 +1303,7 @@ impl Show {
                 }
                 if !self.rehearse
                     && !self.ended
-                    && let Some(after) = self.state.advance_after(doc)
+                    && let Some(after) = self.state.advance_after(doc, self.recording_preview)
                 {
                     consider(idle_from + after);
                 }

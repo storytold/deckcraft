@@ -445,8 +445,8 @@ impl ShowState {
 
     /// Seconds after which the current slide advances by itself (Advance Slide ▸ After), when the
     /// show uses timings.
-    pub fn advance_after(&self, pres: &Presentation) -> Option<f64> {
-        if !pres.show.use_timings || self.ended {
+    pub fn advance_after(&self, pres: &Presentation, preview: bool) -> Option<f64> {
+        if (!preview && !pres.show.use_timings) || self.ended {
             return None;
         }
         pres.slides.get(self.slide).and_then(|s| s.transition.as_ref()).and_then(|t| t.advance_after_ms).map(|ms| ms as f64 / 1000.0)
@@ -456,7 +456,7 @@ impl ShowState {
     /// slide's animations: auto-advance happens once nothing plays and the time is up; remaining
     /// click steps play automatically with timings.
     pub fn auto_advance_due(&self, pres: &Presentation, elapsed: f64) -> bool {
-        match self.advance_after(pres) {
+        match self.advance_after(pres, false) {
             Some(after) => !self.playing && elapsed.is_finite() && elapsed >= after,
             None => false,
         }

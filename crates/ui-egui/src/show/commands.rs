@@ -177,7 +177,11 @@ pub(crate) fn run_command(
         Cancel | Back => {
             let cleared = command == Cancel && show.clear_goto();
             if !cleared && !show.back_out(presenter, zoom) {
-                keep = false;
+                if show.record && !show.recording_preview && show.has_unsaved_take() {
+                    show.record_view.close_confirm = true;
+                } else {
+                    keep = false;
+                }
             }
             None
         }
