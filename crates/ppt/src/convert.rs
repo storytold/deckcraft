@@ -12,8 +12,8 @@ use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_model::style::{Dash, LineCap, LineEnd, LineJoin, PictureFill, PictureMode, Shadow};
 use deckcraft_model::text::{Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop};
 use deckcraft_model::{
-    Background, ColorRef, Effects, Fill, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation, Run, RunProps,
-    Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
+    Background, ColorRef, Effects, Fill, Geom, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation, Run,
+    RunProps, Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
 };
 
 use crate::doc::{self, Doc, Listed, rt};
@@ -503,6 +503,13 @@ impl<'a> Ctx<'a> {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
+        // fGtext: the property is the shape's text, and not one it had once.
+        if let Some(text) = props
+            .string(prop::WORD_ART_TEXT)
+            .filter(|_| props.flag(prop::WORD_ART_BOOLS, 14) == Some(true) && !matches!(s.kind, ShapeKind::Picture { .. }))
+        {
+            word_art(&mut s, raw.shape_type, &text, &props);
+        }
         Some(s)
     }
 
@@ -905,6 +912,50 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Most characters of a font's name: every run has a copy of it.
+const MAX_FONT_NAME: usize = 255;
+
+/// Turn a WordArt shape (its text is a property, and its fill and line are the letters') into a
+/// box whose text is shaped to fill it.
+fn word_art(s: &mut Shape, shape_type: u16, text: &str, props: &Props) {
+    let fill = s.fill.replace(Fill::None);
+    let line = s.line.replace(Line { fill: Some(Fill::None), ..Default::default() });
+    let run = RunProps {
+        font: props.string(prop::WORD_ART_FONT).filter(|f| f.len() <= MAX_FONT_NAME),
+        size: Some(props.fixed(prop::WORD_ART_SIZE).filter(|v| (1.0..=4000.0).contains(v)).unwrap_or(36.0)),
+        bold: Some(props.flag(prop::WORD_ART_BOOLS, 5).unwrap_or(false)),
+        italic: Some(props.flag(prop::WORD_ART_BOOLS, 4).unwrap_or(false)),
+        fill,
+        outline: line.filter(|l| l.fill != Some(Fill::None)),
+        ..Default::default()
+    };
+    let align = match props.get(prop::WORD_ART_ALIGN) {
+        Some(2) => Align::Left,
+        Some(3) => Align::Right,
+        _ => Align::Center,
+    };
+    let paragraphs = text
+        .split(['\r', '\n', '\u{b}'])
+        .map(|line| Paragraph {
+            props: ParaProps { align: Some(align), bullet: Some(Bullet::None), ..Default::default() },
+            runs: if line.is_empty() { vec![] } else { vec![Run::with(line.to_string(), run.clone())] },
+            end_props: run.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let body = BodyProps {
+        inset_l: Some(0.0),
+        inset_t: Some(0.0),
+        inset_r: Some(0.0),
+        inset_b: Some(0.0),
+        wrap: Some(false),
+        warp: Some(geom::text_warp(shape_type).into()),
+        autofit: Some(AutoFit::None),
+        ..Default::default()
+    };
+    s.geom = Geom::Preset { name: "rect".into(), adj: vec![] };
+    s.text = Some(TextBody { body, paragraphs, ..Default::default() });
+}
 fn text_color(c: TextColor, scheme: &Scheme) -> Rgba {
     match c {
         TextColor::Rgb(r, g, b) => Rgba::rgb(r, g, b),

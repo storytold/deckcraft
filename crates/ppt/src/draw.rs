@@ -21,6 +21,11 @@ pub mod prop {
     pub const CROP_LEFT: u16 = 0x0102;
     pub const CROP_RIGHT: u16 = 0x0103;
     pub const PIB: u16 = 0x0104;
+    pub const WORD_ART_TEXT: u16 = 0x00C0;
+    pub const WORD_ART_ALIGN: u16 = 0x00C2;
+    pub const WORD_ART_SIZE: u16 = 0x00C3;
+    pub const WORD_ART_FONT: u16 = 0x00C5;
+    pub const WORD_ART_BOOLS: u16 = 0x00FF;
     pub const GEO_LEFT: u16 = 0x0140;
     pub const GEO_TOP: u16 = 0x0141;
     pub const GEO_RIGHT: u16 = 0x0142;
