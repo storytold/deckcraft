@@ -96,6 +96,19 @@ macro_rules! walkers {
             }
         }
 
+        /// A text body's paragraphs and their runs, without its list style or the paragraphs'
+        /// default and end marks: the parts a paste actually transfers. `insert_body` keeps the
+        /// destination's list style and copies each pasted paragraph's properties and its runs'
+        /// properties, so a copied text range's media lives exactly here.
+        pub fn text_props(t: &$($m)? TextBody, f: &mut F) {
+            for p in &$($m)? t.paragraphs {
+                para(&$($m)? p.props, f);
+                for r in &$($m)? p.runs {
+                    run(&$($m)? r.props, f);
+                }
+            }
+        }
+
         fn table(t: &$($m)? Table, f: &mut F) {
             opt_fill(&$($m)? t.background, f);
             for row in &$($m)? t.rows {
@@ -309,6 +322,13 @@ pub fn slide_media(s: &Slide) -> Vec<MediaId> {
 /// The media ids shapes reference (groups included), each once.
 pub fn shapes_media(v: &[Shape]) -> Vec<MediaId> {
     collect(|f| visit::shapes(v, f))
+}
+
+/// The media ids a copied text range references in its paragraphs and runs (a picture bullet,
+/// a picture fill, a sound on a link), each once: what the clipboard carries and the deck the
+/// range is pasted into must hold for them to show.
+pub fn text_media(t: &deckcraft_model::text::TextBody) -> Vec<MediaId> {
+    collect(|f| visit::text_props(t, f))
 }
 
 fn collect(walk: impl FnOnce(&mut visit::F)) -> Vec<MediaId> {

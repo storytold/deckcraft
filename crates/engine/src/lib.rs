@@ -499,7 +499,7 @@ pub struct Clipboard {
     /// regular shapes; a paste in Slide Master view takes these, which stay placeholders.
     pub placeholders: Vec<Shape>,
     pub slides: Vec<Slide>,
-    /// Media the copied shapes/slides reference.
+    /// Media the copied shapes, slides and text ranges reference.
     pub media: Vec<deckcraft_model::MediaItem>,
     pub text: Option<deckcraft_model::TextBody>,
     pub plain: String,
