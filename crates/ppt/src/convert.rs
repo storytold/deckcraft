@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
-use deckcraft_model::style::{Dash, LineCap, LineEnd, LineJoin, PictureFill, PictureMode, Shadow};
+use deckcraft_model::style::{Dash, LineCap, LineEnd, LineJoin, PictureAdjust, PictureFill, PictureMode, Shadow};
 use deckcraft_model::text::{Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop};
 use deckcraft_model::{
     Background, ColorRef, Effects, Fill, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation, Run, RunProps,
@@ -488,6 +488,7 @@ impl<'a> Ctx<'a> {
                 fill: PictureFill {
                     media,
                     crop: [crop(prop::CROP_LEFT), crop(prop::CROP_TOP), crop(prop::CROP_RIGHT), crop(prop::CROP_BOTTOM)],
+                    adjust: self.picture_adjust(&props, scope),
                     ..Default::default()
                 },
             };
@@ -506,6 +507,20 @@ impl<'a> Ctx<'a> {
         Some(s)
     }
 
+    /// A picture's brightness, contrast, recolouring and transparent colour.
+    fn picture_adjust(&self, props: &Props, scope: &Scope) -> PictureAdjust {
+        // The contrast is a gain (1 leaves it alone); the brightness runs from -0.5 to 0.5.
+        let gain = props.fixed(prop::PICTURE_CONTRAST).unwrap_or(1.0).max(0.0);
+        PictureAdjust {
+            brightness: (props.fixed(prop::PICTURE_BRIGHTNESS).unwrap_or(0.0) * 2.0).clamp(-1.0, 1.0),
+            // Drawing takes a contrast above 0 as a gain of 1 / (1 - 0.99 × it).
+            contrast: if gain > 1.0 { ((1.0 - 1.0 / gain) / 0.99).min(1.0) } else { gain - 1.0 },
+            grayscale: props.flag(prop::PICTURE_BOOLS, 2).unwrap_or(false),
+            bilevel: props.flag(prop::PICTURE_BOOLS, 1).filter(|&on| on).map(|_| 0.5),
+            clear_color: props.get(prop::PICTURE_TRANSPARENT).filter(|&c| c != u32::MAX).map(|c| self.color(c, props, scope, 0)),
+            ..Default::default()
+        }
+    }
     /// The picture a `pib` or `fillBlip` property names: a blip store entry (1-based), or a blip
     /// held in the property's own complex bytes.
     fn picture(&mut self, props: &Props<'a>, id: u16) -> Option<MediaId> {

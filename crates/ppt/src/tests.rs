@@ -959,3 +959,31 @@ fn outline_numbering_from_the_ppt9_tag() {
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
 }
+
+/// A slide of the test document holding `shapes`, imported with `extra` records in its document.
+fn slide_of(shapes: &[Vec<u8>], extra: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], extra));
+    p.slides[0].as_ref().clone()
+}
+/// A picture is drawn as bright, as contrasted and as transparent as its shape says.
+#[test]
+fn a_pictures_corrections_are_read() {
+    let picture = |props: &[(u16, u32)]| {
+        let all = [&[(prop::PIB, 1)], props].concat();
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(75, 2050, 0xA00), fopt(&all), anchor(1600, 800, 2400, 2400)]);
+        match &slide_of(&[shape], &[]).shapes[0].kind {
+            ShapeKind::Picture { fill } => fill.adjust.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(picture(&[]), Default::default());
+    // Washed out: the gain falls to three tenths, the brightness rises by 0.35 of a half.
+    let washed = picture(&[(prop::PICTURE_CONTRAST, 0x4CCD), (prop::PICTURE_BRIGHTNESS, 0x599A), (prop::PICTURE_TRANSPARENT, 0x00FF_FFFF)]);
+    assert!(washed.brightness > 0.0 && washed.contrast < 0.0, "{washed:?}");
+    assert_eq!(washed.clear_color, Some(Rgba::rgb(255, 255, 255)));
+    for gain in [2u16, 10, 100] {
+        let contrast = picture(&[(prop::PICTURE_CONTRAST, u32::from(gain) << 16)]).contrast;
+        assert!((1.0 / (1.0 - 0.99 * contrast) - f64::from(gain)).abs() < 1e-6, "{gain}: {contrast}");
+    }
+}
