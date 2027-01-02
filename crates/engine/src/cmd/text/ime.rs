@@ -187,7 +187,13 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
         None => {
             s.begin_text_edit_session()?;
             let st = s.doc()?;
-            let (before, before_selection) = (st.doc.clone(), st.selection.clone());
+            let (before, before_selection, before_autocorrect_punctuation, before_autocorrect_undo) =
+                (st.doc.clone(), st.selection.clone(), st.autocorrect_punctuation.clone(), st.autocorrect_undo.clone());
+            {
+                let st = s.doc_mut()?;
+                st.autocorrect_undo = None;
+                st.autocorrect_punctuation = None;
+            }
             let (start, props) = edit_text(s, |body, t| {
                 let (a, b) = t.ordered();
                 let at = ed::delete(body, a, b);
@@ -197,13 +203,24 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
                 t.caret = c;
                 (at, props)
             })?;
-            s.doc_mut()?.composition = Some(crate::Composition { start, len: n, active, props, before, before_selection });
+            s.doc_mut()?.composition = Some(crate::Composition {
+                start,
+                len: n,
+                active,
+                props,
+                before,
+                before_selection,
+                before_autocorrect_punctuation,
+                before_autocorrect_undo,
+            });
             Ok(json!({"composing": true, "start": [start.0, start.1], "len": n}))
         }
         Some(c) if text.is_empty() => {
             let st = s.doc_mut()?;
             st.doc = c.before;
             st.selection = c.before_selection;
+            st.autocorrect_punctuation = c.before_autocorrect_punctuation;
+            st.autocorrect_undo = c.before_autocorrect_undo;
             st.composition = None;
             st.revision += 1;
             Ok(json!({"composing": false}))

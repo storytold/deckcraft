@@ -298,6 +298,8 @@ impl Session {
         let Some(ink) = st.shapes().iter().rev().find(|s| matches!(s.kind, ShapeKind::Ink { .. })).map(|s| s.id) else { return Ok(Value::Null) };
         let before = st.doc.clone();
         let sel_before = st.selection.clone();
+        let autocorrect_punctuation = st.autocorrect_punctuation.clone();
+        let autocorrect_undo = st.autocorrect_undo.clone();
         self.edit(|doc, sel| {
             let list = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("ink", "no slide"))?;
             if let Some(sh) = deckcraft_model::find_shape_mut(list, ink)
@@ -309,7 +311,10 @@ impl Session {
         })?;
         let vertex_kind = self.tool.vertex_kind.clone();
         if let Some(st) = self.active_mut() {
-            crate::push_undo(st, HistoryEntry { label: "Erase".into(), doc: before, selection: sel_before, vertex_kind });
+            crate::push_undo(
+                st,
+                HistoryEntry { label: "Erase".into(), doc: before, selection: sel_before, autocorrect_punctuation, autocorrect_undo, vertex_kind },
+            );
         }
         Ok(Value::Null)
     }
