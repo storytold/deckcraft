@@ -1662,6 +1662,26 @@ fn a_file_defined_table_style_draws_its_parts() {
 }
 
 #[test]
+fn a_new_table_follows_the_files_definition_of_its_style() {
+    // A new table names the style; the .pptx defines it under its id, here with a red fill.
+    use deckcraft_model::style::Fill;
+    use deckcraft_model::table::{TablePart, TablePartStyle, TableStyleDef};
+    let t = Table::new(2, 2, 200.0, 50.0);
+    assert_eq!(t.style, "medium2-accent1");
+    let red = TablePartStyle { fill: Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)))), ..Default::default() };
+    let tbl = Shape { id: ShapeId(797), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 100.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let mut p = deck_with(vec![tbl]);
+    p.table_styles.push(TableStyleDef {
+        id: "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}".into(),
+        name: "Medium Style 2 - Accent 1".into(),
+        parts: vec![(TablePart::WholeTbl, red)],
+        ..Default::default()
+    });
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(150, 175)[..3], [255, 0, 0]);
+}
+
+#[test]
 fn a_table_fill_shows_behind_cells_without_their_own() {
     // `a:tblPr` solidFill (tdf#127237): cells with no fill show the table's blue.
     use deckcraft_model::style::Fill;
