@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use craft::behavior::{MotionMode, kurbo::Point};
+use craft::behavior::{MotionMode, PointerButton, kurbo::Point};
 use craft::text::ui::editor::{
     CaretAffinity, CaretLine, CaretStop, ClickRuns, EditKind, EditorComposition, EditorEnd, HostLine, HostRun, TabKeys, TextEditor, TextEditorHost,
     TextEditorOutput, TextReplacement, TextSelection,
@@ -10,8 +10,9 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::{
     env::with_env,
     focus::{self, FocusRequest},
+    pointer,
 };
-use deckcraft_engine::{Session, TextReplaceKind, TextSel, cmd::text};
+use deckcraft_engine::{Session, TextReplaceKind, TextSel, cmd::text, tools::shape_in_front};
 use deckcraft_geom::Affine;
 use deckcraft_model::{edit, text::TextBody};
 use deckcraft_text::{Affinity, Pos, TextLayout};
@@ -86,12 +87,14 @@ struct EngineTextHost<'a> {
     target: TextSel,
     offsets: TextOffsets,
     frame: Option<(TextLayout, Affine)>,
+    press: Option<(Point, f64)>,
+    foreground_press: bool,
     error: Option<String>,
 }
 
 impl<'a> EngineTextHost<'a> {
     fn new(session: &'a mut Session, target: TextSel) -> Self {
-        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, error: None };
+        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, press: None, foreground_press: false, error: None };
         host.refresh();
         host
     }
@@ -165,7 +168,16 @@ impl TextEditorHost for EngineTextHost<'_> {
     fn hit(&mut self, at: Point) -> (usize, usize) {
         let Some(state) = self.session.active() else { return (0, 0) };
         let at = deckcraft_geom::Point::new(at.x, at.y);
-        let pos = text::text_pos_at(state, &self.target, at);
+        if let Some((origin, tol)) = self.press.take()
+            && at == origin
+            && shape_in_front(state, self.target.shape, at, tol)
+        {
+            self.foreground_press = true;
+            return (self.offsets.offset(self.target.caret), 0);
+        }
+        let Some(pos) = text::text_pos_at(state, &self.target, at) else {
+            return (self.offsets.offset(self.target.caret), 0);
+        };
         let line = self.frame.as_ref().and_then(|(layout, transform)| {
             let (_, affinity) = layout.hit_affinity(transform.inverse() * at);
             layout.line_index(Pos { para: pos.0, ch: pos.1 }, affinity)
@@ -383,7 +395,7 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
 /// Hosts the edited shape or cell while no dialog, palette, File view, opening overlay or other text field owns input.
 /// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it, including
 /// frames in which the canvas was not laid out at all (the File view replaces it).
-pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
+pub(super) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace, foreground_press: &mut bool) -> Option<TextEditorOutput> {
     let shown = egui::Id::unique("slide-text-editor-shown");
     let frame = ui.ctx().cumulative_frame_nr();
     let hosted = ui.data(|data| data.get_temp::<(egui::Id, u64)>(shown)).filter(|(_, at)| at + 1 >= frame).map(|(id, _)| id);
@@ -406,6 +418,10 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     }
     let mut host = EngineTextHost::new(&mut app.session, target);
     let bounds = host.bounds(space)?;
+    host.press = pointer::press_state(ui.ctx())
+        .press
+        .filter(|press| press.button == PointerButton::Primary)
+        .map(|press| (space.view.to_doc(press.origin), 4.0 / space.view.zoom));
     let mut selection = host.offsets.selection(&host.target);
     let mut editor = TextEditor::new(tl!("Text"), &mut host, Bind::bound(&mut selection)).id(id).click_runs(ClickRuns::Paragraphs);
     if hosted != Some(id) {
@@ -417,6 +433,15 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     } else {
         editor.show_at(ui, bounds)
     };
+    // The text surface took this press before the canvas tool could see it. Let the engine pick
+    // the foreground shape and leave the text editor's provisional selection unapplied.
+    if host.foreground_press {
+        *foreground_press = true;
+        if let Err(error) = app.session.finish_text_edit_session(false) {
+            app.set_status(error.to_string());
+        }
+        return None;
+    }
     if output.selection_changed || output.changed {
         host.select(selection);
     }
@@ -452,7 +477,7 @@ pub(crate) fn show_selection_ime(app: &mut crate::SlideApp, ui: &Ui, space: &Can
         };
         let shape = st.shape(id)?;
         let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, shape);
-        let a = x.affine();
+        let a = deckcraft_engine::cmd::parent_transform(st, id) * x.affine();
         let rect = screen_bounds(quad(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h)).map(|p| space.view.to_screen(a * p)));
         Some((egui::Id::unique(("slide-selection-ime", st.uid, id.0)), st.revision, rect))
     });
@@ -474,4 +499,222 @@ pub(crate) fn show_selection_ime(app: &mut crate::SlideApp, ui: &Ui, space: &Can
         ime.change_cause = update.change_cause;
         output.ime = Some(ime);
     });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod grouped_tests {
+    use super::*;
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::{Shape, ShapeId, ShapeKind};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn grouped_editor(nested: bool) -> (Session, ShapeId) {
+        let mut session = Session::with_new();
+        let id = ShapeId(
+            session.execute("shape.insert", &json!({"preset":"rect", "rect":[0,0,140,80], "text":"Editable text"})).unwrap()["id"].as_u64().unwrap()
+                as u32,
+        );
+        let state = session.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut state.doc);
+        let group_id = ShapeId(doc.alloc_id().unwrap());
+        let outer_id = ShapeId(doc.alloc_id().unwrap());
+        let slide = Arc::make_mut(&mut doc.slides[state.selection.slide]);
+        let member = slide.shapes.remove(slide.shapes.iter().position(|s| s.id == id).unwrap());
+        let group = Shape {
+            id: group_id,
+            xfrm: Some(Xfrm { rot: 27.0, flip_h: true, ..Xfrm::new(300.0, 100.0, 280.0, 40.0) }),
+            kind: ShapeKind::Group { children: vec![member], child: Xfrm::new(0.0, 0.0, 140.0, 80.0) },
+            ..Default::default()
+        };
+        slide.shapes.push(if nested {
+            Shape {
+                id: outer_id,
+                xfrm: Some(Xfrm { rot: -12.0, ..Xfrm::new(100.0, 60.0, 450.0, 200.0) }),
+                kind: ShapeKind::Group { children: vec![group], child: Xfrm::new(250.0, 80.0, 350.0, 170.0) },
+                ..Default::default()
+            }
+        } else {
+            group
+        });
+        session.execute("text.edit", &json!({"id":id.0,"at":[0,3]})).unwrap();
+        (session, id)
+    }
+
+    #[test]
+    fn grouped_host_geometry_follows_rendered_text() {
+        for nested in [false, true] {
+            let (mut session, id) = grouped_editor(nested);
+            let state = session.active().unwrap();
+            let placed = deckcraft_render::place_slide(&state.doc, state.selection.slide);
+            let drawn = placed.texts.iter().find(|t| t.body.text() == "Editable text").unwrap();
+            let target = state.selection.text.clone().unwrap();
+            let mut host = EngineTextHost::new(&mut session, target);
+            let (x, top, bottom) = drawn.layout.caret_drawn(Pos { para: 0, ch: 3 }, Affinity::Downstream).unwrap();
+            let point = drawn.transform * deckcraft_geom::Point::new(x + 0.001, (top + bottom) / 2.0);
+            assert_eq!(host.hit(document_point(point)).0, 3);
+            let actual = host.selection_quads(1..5);
+            let expected: Vec<_> = drawn
+                .layout
+                .selection_rects(Pos { para: 0, ch: 1 }, Pos { para: 0, ch: 5 })
+                .into_iter()
+                .map(|r| quad(r).map(|p| document_point(drawn.transform * p)))
+                .collect();
+            assert!(!actual.is_empty());
+            assert_eq!(actual, expected);
+            let actual = host.underline_segments(1..5);
+            let expected: Vec<_> = drawn
+                .layout
+                .composition_underlines(Pos { para: 0, ch: 1 }, Pos { para: 0, ch: 5 })
+                .into_iter()
+                .map(|(a, b, y)| {
+                    [
+                        document_point(drawn.transform * deckcraft_geom::Point::new(a, y)),
+                        document_point(drawn.transform * deckcraft_geom::Point::new(b, y)),
+                    ]
+                })
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(host.target.shape, id);
+        }
+    }
+
+    #[test]
+    fn grouped_host_invalid_hit_keeps_caret() {
+        let (mut session, _) = grouped_editor(true);
+        let target = session.active().unwrap().selection.text.clone().unwrap();
+        let mut host = EngineTextHost::new(&mut session, target);
+        assert_eq!(host.hit(Point::new(f64::INFINITY, 0.0)).0, 3);
+        let state = host.session.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut state.doc);
+        let slide = Arc::make_mut(&mut doc.slides[state.selection.slide]);
+        slide.shapes.last_mut().unwrap().xfrm.as_mut().unwrap().w = 0.0;
+        host.refresh();
+        assert_eq!(host.hit(Point::new(300.0, 100.0)).0, 3);
+    }
+
+    #[test]
+    fn grouped_canvas_caret_click_respects_foreground_ink() {
+        use deckcraft_geom::Vec2;
+        for (covered, drag, cancel, release_before_escape) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+        ] {
+            let (mut session, id) = grouped_editor(true);
+            let state = session.active().unwrap();
+            let group = state.shapes().last().unwrap();
+            let group_id = group.id;
+            let placed = deckcraft_render::place_slide(&state.doc, state.selection.slide);
+            let drawn = placed.texts.iter().find(|text| text.body.text() == "Editable text").unwrap();
+            let (x, top, bottom) = drawn.layout.caret_drawn(Pos { para: 0, ch: 8 }, Affinity::Downstream).unwrap();
+            let point = drawn.transform * Point::new(x, (top + bottom) / 2.0);
+            let parent = deckcraft_engine::cmd::parent_transform(state, id);
+            let offsets: &[(f64, f64)] = if covered { &[(-40.0, 0.0), (40.0, 0.0)] } else { &[(-40.0, -20.0), (-40.0, 20.0), (40.0, 20.0)] };
+            let points = offsets.iter().map(|&(x, y)| parent.inverse() * (point + Vec2::new(x, y))).map(|p| (p.x, p.y, 0.5)).collect();
+            session
+                .edit(|doc, sel| {
+                    let ink = Shape {
+                        id: ShapeId(doc.alloc_id().unwrap()),
+                        kind: ShapeKind::Ink {
+                            strokes: vec![deckcraft_model::InkStroke {
+                                points,
+                                width: 2.0,
+                                color: deckcraft_color::Rgba::rgb(0, 0, 0),
+                                highlighter: false,
+                            }],
+                        },
+                        ..Default::default()
+                    };
+                    deckcraft_model::sibling_list_mut(deckcraft_engine::shapes_mut(doc, sel).unwrap(), id).unwrap().push(ink);
+                    Ok(())
+                })
+                .unwrap();
+            let original_group = session.active().unwrap().shape(group_id).unwrap().xfrm.unwrap();
+            let builder = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0);
+            let mut h = crate::test_harness::harness_with(session, crate::Services::default(), builder, |platform| {
+                // These presses come from the harness. The system mouse must not release them mid-gesture.
+                platform.install.window_system = Arc::new(craft::window::system::NoWindows);
+            });
+            h.run_steps(3);
+            let pos = h.state().canvas_view.to_screen(point);
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            h.step();
+            let end = if drag { pos + egui::vec2(30.0, 25.0) } else { pos };
+            if drag {
+                h.event(egui::Event::PointerMoved(end));
+                h.step();
+                assert_ne!(h.state().session.active().unwrap().shape(group_id).unwrap().xfrm.unwrap(), original_group);
+            }
+            let escape =
+                egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let release =
+                egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+            if release_before_escape {
+                h.input_mut().events.extend([release, escape]);
+            } else {
+                if cancel {
+                    h.event(escape);
+                    h.step();
+                }
+                h.event(release);
+            }
+            h.run_steps(2);
+            let state = h.state().session.active().unwrap();
+            let selection = &state.selection;
+            if covered {
+                assert!(selection.text.is_none(), "the foreground stroke should take the click");
+                if !cancel && !release_before_escape {
+                    assert_eq!(selection.shapes, [group_id], "foreground group after drag={drag}");
+                }
+                let actual = state.shape(group_id).unwrap().xfrm.unwrap();
+                assert_eq!(actual != original_group, drag && !cancel, "drag={drag}, cancel={cancel}: {original_group:?} -> {actual:?}");
+                assert!(!h.state().session.tool.dragging());
+            } else {
+                assert_eq!(selection.text.as_ref().map(|t| (t.shape, t.caret)), Some((id, (0, 8))));
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_selection_box_uses_parent_transform() {
+        for nested in [false, true] {
+            let (session, id) = grouped_editor(nested);
+            let state = session.active().unwrap();
+            let shape = state.shape(id).unwrap();
+            let x = shape.xfrm.unwrap();
+            let transform = deckcraft_engine::cmd::shape_to_slide(state, shape);
+            let (selected, _) = super::super::handles::selection_box(state, shape).unwrap();
+            let expected = quad(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h)).map(|p| document_point(transform * p));
+            assert_eq!(selected.quad, expected);
+        }
+    }
+
+    #[test]
+    fn grouped_selection_ime_rectangle_follows_selected_shape() {
+        for nested in [false, true] {
+            let (mut session, id) = grouped_editor(nested);
+            session.execute("text.exit", &json!({})).unwrap();
+            session.execute("edit.select", &json!({"ids":[id.0]})).unwrap();
+            let mut harness = crate::test_harness::harness(session, crate::Services::default());
+            harness.run_steps(3);
+            let app = harness.state();
+            let state = app.session.active().unwrap();
+            let shape = state.shape(id).unwrap();
+            let x = shape.xfrm.unwrap();
+            let transform = deckcraft_engine::cmd::shape_to_slide(state, shape);
+            let slide = app.slide_rect().unwrap();
+            let expected = screen_bounds(quad(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h)).map(|p| {
+                let p = transform * p;
+                slide.min + egui::vec2(p.x as f32, p.y as f32) * app.canvas_scale()
+            }));
+            let actual = harness.output().platform_output.ime.as_ref().unwrap().cursor_rect;
+            assert!((actual.min - expected.min).length() < 0.01 && (actual.max - expected.max).length() < 0.01);
+        }
+    }
 }

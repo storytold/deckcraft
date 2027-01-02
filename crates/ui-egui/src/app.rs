@@ -379,6 +379,9 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        if crate::canvas::tool::take_foreground_escape(ctx, raw) {
+            self.session.cancel_drag();
+        }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }

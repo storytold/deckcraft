@@ -181,11 +181,14 @@ pub enum TableBorder {
 /// The drawn geometry of table shape `sh` on the edited slide (`None` if it isn't a table).
 pub fn table_frame(st: &DocState, sh: &Shape) -> Option<TableFrame> {
     let ShapeKind::Table(t) = &sh.kind else { return None };
+    if !super::parent_has_area(&st.doc, &st.selection, sh.id) {
+        return None;
+    }
     // The table is drawn in its own box; rows that grow past it don't move it.
     let x = sh.xfrm.unwrap_or_else(|| xfrm_of(&st.doc, &st.selection, sh));
     let heights = table_drawn_heights(&st.doc, &st.selection, t);
     let cells = deckcraft_render::table_cell_rects(t, &heights);
-    Some(TableFrame { affine: x.affine(), cols: t.cols.clone(), heights, cells })
+    Some(TableFrame { affine: super::parent_transform(st, sh.id) * x.affine(), cols: t.cols.clone(), heights, cells })
 }
 
 impl TableFrame {

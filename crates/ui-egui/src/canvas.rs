@@ -82,6 +82,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let shown = canvas.show_at(ui, room, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
         let mut ask = None;
+        let mut foreground_press = false;
         let mut view = space.target();
         let pages = if empty { Vec::new() } else { vec![PageFrame::new(document)] };
         Pasteboard::new(Word::plain("Slide pasteboard"), &pages).border(PageBorder::Line).show_at(ui, body.rect);
@@ -99,7 +100,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             guides::show_guides(app, ui, &space, canvas_id);
             find::show(app, ui, &space);
             handles::show(app, ui, &space);
-            ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
+            ask = text_host::show_editor(app, ui, &space, &mut foreground_press).and_then(|output| output.context);
             text_host::show_selection_ime(app, ui, &space);
             rulers::show_text_ruler(app, ui, &space, room, strips_clip);
             squiggles::show_marks(app, ui, &space);
@@ -108,7 +109,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             let gifs = picture::slide_gifs(app, ui.input(|input| input.time));
             media::gif_buttons(app, ui, &space, &gifs);
         }
-        if let Some(pass) = tool_pass(&body.env) {
+        if let Some(mut pass) = tool_pass(&body.env) {
+            if let Some(press) = tool::foreground_text_press(ui, foreground_press) {
+                pass.press = press;
+            }
             let result = if !app.anim_preview_active()
                 && let Some(mut dropper) = crate::eyedropper::tool(app)
             {

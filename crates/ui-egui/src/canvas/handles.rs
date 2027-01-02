@@ -21,7 +21,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     for id in &st.selection.shapes {
         let Some(sh) = st.shape(*id) else { continue };
         let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
-        let a = x.affine();
+        let a = deckcraft_engine::cmd::parent_transform(st, sh.id) * x.affine();
         if sh.is_line() {
             let glued = match &sh.kind {
                 deckcraft_model::ShapeKind::Connector { start, end, .. } => [start.is_some(), end.is_some()],
@@ -100,7 +100,7 @@ pub(super) fn selection_box(st: &deckcraft_engine::DocState, sh: &deckcraft_mode
         return None;
     }
     let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
-    let a = x.affine();
+    let a = deckcraft_engine::cmd::parent_transform(st, sh.id) * x.affine();
     let start = Rect::new(0.0, 0.0, x.w, x.h);
     let state = BoxState::new(BoxState::from_rect(start).quad.map(|q| a * q), a * start.center());
     let rules = BoxRules::default().with_allow(BoxAllow::new(!sh.locked && !editing, false, false));

@@ -154,6 +154,22 @@ unmerged dependency revision is pinned here.
 | 2026-11-30 | Hyperlink contrast recovery rejects nonopaque automatic theme ink, including transparent text/background fallback slots; opaque highlights remain the contrast background, translucent highlights retain the theme hyperlink colour, and explicit run colours are preserved (#2345). |
 | 2026-12-06 | Spanish interface (#2607, #1086): Preferences › Interface language and `app.language` offer `es`, from the Spanish DeckCraft catalog in craft-i18n (already in the pinned commit). One catalog for Spain and Latin America: `es-ES`, `es-MX`, `es-419` … follow it |
 | 2026-11-20 | WMF pictures that draw sub-pictures through the scale and offset mapping records (charts and clip art from older Office versions) place each one in its part of the frame (#2069) |
+| 2026-11-18 | Group-move connector cleanup avoids a tree search for each descendant and uses hash-set endpoint membership; stationary and moving attachments retain their behavior (#1095) |
+| 2026-11-18 | Connector cleanup follows moved shape trees: nested connector ends detach from stationary external targets, while targets inside the moved group or selected with it stay glued (#1095) |
+| 2026-11-18 | Grouped line-end attachments persist in the shape tree and follow target sites in connector parent space. Rotation and text-selection drags skip collapsed live mappings; normal and tiny finite frames stay valid (#1095) |
+| 2026-11-18 | Grouped text editing shares the renderer’s point-sized layout; caret, selection, spelling and composition underlines agree with scaled-group text placement (#1095) |
+| 2026-11-18 | Synced grouped-editing fixes with upstream, retaining canvas clipping, all-slides picture export, scaled-group text placement, language and format updates, and both documentation histories (#1095) |
+| 2026-11-16 | Grouped editing: collapsed parents preserve line ends and Decorative Text adjustments; nested/uneven scales retain slide-space click bands, rotation stays separate from resize, and Alt-drag copies members into their own group (#1095) |
+| 2026-11-16 | Synced grouped-editing fixes with upstream, retaining shared format helpers, display names, slide-show replay behavior and both documentation histories (#1095) |
+| 2026-11-13 | Grouped box gestures: collapsed parents reject resize and whole-selection movement before invalid geometry or Alt-drag copies; nested/reflected, save/load and tiny-invertible regressions (#1095) |
+| 2026-11-13 | Synced grouped-editing fixes with upstream, retaining shared codecs/metafile rendering, text and group-operation fixes, and both documentation histories (#1095) |
+| 2026-11-11 | Synced grouped-editing fixes with upstream, retaining the shared media codecs/demuxers, import/render hardening and both documentation histories (#1095) |
+| 2026-11-11 | Grouped table cells: outlines, carets, underlines and cell clicks agree with rendering, including growing rows; covering siblings receive context clicks (#1095) |
+| 2026-11-11 | Grouped snapping: resize edges snap in slide space; moving a member no longer snaps against its containing groups. Nested, scaled/reflected and undo regressions (#1095) |
+| 2026-11-11 | Shape rotation: Shift snapping no longer carries one selected member’s snapped turn into the next. Grouped/ungrouped and reversed-selection regressions; synced with upstream 0.18.0 (#1095) |
+| 2026-11-10 | Grouped editing: selected members of different groups rotate about one slide pivot without jumping when the pointer is still (#1095) |
+| 2026-11-06 | Grouped shape adjustments: skip drags when the parent transform cannot be inverted, preserving callout geometry in native saves; regression coverage includes collapsed and tiny invertible groups (#1095) |
+| 2026-11-05 | Grouped editing: sync #1095 with upstream, retaining text, sibling-click and line-end regression coverage; parity scores unchanged |
 | 2026-11-16 | Export: every slide as its own PNG or JPEG picture from File › Export › Change File Type and File › Save As; the Export… dialog adds JPEG images (all slides) (#2019) |
 | 2026-11-15 | Interface languages (#2142): Insert › Date & Time and Design › Colors, Fonts and Effects keep their translated screen-reader names, as do the media position, GIF button, presenter, pen, rulers and title bar; dialog field labels wrap instead of being cut off in longer languages; a craft-i18n checkout made after the first build is picked up; the catalog check covers only the languages DeckCraft offers; File › Info and Save As show a file's path as it is, never through the catalogs; control-channel input queued before a language change is retracted, as the ribbon's buttons move |
 | 2026-11-15 | Animated GIFs play every frame: their frames are scaled down so the whole animation fits the 64 MiB decode budget, instead of keeping full-size frames until the budget ran out and looping those (a 1000×560 GIF of 120 frames played its first 29). The 1000-frame cap and the decoded-pixel limit stay (#873) |
@@ -187,6 +203,8 @@ unmerged dependency revision is pinned here.
 | 2026-11-01 | Ctrl+V of a picture copied in a browser (Copy Image) pastes the picture, not a text box with its link and alt text; the link still pastes as text when no picture came with it |
 | 2026-11-01 | Copy, Cut, Paste, Duplicate and Alt+drag of a title, body or other placeholder on a slide keep its look: the copy is a regular shape that takes the size, font, bullets, indents, autofit and box its layout and master gave it, instead of 18 pt unbulleted text |
 | 2026-11-01 | Clipboard: Ctrl+C, Ctrl+X and Ctrl+V use the system clipboard again, so text and pictures paste from other apps and in-app copies paste back. Since the egui 0.37 migration (#1350) the desktop build had a clipboard that only worked inside the app. On native Wayland, text goes through egui's Wayland clipboard; HTML stays on X11, macOS and Windows |
+| 2026-11-02 | Grouped editing follow-up: spelling underlines are regression-tested against rendered text and table cells; line ends constrain Shift angles and query connection sites in slide space before converting back into group space (#1095) |
+| 2026-11-01 | Grouped text: editing outlines, caret/selection, hit tests and frame gestures follow moved, scaled, rotated, flipped and nested groups. Sibling hit tests map clicks and tolerance into group child space; regression coverage includes overlapping members (#1095) |
 | 2026-10-31 | No Fill shape interiors allow selection and editing of underlying objects, even when a quick style remains; hit-testing uses the renderer’s fill resolution. Outlines, rotation, text targets and actual fills keep their hit behaviour (#1621) |
 | 2026-10-28 | Interface languages (#15): DeckCraft reads the craft-i18n catalogs (`CRAFT_I18N_DIR`, pinned in `craft-i18n.rev`), follows the system language and has Preferences › Interface language and `app.language`. German is the first language: ribbon, menus, command palette, status bar, File tab, dialogs and panes |
 | 2026-10-30 | Print-preview tests use the URL emitted by egui and its exact file path; previews are explicitly removed before the macOS process exits |
@@ -368,6 +386,22 @@ unmerged dependency revision is pinned here.
 | 2026-11-30 | trivial | Progress log: opaque automatic hyperlink ink (#2345); scores unchanged |
 | 2026-12-06 | minor | Spanish interface (#2607, #1086): Localization ~18% → ~21%, Spanish row partial |
 | 2026-11-20 | trivial | Progress log: WMF scale and offset mapping records (#2069); scores unchanged |
+| 2026-11-18 | minor | Group-move connector cleanup uses bounded tree passes and hash-set membership; large-group pointer coverage preserves stationary connector attachments. Scores unchanged |
+| 2026-11-18 | minor | Moving a group detaches nested connectors from stationary external targets while keeping connections to targets that move with them; pointer, undo and native-save regressions added. Scores unchanged |
+| 2026-11-18 | minor | Grouped connector endpoint glue persists through target movement and native saves; live collapsed-parent rotation/text-selection samples preserve the whole selection; scale-tolerance regression strengthened. Scores unchanged |
+| 2026-11-18 | minor | Grouped text carets, selection, spelling and IME underlines share the renderer’s slide-point layout, preserving font sizes, insets and wrapping (#1095) |
+| 2026-11-18 | trivial | Synced grouped-editing fixes with upstream export, canvas and text-placement changes; retained both documentation histories and unchanged parity scores (#1095) |
+| 2026-11-16 | minor | Grouped handle, click-tolerance and Alt-drag regressions fixed; parity scores unchanged (#1095) |
+| 2026-11-16 | trivial | Merged current upstream into #1095; retained grouped-editing fixes and upstream behavior. Parity scores unchanged |
+| 2026-11-13 | minor | Move and resize guards reject singular parent mappings before geometry or duplication; small invertible parents remain supported (#1095) |
+| 2026-11-13 | trivial | Merged current upstream into #1095; retained grouped-editing fixes and upstream behavior. Parity scores unchanged |
+| 2026-11-11 | trivial | Merged current upstream into #1095; retained grouped-editing fixes, upstream behavior and both progress histories. Parity scores unchanged |
+| 2026-11-11 | minor | Grouped table-cell frames, caret/underline geometry and pointer cell selection use the renderer’s slide-space mapping, including growing rows; context clicks respect covering siblings (#1095) |
+| 2026-11-11 | minor | Axis-aligned grouped resizing snaps dragged edges in slide space, including scale/reflection; moving members exclude their ancestors from smart-guide targets; pointer and undo regressions (#1095) |
+| 2026-11-11 | minor | Same-parent Shift rotation snaps each member from the raw pointer turn, independent of selection order; upstream ink handling and gesture limits retained during merge (#1095) |
+| 2026-11-10 | minor | Rotation drags across groups share the grabbed handle’s slide pivot and do not jump at the start; reflected, unevenly scaled and nested group cases are covered (#1095) |
+| 2026-11-06 | minor | Adjustment-handle drags in collapsed groups leave geometry unchanged and preserve native save/load values; normal and tiny invertible groups retain adjustment and undo behavior (#1095) |
+| 2026-11-05 | trivial | Sync grouped-editing fixes and regression coverage with current upstream; preserve both documentation updates and unchanged parity scores (#1095) |
 | 2026-11-16 | trivial | Progress log: export all slides as PNG or JPEG from the File tab (#2019); scores unchanged |
 | 2026-11-15 | trivial | Progress log: animated GIFs keep every frame (#873); parity scores unchanged |
 | 2026-11-15 | trivial | v0.19.0 version preparation; Diagram and Decorative Text naming (#1981) scoped to DeckCraft's own labels — the PowerPoint-matching empty-placeholder prompt still reads "Click icon to add SmartArt graphic" and saved control-channel identifiers keep their keys; wasm32 fix (#1954); control-protocol reference fix (#2132); parity scores unchanged |
@@ -384,6 +418,8 @@ unmerged dependency revision is pinned here.
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
 | 2026-11-02 | trivial | Progress log: tiled picture fills keep their size in scaled groups. Scores and milestone names unchanged |
 | 2026-11-01 | trivial | Workflow-breaking regression fixed: the desktop build uses the system clipboard again (eframe `clipboard` feature) |
+| 2026-11-02 | minor | Renderer-based spelling-underline regressions for grouped/nested text and table cells; grouped line ends snap and constrain Shift angles in slide space, with endpoint and undo coverage (#1095) |
+| 2026-11-01 | minor | Grouped-text editing coordinates, pointer gestures and sibling hit tests follow enclosing group transforms; synthetic regression coverage (#1095) |
 | 2026-10-31 | trivial | No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged |
 | 2026-10-28 | minor | Interface languages from craft-i18n with German (#15): Localization ~8% → ~15%, German row partial |
 | 2026-10-30 | trivial | Progress log: read-only slide action inspection; parity scores unchanged |
