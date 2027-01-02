@@ -1,4 +1,4 @@
-use super::symbol::symbol_fallback_char;
+use super::symbol::{symbol_code, symbol_fallback_char};
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
     MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
@@ -2233,4 +2233,97 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     let face = FontDb::global().face(&family, "Regular");
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
+}
+
+/// The character each glyph of `text` is drawn as, in a run set in `font` with the `a:sym` font `sym`.
+fn drawn_as(text: &str, font: &str, sym: Option<&str>) -> String {
+    let (p, mut sh) = setup(text, 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    para.runs[0].props.font = Some(font.into());
+    para.runs[0].props.font_sym = sym.map(Into::into);
+    let l = lay(&p, &sh, 900.0, 300.0);
+    let gid = |f: &FontFace, c: char| deckcraft_fonts::first_glyph(f, &[c]);
+    let drawn = |f: &FontFace, g: u32| ('\u{20}'..'\u{3000}').find(|c| f.covers(*c) && gid(f, *c) == g).unwrap_or('?');
+    l.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| drawn(&r.face, g.0)).collect::<Vec<_>>()).collect()
+}
+
+#[test]
+fn text_in_a_missing_symbol_font_draws_its_symbols() {
+    let missing = |f: &str| !FontDb::global().has_family(f);
+    if missing("Symbol") {
+        // "m" in Symbol is μ, kept as it is typed or in the private-use form.
+        assert_eq!(drawn_as("abm \u{F06D}S5\u{B6}", "Symbol", None), "αβμ μΣ5∂");
+        assert_eq!(drawn_as("m\u{F06D}", "Arial", Some("Symbol")), "mμ", "only the codes are symbols");
+        assert_eq!(drawn_as("α•", "Symbol", None), "α•", "a character that is no code");
+    }
+    if missing("Wingdings") {
+        assert_eq!(drawn_as("\u{F0E0}\u{F0E8}J", "Wingdings", None), "→➔☺");
+        assert_eq!(drawn_as("J\u{F0E0}", "Arial", Some("Wingdings")), "J→");
+    }
+}
+
+/// What follows a symbol code is drawn as if the code weren't there.
+#[test]
+fn text_after_a_symbol_code_keeps_its_font() {
+    let last = |text: &str| {
+        let (p, mut sh) = setup(text, 900.0, 300.0);
+        let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+        para.props.bullet = Some(Bullet::None);
+        (para.runs[0].props.font, para.runs[0].props.font_sym) = (Some("Arial".into()), Some("Symbol".into()));
+        let l = lay(&p, &sh, 900.0, 300.0);
+        let run = l.runs.last().unwrap();
+        (run.face.family.clone(), run.glyphs.last().unwrap().0)
+    };
+    assert_eq!(last("\u{F06D} 5"), last("a 5"));
+}
+
+/// Each code of a row of them is drawn in the symbol font's own stand-in, not in the font before it.
+#[test]
+fn symbol_codes_in_a_row_are_drawn_alike() {
+    let (p, mut sh) = setup("a\u{F06D}\u{F06D}", 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    (para.runs[0].props.font, para.runs[0].props.font_sym) = (Some("Arial".into()), Some("Symbol".into()));
+    let l = lay(&p, &sh, 900.0, 300.0);
+    let drawn: Vec<_> = l.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (r.face.family.clone(), g.0)).collect::<Vec<_>>()).collect();
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(drawn[1], drawn[2]);
+}
+
+#[test]
+fn symbols_are_no_small_capitals() {
+    let (p, mut sh) = setup("m\u{F06D}", 900.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    let props = &mut para.runs[0].props;
+    (props.font, props.caps) = (Some("Symbol".into()), Some(Caps::Small));
+    let l = lay(&p, &sh, 900.0, 300.0);
+    assert_eq!(l.runs.iter().map(|r| r.glyphs.len()).sum::<usize>(), 2);
+    assert!(l.runs.iter().all(|r| r.size == l.runs[0].size), "one size for the same symbol");
+}
+
+/// An `a:sym` font of any name is the one its private-use characters are drawn in, when it has them.
+#[test]
+fn a_symbol_font_of_another_name_draws_its_own_characters() {
+    let db = FontDb::global();
+    let own = |f: &str| ('\u{F021}'..='\u{F0FF}').find(|c| db.face(f, "Regular").covers(*c));
+    let Some((family, ch)) = db.families().iter().filter(|f| !is_symbol_font(f)).find_map(|f| Some((f.to_string(), own(f)?))) else {
+        eprintln!("skipped: no font with private-use characters");
+        return;
+    };
+    assert_eq!(symbol_code(ch, "Wingdings", Some(&family)), Some((ch, family.as_str())));
+    assert_eq!(symbol_code(ch, "Wingdings", Some("No Such Font")), Some((ch, "Wingdings")));
+}
+
+#[test]
+fn symbol_codes_have_their_own_look_alikes() {
+    let face = FontDb::global().face("Inter", "Regular");
+    for (font, code, c) in
+        [("Symbol", '\u{B6}', '∂'), ("Symbol", 'D', 'Δ'), ("Symbol", '-', '−'), ("Symbol", '\u{A7}', '♣'), ("Wingdings", '\u{A8}', '□')]
+    {
+        assert_eq!(symbol_char(&face, font, code), Some(c), "{font} {code:?}");
+        assert_eq!(map_symbol_bullet(&code.to_string(), Some(font)), c.to_string(), "{font} {code:?}");
+    }
+    assert_eq!(map_symbol_bullet("•", Some("Symbol")), "•");
 }

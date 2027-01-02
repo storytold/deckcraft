@@ -3,7 +3,7 @@ use super::run::{Deco, DecoLine, GlyphRun};
 use super::shape::{SUB_SUPER, Upright, shape_para};
 use super::style::{Cell, Opts, ParaShaped, Style, spacing_pts};
 use super::{
-    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout, bidi,
+    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Ctx, FontFace, LineInfo, Rect, Shape, Spacing, Strike, TextBody, TextDir, TextLayout, bidi,
     joins_following, joins_preceding, resolve,
 };
 
@@ -779,7 +779,7 @@ fn emit_line_runs(out: &mut TextLayout, p: &ParaShaped, line: &LineInfo, place: 
         let Some(&(cx, cx1)) = line.edges.get(k) else { continue };
         let base_y = line.baseline - st.baseline * st.size;
         let size = if st.baseline != 0.0 { st.size * SUB_SUPER } else { st.size };
-        let small = st.caps == Caps::Small && cell.ch.is_lowercase();
+        let small = st.small_capital(cell.ch);
         let size = if small { size * 0.8 } else { size };
         let pos = CellPos { k, ci, cx, cx1, base_y, size };
         // Small capitals are drawn smaller than the capitals beside them: a run of their own.
