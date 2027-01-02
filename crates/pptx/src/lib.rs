@@ -2317,6 +2317,11 @@ mod group_fill_roundtrip_tests {
         let rt = crate::import(&crate::export(&p).expect("export")).expect("import");
         let g = rt.slides[0].shapes.iter().find(|s| matches!(s.kind, ShapeKind::Group { .. })).expect("the group survives");
         assert!(matches!(g.fill, Some(Fill::Picture(_))), "the group keeps its picture fill, got {:?}", g.fill);
+        if let Some(Fill::Picture(pf)) = &g.fill {
+            assert!(matches!(pf.mode, PictureMode::Stretch { .. }), "the fill stays stretch, got {:?}", pf.mode);
+            let media_item = rt.media.iter().find(|m| m.id == pf.media).expect("the fill's media survives");
+            assert_eq!(media_item.data.as_ref(), &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], "the media bytes survive");
+        }
         if let ShapeKind::Group { children, .. } = &g.kind {
             assert_eq!(children.len(), 2, "both members survive");
             assert!(
