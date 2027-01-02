@@ -2950,6 +2950,50 @@ fn copied_table_cells_keep_their_merges() {
     }
 }
 
+/// Cells copied from a table inside a scaled group keep the size the group draws them at: the
+/// paste lands flat on the slide, without the group's transform, so the cells' column widths and
+/// row heights carry the group's scale with the box, and the pasted frame fits the cells they
+/// draw.
+#[test]
+fn copied_table_cells_from_a_scaled_group_keep_their_drawn_size() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400.0, 400.0, 60.0, 60.0]})).unwrap()["id"].as_u64().unwrap();
+    let gid = s.execute("arrange.group", &json!({"ids": [id, other]})).unwrap()["id"].as_u64().unwrap();
+    // The group draws its children at twice their size: its box is twice its child space.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(u32::try_from(gid).unwrap())).expect("the group");
+        let deckcraft_model::ShapeKind::Group { child, .. } = &group.kind else { panic!("not a group") };
+        let gx = group.xfrm.expect("the group has a box");
+        group.xfrm = Some(deckcraft_model::Xfrm::new(gx.x, gx.y, child.w * 2.0, child.h * 2.0));
+    }
+    s.execute("table.selectCells", &json!({"id": id, "from": [0, 0], "to": [1, 1]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let pasted_id = st.selection.shapes.first().copied().expect("the paste selects what it pasted");
+    let pasted = st.shape(pasted_id).expect("the pasted table is on the slide");
+    let deckcraft_model::ShapeKind::Table(t) = &pasted.kind else {
+        panic!("pasted {:?} instead of a table", pasted.kind);
+    };
+    // The cells paste at the size the group drew them at — twice their stored size — so the flat
+    // paste looks as the source did inside its group.
+    let src = table_of(&s, id);
+    for (c, w) in t.cols.iter().enumerate() {
+        assert!((w - src.cols[c] * 2.0).abs() < 1e-6, "pasted column {c} is {w}, drawn at {}", src.cols[c] * 2.0);
+    }
+    for (r, row) in t.rows.iter().enumerate() {
+        assert!((row.height - src.rows[r].height * 2.0).abs() < 1e-6, "pasted row {r} is {}, drawn at {}", row.height, src.rows[r].height * 2.0);
+    }
+    // The frame fits the cells the paste draws, as it fits a top-level table's cells.
+    let x = pasted.xfrm.unwrap();
+    assert!((x.w - t.width()).abs() < 1e-6 && (x.h - t.height()).abs() < 1e-6, "frame {x:?} vs table {} x {}", t.width(), t.height());
+    assert_eq!(s.doc().unwrap().doc.validate(), Vec::<String>::new());
+}
+
 /// Pasting copied cells while a cell is being edited puts their text at the caret, as before:
 /// the table payload is for pasting onto the slide, the text payload for the caret.
 #[test]

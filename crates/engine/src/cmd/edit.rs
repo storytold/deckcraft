@@ -120,8 +120,20 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
             shapes.push(sh);
         }
         // A shape in a group is copied with the box it is drawn in, so it pastes where it was seen.
+        // The paste lands flat on the slide, without the group's transform: a table's cells draw
+        // from their stored column widths and row heights, so those carry the group's scale with
+        // the box, and the cells paste at the size they were drawn at.
         for sh in &mut shapes {
-            if let Some(x) = sh.xfrm.and_then(|x| box_on_slide(&st.doc, &st.selection, st.shapes(), sh.id, &x)) {
+            if let Some(pre) = sh.xfrm
+                && let Some(x) = box_on_slide(&st.doc, &st.selection, st.shapes(), sh.id, &pre)
+            {
+                if let deckcraft_model::ShapeKind::Table(t) = &mut sh.kind {
+                    let (fx, fy) = (x.w / pre.w, x.h / pre.h);
+                    if fx.is_finite() && fy.is_finite() {
+                        t.cols.iter_mut().for_each(|c| *c *= fx);
+                        t.rows.iter_mut().for_each(|r| r.height *= fy);
+                    }
+                }
                 sh.xfrm = Some(x);
             }
         }
