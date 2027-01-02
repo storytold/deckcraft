@@ -1,5 +1,6 @@
 //! Morph: matching shapes between two slides, interpolating their boxes and building the frames.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -25,10 +26,39 @@ fn crop_hash(s: &Shape) -> u64 {
     shape_hash(&uncropped(s))
 }
 
-fn shape_hash(s: &Shape) -> u64 {
+/// Rewrite standalone `-0.0` tokens to `0.0` so negative zero hashes identically to positive zero
+/// without altering numbers such as `-0.05` or `-0.001`.
+fn normalize_neg_zero(s: &str) -> Cow<'_, str> {
+    let bytes = s.as_bytes();
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    for (i, _) in s.match_indices("-0.0") {
+        let prev_ok = i.checked_sub(1).and_then(|p| bytes.get(p)).is_none_or(|&b| !b.is_ascii_digit() && b != b'.');
+        let next_ok = bytes.get(i + 4).is_none_or(|&b| !b.is_ascii_digit());
+        if prev_ok && next_ok {
+            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+            if let Some(prefix) = s.get(last..i) {
+                buf.push_str(prefix);
+            }
+            buf.push_str("0.0");
+            last = i + 4;
+        }
+    }
+    match out {
+        Some(mut buf) => {
+            if let Some(tail) = s.get(last..) {
+                buf.push_str(tail);
+            }
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
+    }
+}
+
+pub(crate) fn shape_hash(s: &Shape) -> u64 {
     let mut h = DefaultHasher::new();
     // `PartialEq` treats -0.0 and 0.0 as equal; Debug does not, so normalise it before hashing.
-    format!("{s:?}").replace("-0.0", "0.0").hash(&mut h);
+    normalize_neg_zero(&format!("{s:?}")).hash(&mut h);
     h.finish()
 }
 
