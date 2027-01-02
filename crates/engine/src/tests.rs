@@ -2819,11 +2819,12 @@ fn dragging_across_cells_selects_a_range_of_cells() {
     assert_eq!(texts, ["", "", "", "", "", "", "g", "h", "i"]);
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(table_of(&s, id).cell(0, 0).unwrap().text.text(), "a");
-    // Cut puts the cells' text on the clipboard, a tab between cells and a line per row, and
-    // clears them.
+    // Cut puts the cells' text on the clipboard, a tab between cells and a line per row, the
+    // cells themselves as a table, and clears them.
     let r = s.execute("edit.cut", &json!({})).unwrap();
     assert_eq!(r["text"], "a\tb\tc\nd\te\tf");
-    assert!(s.clipboard.shapes.is_empty());
+    assert_eq!(s.clipboard.shapes.len(), 1);
+    assert!(matches!(s.clipboard.shapes[0].kind, deckcraft_model::ShapeKind::Table(_)));
     assert_eq!(s.clipboard.text.as_ref().map(|b| b.paragraphs.len()), Some(2));
     assert_eq!(table_of(&s, id).cell(1, 1).unwrap().text.text(), "");
     assert_eq!(table_of(&s, id).cell(2, 1).unwrap().text.text(), "h");
@@ -2860,6 +2861,152 @@ fn dragging_across_cells_selects_a_range_of_cells() {
     let mut t = deckcraft_model::Table::new(3, 3, 300.0, 40.0);
     (t.rows[0].cells[0].row_span, t.rows[0].cells[0].grid_span) = (u32::MAX, u32::MAX);
     assert_eq!(cmd::table::cell_block(&t, (1, 1), (2, 2)), ((0, 0), (2, 2)));
+}
+
+/// Copying a range of table cells pastes as a table of that range — its cells' content and
+/// formatting — rather than as tab-separated text (docs/gaps.md, "Copying text and cell
+/// ranges"). The copy still answers with the cells' text, as the system clipboard receives it.
+#[test]
+fn copied_table_cells_paste_as_a_table() {
+    use deckcraft_model::ShapeKind;
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0, 100.0], json!([["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]]));
+    s.execute("table.selectCells", &json!({"id": id, "from": [0, 0], "to": [1, 1]})).unwrap();
+    s.execute("format.bold", &json!({})).unwrap();
+    let r = s.execute("edit.copy", &json!({})).unwrap();
+    assert_eq!(r["text"], "a\tb\nd\te", "the copy still answers with the cells' text");
+    s.execute("edit.paste", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let pasted_id = st.selection.shapes.first().copied().expect("the paste selects what it pasted");
+    let pasted = st.shape(pasted_id).expect("the pasted table is on the slide");
+    let ShapeKind::Table(t) = &pasted.kind else {
+        panic!("pasted {:?} instead of a table", pasted.kind);
+    };
+    assert_eq!((t.n_rows(), t.n_cols()), (2, 2), "the paste is a table of the copied range");
+    let texts: Vec<String> = [(0, 0), (0, 1), (1, 0), (1, 1)].iter().map(|(r, c)| t.cell(*r, *c).unwrap().text.text()).collect();
+    assert_eq!(texts, ["a", "b", "d", "e"], "the pasted cells hold the range's content");
+    assert_eq!(t.cell(0, 0).unwrap().text.paragraphs[0].runs[0].props.bold, Some(true), "the cells' formatting came along");
+    // The frame fits the copied cells, and on the same slide the paste offsets from its source.
+    let x = pasted.xfrm.unwrap();
+    assert!((x.w - t.width()).abs() < 1e-6 && (x.h - t.height()).abs() < 1e-6, "frame {x:?} vs table {} x {}", t.width(), t.height());
+    let src = st.shape(id).unwrap().xfrm.unwrap();
+    assert!(x.x > src.x && x.y > src.y, "pasted at ({}, {}), source at ({}, {})", x.x, x.y, src.x, src.y);
+    // The source table keeps its cells.
+    let source = table_of(&s, id);
+    let texts: Vec<String> = (0..3).flat_map(|r| (0..3).map(move |c| (r, c))).map(|(r, c)| source.cell(r, c).unwrap().text.text()).collect();
+    assert_eq!(texts, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+    // The sliced widths and heights are the source range's own, not defaults.
+    assert_eq!(t.cols, source.cols[0..=1], "the pasted columns are the source's sliced columns");
+    assert_eq!(
+        t.rows.iter().map(|r| r.height).collect::<Vec<_>>(),
+        source.rows[0..=1].iter().map(|r| r.height).collect::<Vec<_>>(),
+        "the pasted row heights are the source's sliced rows"
+    );
+}
+
+/// A copied range carrying merges reproduces them: the pasted table's spans and merge flags
+/// match the source's, and every merge lies wholly inside the pasted table (the slice contract
+/// `selected_cells_table` documents).
+#[test]
+fn copied_table_cells_keep_their_merges() {
+    use deckcraft_model::ShapeKind;
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0; 4], json!([["a", "b", "c", "d"], ["e", "f", "g", "h"], ["i", "j", "k", "l"], ["m", "n", "o", "p"]]));
+    // A horizontal merge across the top row and a vertical merge down the last column.
+    s.execute("table.merge", &json!({"id": id, "from": [0, 1], "to": [0, 2]})).unwrap();
+    s.execute("table.merge", &json!({"id": id, "from": [1, 3], "to": [2, 3]})).unwrap();
+    // The range spans both merges.
+    s.execute("table.selectCells", &json!({"id": id, "from": [0, 1], "to": [2, 3]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let pasted_id = st.selection.shapes.first().copied().expect("the paste selects what it pasted");
+    let pasted = st.shape(pasted_id).expect("the pasted table is on the slide");
+    let ShapeKind::Table(t) = &pasted.kind else {
+        panic!("pasted {:?} instead of a table", pasted.kind);
+    };
+    // The range is rows 0..=2 by columns 1..=3: a 3x3 table whose merges land at (0,0)-(0,1)
+    // and (1,2)-(2,2).
+    assert_eq!((t.n_rows(), t.n_cols()), (3, 3), "the paste is a table of the copied range");
+    let h_anchor = t.cell(0, 0).unwrap();
+    assert_eq!((h_anchor.grid_span, h_anchor.row_span, h_anchor.h_merge, h_anchor.v_merge), (2, 1, false, false));
+    let h_covered = t.cell(0, 1).unwrap();
+    assert!(h_covered.h_merge && !h_covered.v_merge);
+    let v_anchor = t.cell(1, 2).unwrap();
+    assert_eq!((v_anchor.grid_span, v_anchor.row_span, v_anchor.h_merge, v_anchor.v_merge), (1, 2, false, false));
+    let v_covered = t.cell(2, 2).unwrap();
+    assert!(v_covered.v_merge && !v_covered.h_merge);
+    assert_eq!(t.cell(2, 0).unwrap().text.text(), "j", "the slice maps rows and columns as selected");
+    // Every merge lies wholly inside the pasted table: covered cells carry no spans and no
+    // anchor reaches past the grid.
+    for (r, row) in t.rows.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate() {
+            if cell.is_covered() {
+                assert_eq!((cell.grid_span, cell.row_span), (1, 1), "covered ({r},{c}) has spans");
+            } else {
+                assert!(r + cell.row_span as usize <= t.n_rows() && c + cell.grid_span as usize <= t.n_cols(), "span at ({r},{c}) leaves the grid");
+            }
+        }
+    }
+}
+
+/// Cells copied from a table inside a scaled group keep the size the group draws them at: the
+/// paste lands flat on the slide, without the group's transform, so the cells' column widths and
+/// row heights carry the group's scale with the box, and the pasted frame fits the cells they
+/// draw.
+#[test]
+fn copied_table_cells_from_a_scaled_group_keep_their_drawn_size() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400.0, 400.0, 60.0, 60.0]})).unwrap()["id"].as_u64().unwrap();
+    let gid = s.execute("arrange.group", &json!({"ids": [id, other]})).unwrap()["id"].as_u64().unwrap();
+    // The group draws its children at twice their size: its box is twice its child space.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(u32::try_from(gid).unwrap())).expect("the group");
+        let deckcraft_model::ShapeKind::Group { child, .. } = &group.kind else { panic!("not a group") };
+        let gx = group.xfrm.expect("the group has a box");
+        group.xfrm = Some(deckcraft_model::Xfrm::new(gx.x, gx.y, child.w * 2.0, child.h * 2.0));
+    }
+    s.execute("table.selectCells", &json!({"id": id, "from": [0, 0], "to": [1, 1]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let pasted_id = st.selection.shapes.first().copied().expect("the paste selects what it pasted");
+    let pasted = st.shape(pasted_id).expect("the pasted table is on the slide");
+    let deckcraft_model::ShapeKind::Table(t) = &pasted.kind else {
+        panic!("pasted {:?} instead of a table", pasted.kind);
+    };
+    // The cells paste at the size the group drew them at — twice their stored size — so the flat
+    // paste looks as the source did inside its group.
+    let src = table_of(&s, id);
+    for (c, w) in t.cols.iter().enumerate() {
+        assert!((w - src.cols[c] * 2.0).abs() < 1e-6, "pasted column {c} is {w}, drawn at {}", src.cols[c] * 2.0);
+    }
+    for (r, row) in t.rows.iter().enumerate() {
+        assert!((row.height - src.rows[r].height * 2.0).abs() < 1e-6, "pasted row {r} is {}, drawn at {}", row.height, src.rows[r].height * 2.0);
+    }
+    // The frame fits the cells the paste draws, as it fits a top-level table's cells.
+    let x = pasted.xfrm.unwrap();
+    assert!((x.w - t.width()).abs() < 1e-6 && (x.h - t.height()).abs() < 1e-6, "frame {x:?} vs table {} x {}", t.width(), t.height());
+    assert_eq!(s.doc().unwrap().doc.validate(), Vec::<String>::new());
+}
+
+/// Pasting copied cells while a cell is being edited puts their text at the caret, as before:
+/// the table payload is for pasting onto the slide, the text payload for the caret.
+#[test]
+fn pasting_copied_cells_while_editing_a_cell_inserts_their_text() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", ""]]));
+    s.execute("table.selectCells", &json!({"id": id, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"id": id, "cell": [1, 1], "at": [0, 0]})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let tables = s.doc().unwrap().current_slide().unwrap().shapes.iter().filter(|x| matches!(x.kind, deckcraft_model::ShapeKind::Table(_))).count();
+    assert_eq!(tables, 1, "no table was pasted while a cell was being edited");
+    assert_eq!(table_of(&s, id).cell(1, 1).unwrap().text.text(), "a\tb", "the cells' text went in at the caret");
 }
 
 #[test]
@@ -4067,6 +4214,91 @@ mod copy_remap {
         assert_eq!(table_pictures(&b, &shape(&b, 0, new)), deck_pictures("a"));
         // Deck b's own table is untouched.
         assert_eq!(table_pictures(&b, &shape(&b, 0, tb)), deck_pictures("b"));
+    }
+
+    /// Copying a range of table cells carries them into another deck as a table — the cells'
+    /// text and the pictures they reference — rather than as tab-separated text.
+    #[test]
+    fn copied_table_cells_paste_as_a_table_in_another_deck() {
+        let mut a = Session::with_new();
+        let mut b = Session::with_new();
+        // Deck a: a 2x2 table whose copied range carries a picture bullet.
+        let ta = {
+            let st = a.doc_mut().unwrap();
+            let doc = Arc::make_mut(&mut st.doc);
+            let bullet = doc.add_media("bullet.png", "image/png", b"a cell bullet".to_vec()).expect("media");
+            let mut t = Table::new(2, 2, 200.0, 40.0);
+            t.rows[0].cells[0].text = TextBody::from_text("a");
+            t.rows[0].cells[1].text = TextBody::from_text("b");
+            t.rows[1].cells[0].text = TextBody::from_text("d");
+            t.rows[1].cells[1].text = TextBody::from_text("item");
+            t.rows[1].cells[1].text.paragraphs[0].props.bullet = Some(Bullet::Picture { media: bullet });
+            let ta = ShapeId(doc.alloc_id().expect("id"));
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.push(Shape { id: ta, kind: ShapeKind::Table(t), xfrm: Some(Xfrm::new(10.0, 10.0, 200.0, 80.0)), ..Default::default() });
+            ta
+        };
+        a.execute("table.selectCells", &json!({"id": ta, "from": [0, 0], "to": [1, 1]})).unwrap();
+        a.execute("edit.copy", &json!({})).unwrap();
+        b.clipboard = a.clipboard.clone();
+        b.doc_mut().unwrap().selection.shapes.clear();
+        let r = b.execute("edit.paste", &json!({})).unwrap();
+        let new = ShapeId(r["id"].as_u64().or_else(|| r["ids"][0].as_u64()).unwrap() as u32);
+        let pasted = shape(&b, 0, new);
+        let ShapeKind::Table(t) = &pasted.kind else {
+            panic!("pasted {:?} instead of a table", pasted.kind);
+        };
+        assert_eq!((t.n_rows(), t.n_cols()), (2, 2), "the paste is a table of the copied range");
+        let texts: Vec<String> = [(0, 0), (0, 1), (1, 0), (1, 1)].iter().map(|(r, c)| t.cell(*r, *c).unwrap().text.text()).collect();
+        assert_eq!(texts, ["a", "b", "d", "item"], "the pasted cells hold the range's content");
+        // The bullet's picture came along: deck b holds its bytes and the pasted cell points at them.
+        let Some(Bullet::Picture { media }) = &t.rows[1].cells[1].text.paragraphs[0].props.bullet else {
+            panic!("the pasted cell has no picture bullet");
+        };
+        assert_eq!(b.doc().unwrap().doc.media(*media).unwrap().data.as_ref(), b"a cell bullet");
+    }
+
+    /// A copied range of table cells carries the pictures its cells' fills reference into
+    /// another deck: the fills arrive behind the pasted cells' media ids, like the bullets' do.
+    #[test]
+    fn copied_table_cells_paste_with_their_fill_pictures_in_another_deck() {
+        let mut a = Session::with_new();
+        let mut b = Session::with_new();
+        // Deck a: a 2x2 table whose copied range carries a picture fill in two cells.
+        let ta = {
+            let st = a.doc_mut().unwrap();
+            let doc = Arc::make_mut(&mut st.doc);
+            let left = doc.add_media("left.png", "image/png", b"a left cell fill".to_vec()).expect("media");
+            let right = doc.add_media("right.png", "image/png", b"a right cell fill".to_vec()).expect("media");
+            let mut t = Table::new(2, 2, 200.0, 40.0);
+            t.rows[0].cells[0].text = TextBody::from_text("a");
+            t.rows[0].cells[0].fill = Some(Fill::Picture(PictureFill { media: left, ..Default::default() }));
+            t.rows[1].cells[1].text = TextBody::from_text("d");
+            t.rows[1].cells[1].fill = Some(Fill::Picture(PictureFill { media: right, ..Default::default() }));
+            let ta = ShapeId(doc.alloc_id().expect("id"));
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.push(Shape { id: ta, kind: ShapeKind::Table(t), xfrm: Some(Xfrm::new(10.0, 10.0, 200.0, 80.0)), ..Default::default() });
+            ta
+        };
+        a.execute("table.selectCells", &json!({"id": ta, "from": [0, 0], "to": [1, 1]})).unwrap();
+        a.execute("edit.copy", &json!({})).unwrap();
+        b.clipboard = a.clipboard.clone();
+        b.doc_mut().unwrap().selection.shapes.clear();
+        let r = b.execute("edit.paste", &json!({})).unwrap();
+        let new = ShapeId(r["id"].as_u64().or_else(|| r["ids"][0].as_u64()).unwrap() as u32);
+        let pasted = shape(&b, 0, new);
+        let ShapeKind::Table(t) = &pasted.kind else {
+            panic!("pasted {:?} instead of a table", pasted.kind);
+        };
+        // The fills' pictures arrived: deck b holds their bytes behind the pasted cells' ids.
+        let Some(Fill::Picture(left)) = &t.rows[0].cells[0].fill else {
+            panic!("the pasted (0, 0) has no picture fill");
+        };
+        assert_eq!(b.doc().unwrap().doc.media(left.media).unwrap().data.as_ref(), b"a left cell fill");
+        let Some(Fill::Picture(right)) = &t.rows[1].cells[1].fill else {
+            panic!("the pasted (1, 1) has no picture fill");
+        };
+        assert_eq!(b.doc().unwrap().doc.media(right.media).unwrap().data.as_ref(), b"a right cell fill");
     }
 
     #[test]

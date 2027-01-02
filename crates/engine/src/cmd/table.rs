@@ -932,6 +932,38 @@ pub(crate) fn selected_cells_text(st: &DocState) -> Option<String> {
     Some(rows.collect::<Vec<_>>().join("\n"))
 }
 
+/// The selected range of cells as a table of its own, for Copy and Cut: the range's cells cloned
+/// as they are — their text, fills, borders, spans and merge flags — with the sliced column
+/// widths and row heights and the table's style. [`selected_range`] grows the range over merges,
+/// so every merge the copy holds lies wholly inside it and renders as in the source. `None`
+/// without a cell range of the selected table.
+pub(crate) fn selected_cells_table(st: &DocState) -> Option<Table> {
+    let id = st.selection.cells.filter(|c| st.selection.shapes == [c.0])?.0;
+    let ShapeKind::Table(t) = &st.shape(id)?.kind else { return None };
+    let ((r0, c0), (r1, c1)) = selected_range(st.selection.cells, id, t)?;
+    // A read past a table's edge (a malformed file) falls back to the commands' own defaults.
+    let cols = (c0..=c1).map(|c| t.cols.get(c).copied().unwrap_or(80.0)).collect();
+    let rows = (r0..=r1)
+        .map(|r| deckcraft_model::table::Row {
+            height: t.rows.get(r).map_or(40.0, |row| row.height),
+            cells: (c0..=c1).map(|c| t.cell(r, c).cloned().unwrap_or_else(|| Cell::new(""))).collect(),
+        })
+        .collect();
+    Some(Table {
+        cols,
+        rows,
+        style: t.style.clone(),
+        first_row: t.first_row,
+        first_col: t.first_col,
+        last_row: t.last_row,
+        last_col: t.last_col,
+        band_row: t.band_row,
+        band_col: t.band_col,
+        rtl: t.rtl,
+        background: t.background.clone(),
+    })
+}
+
 /// Delete with a cell range selected: the text in those cells goes and the cells stay, each
 /// keeping its first paragraph's formatting.
 pub(crate) fn clear_selected_cells(s: &mut Session) -> Result<Value> {

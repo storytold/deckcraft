@@ -2,7 +2,7 @@
 
 **Stage: alpha** · next: beta, ~20 points and 110–197 h away
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; synced beta hours to 110–197 h; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-30 · **Change:** minor (a copied range of table cells now pastes as a table carrying its cells' content; the copying gaps entry keeps its still-open text-range-media half; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 DeckCraft aims at full PowerPoint parity, and to be better: faster, open (a documented zip+JSON
 format plus PPTX), scriptable by agents (CLI, JSON control channel, MCP), and available everywhere
@@ -144,6 +144,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-12-30 | Clipboard: a copied range of table cells pastes as a table — its cells' text, formatting and pictures — on the same slide and into another deck, while the copy still answers with tab-separated text for the system clipboard and pasting while a cell is edited stays text |
 | 2026-12-26 | **DeckCraft `v0.21.0` shipped** (release commit `fc21937d` from `main` `8569e20b`, 56 assets; `Cargo.toml` synced separately). Key highlights: German, French, and Spanish UI via `craft-i18n` (#1488, #2106, #2759); shared `craft-ui` port (#2449) and separate macOS Preferences window (#2442); `craft-pptx` reader/writer delegation (#2276); split Intel and Apple silicon macOS builds with bundled `deckcraft-cli` and strict DMG signing (#2931, #2932, #2933, #3067, #175); Flatpak sandbox hardening (#3164); macOS Touch Bar crash fix (#2881); `SECURITY.md` private vulnerability reporting (#3176); lower-resolution PDF export (#2904); FLAC→WAV export in PPTX (#2946); Diagram layout previews (#2935); and non-blocking Open/Insert Picture dialogs (#2120). Note on `#1232`: the `Crop` button and preset menu (`Crop to Shape`, `10%`, `20%`, `Reset`) are visible on the ribbon, while interactive canvas crop handles and numeric crop offsets remain open. |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
