@@ -27,7 +27,7 @@ fn spec_with(env: impl Fn(&str) -> Option<OsString>) -> AppProfileSpec {
         nightly_package_id: "ai.storyteller.deckcraft.nightly",
         profile_root_env: None,
         forbidden_env_vars: &[],
-        portable_markers: &crate::app_dirs::PORTABLE_MARKERS,
+        portable_markers: crate::platform_dir::PORTABLE.markers,
         folder_only_entries: FOLDER_ONLY_ENTRIES,
         extra_forbidden_roots: extra_forbidden_roots(env),
     }

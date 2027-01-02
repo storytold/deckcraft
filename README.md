@@ -133,6 +133,14 @@ echo 'app-office/deckcraft-bin ~amd64' >> /etc/portage/package.accept_keywords/d
 emerge --ask app-office/deckcraft-bin
 ```
 
+### Portable mode
+
+Put an empty `portable.txt` beside the executable (on macOS, beside `DeckCraft.app`) and settings,
+logs, your added dictionary words and crash-recovery files are kept in a `DeckCraftData` folder
+there instead of your user folders. If that folder can't be written, the user folders are used and
+the log says so. Existing settings aren't moved. Recovery files hold the contents of unsaved
+presentations, and the recent-files list holds full paths, so mind who can open a shared drive.
+
 ### Logs
 
 The desktop app writes its `log` records to standard error and to `logs/deckcraft.log` in the

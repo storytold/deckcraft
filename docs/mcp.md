@@ -40,7 +40,8 @@ configuration of its own.
   says the launch options manage it. A nightly and a run with `DECKCRAFT_NO_PREFS` let no agents in.
 
 The settings live in `agents.json` in the settings folder (`%APPDATA%\DeckCraft`,
-`~/Library/Application Support/DeckCraft`, `~/.config/deckcraft`), written by the app and read by
+`~/Library/Application Support/DeckCraft`, `~/.config/deckcraft`, or `DeckCraftData` beside a
+portable copy), written by the app and read by
 the CLI.
 
 ## `--connect` (deprecated)

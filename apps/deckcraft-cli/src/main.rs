@@ -820,7 +820,12 @@ so drop --connect (or use --connect without the roots)"
     // Plain `mcp`: the open window while agents may use it, found through the settings folder.
     #[cfg(not(target_arch = "wasm32"))]
     if connect.is_none() && !headless && !sample && roots.is_none() {
-        let dir = platform_dir::platform_dir(|key| std::env::var_os(key));
+        // A portable copy's window keeps its settings beside the executables.
+        let portable = platform_dir::portable_dir(platform_dir::exe_dir()).unwrap_or_else(|warning| {
+            eprintln!("deckcraft-cli: {warning}");
+            None
+        });
+        let dir = portable.or_else(|| platform_dir::platform_dir(|key| std::env::var_os(key)));
         if let Some(dir) = dir {
             let mut server = Server::new(Box::new(live_backend(dir, when_closed)));
             let stdin = std::io::stdin();
