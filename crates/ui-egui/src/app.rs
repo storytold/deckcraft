@@ -189,6 +189,7 @@ impl SlideApp {
             presenter_disabled: false,
             hide_about_community_link: false,
             show: None,
+            editor_restore: None,
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
@@ -492,24 +493,33 @@ impl SlideApp {
         } else if ctx.current_pass_index() == 0 && self.tick_anim_preview(ctx.input(|i| i.time)) {
             ctx.request_repaint();
         }
+        self.sync_show_displays(&ctx);
         let show_page = self.show.is_some();
+        let restoring_editor = !show_page && self.editor_restore.is_some_and(|s| s.hides_editor());
         let page_kind = match (self.show.as_ref(), self.session.active()) {
             (Some(show), Some(doc)) => show.page_kind(&doc.doc, self.services.presenter.is_some()),
             _ => PageKind::BelowTitle,
         };
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
-        let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();
+        let editor = !show_page && !restoring_editor && self.backstage.is_none() && self.session.active().is_some();
         AppShell::new(WindowKey::main())
             .title_bar(|_| None, |ui, cx, app| ribbon::title_bar(app, ui, cx))
             .top(Slot::new("ribbon").label("Ribbon").visible(editor).size(SlotSize::Content), |_| None, |ui, _, app| ribbon::show(app, ui))
             .status(editor, |_| None, |ui, _, app| status::status_bar(app, ui))
             .page(
-                show_page || self.backstage.is_some(),
+                show_page || restoring_editor || self.backstage.is_some(),
                 page_scope,
                 |_| None,
                 |ui, cx, app| {
                     if app.show.is_some() {
                         show::ui(app, ui, cx);
+                    } else if app.editor_restore.is_some_and(|s| s.hides_editor()) {
+                        // Keep the main window neutral until the editor returns to its saved display.
+                        craft::ui::contract::ShowContainer::show(
+                            craft::ui::layout_components::Stack::new().fill().surface(craft::ui::style::SurfaceKind::Canvas),
+                            ui,
+                            |_, _| {},
+                        );
                     } else {
                         backstage::page(app, ui, cx);
                     }

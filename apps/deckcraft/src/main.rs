@@ -434,11 +434,10 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             let _ = context.set(ctx.clone());
-            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+            // List connected monitors on every desktop platform so dual-display Presenter View can place windows.
             let window_system = embed::listed_monitors(cc);
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
-            // PLAN: plan error: SystemWindows is craft::window::system::SystemWindows, supplied by AppSpec, not craft::ui::runtime::SystemWindows.
-            let window_system = spec.window_system;
+            #[cfg(target_os = "macos")]
+            let window_system = tag_builtin_monitors(window_system);
             let appearance_wake = wake.clone();
             let install = InstallSpec::new(spec.shell_info, window_system)
                 .placement(spec.placement)
@@ -531,6 +530,166 @@ fn main() -> eframe::Result {
     result
 }
 
+/// Built-in display identifiers parsed from `system_profiler SPDisplaysDataType -json`.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BuiltinDisplays {
+    product_ids: Vec<u32>,
+    sizes_px: Vec<[u32; 2]>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl BuiltinDisplays {
+    #[cfg(target_os = "macos")]
+    fn is_empty(&self) -> bool {
+        self.product_ids.is_empty() && self.sizes_px.is_empty()
+    }
+
+    fn matches(&self, monitor: &craft::behavior::Monitor) -> bool {
+        if let Some(model) = monitor.key.name.strip_prefix("Monitor #").and_then(|n| n.parse::<u32>().ok())
+            && !self.product_ids.is_empty()
+        {
+            return self.product_ids.contains(&model);
+        }
+        self.sizes_px.contains(&monitor.size_px)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_builtin_displays(json: &[u8]) -> BuiltinDisplays {
+    let mut out = BuiltinDisplays::default();
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else { return out };
+    let Some(gpus) = root.get("SPDisplaysDataType").and_then(serde_json::Value::as_array) else { return out };
+    for gpu in gpus {
+        let Some(displays) = gpu.get("spdisplays_ndrvs").and_then(serde_json::Value::as_array) else { continue };
+        for d in displays {
+            let internal = d.get("spdisplays_connection_type").and_then(serde_json::Value::as_str) == Some("spdisplays_internal")
+                || d.get("spdisplays_display_type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|t| t.to_ascii_lowercase().starts_with("spdisplays_built-in"))
+                || d.get("_name").and_then(serde_json::Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("color lcd"));
+            if !internal {
+                continue;
+            }
+            if let Some(pid) = d.get("_spdisplays_display-product-id").and_then(serde_json::Value::as_str)
+                && let Ok(model) = u32::from_str_radix(pid.trim(), 16)
+            {
+                out.product_ids.push(model);
+            }
+            if let Some((w, h)) = d
+                .get("_spdisplays_pixels")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|p| p.split_once('x'))
+                .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)))
+            {
+                out.sizes_px.push([w, h]);
+            }
+        }
+    }
+    out
+}
+
+/// Runs a short-lived display-detection helper and returns its stdout if it exits cleanly before `timeout`.
+#[cfg(any(target_os = "macos", test))]
+fn run_display_helper(mut cmd: std::process::Command, timeout: std::time::Duration) -> Option<Vec<u8>> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if std::io::Read::read_to_end(&mut stdout, &mut bytes).is_ok() {
+                let _ = tx.send(bytes);
+            }
+        });
+    }
+    let bytes = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
+    let status = wait_child_until(&mut child, deadline);
+    match (bytes, status) {
+        (Some(bytes), Some(status)) if status.success() => Some(bytes),
+        _ => None,
+    }
+}
+
+/// Polls `child` until exit or `deadline`, killing it (with a brief reap grace) once the deadline passes.
+#[cfg(any(target_os = "macos", test))]
+fn wait_child_until(child: &mut std::process::Child, deadline: std::time::Instant) -> Option<std::process::ExitStatus> {
+    let mut killed = false;
+    let mut stop = deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return (!killed).then_some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        let now = std::time::Instant::now();
+        if now >= stop {
+            if killed {
+                return None;
+            }
+            let _ = child.kill();
+            killed = true;
+            stop = now + std::time::Duration::from_millis(200);
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10).min(stop.saturating_duration_since(now)));
+    }
+}
+
+/// On macOS, winit names every display `Monitor #<model_number>`, so tag built-in panels via
+/// `system_profiler` (workspace forbids `unsafe_code`).
+#[cfg(target_os = "macos")]
+fn tag_builtin_monitors(system: Arc<dyn craft::window::system::WindowSystem>) -> Arc<dyn craft::window::system::WindowSystem> {
+    use craft::behavior::Monitor;
+    use craft::window::system::{HeldButtons, WindowSystem};
+
+    struct TaggedMonitors {
+        inner: Arc<dyn WindowSystem>,
+        builtins: BuiltinDisplays,
+    }
+
+    impl WindowSystem for TaggedMonitors {
+        fn desktop_pointer(&self) -> Option<[f32; 2]> {
+            self.inner.desktop_pointer()
+        }
+        fn buttons_held(&self) -> Option<HeldButtons> {
+            self.inner.buttons_held()
+        }
+        fn discard_marked_text(&self) -> bool {
+            self.inner.discard_marked_text()
+        }
+        fn command_held(&self) -> Option<bool> {
+            self.inner.command_held()
+        }
+        fn warp_pointer(&self, to: [f32; 2]) -> bool {
+            self.inner.warp_pointer(to)
+        }
+        fn monitors(&self) -> Vec<Monitor> {
+            self.inner
+                .monitors()
+                .into_iter()
+                .map(|mut m| {
+                    if self.builtins.matches(&m) && !m.key.name.to_ascii_lowercase().contains("built-in") {
+                        m.key.name = format!("Built-in Display ({})", m.key.name);
+                    }
+                    m
+                })
+                .collect()
+        }
+    }
+
+    if system.monitors().len() < 2 {
+        return system;
+    }
+    let mut cmd = std::process::Command::new("/usr/sbin/system_profiler");
+    cmd.args(["SPDisplaysDataType", "-json"]);
+    let builtins = run_display_helper(cmd, std::time::Duration::from_secs(2)).map(|bytes| parse_builtin_displays(&bytes)).unwrap_or_default();
+    if builtins.is_empty() {
+        return system;
+    }
+    Arc::new(TaggedMonitors { inner: system, builtins })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +719,53 @@ mod tests {
     fn both_crates_agree_on_the_compiled_channel() {
         assert_eq!(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, deckcraft_ui_egui::flavor::is_nightly());
         assert_eq!(deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::LaunchIdentity::NightlyV1), "DeckCraft Nightly");
+    }
+
+    #[test]
+    fn parses_macos_builtin_displays_from_system_profiler_json() {
+        let sample = br#"{
+            "SPDisplaysDataType": [{
+                "spdisplays_ndrvs": [
+                    {
+                        "_name": "LG FULL HD",
+                        "_spdisplays_display-product-id": "5b55",
+                        "_spdisplays_pixels": "1920 x 1080"
+                    },
+                    {
+                        "_name": "Color LCD",
+                        "_spdisplays_display-product-id": "a052",
+                        "_spdisplays_pixels": "2940 x 1912",
+                        "spdisplays_connection_type": "spdisplays_internal",
+                        "spdisplays_display_type": "spdisplays_built-in-liquid-retina"
+                    }
+                ]
+            }]
+        }"#;
+        let parsed = parse_builtin_displays(sample);
+        assert_eq!(parsed.product_ids, vec![0xa052]);
+        assert_eq!(parsed.sizes_px, vec![[2940, 1912]]);
+
+        let lg = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("Monitor #23381", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+        let retina = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("Monitor #41042", [2940, 1912]), [446, 2160], [2940, 1912], 2.0);
+        assert!(!parsed.matches(&lg));
+        assert!(parsed.matches(&retina));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn display_helper_bounds_wait_and_kills_hung_child() {
+        let mut silent = std::process::Command::new("/bin/sh");
+        silent.args(["-c", "sleep 30"]);
+        let started = std::time::Instant::now();
+        assert_eq!(run_display_helper(silent, std::time::Duration::from_millis(100)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "silent hung helper blocked too long");
+
+        // Closing stdout sends EOF before exit; wait_child_until must still kill the child at the deadline.
+        let mut eof_hang = std::process::Command::new("/bin/sh");
+        eof_hang.args(["-c", "printf ok; exec >&-; sleep 30"]);
+        let started = std::time::Instant::now();
+        assert_eq!(run_display_helper(eof_hang, std::time::Duration::from_millis(150)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "helper that closed stdout then hung blocked too long");
     }
 
     /// Repeated exit paths must not finish a successor's Nightly record or start an update twice.

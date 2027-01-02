@@ -40,6 +40,17 @@ pub enum NextPic<'a> {
     End,
 }
 
+/// Whether Presenter View can safely render speaker notes and controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenterSurface {
+    /// Separate displays are confirmed (or the host has no separate-display placement step).
+    Ready,
+    /// Placement is still being confirmed; show a neutral blank surface without notes.
+    Pending,
+    /// Separation or placement failed or timed out; warn the user and keep notes hidden.
+    Failed(&'static str),
+}
+
 /// The audience state displayed by the presenter window.
 pub struct PresenterModel<'a> {
     /// Document slide aspect, falling back to 16:9 for invalid values.
@@ -74,6 +85,10 @@ pub struct PresenterModel<'a> {
     pub next: NextPic<'a>,
     /// Pictures for this presenter's All slides grid.
     pub slides: GridSource<'a>,
+    /// Whether this presenter window can swap displays with the audience show.
+    pub can_swap_displays: bool,
+    /// Placement state gating whether speaker notes and controls are shown.
+    pub placement: PresenterSurface,
 }
 
 /// Shows presenter pictures, notes and controls.
@@ -88,55 +103,78 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {
-            // On the buttons, not the commands: a disabled command would hand PageDown on to the editor.
-            let works = |command: ShowCommands| !model.grid || command.works_over_grid(ShowWindow::Presenter);
-            for (command, checked, title) in [
-                (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
-                (ShowCommands::White, model.blank == Some(Blank::White), "White"),
-                (ShowCommands::Grid, model.grid, "All slides"),
-                (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
-                (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
-            ] {
-                let title = cx.env.resolve(&Word::plain(tl!(title)).into());
-                cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
-            }
-            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                Row::new().gap(Gap::Section).show(ui, |ui, cx| {
-                    Text::new(crate::show::format_elapsed(model.elapsed))
-                        .role(TypeRole::Heading)
-                        .shade(if model.paused { Shade::Muted } else { Shade::Normal })
-                        .show(ui);
-                    let clock = cx.env.dates().format(DateTime::from_system(std::time::SystemTime::now(), TimeZone::Local), DateStyle::TIME);
-                    Text::new(clock).shade(Shade::Muted).show(ui);
-                    let template = cx.env.resolve(&Word::plain("Slide {n} of {N}").into());
-                    let position = WordTemplate::new(template.as_str())
-                        .fill(&[("n", &model.slide.saturating_add(1).to_string()), ("N", &model.total.to_string())]);
-                    Text::new(position).shade(Shade::Muted).show(ui);
-                });
-                Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).enabled(works(ShowCommands::Previous)).show(ui);
-                    Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).enabled(works(ShowCommands::Next)).show(ui);
-                    Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
-                });
-            });
-            Row::new().fill_width().wrap(true).gap(Gap::Item).show(ui, |ui, _| {
-                ToggleButton::command(ShowCommands::Timer).show(ui);
-                Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
-                for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
-                    ToggleButton::command(command).enabled(works(command)).show(ui);
+            match model.placement {
+                PresenterSurface::Pending => {
+                    // Keep the surface blank until audience and presenter separation is confirmed.
                 }
-            });
-            let aspect = slide_aspect(model.aspect);
-            if model.grid {
-                let slides = match &model.slides {
-                    GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
-                    GridSource::Pictures(pictures) => GridSource::Pictures(pictures),
-                };
-                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, model.total, aspect) {
-                    out.push(Command::Goto { slide });
+                PresenterSurface::Failed(reason) => {
+                    Stack::new().fill().gap(Gap::Section).show(ui, |ui, _| {
+                        Text::new(Word::plain("Presenter View placement failed")).role(TypeRole::Heading).show(ui);
+                        Text::new(Word::plain(reason)).shade(Shade::Muted).show(ui);
+                        Text::new(Word::plain("Speaker notes are hidden so they cannot appear on the audience screen.")).shade(Shade::Muted).show(ui);
+                        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                            Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
+                        });
+                    });
                 }
-            } else {
-                pictures_and_notes(ui, model, aspect, out);
+                PresenterSurface::Ready => {
+                    // On the buttons, not the commands: a disabled command would hand PageDown on to the editor.
+                    let works = |command: ShowCommands| !model.grid || command.works_over_grid(ShowWindow::Presenter);
+                    for (command, checked, title) in [
+                        (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
+                        (ShowCommands::White, model.blank == Some(Blank::White), "White"),
+                        (ShowCommands::Grid, model.grid, "All slides"),
+                        (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
+                        (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
+                    ] {
+                        let title = cx.env.resolve(&Word::plain(tl!(title)).into());
+                        cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
+                    }
+                    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                        Row::new().gap(Gap::Section).show(ui, |ui, cx| {
+                            Text::new(crate::show::format_elapsed(model.elapsed))
+                                .role(TypeRole::Heading)
+                                .shade(if model.paused { Shade::Muted } else { Shade::Normal })
+                                .show(ui);
+                            let clock = cx.env.dates().format(DateTime::from_system(std::time::SystemTime::now(), TimeZone::Local), DateStyle::TIME);
+                            Text::new(clock).shade(Shade::Muted).show(ui);
+                            let template = cx.env.resolve(&Word::plain("Slide {n} of {N}").into());
+                            let position = WordTemplate::new(template.as_str())
+                                .fill(&[("n", &model.slide.saturating_add(1).to_string()), ("N", &model.total.to_string())]);
+                            Text::new(position).shade(Shade::Muted).show(ui);
+                        });
+                        Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                            Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).enabled(works(ShowCommands::Previous)).show(ui);
+                            Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).enabled(works(ShowCommands::Next)).show(ui);
+                            Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
+                        });
+                    });
+                    Row::new().fill_width().wrap(true).gap(Gap::Item).show(ui, |ui, _| {
+                        ToggleButton::command(ShowCommands::Timer).show(ui);
+                        Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
+                        for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
+                            ToggleButton::command(command).enabled(works(command)).show(ui);
+                        }
+                        if model.can_swap_displays {
+                            Button::command(ShowCommands::SwapDisplays)
+                                .label(Word::plain(tl!("Swap Displays")))
+                                .enabled(works(ShowCommands::SwapDisplays))
+                                .show(ui);
+                        }
+                    });
+                    let aspect = slide_aspect(model.aspect);
+                    if model.grid {
+                        let slides = match &model.slides {
+                            GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
+                            GridSource::Pictures(pictures) => GridSource::Pictures(pictures),
+                        };
+                        if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, model.total, aspect) {
+                            out.push(Command::Goto { slide });
+                        }
+                    } else {
+                        pictures_and_notes(ui, model, aspect, out);
+                    }
+                }
             }
             while let Some((command, _)) = cx.take_command::<ShowCommands>() {
                 out.push(Command::Run { command: command.id().to_owned() });

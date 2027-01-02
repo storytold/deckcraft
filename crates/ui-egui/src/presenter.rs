@@ -417,6 +417,8 @@ mod tests {
                                     current: PreviewPic::Pending,
                                     next: NextPic::Pending,
                                     slides: crate::show::GridSource::Pictures(&pictures),
+                                    can_swap_displays: false,
+                                    placement: crate::presenter_view::PresenterSurface::Ready,
                                 };
                                 presenter_body(ui, cx, &model, &mut trial.sent);
                             },
