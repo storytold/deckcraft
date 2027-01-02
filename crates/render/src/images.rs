@@ -176,7 +176,18 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
     if !fits(img.width(), img.height(), max) {
         return None;
     }
-    Some(img.to_rgba8())
+    Some(match img {
+        // The common case, several times faster than through the crate's color conversions.
+        image::DynamicImage::ImageRgb8(rgb) => {
+            let (w, h) = rgb.dimensions();
+            let mut data = vec![255; w as usize * h as usize * 4];
+            for (to, from) in data.as_chunks_mut::<4>().0.iter_mut().zip(rgb.as_chunks::<3>().0) {
+                to[..3].copy_from_slice(from);
+            }
+            image::RgbaImage::from_raw(w, h, data)?
+        }
+        other => other.into_rgba8(),
+    })
 }
 
 /// A raster picture's own size in 96-dpi pixels (so 0.75 pt each), read from its header: its
@@ -357,7 +368,7 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option
     if w.max(h) > target.max(16) && w.max(h) > 4096.min(target * 2) {
         let k = target as f64 / w.max(h) as f64;
         let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
-        img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+        img = crate::shrink::triangle(&img, nw, nh);
     }
     apply_adjust(&mut img, adj);
     let (w, h) = img.dimensions();
@@ -473,7 +484,7 @@ fn decode_anim(bytes: &[u8], adj: &PictureAdjust) -> Option<Anim> {
         t += if ms <= 10.0 { 0.1 } else { ms / 1000.0 };
         let mut img = f.into_buffer();
         if img.dimensions() != (nw, nh) {
-            img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+            img = crate::shrink::triangle(&img, nw, nh);
         }
         apply_adjust(&mut img, adj);
         frames.push(pixmap(&img)?);
