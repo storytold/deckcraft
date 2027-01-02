@@ -23,6 +23,7 @@
 //! one `\u{b}` character. A token never splits a grapheme cluster, so the caret never lands
 //! inside an emoji sequence or between a letter and its combining marks.
 
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +96,9 @@ fn base_class(c: char) -> Class {
     }
 }
 
-/// Whether `c` is a combining mark (a decomposed accent), which belongs to the letter before it.
+/// Whether `c` is a Unicode combining mark (`Mn`, `Mc`, or `Me`), which belongs to the letter before it.
 pub fn is_combining_mark(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+    matches!(c.general_category(), GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark | GeneralCategory::EnclosingMark)
 }
 
 fn clusters(text: &str) -> Vec<Cluster> {
@@ -421,5 +422,22 @@ mod tests {
         );
         assert_eq!(delete_forward_end("ab\t cd", 2), Some(3));
         assert_eq!(delete_forward_end("ab  ", 2), Some(4));
+    }
+
+    #[test]
+    fn thai_and_unicode_combining_marks_stay_word_class() {
+        for mark in ['\u{0301}', '\u{0e31}', '\u{0e34}', '\u{0e48}', '\u{0e49}', '\u{0e4c}', '\u{093e}', '\u{20dd}'] {
+            assert!(is_combining_mark(mark), "U+{:04X} should be a combining mark", mark as u32);
+        }
+        for non_mark in ['ก', 'a', ' ', '.', '!'] {
+            assert!(!is_combining_mark(non_mark), "U+{:04X} should not be a combining mark", non_mark as u32);
+        }
+
+        let thai = "\u{0e48}b x\t\u{0e31}\u{0e49}b สวัสดี ครับ";
+        let want = "|\u{0e48}b |x|→|\u{0e31}\u{0e49}b |สวัสดี |ครับ|";
+        assert_eq!(fwd(thai), want);
+        assert_eq!(back(thai), want);
+        assert_eq!(word_at("สวัสดี ครับ", 2), (0, 6));
+        assert_eq!(word_at("\u{0e48}b", 1), (0, 2));
     }
 }
