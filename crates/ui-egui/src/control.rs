@@ -1051,7 +1051,7 @@ pub(crate) fn check_pending_take_save(
         // Validate the export destination and format before committing the take, so a refused
         // export does not close the Record session.
         let known = ["png", "jpeg", "jpg", "pptx", "potx", "ppsx", "deckcraft", "outline", "txt", "rtf", "pdf", "gif"];
-        let fmt = format.map(str::to_ascii_lowercase).or_else(|| resolved.and_then(|p| p.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())));
+        let fmt = format.map(str::to_ascii_lowercase).or_else(|| resolved.and_then(|p| deckcraft_engine::cmd::file::writable_format_for_path(p).map(str::to_string)));
         if let Some(f) = &fmt
             && !known.contains(&f.as_str())
         {
@@ -1162,7 +1162,8 @@ struct SlideSim {
     /// The document's redo stack.
     redo: Vec<SimEntry>,
     /// The clipboard's slides as the simulation has tracked them through earlier batch commands.
-    clipboard_slides: Vec<deckcraft_model::Slide>,
+    /// `None` means no batch command has replaced it yet, so the session clipboard is used.
+    clipboard_slides: Option<Vec<deckcraft_model::Slide>>,
 }
 
 /// What an undo restores: the slide state the preflight simulation tracks.
@@ -1198,7 +1199,7 @@ impl SlideSim {
             byte_limit: 0,
             undo: Vec::new(),
             redo: Vec::new(),
-            clipboard_slides: Vec::new(),
+            clipboard_slides: None,
         }
     }
 
@@ -1387,7 +1388,7 @@ fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Prefligh
             // The document's own path: a save in this batch may move it.
             sim.path = d.path.clone();
             // Track the clipboard as earlier batch commands may replace it.
-            sim.clipboard_slides = app.session.clipboard.slides.clone();
+            sim.clipboard_slides = Some(app.session.clipboard.slides.clone());
             (d.uid, sim)
         })
         .collect();
@@ -1616,9 +1617,9 @@ fn collect_serializing_targets(
             // slides and none are selected.
             let ids: Vec<u32> = if sim.selected.is_empty() { sim.ids.get(sim.current).copied().into_iter().collect() } else { sim.selected.clone() };
             let slides: Vec<deckcraft_model::Slide> = ids.iter().filter_map(|id| sim.doc.slide(deckcraft_model::SlideId(*id)).cloned()).collect();
-            sim.clipboard_slides = slides;
+            sim.clipboard_slides = Some(slides);
         } else {
-            sim.clipboard_slides.clear();
+            sim.clipboard_slides = Some(Vec::new());
         }
         return;
     }
@@ -1740,7 +1741,7 @@ fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
             }
         }
         out
-    } else if params.get("index").is_some() {
+    } else if params.get("index").is_some_and(|v| !v.is_null()) {
         // Match the engine: an absent/null index falls back to the selection, but a present
         // invalid index (negative, non-integer, out of range) deletes nothing.
         params.get("index").and_then(Value::as_i64).and_then(|i| if i >= 0 { sim.ids.get(i as usize).copied() } else { None }).into_iter().collect()
@@ -1861,7 +1862,7 @@ fn simulate_pasted_slides(app: &SlideApp, params: &Value, uid: u64, sim: &mut Sl
     }
     // The engine pastes the session clipboard: the simulation's own clipboard holds what the
     // batch's earlier copies put there, and the session's holds what it copied before.
-    let slides = if sim.clipboard_slides.is_empty() { app.session.clipboard.slides.clone() } else { sim.clipboard_slides.clone() };
+    let slides = sim.clipboard_slides.clone().unwrap_or_else(|| app.session.clipboard.slides.clone());
     if slides.is_empty() {
         return false;
     }
@@ -3632,7 +3633,7 @@ mod tests {
         let mut out = Vec::new();
         collect_serializing_targets(&app, "edit.copy", &json!({}), &[uid], &mut sims, &mut active, &mut out, false);
         let sim = sims.get(&uid).expect("simulation");
-        assert_eq!(sim.clipboard_slides.len(), 1, "the selected slide reached the simulated clipboard");
+        assert_eq!(sim.clipboard_slides.as_ref().unwrap().len(), 1, "the selected slide reached the simulated clipboard");
     }
 
     /// A clipboard slide paste adds the copied slides to the simulated document, so an export
@@ -3647,7 +3648,7 @@ mod tests {
         let uid = doc_state.uid;
         let before = doc_state.doc.slides.len();
         let mut sim = SlideSim::from_doc(&doc_state.doc, &doc_state.selection);
-        sim.clipboard_slides = app.session.clipboard.slides.clone();
+        sim.clipboard_slides = Some(app.session.clipboard.slides.clone());
         let mut sims: std::collections::HashMap<u64, SlideSim> = std::iter::once((uid, sim)).collect();
         let mut active = 0usize;
         let mut out = Vec::new();

@@ -573,8 +573,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
-    let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, slide);
-    for (shape, x) in cameo_boxes_with(&slide.shapes, ctx.as_ref()) {
+    let resolve_ctx = deckcraft_model::resolve::Ctx::for_slide(&doc, slide);
+    for (shape, x) in cameo_boxes_with(&slide.shapes, resolve_ctx.as_ref()) {
         let st = frame.as_ref().map(|(tl, t)| effective_shape_state(tl, &slide.shapes, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
@@ -862,10 +862,10 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     cameo_boxes_with(shapes, None)
 }
 
-pub(crate) fn cameo_boxes_with(
-    shapes: &[deckcraft_model::Shape],
+pub(crate) fn cameo_boxes_with<'a>(
+    shapes: &'a [deckcraft_model::Shape],
     ctx: Option<&deckcraft_model::resolve::Ctx>,
-) -> Vec<(&deckcraft_model::Shape, LiveCameo)> {
+) -> Vec<(&'a deckcraft_model::Shape, LiveCameo)> {
     let mut out = vec![];
     collect_live_cameos(shapes, Affine::IDENTITY, false, 0, ctx, &mut out);
     out
@@ -2509,7 +2509,7 @@ mod tests {
     fn the_frame_is_masked_to_the_cameo_shape() {
         // The Cameo is an ellipse by default: no painted vertex may reach the box's corners.
         let (shape, x) = cameo("ellipse");
-        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.indices.is_empty(), "the ellipse is painted");
         let inv = x.affine().inverse();
         let (cx, cy) = (x.w / 2.0, x.h / 2.0);
@@ -2524,7 +2524,7 @@ mod tests {
     #[test]
     fn a_rectangular_camera_shape_still_fills_its_box() {
         let (shape, x) = cameo("rect");
-        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         for (dx, dy) in [(0.0, 0.0), (x.w, 0.0), (x.w, x.h), (0.0, x.h)] {
             let (px, py) = (x.x + dx, x.y + dy);
             let painted = mesh.vertices.iter().any(|v| (v.pos.x as f64 - px).abs() < 0.01 && (v.pos.y as f64 - py).abs() < 0.01);
@@ -2538,8 +2538,8 @@ mod tests {
         // the uncropped mesh (which centre-crops the 640x480 frame into the wide box).
         let (shape, x) = cameo("rect");
         let polys = cameo_fills(&shape, x.w, x.h);
-        let plain = cameo_mesh(&polys, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
-        let cropped = cameo_mesh(&polys, (x.w, x.h), [0.5, 0.0, 0.0, 0.0], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let plain = cameo_mesh(&polys, (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let cropped = cameo_mesh(&polys, (x.w, x.h), [0.5, 0.0, 0.0, 0.0], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let at_left =
             |m: &Mesh, x0: f64| m.vertices.iter().filter(|v| (v.pos.x as f64 - x0).abs() < 0.01).map(|v| v.uv.x).fold(f32::INFINITY, f32::min);
         let (u_plain, u_cropped) = (at_left(&plain, x.x), at_left(&cropped, x.x));
@@ -2556,7 +2556,7 @@ mod tests {
         let fills = cameo_fills(&shape, x.w, x.h);
         assert_eq!(fills.len(), 1, "one filled outline");
         assert_eq!(fills[0].contours.len(), 1, "one contour");
-        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.indices.is_empty(), "the star is painted");
         let inv = x.affine().inverse();
         for t in mesh.indices.chunks(3) {
@@ -2573,7 +2573,7 @@ mod tests {
         let (shape, x) = cameo("donut");
         let fills = cameo_fills(&shape, x.w, x.h);
         assert!(fills.iter().any(|f| f.even_odd), "the donut's opening is even-odd");
-        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.is_empty(), "the ring is painted");
         let centre = placed(x)(Point::new(x.w / 2.0, x.h / 2.0));
         let covers = |tri: [u32; 3]| {
@@ -2595,7 +2595,7 @@ mod tests {
         let (_, mut x) = cameo("rect");
         x.w = 12.0;
         x.h = 12.0;
-        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&fills, (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.is_empty(), "the ring is painted");
         let centre = placed(x)(Point::new(6.0, 6.0));
         let covers = |tri: [u32; 3]| {
@@ -2633,10 +2633,10 @@ mod tests {
         let (shape, mut x) = cameo("rect");
         x.w = 200.0;
         x.h = 100.0;
-        let flat = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let flat = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         x.rot = 45.0;
         let turned =
-            cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+            cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         let inv = x.affine().inverse();
         for v in &turned.vertices {
             let p = inv * Point::new(v.pos.x as f64, v.pos.y as f64);
@@ -2660,7 +2660,7 @@ mod tests {
         x.y = 50.0;
         x.w = 200.0;
         x.h = 100.0;
-        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let mesh = cameo_mesh(&cameo_fills(&shape, x.w, x.h), (x.w, x.h), [0.0; 4], [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.vertices.is_empty(), "the Cameo paints");
         for v in &mesh.vertices {
             // Exactly one translation: inside the slide box, and far from the doubly-applied

@@ -89,7 +89,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
 
     let look = Look { size: rec.notes_px, color: Some(Color32::from_gray(224)) };
     let output = notes_editor(ui, &mut rec.notes_edit.draft, &look, |e| {
-        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text(crate::tl!("Click to add notes"))
+        e.id(editor_id()).desired_width(f32::INFINITY).desired_rows(2).frame(egui::Frame::NONE).hint_text(crate::tl!("Click to add notes")).accessible_name(crate::tl!("Slide notes"))
     });
 
     if rec.notes_edit.draft.edited {

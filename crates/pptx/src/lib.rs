@@ -870,26 +870,24 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
                 let Some(media) = media else { continue };
                 recorded = Some(clip.media);
                 playback = Some(clip.clone());
-                // Preserve picture-fill formatting from the shape's own fill when present.
-                let (alpha, adjust, upright, mode) = match &shape.fill {
-                    Some(deckcraft_model::Fill::Picture(pf)) => (pf.alpha, pf.adjust.clone(), pf.upright, pf.mode.clone()),
-                    _ => (
-                        None,
-                        deckcraft_model::style::PictureAdjust {
-                            brightness: 0.0,
-                            contrast: 0.0,
-                            saturation: None,
-                            grayscale: false,
-                            duotone: None,
-                            clear_color: None,
-                            sharpen: 0.0,
-                            bilevel: None,
-                            alpha_inv: false,
-                        },
-                        false,
-                        deckcraft_model::style::PictureMode::Stretch { fill_rect: [0.0; 4] },
-                    ),
-                };
+                // The pinned importer keeps only the poster media id and crop, so formatting
+                // defaults here; the slide XML is not re-read during export.
+                let (alpha, adjust, upright, mode) = (
+                    None,
+                    deckcraft_model::style::PictureAdjust {
+                        brightness: 0.0,
+                        contrast: 0.0,
+                        saturation: None,
+                        grayscale: false,
+                        duotone: None,
+                        clear_color: None,
+                        sharpen: 0.0,
+                        bilevel: None,
+                        alpha_inv: false,
+                    },
+                    false,
+                    deckcraft_model::style::PictureMode::Stretch { fill_rect: [0.0; 4] },
+                );
                 let fill_mode = match mode {
                     deckcraft_model::style::PictureMode::Stretch { fill_rect } => deckcraft_model::style::PictureMode::Stretch { fill_rect },
                     deckcraft_model::style::PictureMode::Tile { tx, ty, sx, sy, flip, align } => {
@@ -1470,9 +1468,15 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             // Replace any existing click hyperlink with the PlayMedia action.
             if let Some(pos) = xml[anchor..pic_end].find("<a:hlinkClick") {
                 let start = anchor + pos;
-                if let Some(end_rel) = xml[start..pic_end].find("/>") {
-                    xml.replace_range(start..start + end_rel + 2, "");
-                }
+                let rest = &xml[start..pic_end];
+                let end = if let Some(close) = rest.find("</a:hlinkClick>") {
+                    start + close + "</a:hlinkClick>".len()
+                } else if let Some(sc) = rest.find("/>") {
+                    start + sc + 2
+                } else {
+                    start
+                };
+                xml.replace_range(start..end, "");
             }
             let Some((anchor, _, _)) = locate(&xml) else { continue };
             if let Some(gt) = xml[anchor..].find('>') {

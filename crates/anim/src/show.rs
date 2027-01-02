@@ -455,8 +455,8 @@ impl ShowState {
     /// Should the show advance now, `elapsed` seconds after the slide appeared? Waits for the
     /// slide's animations: auto-advance happens once nothing plays and the time is up; remaining
     /// click steps play automatically with timings.
-    pub fn auto_advance_due(&self, pres: &Presentation, elapsed: f64) -> bool {
-        match self.advance_after(pres, false) {
+    pub fn auto_advance_due(&self, pres: &Presentation, elapsed: f64, preview: bool) -> bool {
+        match self.advance_after(pres, preview) {
             Some(after) => !self.playing && elapsed.is_finite() && elapsed >= after,
             None => false,
         }

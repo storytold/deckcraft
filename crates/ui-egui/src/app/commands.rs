@@ -99,15 +99,25 @@ fn writable_destination(path: &str, format: Option<&str>) -> bool {
     deckcraft_engine::cmd::file::check_save_target(path, format).is_ok()
 }
 
-fn settling_save_info(id: &str, params: &Value) -> Option<(bool, Option<&str>, Option<&str>)> {
+fn settling_save_info<'a>(id: &str, params: &'a Value) -> Option<(bool, Option<&'a str>, Option<&'a str>)> {
     if is_serializing_save(id, params) {
         return Some((id == "file.export", params.get("path").and_then(Value::as_str), params.get("format").and_then(Value::as_str)));
     }
     if id == "edit.batch" {
         if let Some(commands) = params.get("commands").and_then(Value::as_array) {
+            if !valid_batch_commands(commands) {
+                return None;
+            }
             for command in commands {
                 let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
                 let cparams = command.get("params").unwrap_or(&Value::Null);
+                if cid == "edit.batch" {
+                    if let Some(nested) = cparams.get("commands").and_then(Value::as_array) {
+                        if !valid_batch_commands(nested) {
+                            continue;
+                        }
+                    }
+                }
                 if let Some(info) = settling_save_info(cid, cparams) {
                     return Some(info);
                 }
