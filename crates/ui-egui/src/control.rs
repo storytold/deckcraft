@@ -1030,12 +1030,20 @@ fn settle_before_command(app: &mut SlideApp, target: &PreflightTarget) -> Result
     app.commit_take_before_save(target.uid)
 }
 
-pub(crate) fn check_pending_take_save(app: &SlideApp, target: Option<u64>, path: Option<&str>, is_export: bool, format: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_pending_take_save(
+    app: &SlideApp,
+    target: Option<u64>,
+    path: Option<&str>,
+    is_export: bool,
+    format: Option<&str>,
+) -> Result<(), String> {
     let Some(owner) = staged_take_owner(app) else { return Ok(()) };
     if target == Some(owner) && app.document_save_pending(owner) {
         return Err("A save of this presentation is still waiting".into());
     }
-    if target != Some(owner) { return Ok(()); }
+    if target != Some(owner) {
+        return Ok(());
+    }
     // A staged take may only settle when the destination can actually receive the requested
     // format; otherwise the engine rejects the save/export after the take is committed.
     let resolved = path.or_else(|| app.session.documents().iter().find(|d| d.uid == owner).and_then(|d| d.path.as_deref()));
@@ -1544,7 +1552,14 @@ fn collect_serializing_targets(
             WriteCheck { page_route: !in_batch && id == "file.save", require_destination: true },
         );
         let resolved = write_error.is_none();
-        out.push(PreflightTarget { uid, write_error, settle_take, format: params.get("format").and_then(Value::as_str).map(str::to_owned), path: params.get("path").and_then(Value::as_str).map(str::to_owned), is_export: id == "file.export" });
+        out.push(PreflightTarget {
+            uid,
+            write_error,
+            settle_take,
+            format: params.get("format").and_then(Value::as_str).map(str::to_owned),
+            path: params.get("path").and_then(Value::as_str).map(str::to_owned),
+            is_export: id == "file.export",
+        });
         // A save that resolved a destination moves the document there.
         if resolved
             && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate")
@@ -1592,11 +1607,7 @@ fn collect_serializing_targets(
         if scope_slides || implicit_slides {
             // The engine copies the selected slides, or the current one when the scope asks for
             // slides and none are selected.
-            let ids: Vec<u32> = if sim.selected.is_empty() {
-                sim.ids.get(sim.current).copied().into_iter().collect()
-            } else {
-                sim.selected.clone()
-            };
+            let ids: Vec<u32> = if sim.selected.is_empty() { sim.ids.get(sim.current).copied().into_iter().collect() } else { sim.selected.clone() };
             let slides: Vec<deckcraft_model::Slide> = ids.iter().filter_map(|id| sim.doc.slide(deckcraft_model::SlideId(*id)).cloned()).collect();
             sim.clipboard_slides = slides;
         } else {

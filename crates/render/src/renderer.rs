@@ -510,7 +510,7 @@ impl Renderer {
                         }
                         self.shadow_offset_linear = outer;
                         self.in_shadow_pass = false;
-        self.shadow_offset_linear = None;
+                        self.shadow_offset_linear = None;
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);
                         ctx.set_paint(color(c.with_alpha(255), 1.0));
