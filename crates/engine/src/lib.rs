@@ -952,6 +952,7 @@ impl Session {
         let Some(state) = self.active() else { return false };
         let mut scratch = Session::new();
         scratch.clipboard = self.clipboard.clone();
+        scratch.painter = self.painter.clone();
         scratch.docs.push(state.clone());
         scratch.active = Some(0);
         let before = Arc::as_ptr(&scratch.docs[0].doc) as usize;

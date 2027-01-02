@@ -66,6 +66,19 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
             }
             None => true,
         },
+        "file.export" => match params.get("path").and_then(Value::as_str) {
+            Some(path) => {
+                if !writable_destination(path, params.get("format").and_then(Value::as_str)) {
+                    return true;
+                }
+                *destination = Some(path.to_owned());
+                false
+            }
+            None => match destination.as_deref() {
+                None => true,
+                Some(path) => !writable_destination(path, params.get("format").and_then(Value::as_str)),
+            },
+        },
         "file.save" => match params.get("path").and_then(Value::as_str) {
             Some(path) => {
                 if !writable_destination(path, params.get("format").and_then(Value::as_str)) {

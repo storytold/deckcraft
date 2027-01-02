@@ -442,7 +442,11 @@ impl Renderer {
                 * Affine::scale_non_uniform(st.scale.0, st.scale.1)
                 * Affine::translate(-c.to_vec2());
             let view = Affine::translate((f.opts.offset.0, f.opts.offset.1)) * Affine::scale(f.opts.scale);
-            m = view * Affine::translate(st.offset) * view.inverse() * parent * x.affine() * around;
+            if self.in_shadow_pass {
+                m = parent * view * Affine::translate(st.offset) * view.inverse() * x.affine() * around;
+            } else {
+                m = view * Affine::translate(st.offset) * view.inverse() * parent * x.affine() * around;
+            }
         }
         if let Some(a) = camera_turn(rctx, s, x.w, x.h) {
             m *= a;

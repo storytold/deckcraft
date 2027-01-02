@@ -114,7 +114,7 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|doc, sel| {
         let master = current_master(doc, sel);
         let layout = match p.get("layout") {
-            Some(k) => find_layout(doc, k, master).ok_or_else(|| bad("slide.new", format!("no layout {k}")))?,
+            Some(k) if !k.is_null() => find_layout(doc, k, master).ok_or_else(|| bad("slide.new", format!("no layout {k}")))?,
             None => {
                 // PowerPoint picks Title and Content after a title slide, else the current layout.
                 let cur = doc.slides.get(sel.slide).map(|x| x.layout);
