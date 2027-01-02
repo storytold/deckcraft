@@ -2350,6 +2350,8 @@ fn laser_color_round_trips_beside_the_media_controls_extension() {
         ),
         "{xml}"
     );
+    assert!(xml.contains("showMediaCtrls"), "{xml}");
+    assert!(!round(&p).show.show_media_controls);
     assert_eq!(round(&p).show.laser_color, Rgba::rgb(0, 0, 255));
     // The default red writes no extension and still comes back red.
     let default = Presentation::default();

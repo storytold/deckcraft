@@ -76,7 +76,7 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
         let mut camera_state = app.camera_preview_on();
-        ToggleButton::new("Cameo".to_owned(), Bind::bound(&mut camera_state))
+        ToggleButton::new(tl!("Cameo").to_owned(), Bind::bound(&mut camera_state))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
             .enabled(app.camera_available() && commands::resolve(ui.ctx(), "cameo.preview").enabled)

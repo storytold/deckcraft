@@ -5,6 +5,8 @@ use super::super::{RecordStatus, RecordView};
 use super::RED;
 use crate::show::Show;
 
+const RED_TEXT: egui::Color32 = egui::Color32::from_rgb(255, 120, 120);
+
 /// The button's face. Idle offers a new take; a running or paused take offers Stop, so a pause
 /// never leaves the red button looking like it would start a second recording.
 pub(super) fn label(status: RecordStatus) -> &'static str {
@@ -24,7 +26,7 @@ fn hint(status: RecordStatus) -> &'static str {
 
 /// Draw Record/Stop. Returns whether the take changed state this frame.
 pub(super) fn ui(app: &mut crate::SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, allow_start: bool) -> bool {
-    let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
+    let button = ui.add(egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED_TEXT)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = crate::tl!(match rec.status {
         RecordStatus::Idle => "Record",

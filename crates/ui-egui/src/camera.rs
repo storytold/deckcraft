@@ -1252,7 +1252,7 @@ fn cameo_mesh(
         if cropped {
             // A crop selects a rectangle of the whole frame; it is not a zoom inside the
             // centre-cover window. This matches the rendered picture's `crop_dest`.
-            pos2(l + u * (1.0 - l - r).max(0.01), t + v * (1.0 - t - b).max(0.01))
+            pos2(l + u * (1.0 - l - r).max(1e-6), t + v * (1.0 - t - b).max(1e-6))
         } else {
             pos2(cover.min.x + u * cover.width(), cover.min.y + v * cover.height())
         }
