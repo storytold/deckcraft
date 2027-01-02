@@ -70,7 +70,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Files | Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending) | P0 | P |
 | Files | Export slides as PNG/JPEG | P0 | D |
 | Files | Export outline / RTF | P2 | D |
-| Files | Export video (MP4) / animated GIF (GIF: one frame per slide, no transitions; no video) | P2 | P |
+| Files | Export video (MP4) / animated GIF (GIF: one frame per slide, no transitions; the show exports as a PNG frame sequence with builds and transitions, no MP4 writer) | P2 | P |
 | Files | Export video (MOV) | P2 | M |
 | Files | Print (slides, handouts, notes, outline; PDF preview/export flow exists, native OS print dialog pending) | P1 | P |
 | Files | Password protection | P2 | M |
