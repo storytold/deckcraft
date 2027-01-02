@@ -1814,6 +1814,64 @@ fn shadows_and_glows_spread_like_powerpoints() {
     assert!(red(&img, 10, 120) > 245);
 }
 
+#[test]
+fn a_boxs_shadow_in_closed_form_matches_the_blurred_layer() {
+    use deckcraft_model::style::{Fill, Line};
+    let (navy, sky) = (deckcraft_color::Rgba::rgb(20, 40, 120), deckcraft_color::Rgba::rgb(40, 160, 230));
+    let card = |geom: &str, w: f64, h: f64, rot: f64, fill: deckcraft_color::Rgba, line: Option<Line>| {
+        let mut sh = shadow(12.0, 6.0, 60.0);
+        sh.color = ColorRef::rgb(navy.with_alpha(150));
+        Shape {
+            id: ShapeId(900),
+            xfrm: Some(Xfrm { rot, ..Xfrm::new(60.0, 50.0, w, h) }),
+            geom: Geom::preset(geom),
+            fill: Some(Fill::solid(ColorRef::rgb(fill))),
+            line: Some(line.unwrap_or(Line { fill: Some(Fill::None), ..Default::default() })),
+            effects: Some(deckcraft_model::Effects { outer_shadow: Some(sh), ..Default::default() }),
+            ..Default::default()
+        }
+    };
+    let outline = || Some(Line::solid(ColorRef::rgb(sky), 6.0));
+    // A blur wider than the box itself, which leaves no full-colour part.
+    let mut wide_blur = card("rect", 100.0, 100.0, 0.0, sky.with_alpha(60), None);
+    if let Some(sh) = wide_blur.effects.as_mut().and_then(|e| e.outer_shadow.as_mut()) {
+        sh.blur = 90.0;
+    }
+    // A soft edge fades the face inside the box, where the shadow shows through.
+    let mut soft = card("roundRect", 220.0, 140.0, 0.0, sky, None);
+    if let Some(e) = soft.effects.as_mut() {
+        e.soft_edge = Some(40.0);
+    }
+    let cases = [
+        ("box, blur wider than it", wide_blur, 1.0),
+        ("soft-edged rounded box", soft, 1.0),
+        ("box", card("rect", 220.0, 140.0, 0.0, sky, None), 1.0),
+        ("rounded box", card("roundRect", 220.0, 140.0, 0.0, sky, None), 1.0),
+        ("circle", card("ellipse", 160.0, 160.0, 0.0, sky, None), 1.0),
+        ("turned rounded box", card("roundRect", 220.0, 140.0, 30.0, sky, None), 1.0),
+        ("see-through rounded box", card("roundRect", 220.0, 140.0, 0.0, sky.with_alpha(60), None), 1.0),
+        ("see-through circle, zoomed", card("ellipse", 160.0, 160.0, 0.0, sky.with_alpha(60), None), 2.5),
+        ("outlined rounded box", card("roundRect", 220.0, 140.0, 0.0, sky, outline()), 1.0),
+    ];
+    for (name, shape, scale) in cases {
+        let deck = deck_with(vec![shape]);
+        let opts = RenderOpts { scale, ..Default::default() };
+        let closed = render_slide(&deck, 0, &opts);
+        super::geometry::LAYER_SHADOWS.set(true);
+        let layer = render_slide(&deck, 0, &opts);
+        super::geometry::LAYER_SHADOWS.set(false);
+        let (mut worst, mut off) = (0, 0usize);
+        for (a, b) in closed.pixels.chunks(4).zip(layer.pixels.chunks(4)) {
+            let d = a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0);
+            worst = worst.max(d);
+            off += usize::from(d > 3);
+        }
+        // Both approximate a Gaussian; neither leaves a seam, a hole or a misplaced box.
+        assert!(worst <= 10, "{name}: a pixel {worst} levels off the blurred layer");
+        assert!(off * 200 < closed.pixels.len() / 4, "{name}: {off} pixels more than 3 levels off");
+    }
+}
+
 /// A 400 × 200 text box at (100, 100) holding `text` at 40 pt, warped by `warp`.
 fn wordart(warp: Option<&str>, text: &str) -> Presentation {
     let mut t = TextBody::from_text(text);
