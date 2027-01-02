@@ -1844,7 +1844,9 @@ fn simulate_pasted_slides(app: &SlideApp, params: &Value, uid: u64, sim: &mut Sl
     if app.session.documents().iter().find(|d| d.uid == uid).is_some_and(|d| d.selection.text.is_some()) {
         return false;
     }
-    let slides = sim.clipboard_slides.clone();
+    // The engine pastes the session clipboard: the simulation's own clipboard holds what the
+    // batch's earlier copies put there, and the session's holds what it copied before.
+    let slides = if sim.clipboard_slides.is_empty() { app.session.clipboard.slides.clone() } else { sim.clipboard_slides.clone() };
     if slides.is_empty() {
         return false;
     }
@@ -3606,7 +3608,8 @@ mod tests {
     /// selected, as the engine does, so a later paste is simulated.
     #[test]
     fn a_simulated_copy_without_a_scope_copies_the_selected_slides() {
-        let app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("slide.first", &json!({})).expect("select the first slide");
         let doc_state = app.session.active().expect("deck");
         let (uid, doc) = (doc_state.uid, doc_state.doc.clone());
         let mut sims: std::collections::HashMap<u64, SlideSim> = std::iter::once((uid, SlideSim::from_doc(&doc, &doc_state.selection))).collect();
