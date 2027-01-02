@@ -2,16 +2,17 @@
 
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::text::Hyperlink;
-use deckcraft_model::{Shape, ShapeKind};
+use deckcraft_model::{Presentation, Shape, ShapeKind, Slide};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, cmd, has_doc, id_param, opt_usize_param, str_param, usize_param, xfrm_of};
-use crate::{Result, Session};
+use super::text::ctx_for;
+use super::{CommandSpec, always, bad, cmd, has_doc, id_param, opt_usize_param, str_param, xfrm_of};
+use crate::{Result, Selection, Session, Target};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "document.inspect", "Inspect Presentation", [], None, "{} → slides with titles, layouts, shape counts; selection; size; theme", has_doc, document),
-        cmd!(query "slide.inspect", "Inspect Slide", [], None, "{index?} → the slide's shapes with ids, kinds, boxes, text, fills, animations, transition, notes (text, and notesBody with its formatting)", has_doc, slide),
+        cmd!(query "slide.inspect", "Inspect Slide", [], None, "{index? | master?, layout?} → the slide's shapes with ids, kinds, boxes, text, fills, animations, transition, notes (text, and notesBody with its formatting); of a master or layout: {editing: {kind, name}, master?, layout?, background, shapes}. Without params: what the view edits, so the master or layout in Slide Master view, or the handout or notes master in those views", has_doc, slide),
         cmd!(query "slide.actions", "Inspect Slide Actions", [], None, "{index?} → {index, slideId, actions: [{owner, event, type, target, hyperlink}]}; lists shape click/hover actions and text-run links/hover actions (including table cells) without executing them", has_doc, actions),
         cmd!(query "shape.inspect", "Inspect Shape", [], None, "{id} → full shape JSON plus its effective box", has_doc, shape),
         cmd!(query "commands.list", "List Commands", [], None, "{filter?: substring} → [{id, label, params, enabled}]", always, commands),
@@ -111,16 +112,35 @@ fn round(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn slide(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.doc()?;
-    let i = usize_param(p, "index").unwrap_or(st.selection.slide);
-    let sl = st.doc.slides.get(i).ok_or_else(|| bad("slide.inspect", format!("no slide {i}")))?;
-    let ctx = Ctx::for_slide(&st.doc, sl);
-    let shapes: Vec<Value> = sl.shapes.iter().map(|sh| shape_summary(ctx.as_ref(), sh, 0)).collect();
-    let bg = ctx.as_ref().map(|c| match resolve::background(c, Some(sl)) {
+fn background(c: &Ctx, slide: Option<&Slide>) -> Value {
+    match resolve::background(c, slide) {
         (deckcraft_model::Fill::Solid { color }, ph) => json!(format!("#{}", c.color(&color, ph).hex())),
         (f, _) => serde_json::to_value(&f).ok().and_then(|v| v.get("kind").cloned()).unwrap_or_default(),
-    });
+    }
+}
+
+fn slide(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "slide.inspect";
+    let st = s.doc()?;
+    let index = opt_usize_param(p, "index", CMD)?;
+    let master = opt_usize_param(p, "master", CMD)?;
+    let layout = opt_usize_param(p, "layout", CMD)?;
+    let target = match (index, master, layout) {
+        (Some(_), None, None) => Target::Slides,
+        (Some(_), ..) => return Err(bad(CMD, "give `index` or `master`/`layout`, not both")),
+        (None, Some(master), Some(layout)) => Target::Layout { master, layout },
+        (None, Some(master), None) => Target::Master { master },
+        (None, None, Some(_)) => return Err(bad(CMD, "`layout` needs `master`")),
+        (None, None, None) => st.selection.target,
+    };
+    if target != Target::Slides {
+        return master_page(&st.doc, target);
+    }
+    let i = index.unwrap_or(st.selection.slide);
+    let sl = st.doc.slides.get(i).ok_or_else(|| bad(CMD, format!("no slide {i}")))?;
+    let ctx = Ctx::for_slide(&st.doc, sl);
+    let shapes: Vec<Value> = sl.shapes.iter().map(|sh| shape_summary(ctx.as_ref(), sh, 0)).collect();
+    let bg = ctx.as_ref().map(|c| background(c, Some(sl)));
     Ok(json!({
         "index": i,
         "id": sl.id,
@@ -135,6 +155,27 @@ fn slide(s: &mut Session, p: &Value) -> Result<Value> {
         "comments": sl.comments.len(),
         "hidden": sl.hidden,
     }))
+}
+
+/// The master or layout `target` names, read like a slide.
+fn master_page(doc: &Presentation, target: Target) -> Result<Value> {
+    let sel = Selection { target, ..Default::default() };
+    let (Some(ctx), Some(editing)) = (ctx_for(doc, &sel), crate::editing(doc, target)) else {
+        return Err(bad("slide.inspect", format!("no such master or layout: {}", json!(target))));
+    };
+    let shapes = ctx.layout.map_or(&ctx.master.shapes, |l| &l.shapes);
+    let mut v = json!({
+        "editing": editing,
+        "background": background(&ctx, None),
+        "shapes": shapes.iter().map(|sh| shape_summary(Some(&ctx), sh, 0)).collect::<Vec<_>>(),
+    });
+    if let Target::Master { master } | Target::Layout { master, .. } = target {
+        v["master"] = json!(master);
+    }
+    if let Target::Layout { layout, .. } = target {
+        v["layout"] = json!(layout);
+    }
+    Ok(v)
 }
 
 fn actions(s: &mut Session, p: &Value) -> Result<Value> {
@@ -231,6 +272,73 @@ mod tests {
 
     fn link(action: Action) -> Hyperlink {
         Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
+    }
+
+    fn ids(v: &Value) -> Vec<u64> {
+        v["shapes"].as_array().unwrap().iter().map(|s| s["id"].as_u64().unwrap()).collect()
+    }
+
+    /// #1152: in Slide Master view an agent reads what it edits, not the slide behind it.
+    #[test]
+    fn slide_inspect_reads_the_master_or_layout_in_view() {
+        let mut s = Session::with_new();
+        for view in [json!({"master": 0}), json!({"master": 0, "layout": 1})] {
+            s.execute("view.slideMaster", &view).unwrap();
+            let before = ids(&s.execute("slide.inspect", &json!({})).unwrap());
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 20, 30, 40]})).unwrap();
+            let v = s.execute("slide.inspect", &json!({})).unwrap();
+            let added: Vec<u64> = ids(&v).into_iter().filter(|id| !before.contains(id)).collect();
+            assert_eq!(added.len(), 1, "{v}");
+            assert_eq!(v["shapes"].as_array().unwrap().last().unwrap()["box"], json!([10.0, 20.0, 30.0, 40.0]));
+            assert_eq!(v["editing"]["kind"], if view.get("layout").is_some() { "layout" } else { "master" });
+            // The slide itself stays readable from that view.
+            let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
+            assert_eq!(slide["index"], 0);
+            assert!(slide.get("editing").is_none() && !ids(&slide).contains(&added[0]));
+        }
+    }
+
+    #[test]
+    fn slide_inspect_reads_the_handout_or_notes_master_in_view() {
+        let mut s = Session::with_new();
+        for (view, kind) in [("view.handoutMaster", "handout"), ("view.notesMaster", "notesMaster")] {
+            s.execute(view, &json!({})).unwrap();
+            let v = s.execute("slide.inspect", &json!({})).unwrap();
+            assert_eq!(v["editing"]["kind"], kind, "{v}");
+            assert!(!ids(&v).is_empty(), "{v}");
+        }
+    }
+
+    #[test]
+    fn slide_inspect_reads_a_master_or_layout_without_changing_the_view() {
+        let mut s = Session::with_new();
+        let view = s.doc().unwrap().selection.clone();
+        for p in [json!({"master": 0}), json!({"master": 0, "layout": 1})] {
+            let v = s.execute("slide.inspect", &p).unwrap();
+            assert_eq!((&v["master"], v.get("layout")), (&p["master"], p.get("layout")));
+            assert!(!ids(&v).is_empty());
+            assert_eq!(s.doc().unwrap().selection, view);
+            s.execute("view.slideMaster", &p).unwrap();
+            assert_eq!(s.execute("slide.inspect", &json!({})).unwrap(), v, "the same answer as from the view");
+            s.execute("view.closeMaster", &json!({})).unwrap();
+        }
+    }
+
+    #[test]
+    fn slide_inspect_refuses_indexes_that_name_nothing() {
+        let mut s = Session::with_new();
+        for p in [
+            json!({"index": 99}),
+            json!({"index": -1}),
+            json!({"index": "0"}),
+            json!({"master": 99}),
+            json!({"master": 0, "layout": 99}),
+            json!({"master": -1}),
+            json!({"layout": 0}),
+            json!({"index": 0, "master": 0}),
+        ] {
+            assert!(s.execute("slide.inspect", &p).is_err(), "{p}");
+        }
     }
 
     #[test]

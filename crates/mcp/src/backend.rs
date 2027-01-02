@@ -186,4 +186,67 @@ mod tests {
         assert_eq!(calls[0]["method"], method);
         assert_eq!(calls[0]["params"], params);
     }
+
+    /// A window on loopback: a real headless session, with `rewrite` applied to each command's params.
+    fn window(rewrite: fn(&mut Value)) -> (Remote, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let peer = std::thread::spawn(move || {
+            let mut app = crate::Headless::new();
+            app.call("engine.execute", json!({"command": "file.new"})).expect("new presentation");
+            let mut reader = authenticate(listener.accept().expect("connection").0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).expect("request or EOF") == 0 {
+                    return;
+                }
+                let mut call: Value = serde_json::from_str(&line).expect("request JSON");
+                rewrite(&mut call["params"]["params"]);
+                let result = app.call(call["method"].as_str().expect("method"), call["params"].clone()).expect("command");
+                writeln!(reader.get_mut(), "{}", json!({"id": call["id"], "ok": true, "result": result})).expect("reply");
+            }
+        });
+        (Remote::connect(&addr, TOKEN).expect("connect"), peer)
+    }
+
+    fn inspect(remote: &mut Remote, args: &Value) -> (bool, String) {
+        let r = crate::tools::call_tool(remote, "inspect_slide", args);
+        (r.is_error, r.content[0]["text"].as_str().expect("text").to_string())
+    }
+
+    #[test]
+    fn inspect_slide_reads_the_page_asked_for_from_a_window() {
+        let (mut remote, peer) = window(|_| {});
+        for args in [json!({}), json!({"index": 0}), json!({"master": 0}), json!({"master": 0, "layout": 1}), json!({"master": null})] {
+            let (is_error, text) = inspect(&mut remote, &args);
+            assert!(!is_error, "{args}: {text}");
+        }
+        drop(remote);
+        peer.join().expect("peer");
+    }
+
+    /// #1152: an older window ignores `master` and `layout` and answers with the current slide.
+    #[test]
+    fn inspect_slide_refuses_another_page_than_the_one_asked_for() {
+        let older: fn(&mut Value) = |p| {
+            if let Some(p) = p.as_object_mut() {
+                p.retain(|key, _| key != "master" && key != "layout");
+            }
+        };
+        let other_layout: fn(&mut Value) = |p| p["layout"] = json!(2);
+        for (rewrite, args) in [
+            (older, json!({"master": 0})),
+            (older, json!({"master": 0, "layout": 1})),
+            (older, json!({"layout": 1})),
+            (older, json!({"index": 0, "master": 0})),
+            (other_layout, json!({"master": 0, "layout": 1})),
+            (other_layout, json!({"master": 0})),
+        ] {
+            let (mut remote, peer) = window(rewrite);
+            let (is_error, text) = inspect(&mut remote, &args);
+            assert!(is_error, "{args}: {text}");
+            drop(remote);
+            peer.join().expect("peer");
+        }
+    }
 }
