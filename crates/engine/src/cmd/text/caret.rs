@@ -114,36 +114,35 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (from, before_chars, _) = walk_backward(body, comp, start, before, bytes);
     let (to, after_chars, _) = walk_forward(body, comp, end, after, bytes);
-    let deleted = before_chars + after_chars;
-    if deleted == 0 {
+    if before_chars + after_chars == 0 {
         return Ok(json!({"deleted": 0}));
     }
+    // A field goes whole: with the characters asked for go the others of a field they are part of.
+    let after_range = ed::whole(body, end, to);
+    let mut before_range = ed::whole(body, from, start);
+    if after_range.0 != after_range.1 && before_range.1 > after_range.0 {
+        // The selection is inside one field, which the range after it takes.
+        before_range.1 = after_range.0.max(before_range.0);
+    }
+    let letters = |(a, b)| if a == b { 0 } else { ed::text_range(body, a, b).chars().count() };
+    let deleted = letters(after_range) + letters(before_range);
     let before_doc = st.doc.clone();
     let before_sel = st.selection.clone();
     let composing = st.composition.is_some();
     let vertex_kind = s.tool.vertex_kind.clone();
+    let moved = |pos| remap_after_delete(remap_after_delete(pos, after_range), before_range);
     edit_text(s, |body, t| {
         // Delete the after-range first, so the positions of the earlier range stay valid; then
         // the text before the selection.
-        if after_chars > 0 {
-            ed::delete(body, end, to);
-        }
-        if before_chars > 0 {
-            ed::delete(body, from, start);
-        }
-        t.anchor = remap_after_delete(t.anchor, start, from, before_chars);
-        t.caret = remap_after_delete(t.caret, start, from, before_chars);
+        ed::delete(body, after_range.0, after_range.1);
+        ed::delete(body, before_range.0, before_range.1);
+        t.anchor = moved(t.anchor);
+        t.caret = moved(t.caret);
         t.line_end = None;
     })?;
     if composing {
         if let Some(c) = s.doc_mut()?.composition.as_mut() {
-            c.start = if before_chars == 0 {
-                start
-            } else if from.0 == start.0 {
-                (start.0, start.1 - before_chars)
-            } else {
-                from
-            };
+            c.start = moved(start);
         }
     } else {
         push_undo(s.doc_mut()?, HistoryEntry { label: "Delete Text".into(), doc: before_doc, selection: before_sel, vertex_kind });
@@ -151,18 +150,17 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": deleted}))
 }
 
-/// Map a text position across the deletion of `before_chars` characters that begins at `start`
-/// and reaches back to `from`. Within the start paragraph its characters shift; from an earlier
-/// paragraph those paragraphs merge, so later paragraph numbers shift too.
-fn remap_after_delete(pos: (usize, usize), start: (usize, usize), from: (usize, usize), before_chars: usize) -> (usize, usize) {
-    if before_chars == 0 || pos < start {
-        return pos;
-    }
-    if from.0 == start.0 {
-        // Only endpoints in the start paragraph move; later paragraphs keep their text.
-        if pos.0 == start.0 { (pos.0, pos.1 - before_chars) } else { pos }
+/// Map a text position across the deletion of a range, given in order. A position inside it goes to
+/// its start, and the paragraph it ends in joins the one it starts in.
+fn remap_after_delete(pos: (usize, usize), (from, to): ((usize, usize), (usize, usize))) -> (usize, usize) {
+    if pos <= from {
+        pos
+    } else if pos < to {
+        from
+    } else if pos.0 == to.0 {
+        (from.0, from.1 + (pos.1 - to.1))
     } else {
-        (from.0 + (pos.0 - start.0), if pos.0 == start.0 { from.1 + (pos.1 - start.1) } else { pos.1 })
+        (pos.0 - (to.0 - from.0), pos.1)
     }
 }
 
