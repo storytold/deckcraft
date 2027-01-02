@@ -143,6 +143,14 @@ files it was given rather than guarding against other software on the computer.
 
 A tool refuses an argument that is not in its schema (`insert_chart: unknown argument "data" (expected: categories, h, series, title, type, w, x, y)`). Keys inside `run_command`'s `params` are that command's parameters.
 
+For scatter and bubble charts, `inspect_slide` (engine command `slide.inspect`) returns
+each series' Y values in `chart.series[].values`. Pass `{"chartPoints": true}` to also
+read `xValues` and bubble `sizes` on the same series when present. Match points by
+index, keeping `null` gaps. Series can use different X coordinates even when the chart
+has a shared `categories` array. The extra arrays are omitted by default.
+If `chart.verbatim` is true, the importer kept the original chart after reaching its
+data limit. An empty series list then means the data was unavailable for inspection.
+
 Useful commands for building decks: `slide.new {layout, title, body}`, `shape.insert {preset,
 rect, text}`, `shape.connect {from, to, preset}`, `shape.freeform {points, closed, smooth}`,
 `shape.merge {op, ids}`, `format.*`, `design.theme`, `transition.set`, `animation.set`,

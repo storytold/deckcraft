@@ -1,5 +1,6 @@
 //! Inspection for agents: the deck, slides and shapes as JSON (verify work without screenshots).
 
+use deckcraft_model::chart::Chart;
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Shape, ShapeKind};
@@ -11,7 +12,7 @@ use crate::{Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "document.inspect", "Inspect Presentation", [], None, "{} → slides with titles, layouts, shape counts; selection; size; theme", has_doc, document),
-        cmd!(query "slide.inspect", "Inspect Slide", [], None, "{index?} → the slide's shapes with ids, kinds, boxes, text, fills, animations, transition, notes (text, and notesBody with its formatting)", has_doc, slide),
+        cmd!(query "slide.inspect", "Inspect Slide", [], None, "{index?, chartPoints?: bool} → the slide's shapes with ids, kinds, boxes, text, fills, charts (chartPoints adds per-series xValues and sizes when present), animations, transition, notes (text, and notesBody with its formatting)", has_doc, slide),
         cmd!(query "slide.actions", "Inspect Slide Actions", [], None, "{index?} → {index, slideId, actions: [{owner, event, type, target, hyperlink}]}; lists shape click/hover actions and text-run links/hover actions (including table cells) without executing them", has_doc, actions),
         cmd!(query "shape.inspect", "Inspect Shape", [], None, "{id} → full shape JSON plus its effective box", has_doc, shape),
         cmd!(query "commands.list", "List Commands", [], None, "{filter?: substring} → [{id, label, params, enabled}]", always, commands),
@@ -49,6 +50,10 @@ fn document(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 pub fn shape_summary(ctx: Option<&Ctx>, sh: &Shape, depth: usize) -> Value {
+    summarize_shape(ctx, sh, depth, false)
+}
+
+fn summarize_shape(ctx: Option<&Ctx>, sh: &Shape, depth: usize, chart_points: bool) -> Value {
     let x = ctx.map(|c| resolve::xfrm(c, sh)).or(sh.xfrm).unwrap_or_default();
     let fill = ctx.map(|c| {
         let (f, ph) = resolve::fill(c, sh);
@@ -93,10 +98,10 @@ pub fn shape_summary(ctx: Option<&Ctx>, sh: &Shape, depth: usize) -> Value {
                 o.insert("table".into(), json!({"rows": t.n_rows(), "cols": t.n_cols(), "style": t.style, "cells": t.rows.iter().map(|r| r.cells.iter().map(|c| c.text.text()).collect::<Vec<_>>()).collect::<Vec<_>>()}));
             }
             ShapeKind::Chart(c) => {
-                o.insert("chart".into(), json!({"type": c.kind.label(), "title": c.title, "categories": c.categories, "series": c.series.iter().map(|s| json!({"name": s.name, "values": s.values})).collect::<Vec<_>>()}));
+                o.insert("chart".into(), chart_summary(c, chart_points));
             }
             ShapeKind::Group { children, .. } if depth < 8 => {
-                o.insert("children".into(), Value::Array(children.iter().map(|c| shape_summary(None, c, depth + 1)).collect()));
+                o.insert("children".into(), Value::Array(children.iter().map(|c| summarize_shape(None, c, depth + 1, chart_points)).collect()));
             }
             ShapeKind::Media(m) => {
                 o.insert("media".into(), json!({"id": m.media, "video": m.video, "autoplay": m.autoplay, "loop": m.loop_play}));
@@ -105,6 +110,29 @@ pub fn shape_summary(ctx: Option<&Ctx>, sh: &Shape, depth: usize) -> Value {
         }
     }
     v
+}
+
+fn chart_summary(c: &Chart, chart_points: bool) -> Value {
+    let mut chart = json!({"type": c.kind.label(), "title": c.title, "categories": c.categories});
+    if c.verbatim {
+        chart["verbatim"] = json!(true);
+    }
+    // Scatter and bubble series can have different X coordinates. Keep gaps at their point indices.
+    chart["series"] = c
+        .series
+        .iter()
+        .map(|s| {
+            let mut row = json!({"name": s.name, "values": s.values});
+            if chart_points && !s.x_values.is_empty() {
+                row["xValues"] = json!(s.x_values);
+            }
+            if chart_points && !s.sizes.is_empty() {
+                row["sizes"] = json!(s.sizes);
+            }
+            row
+        })
+        .collect();
+    chart
 }
 
 fn round(v: f64) -> f64 {
@@ -116,7 +144,12 @@ fn slide(s: &mut Session, p: &Value) -> Result<Value> {
     let i = usize_param(p, "index").unwrap_or(st.selection.slide);
     let sl = st.doc.slides.get(i).ok_or_else(|| bad("slide.inspect", format!("no slide {i}")))?;
     let ctx = Ctx::for_slide(&st.doc, sl);
-    let shapes: Vec<Value> = sl.shapes.iter().map(|sh| shape_summary(ctx.as_ref(), sh, 0)).collect();
+    let chart_points = match p.get("chartPoints") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("slide.inspect", "`chartPoints` must be a bool")),
+    };
+    let shapes: Vec<Value> = sl.shapes.iter().map(|sh| summarize_shape(ctx.as_ref(), sh, 0, chart_points)).collect();
     let bg = ctx.as_ref().map(|c| match resolve::background(c, Some(sl)) {
         (deckcraft_model::Fill::Solid { color }, ph) => json!(format!("#{}", c.color(&color, ph).hex())),
         (f, _) => serde_json::to_value(&f).ok().and_then(|v| v.get("kind").cloned()).unwrap_or_default(),

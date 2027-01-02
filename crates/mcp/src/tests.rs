@@ -420,3 +420,20 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }
+
+#[test]
+fn inspect_slide_opts_into_scatter_coordinates() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    tool(&mut s, "run_command", json!({"command": "insert.chart", "params": {"type": "scatter"}}));
+    let series = |s: &mut Server, args| {
+        let slide = tool(s, "inspect_slide", args);
+        let chart = slide["shapes"].as_array().unwrap().iter().find(|sh| sh["kind"] == "chart").unwrap();
+        chart["chart"]["series"][0].clone()
+    };
+    let compact = series(&mut s, json!({}));
+    let points = series(&mut s, json!({"chartPoints": true}));
+    assert!(compact.get("xValues").is_none());
+    assert_eq!(points["values"], compact["values"]);
+    assert!(!points["xValues"].as_array().unwrap().is_empty());
+}
