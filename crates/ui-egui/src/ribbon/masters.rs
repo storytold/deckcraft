@@ -33,6 +33,7 @@ pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .label(tl!("Rename"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
+        Button::command("master.insert").icon(Icon::NewSlide.id()).label(tl!("Insert Slide Master")).arrangement(Arrangement::Stacked).show(ui);
     });
     row.group(RibbonGroup::new("master.options", "Master Layout", Icon::Layout.id().into()), |ui| {
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {

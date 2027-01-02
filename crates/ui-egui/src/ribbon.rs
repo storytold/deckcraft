@@ -260,6 +260,9 @@ pub(crate) fn scroll_position(app: &SlideApp, ctx: &egui::Context) -> craft::beh
 mod master_layout_tests;
 
 #[cfg(test)]
+mod insert_master_tests;
+
+#[cfg(test)]
 mod align_tests;
 
 #[cfg(test)]
