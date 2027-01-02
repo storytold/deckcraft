@@ -139,12 +139,31 @@ pub enum Hit {
     },
 }
 
+/// A group member's box lives in child space. Keep its mapping for the gesture:
+/// the pointer, constrained direction and smart guides all live on the slide.
+#[derive(Clone, Debug)]
+struct MoveOrigin {
+    id: ShapeId,
+    xfrm: Xfrm,
+    to_slide: Affine,
+}
+
+impl MoveOrigin {
+    fn get(st: &crate::DocState, id: ShapeId) -> Option<Self> {
+        let (shape, to_slide, locked) = crate::connect::locate_with_lock(&st.doc, &st.selection, st.shapes(), id)?;
+        if locked {
+            return None;
+        }
+        Some(Self { id, xfrm: xfrm_of(&st.doc, &st.selection, shape), to_slide })
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Drag {
     Move {
         ids: Vec<ShapeId>,
         start: Point,
-        origs: Vec<(ShapeId, Xfrm)>,
+        origs: Vec<MoveOrigin>,
         moved: bool,
         duplicate: bool,
         enter_text: Option<(ShapeId, Point)>,

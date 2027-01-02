@@ -102,25 +102,6 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn execute_dup_in_place(&mut self, ids: &[ShapeId]) -> Result<()> {
-        self.edit(|doc, sel| {
-            let list = cmd::current_shapes(doc, sel).cloned().unwrap_or_default();
-            let mut copies: Vec<Shape> = list.iter().filter(|x| ids.contains(&x.id)).cloned().collect();
-            let boxes: Vec<Xfrm> = copies.iter().map(|c| xfrm_of(doc, sel, c)).collect();
-            cmd::edit::detach_on_slide(doc, sel, &mut copies);
-            cmd::edit::reid("edit.duplicate", doc, &mut copies)?;
-            for (c, b) in copies.iter_mut().zip(boxes) {
-                c.xfrm = Some(b);
-                c.ph = None;
-            }
-            let new_ids: Vec<ShapeId> = copies.iter().map(|c| c.id).collect();
-            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("duplicate", "no slide"))?;
-            shapes.extend(copies);
-            sel.shapes = new_ids;
-            Ok(())
-        })
-    }
-
     /// Smart guides: snap `r` edges/centres to the slide and other shapes. Returns the offset to
     /// apply and the guides to draw.
     pub(super) fn snap_rect(&self, r: Rect, exclude: &[ShapeId], tol: f64, enabled: bool) -> (Vec2, Vec<Guide>) {
