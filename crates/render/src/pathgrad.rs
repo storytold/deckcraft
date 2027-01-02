@@ -36,6 +36,19 @@ const MAX_EXTRA_QUADS: f64 = 200_000.0;
 /// Flattening tolerance of [`polygons`], in path units.
 const FLATTEN_TOLERANCE: f64 = 0.25;
 
+/// Largest extent, in path units, of a path [`polygons`] or `warp::warp_path` will flatten. Real
+/// slide geometry is far smaller (a 16:9 slide is 960 x 540 pt). `kurbo::flatten` subdivides a quad
+/// about `sqrt(extent / tolerance)` times in a loop no callback can stop, so a path from a hostile
+/// file (a control point at 1e300) would run for effectively ever; it is refused instead.
+const MAX_PATH_EXTENT: f64 = 1e6;
+
+/// Whether `path` stays within [`MAX_PATH_EXTENT`] on both axes. The control box holds every
+/// curve, so a huge control point cannot hide behind small endpoints.
+pub(crate) fn within_extent(path: &BezPath) -> bool {
+    let bb = path.control_box();
+    bb.is_finite() && bb.width().max(bb.height()) <= MAX_PATH_EXTENT
+}
+
 /// The edge budget for a `pw` x `ph` raster where each pixel tests every edge.
 pub(crate) fn edge_budget(pw: u32, ph: u32) -> usize {
     let pixels = u64::from(pw).saturating_mul(u64::from(ph)).max(1);
@@ -152,8 +165,11 @@ fn shape_position(outline: &[Vec<Point>], c: Point, p: Point) -> f64 {
 
 /// The outline flattened into closed polygons.
 pub fn polygons(path: &BezPath) -> Vec<Vec<Point>> {
+    if !within_extent(path) {
+        return Vec::new();
+    }
     // `kurbo::flatten` buffers all of a cubic's quads before calling back, and cannot be stopped
-    // once running, so bound the quads the cubics will make first (kurbo's own count: it splits
+    // once running, so bound the quads the curves will make first (kurbo's own count: it splits
     // cubics into quads at a tenth of the tolerance). An ordinary curve makes a few; only those
     // past the first of each count.
     let mut extra_quads = 0.0f64;
@@ -165,7 +181,17 @@ pub fn polygons(path: &BezPath) -> Vec<Vec<Point>> {
                 at = p;
                 start = p;
             }
-            PathEl::LineTo(p) | PathEl::QuadTo(_, p) => at = p,
+            PathEl::LineTo(p) => at = p,
+            PathEl::QuadTo(c, p) => {
+                // A quad subdivides about sqrt(|p0 - 2c + p2| / tolerance) times, each point
+                // emitted inside a loop the callback cannot stop: charge them like a cubic's quads.
+                let dd = at.to_vec2() - c.to_vec2() * 2.0 + p.to_vec2();
+                extra_quads += (dd.hypot() / (4.0 * FLATTEN_TOLERANCE)).sqrt().ceil().max(1.0) - 1.0;
+                if extra_quads.is_nan() || extra_quads > MAX_EXTRA_QUADS {
+                    return Vec::new();
+                }
+                at = p;
+            }
             PathEl::CurveTo(a, b, p) => {
                 let err = ((b.to_vec2() * 3.0 - p.to_vec2()) - (a.to_vec2() * 3.0 - at.to_vec2())).hypot2();
                 extra_quads += (err / (432.0 * (FLATTEN_TOLERANCE * 0.1).powi(2))).powf(1.0 / 6.0).ceil().max(1.0) - 1.0;
@@ -660,6 +686,38 @@ mod tests {
         q.curve_to((100.0, 0.0), (100.0, 100.0), (0.0, 100.0));
         q.close_path();
         assert_eq!(polygons(&q).len(), 1);
+    }
+
+    #[test]
+    fn huge_quads_are_refused_before_flattening() {
+        // kurbo's flatten subdivides a quad about sqrt(|p0 - 2c + p2| / tolerance) times in a loop
+        // the callback cannot stop: without the bound this ran ~1e150 iterations.
+        let mut p = BezPath::new();
+        p.move_to((0.0, 0.0));
+        p.quad_to((1e300, 1e300), (100.0, 0.0));
+        p.close_path();
+        assert!(polygons(&p).is_empty());
+        // A quad of ordinary size still flattens.
+        let mut q = BezPath::new();
+        q.move_to((0.0, 0.0));
+        q.quad_to((50.0, 100.0), (100.0, 0.0));
+        q.close_path();
+        assert_eq!(polygons(&q).len(), 1);
+    }
+
+    #[test]
+    fn many_large_quads_are_refused_by_the_pre_budget() {
+        // Within the extent bound, but each quad is ~1000 segments, so the budget (not the
+        // extent) has to refuse the path before kurbo emits them all.
+        let mut p = BezPath::new();
+        p.move_to((0.0, 0.0));
+        for _ in 0..200 {
+            p.quad_to((5e5, 5e5), (1e6, 0.0));
+            p.quad_to((5e5, -5e5), (0.0, 0.0));
+        }
+        p.close_path();
+        assert!(within_extent(&p));
+        assert!(polygons(&p).is_empty());
     }
 
     #[test]

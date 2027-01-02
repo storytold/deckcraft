@@ -138,6 +138,13 @@ pub(crate) fn run_effects(ctx: &Ctx, r: &RunProps, scale: f64) -> Option<RunEffe
     (shadow.is_some() || glow.is_some()).then_some(RunEffects { shadow, glow })
 }
 
+/// The character index that starts at byte offset `b`: `byte_of` lists each character's byte
+/// offset in order (the text's length last), so a binary search finds it without a per-character
+/// map from bytes to indices.
+pub(crate) fn char_at_byte(byte_of: &[usize], b: usize) -> Option<usize> {
+    byte_of.binary_search(&b).ok()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shape_cells(
     ctx: &Ctx,
@@ -154,18 +161,13 @@ fn shape_cells(
     // Byte offset of each character (and of the end).
     let mut byte_of: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     byte_of.push(text.len());
-    let char_at_byte: HashMap<usize, usize> = byte_of.iter().enumerate().map(|(i, b)| (*b, i)).collect();
     let style_rtl: Vec<bool> = styles.iter().map(|st| st.lang.as_deref().is_some_and(bidi::is_rtl_lang)).collect();
     let rtl_lang: Vec<bool> = char_style.iter().map(|&si| style_rtl.get(si).copied().unwrap_or(false)).collect();
     let levels = bidi::levels_lang(text, &chars, rtl, &rtl_lang);
     let scripts = script::resolve(&chars);
-    let mut boundary = vec![false; n];
     let mut graphemes: Vec<(usize, usize)> = Vec::new();
     for (b, g) in text.grapheme_indices(true) {
-        let Some(&i) = char_at_byte.get(&b) else { continue };
-        if let Some(x) = boundary.get_mut(i) {
-            *x = true;
-        }
+        let Some(i) = char_at_byte(&byte_of, b) else { continue };
         graphemes.push((i, i + g.chars().count()));
     }
     let face_index = |faces: &mut Vec<Arc<FontFace>>, f: &Arc<FontFace>| -> usize {
@@ -241,10 +243,16 @@ fn shape_cells(
             glyphs: vec![],
             adv: 0.0,
             head: i,
-            boundary: boundary.get(i).copied().unwrap_or(true),
+            boundary: false,
             upright: false,
         })
         .collect();
+    // A grapheme starts at each recorded start: the caret may stand there.
+    for &(a, _) in &graphemes {
+        if let Some(c) = cells.get_mut(a) {
+            c.boundary = true;
+        }
+    }
     // In East Asian vertical text, ideographs, kana, Hangul, full-width forms and the like stand
     // upright (a whole grapheme at a time); other text lies on its side.
     if vertical != Upright::None {
@@ -275,7 +283,7 @@ fn shape_cells(
     // Upright glyphs keep their horizontal forms: PowerPoint turns "、", "。" and "「" as they are
     // (no `vert` alternates).
     for (a, b) in items {
-        shape_item(&mut cells, styles, faces, text, &byte_of, &char_at_byte, a..b, scripts.get(a).and_then(|s| s.0), lang(a), upper(a));
+        shape_item(&mut cells, styles, faces, text, &byte_of, a..b, scripts.get(a).and_then(|s| s.0), lang(a), upper(a));
     }
     // Stacked text: each character takes one em down the line, centred across it (PowerPoint
     // stacks 18 pt Latin letters about 18 pt apart, a space only its own width).
@@ -385,7 +393,6 @@ fn shape_item(
     faces: &[Arc<FontFace>],
     text: &str,
     byte_of: &[usize],
-    char_at_byte: &HashMap<usize, usize>,
     range: std::ops::Range<usize>,
     script: Option<ScriptTag>,
     lang: Option<&str>,
@@ -416,13 +423,13 @@ fn shape_item(
         size / upem
     };
     // Cluster heads in this item, ascending; each cluster spans to the next head.
-    let mut heads: Vec<usize> = glyphs.iter().filter_map(|g| char_at_byte.get(&g.cluster).copied()).filter(|h| range.contains(h)).collect();
+    let mut heads: Vec<usize> = glyphs.iter().filter_map(|g| char_at_byte(byte_of, g.cluster)).filter(|h| range.contains(h)).collect();
     heads.sort_unstable();
     heads.dedup();
     let mut width: HashMap<usize, f64> = HashMap::new();
     let mut lig: HashMap<usize, (u32, usize)> = HashMap::new();
     for g in &glyphs {
-        let Some(&h) = char_at_byte.get(&g.cluster) else { continue };
+        let Some(h) = char_at_byte(byte_of, g.cluster) else { continue };
         let Some(cell) = cells.get_mut(h) else { continue };
         if matches!(cell.ch, '\t'..='\u{b}') {
             continue;

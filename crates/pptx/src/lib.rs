@@ -474,6 +474,13 @@ fn media_content_type<'a>(part: &str, declared: Option<&'a str>) -> &'a str {
     }
 }
 
+/// Targets in first-seen order, each kept once: several relationships to one part must not read
+/// and index it again.
+fn unique_targets(targets: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    targets.into_iter().filter(|t| seen.insert(t.clone())).collect()
+}
+
 fn apply_ole_vml_previews(
     pkg: &mut craft_opc::LazyPackage,
     types: &craft_opc::ContentTypes,
@@ -488,7 +495,7 @@ fn apply_ole_vml_previews(
         return;
     }
     let slide_rels = pkg.rels(slide_path).unwrap_or_default();
-    let vml_targets: Vec<String> = slide_rels.all("vmlDrawing").filter(|r| !r.external).map(|r| r.target.clone()).collect();
+    let vml_targets = unique_targets(slide_rels.all("vmlDrawing").filter(|r| !r.external).map(|r| r.target.clone()));
     if vml_targets.is_empty() {
         return;
     }
@@ -522,6 +529,17 @@ fn apply_ole_vml_previews(
         {
             *preview = Some(media_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod vml_target_dedupe_tests {
+    use super::unique_targets;
+
+    #[test]
+    fn repeated_relationships_to_one_vml_part_keep_one_target_in_first_seen_order() {
+        let targets = unique_targets(["a.vml", "b.vml", "a.vml", "a.vml", "c.vml"].map(String::from));
+        assert_eq!(targets, ["a.vml", "b.vml", "c.vml"]);
     }
 }
 

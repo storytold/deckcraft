@@ -2,8 +2,8 @@ use super::symbol::symbol_fallback_char;
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
     MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
-    caps_char, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve, shaping_features,
-    symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
+    caps_char, char_at_byte, covers_symbol, is_symbol_font, is_upright, layout, layout_scaled, map_symbol_bullet, measure_str, resolve,
+    shaping_features, symbol_char, symbol_font_char, symbol_font_draw, symbol_unicode, symbol_unicode_alts,
 };
 use deckcraft_model::Fill;
 use deckcraft_model::defaults;
@@ -2233,4 +2233,36 @@ fn serbian_runs_draw_the_fonts_serbian_forms() {
     let face = FontDb::global().face(&family, "Regular");
     assert_eq!(at(2), b(&face, "sr-Cyrl-RS"), "{family}: the Serbian б");
     assert_eq!(at(6), b(&face, "ru-RU"), "{family}: the Russian б");
+}
+
+#[test]
+fn the_byte_to_char_lookup_matches_a_map_for_multibyte_text() {
+    // Shaping finds each grapheme start and glyph cluster's character by binary search over the
+    // sorted byte offsets. On multibyte text (2-, 3- and 4-byte characters, a combining mark)
+    // it must answer exactly what the old byte-to-index map did: an index at a character's
+    // first byte, nothing inside a character and nothing past the end.
+    let text = "aé日😀e\u{301}ß";
+    let byte_of: Vec<usize> = text.char_indices().map(|(b, _)| b).chain([text.len()]).collect();
+    let old: std::collections::HashMap<usize, usize> = byte_of.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+    for b in 0..=text.len() + 2 {
+        assert_eq!(char_at_byte(&byte_of, b), old.get(&b).copied(), "byte {b}");
+    }
+}
+
+#[test]
+fn a_200k_character_run_shapes_without_panicking() {
+    // A long run used to hold a hash map over every byte on top of the char vector and cells;
+    // it must still shape completely, one cell and one glyph per character.
+    let text = "a".repeat(200_000);
+    let (p, mut sh) = setup(&text, 2000.0, 400.0);
+    let t = sh.text.as_mut().unwrap();
+    t.body.autofit = Some(AutoFit::None);
+    for para in &mut t.paragraphs {
+        para.props.bullet = Some(Bullet::None);
+    }
+    let l = lay(&p, &sh, 2000.0, 400.0);
+    let cells: usize = l.lines.iter().map(|li| li.end - li.start).sum();
+    assert_eq!(cells, 200_000, "every character is on a line");
+    assert_eq!(l.boundaries[0].len(), 200_001, "one boundary per character plus the end");
+    assert_eq!(l.runs.iter().map(|r| r.glyphs.len()).sum::<usize>(), 200_000, "one glyph per character");
 }

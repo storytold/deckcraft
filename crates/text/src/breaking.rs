@@ -98,26 +98,31 @@ pub(crate) fn break_opportunities(text: &str, latin_break: bool) -> (Vec<bool>, 
     let n = text.chars().count();
     let mut allowed = vec![false; n + 1];
     let mut mandatory = vec![false; n + 1];
-    let mut byte_to_char = std::collections::HashMap::new();
-    for (ci, (b, _)) in text.char_indices().enumerate() {
-        byte_to_char.insert(b, ci);
-    }
-    byte_to_char.insert(text.len(), n);
+    // `linebreaks` yields byte offsets in text order, at character boundaries, so walk the
+    // characters alongside it instead of building a byte-to-char map for the whole text.
+    let mut chars = text.char_indices().enumerate().peekable();
     for (b, op) in unicode_linebreak::linebreaks(text) {
-        if let Some(&ci) = byte_to_char.get(&b) {
-            if let Some(a) = allowed.get_mut(ci) {
-                *a = true;
-            }
-            if op == unicode_linebreak::BreakOpportunity::Mandatory
-                && let Some(m) = mandatory.get_mut(ci)
-            {
-                *m = true;
-            }
+        while chars.peek().is_some_and(|(_, (cb, _))| *cb < b) {
+            chars.next();
+        }
+        let ci = match chars.peek() {
+            Some(&(ci, (cb, _))) if cb == b => ci,
+            _ if b == text.len() => n,
+            _ => continue,
+        };
+        if let Some(a) = allowed.get_mut(ci) {
+            *a = true;
+        }
+        if op == unicode_linebreak::BreakOpportunity::Mandatory
+            && let Some(m) = mandatory.get_mut(ci)
+        {
+            *m = true;
         }
     }
-    let chars: Vec<char> = text.chars().collect();
-    for (i, w) in chars.windows(2).enumerate() {
-        let (prev, next) = (w[0], w[1]);
+    // One pass over the characters for the pairs (prev, next), without collecting them.
+    let mut prev: Option<char> = None;
+    for (i, next) in text.chars().enumerate() {
+        let Some(prev) = prev.replace(next) else { continue };
         // PowerPoint never breaks after a zero-width space, nor before an em dash (only after it).
         let keep = if (is_hangul(prev) && is_hangul(next)) || prev == '\u{200B}' || next == '\u{2014}' || is_cj_nonstarter(next) {
             false
@@ -125,8 +130,8 @@ pub(crate) fn break_opportunities(text: &str, latin_break: bool) -> (Vec<bool>, 
             latin_break || !matches!(prev, '/' | '\\' | '?' | '!' | '}' | '+') || !is_word_char(next)
         };
         if !keep
-            && !mandatory.get(i + 1).copied().unwrap_or(false)
-            && let Some(a) = allowed.get_mut(i + 1)
+            && !mandatory.get(i).copied().unwrap_or(false)
+            && let Some(a) = allowed.get_mut(i)
         {
             *a = false;
         }
