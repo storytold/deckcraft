@@ -23,8 +23,7 @@ const MAX_JOURNAL: usize = 10_000;
 /// Mean wall time per frame, generous for slow CI machines (the test profile is optimized).
 const MAX_MEAN_FRAME: Duration = Duration::from_millis(250);
 
-/// RSS growth allowed between the warmed-up start and the end of a soak; generous because
-/// `cargo test` threads share the process.
+/// RSS growth allowed between the warmed-up start and the end of an isolated soak.
 const MAX_RSS_GROWTH: u64 = 256 << 20;
 
 /// Physical memory in use, in bytes: the resident set size on Linux and macOS, the working set on
@@ -207,19 +206,59 @@ fn soak(seed: u64, steps: usize) {
     }
 }
 
+/// nextest already gives each test its own process. The plain test harness shares
+/// a process with other tests, so re-run exactly this entry point before sampling RSS.
+fn run_isolated(test: &str, run: impl FnOnce()) {
+    const MARKER: &str = "DECKCRAFT_UI_SOAK_ALONE";
+    const COMPLETE: &str = "DeckCraft isolated UI soak completed";
+    if std::env::var_os(MARKER).as_deref() == Some(std::ffi::OsStr::new(test)) {
+        run();
+        eprintln!("{COMPLETE}");
+        return;
+    }
+    if std::env::var_os("NEXTEST").is_some() {
+        run();
+        return;
+    }
+
+    let module = module_path!().split_once("::").map_or(module_path!(), |(_, path)| path);
+    let child = std::process::Command::new(std::env::current_exe().expect("UI soak test binary path"))
+        .args(["--exact", &format!("{module}::{test}"), "--include-ignored", "--test-threads=1", "--nocapture"])
+        .env(MARKER, test)
+        .output()
+        .expect("run the UI soak in its own process");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    // A libtest filter that finds zero tests still exits successfully.
+    assert!(
+        child.status.success() && stderr.lines().any(|line| line == COMPLETE),
+        "UI soak {test} did not complete in its own process:\n{stdout}\n{stderr}"
+    );
+
+    // Keep successful diagnostics visible with --nocapture or --show-output.
+    print!("{stdout}");
+    for line in stderr.lines().filter(|line| *line != COMPLETE) {
+        eprintln!("{line}");
+    }
+}
+
 fn env(name: &str, default: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
 #[test]
 fn ui_soak_random_input_keeps_the_app_sound() {
-    for seed in [3, 0xC0FFEE] {
-        soak(seed, env("DECKCRAFT_UI_SOAK_STEPS", 150) as usize);
-    }
+    run_isolated("ui_soak_random_input_keeps_the_app_sound", || {
+        for seed in [3, 0xC0FFEE] {
+            soak(seed, env("DECKCRAFT_UI_SOAK_STEPS", 150) as usize);
+        }
+    });
 }
 
 #[test]
 #[ignore = "long UI soak; set DECKCRAFT_UI_SOAK_STEPS"]
 fn ui_soak_long() {
-    soak(env("DECKCRAFT_UI_SOAK_SEED", 0x5EED), env("DECKCRAFT_UI_SOAK_STEPS", 3000) as usize);
+    run_isolated("ui_soak_long", || {
+        soak(env("DECKCRAFT_UI_SOAK_SEED", 0x5EED), env("DECKCRAFT_UI_SOAK_STEPS", 3000) as usize);
+    });
 }
