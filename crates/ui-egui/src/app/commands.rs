@@ -211,6 +211,7 @@ impl SlideApp {
                 self.ui.brightness = if on { crate::Brightness::Dark } else { crate::Brightness::Light };
             }
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
+            "view.fullscreen" => self.pending_fullscreen = true,
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
                 if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
