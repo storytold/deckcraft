@@ -172,6 +172,19 @@ pub struct HistoryEntry {
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryMark {
+    pub(crate) id: u64,
+    /// `dropped + undo.len()` when the mark was recorded.
+    pub(crate) at: u64,
+    pub(crate) doc: Arc<Presentation>,
+    pub(crate) selection: Selection,
+    pub(crate) vertex_kind: Option<(ShapeId, usize, usize, String)>,
+    /// Label of the first step after the mark if that step was evicted before squashing.
+    pub(crate) first_label: Option<String>,
+    pub(crate) stale: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct History {
     pub undo: Vec<HistoryEntry>,
@@ -183,6 +196,41 @@ pub struct History {
     /// Estimated bytes each undo step keeps that the document after it doesn't share, by the
     /// step's document address.
     pub costs: std::collections::HashMap<usize, usize>,
+    /// Undo steps evicted from the front of `undo` (or rebased by `history.squash`).
+    pub(crate) dropped: u64,
+    marks: Vec<HistoryMark>,
+}
+
+impl History {
+    pub(crate) fn cursor(&self) -> u64 {
+        self.dropped.saturating_add(self.undo.len() as u64)
+    }
+
+    pub(crate) fn drop_front(&mut self, count: usize) {
+        let count = count.min(self.undo.len());
+        if count == 0 {
+            return;
+        }
+        for m in &mut self.marks {
+            if !m.stale && m.first_label.is_none() && m.at >= self.dropped {
+                let offset = m.at - self.dropped;
+                if let Some(entry) = usize::try_from(offset).ok().filter(|&i| i < count).and_then(|i| self.undo.get(i)) {
+                    m.first_label = Some(entry.label.clone());
+                }
+            }
+        }
+        self.undo.drain(..count);
+        self.dropped = self.dropped.saturating_add(count as u64);
+    }
+
+    pub(crate) fn mark_stale_after_undo(&mut self) {
+        let at = self.cursor();
+        for m in &mut self.marks {
+            if at < m.at {
+                m.stale = true;
+            }
+        }
+    }
 }
 
 /// A live pointer interaction: the document before it began (one undo step at the end).
@@ -517,6 +565,7 @@ struct TextEditSession {
     before: Arc<DocState>,
     latest: Arc<Presentation>,
     journal_start: usize,
+    mark_start: u64,
 }
 
 pub struct Session {
@@ -555,6 +604,7 @@ pub struct Session {
     /// Compositions the application settled itself (see [`Session::composition_settles`]).
     composition_settles: u64,
     active_generation: u64,
+    next_history_mark: u64,
     text_edit_session: Option<TextEditSession>,
 }
 
@@ -591,6 +641,7 @@ impl Session {
             next_loaded: 0,
             composition_settles: 0,
             active_generation: 0,
+            next_history_mark: 0,
             text_edit_session: None,
         }
     }
@@ -670,6 +721,7 @@ impl Session {
             for st in &mut self.docs {
                 st.notes_run = None;
                 st.notes_before = None;
+                st.history.marks.clear();
             }
         }
     }
@@ -1047,7 +1099,7 @@ pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {
     h.undo.push(e);
     h.redo.clear();
     if h.undo.len() > h.limit.max(1) {
-        h.undo.remove(0);
+        h.drop_front(1);
     }
     // Memory too: drop the oldest steps while the kept ones pass the budget (the newest always
     // stays, however big). A deck-wide edit keeps a copy of every slide, so 500 of them on a big
@@ -1061,7 +1113,7 @@ pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {
         drop += 1;
     }
     if drop > 0 {
-        h.undo.drain(..drop);
+        h.drop_front(drop);
     }
     // Costs of steps that are gone (dropped, or redo steps cleared above).
     if h.costs.len() > h.undo.len() + 16 {
@@ -1148,8 +1200,19 @@ impl Session {
             before.doc = composition.before;
             before.selection = composition.before_selection;
         }
-        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len() });
+        let mark_start = self.next_history_mark;
+        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len(), mark_start });
         Ok(())
+    }
+
+    /// Removes a released history mark from the active text-edit cancellation snapshot without
+    /// discarding the cancellation boundary itself.
+    pub(crate) fn release_mark_from_text_boundary(&mut self, id: u64) {
+        if self.text_boundary_matches()
+            && let Some(boundary) = self.text_edit_session.as_mut()
+        {
+            Arc::make_mut(&mut boundary.before).history.marks.retain(|m| m.id != id);
+        }
     }
 }
 
@@ -1171,9 +1234,26 @@ impl Session {
         }
         let st = self.doc_mut()?;
         if !Arc::ptr_eq(&st.doc, &boundary.before.doc) {
+            let current_marks = std::mem::take(&mut st.history.marks);
             st.doc = boundary.before.doc.clone();
             st.selection = boundary.before.selection.clone();
             st.history = boundary.before.history.clone();
+            // Do not resurrect marks that were evicted by MAX_HISTORY_MARKS during the canceled edit.
+            st.history.marks.retain(|x| current_marks.iter().any(|c| c.id == x.id));
+            let restored_cursor = st.history.cursor();
+            for mut m in current_marks {
+                if m.id > boundary.mark_start {
+                    if st.history.marks.len() >= cmd::history::MAX_HISTORY_MARKS {
+                        let drop = st.history.marks.iter().position(|x| x.stale).unwrap_or(0);
+                        st.history.marks.remove(drop);
+                    }
+                    if !m.stale && m.at == restored_cursor {
+                        m.first_label = None;
+                    }
+                    st.history.marks.push(m);
+                }
+            }
+            st.history.mark_stale_after_undo();
             st.composition = boundary.before.composition.clone();
             st.auto_list = boundary.before.auto_list.clone();
             st.notes_run = None;
