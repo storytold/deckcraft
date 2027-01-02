@@ -81,6 +81,9 @@ pub(super) fn chart_type_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 || c.series.len() == 1 && c.vary_colors;
         if matches!(k, ChartType::Waterfall | ChartType::Histogram | ChartType::Pareto | ChartType::BoxWhisker) {
             c.gridlines = true;
+            if matches!(c.gridlines_line.as_ref().and_then(|l| l.fill.as_ref()), Some(deckcraft_model::style::Fill::None)) {
+                c.gridlines_line = None;
+            }
         }
         c.raw = None;
         Ok(())
@@ -212,6 +215,9 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(v) = bool_param(p, "gridlines") {
             c.gridlines = v;
+            if v && matches!(c.gridlines_line.as_ref().and_then(|l| l.fill.as_ref()), Some(deckcraft_model::style::Fill::None)) {
+                c.gridlines_line = None;
+            }
         }
         if let Some(v) = str_param(p, "palette") {
             c.palette = v.to_string();

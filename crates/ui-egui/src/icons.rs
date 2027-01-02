@@ -16,18 +16,25 @@ use craft::ui::primitives::{AppIcons, register_app_icons};
 use egui::Color32;
 
 /// Accent blue.
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const BLUE: Color32 = Color32::from_rgb(0x2E, 0x6F, 0xD8);
 /// Accent orange.
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const ORANGE: Color32 = Color32::from_rgb(0xF2, 0x6B, 0x1D);
 /// Accent green.
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const GREEN: Color32 = Color32::from_rgb(0x2E, 0xA3, 0x6F);
 /// Accent purple.
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const PURPLE: Color32 = Color32::from_rgb(0x8A, 0x5C, 0xD8);
 /// Accent red.
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const RED: Color32 = Color32::from_rgb(0xD8, 0x3F, 0x6B);
 /// Accent gold.
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const GOLD: Color32 = Color32::from_rgb(0xE3, 0xB2, 0x1C);
 /// Fixed dark ink used for marks drawn on top of gold fills (readable in both themes).
+#[expect(clippy::disallowed_methods, reason = "icon art: the fixed colours of DeckCraft's multicolour icons")]
 const DARK: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
 
 macro_rules! icons {

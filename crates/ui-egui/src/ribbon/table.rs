@@ -97,6 +97,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     }
     row.group(RibbonGroup::new("table.shading", "Shading", Icon::Shading.id().into()), |ui| {
         let accent = app.color_scheme().get(deckcraft_color::SchemeSlot::Accent1);
+        #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
         let accent = Color32::from_rgb(accent.r, accent.g, accent.b);
         // A small swatch split on the group's top row, as the font colour's.
         Stack::new().show(ui, |ui, _| {
@@ -208,6 +209,7 @@ fn paint_table_style(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraf
         _ => deckcraft_color::SchemeSlot::Accent1,
     };
     let accent = sc.get(slot);
+    #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
     let a = Color32::from_rgb(accent.r, accent.g, accent.b);
     let kind = id.split('-').next().unwrap_or("");
     cx.with_draw(|d| {

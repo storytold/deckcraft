@@ -1388,6 +1388,54 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
+fn primary_val_ax(pa: &craft_xml::El) -> Option<&craft_xml::El> {
+    use std::collections::HashMap;
+    fn ax_id(ax: &craft_xml::El) -> Option<&str> {
+        ax.child(craft_xml::Local("axId")).and_then(|c| c.attr_local("val"))
+    }
+    fn is_vertical(ax: &craft_xml::El) -> bool {
+        matches!(ax.child(craft_xml::Local("axPos")).and_then(|c| c.attr_local("val")), Some("l" | "r"))
+    }
+    fn secondary_placed(ax: &craft_xml::El) -> bool {
+        ax.child(craft_xml::Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max")
+            || matches!(ax.child(craft_xml::Local("axPos")).and_then(|c| c.attr_local("val")), Some("r" | "t"))
+    }
+    let val_map: HashMap<&str, bool> = pa.children(craft_xml::Local("valAx")).filter_map(|a| Some((ax_id(a)?, is_vertical(a)))).collect();
+    let val_axes_by_id: HashMap<&str, &craft_xml::El> = pa.children(craft_xml::Local("valAx")).filter_map(|a| Some((ax_id(a)?, a))).collect();
+    let used: Vec<&str> = pa
+        .elements()
+        .filter(|g| g.local().ends_with("Chart"))
+        .filter_map(|g| {
+            let ids: Vec<(&str, bool)> = g
+                .children(craft_xml::Local("axId"))
+                .filter_map(|a| a.attr_local("val"))
+                .filter_map(|id| val_map.get(id).copied().map(|v| (id, v)))
+                .collect();
+            ids.iter().find(|(_, vertical)| *vertical).or(ids.first()).map(|(id, _)| *id)
+        })
+        .collect();
+    let primary_id = used.iter().copied().find(|id| val_axes_by_id.get(id).is_some_and(|a| !secondary_placed(a))).or_else(|| used.first().copied());
+    primary_id
+        .and_then(|id| val_axes_by_id.get(id).copied())
+        .or_else(|| pa.children(craft_xml::Local("valAx")).find(|a| is_vertical(a)))
+        .or_else(|| pa.children(craft_xml::Local("valAx")).last())
+}
+
+fn read_major_gridlines_line(raw: &str) -> Option<dm_style::Line> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let pa = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")])?;
+    let val_ax = primary_val_ax(pa)?;
+    let ln = val_ax.path(&[craft_xml::Local("majorGridlines"), craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
+    let mut line = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
+    // Leave fill unset instead of defaulting to black when a solidFill color cannot be read.
+    if let Some(solid) = ln.child(craft_xml::Local("solidFill"))
+        && craft_drawingml::read::color(solid).is_none()
+    {
+        line.fill = None;
+    }
+    Some(line)
+}
+
 fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
     let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
     let ln = root.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
@@ -1411,6 +1459,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         title_size: c.title_size,
         data_labels: c.data_labels,
         gridlines: c.gridlines,
+        gridlines_line: None,
         minor_gridlines: c.minor_gridlines,
         axis_titles: c.axis_titles,
         style: c.style,
@@ -1448,6 +1497,9 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     };
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
+        // `gridlines = false` already represents `<a:noFill/>` (and `raw` preserves it for round-trips),
+        // so keeping `Fill::None` in `gridlines_line` would leave gridlines hidden after toggling them back on.
+        out.gridlines_line = read_major_gridlines_line(raw).filter(|l| !matches!(l.fill, Some(dm_style::Fill::None)));
         out.chart_line = read_chart_line(raw);
     }
     out

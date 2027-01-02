@@ -246,6 +246,7 @@ impl TextColor {
 }
 
 fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
+    #[expect(clippy::disallowed_methods, reason = "document content: the font colour a new deck's button applies")]
     let (key, label, command, icon, color, none) = match target {
         TextColor::Highlight => (HIGHLIGHT_KEY, "Text Highlight Color", "format.highlight", Icon::Highlight, Color32::YELLOW, Some(tl!("No Color"))),
         TextColor::Font => (FONT_COLOR_KEY, "Font Color", "format.color", Icon::FontColor, Color32::from_rgb(0xC0, 0, 0), None),

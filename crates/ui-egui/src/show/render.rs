@@ -14,6 +14,7 @@ fn over(back: &deckcraft_render::Image, top: &deckcraft_render::Image) -> egui::
     if back.width != top.width || back.height != top.height || back.pixels.len() != top.pixels.len() {
         return crate::textures::to_color_image(top, false);
     }
+    #[expect(clippy::disallowed_methods, reason = "slide pixels blended for a transition, not chrome")]
     let px = back
         .pixels
         .as_chunks::<4>()
@@ -189,6 +190,7 @@ pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, col
     let (verts, tris) = deckcraft_anim::layer_mesh(l);
     for v in &verts {
         let a = if v.a.is_finite() { v.a.clamp(0.0, 1.0) } else { 0.0 };
+        #[expect(clippy::disallowed_methods, reason = "a slide layer's own opacity, not chrome")]
         let col = if tex.is_some() { Color32::from_white_alpha((a * 255.0).round() as u8) } else { color.gamma_multiply(a as f32) };
         let p = pos2(rect.min.x + v.pos[0] as f32 * rect.width(), rect.min.y + v.pos[1] as f32 * rect.height());
         m.vertices.push(egui::epaint::Vertex { pos: p, uv: pos2(v.uv[0] as f32, v.uv[1] as f32), color: col });

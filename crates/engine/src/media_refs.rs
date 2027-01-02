@@ -137,6 +137,7 @@ macro_rules! walkers {
                     fill(x, f);
                 }
             }
+            opt_line(&$($m)? c.gridlines_line, f);
             opt_fill(&$($m)? c.plot_fill, f);
             opt_fill(&$($m)? c.chart_fill, f);
             opt_line(&$($m)? c.chart_line, f);
