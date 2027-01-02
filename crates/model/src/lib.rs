@@ -354,7 +354,7 @@ pub struct Shape {
     pub text: Option<TextBody>,
     pub hidden: bool,
     pub locked: bool,
-    /// Text box (`txBox="1"`): no fill, autosize, wrap off by default.
+    /// Text box (`txBox="1"`): no fill, wrap off by default.
     pub text_box: bool,
     /// Alt text.
     pub descr: String,

@@ -106,6 +106,7 @@ fn show_tiles(app: &mut SlideApp, ui: &mut Ui, label: &'static str, tiles: &[New
             Some(theme) => crate::ribbon::paint_theme_tile(cx, rect, theme),
             None => {
                 // The thumbnail depicts document paper, independently of the interface theme.
+                #[expect(clippy::disallowed_methods, reason = "the thumbnail depicts document paper, the same in every theme")]
                 cx.data_shapes([
                     egui::Shape::rect_filled(rect, 0.0, egui::Color32::WHITE),
                     egui::Shape::rect_stroke(rect, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(200)), egui::StrokeKind::Inside),
