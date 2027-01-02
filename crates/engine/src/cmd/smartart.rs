@@ -737,6 +737,43 @@ mod tests {
     }
 
     #[test]
+    fn an_unmoved_box_at_another_nodes_place_makes_the_pairing_a_guess() -> Result<()> {
+        for (kind, moved) in [("process", false), ("blockList", false), ("blockList", true)] {
+            // One box deleted and another duplicated: as many boxes as before, ids in order.
+            let (mut s, gid) = graphic(kind, &["Ann", "Bo", "Cy"])?;
+            let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+            let (ann, bo, cy) = (first(&s, "Ann")?, first(&s, "Bo")?, first(&s, "Cy")?);
+            s.execute("edit.duplicate", &json!({"ids": [bo.0]}))?;
+            s.execute("edit.delete", &json!({"ids": [ann.0]}))?;
+            if moved {
+                nudge(&mut s, gid, cy)?;
+            }
+            s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+            assert_eq!(outline(&mut s, gid, "text")?, ["Ann", "Bo", "Cy"], "{kind}, moved: {moved}");
+        }
+        // Copied by an earlier version after a restack: new ids in stacking order, then a box moved.
+        let (mut s, gid) = graphic("blockList", &["Ann", "Bo", "Cy"])?;
+        let ann = boxes(&s, gid, "Ann")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        s.execute("arrange.bringToFront", &json!({"ids": [ann.0]}))?;
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("no group".into())) };
+            let mut ids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
+            ids.sort_unstable();
+            for (c, i) in children.iter_mut().zip(ids) {
+                c.id = ShapeId(i);
+            }
+            Ok(())
+        })?;
+        let bo = boxes(&s, gid, "Bo")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        nudge(&mut s, gid, bo)?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(outline(&mut s, gid, "text")?, ["Ann", "Bo", "Cy"]);
+        Ok(())
+    }
+
+    #[test]
     fn a_job_title_typed_where_the_pairing_is_a_guess_renames_no_other_node() -> Result<()> {
         let (mut s, gid) = graphic("nameTitleOrgChart", &["Root", "Ann", "Bo"])?;
         for (i, title) in [(1, "Lead"), (2, "Ops")] {
