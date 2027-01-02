@@ -1,6 +1,6 @@
 //! Workspace tooling: `cargo xtask <command>`.
 //!
-//! Pure Rust (std + serde_json). External tools (`cargo`, `curl`, `tar`) are
+//! Pure Rust (std, serde_json and the suite's design checker). External tools (`cargo`, `curl`, `tar`) are
 //! invoked through `std::process::Command`.
 
 mod assets;
@@ -11,6 +11,7 @@ mod parity;
 mod pdf_deps;
 mod stats;
 mod version;
+mod widgets;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -24,13 +25,16 @@ commands:
   layers          enforce the crate dependency layering (plan/architecture.md §3)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates (one call)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
-  ci              fmt --check, pdf-deps, clippy -D warnings, test, doctest, assets, layers, wasm
+  ci              fmt --check, pdf-deps, clippy -D warnings, test, doctest, assets, layers, widgets, wasm
                   (stops at first failure)
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   bench [--save] [DECK...]
                   time open, render, save and export of the sample (and DECKs) in release, and
                   compare with docs/benchmarks/baseline.json (--save writes it)
   parity          recompute the PowerPoint feature-parity summary in docs/parity-checklist.md
+  widgets [--write|--list]
+                  check that clippy.toml carries the suite's stock-widget bans and that design-lint
+                  findings stay at design-lint.baseline.toml (--list prints them, --write records them)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
 ";
@@ -49,6 +53,7 @@ fn main() -> ExitCode {
         Some("parity") => parity::run(&root()),
         Some("bench") => bench::run(&root(), &rest),
         Some("ico") => ico::run(&rest),
+        Some("widgets") => widgets::run(&root(), rest.first().copied()),
         Some("version") => version::run(&root(), &rest),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
@@ -210,6 +215,7 @@ fn cmd_ci() -> Result<(), String> {
         ("doctest", Box::new(cmd_doctest)),
         ("assets", Box::new(|| assets::run(&root()))),
         ("layers", Box::new(cmd_layers)),
+        ("widgets", Box::new(|| widgets::run(&root(), None))),
         ("wasm", Box::new(cmd_wasm)),
     ];
     let mut done = Vec::new();

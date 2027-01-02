@@ -7,8 +7,12 @@ use craft::ui::runtime::env::Env;
 use deckcraft_model::style::Effects;
 use egui::{Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::preset_grid::preset_grid;
+use super::preset_grid::framed_preset_grid;
 use crate::theme::Tokens;
+
+#[cfg(test)]
+#[path = "effect_preset_cards_tests.rs"]
+mod card_tests;
 
 craft::ui::words! {
     /// Names and radius templates of the effect preset collections.
@@ -62,12 +66,13 @@ pub(super) fn shadow_preset_id(fx: &Effects) -> &'static str {
 pub(super) fn shadow_row(ui: &mut Ui, current: &str) -> Option<&'static str> {
     let words = Env::of(ui).words::<PresetWords>();
     let presets: Vec<_> = SHADOWS.iter().map(|&(id, label)| (id, Word::plain(label).into())).collect();
-    preset_grid(
+    framed_preset_grid(
         ui,
         words.shadow.as_str(),
         &presets,
         SHADOWS.iter().find(|(id, _)| *id == current).map(|(id, _)| *id),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, id| paint_shadow(&cx.painter, rect, id),
     )
 }
@@ -84,12 +89,13 @@ pub(super) fn glow_row(ui: &mut Ui, current: f64) -> Option<f64> {
             (at, label)
         })
         .collect();
-    preset_grid(
+    framed_preset_grid(
         ui,
         words.glow.as_str(),
         &presets,
         radii.iter().position(|&r| r == current),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, &at| paint_glow(&cx.painter, rect, radii[at]),
     )
     .map(|at| radii[at])
@@ -106,12 +112,13 @@ pub(super) fn soft_edge_row(ui: &mut Ui, current: f64) -> Option<f64> {
             (at, label)
         })
         .collect();
-    preset_grid(
+    framed_preset_grid(
         ui,
         words.soft_edges.as_str(),
         &presets,
         SOFT_EDGES.iter().position(|&r| r == current),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, &at| paint_soft(&cx.painter, rect, SOFT_EDGES[at]),
     )
     .map(|at| SOFT_EDGES[at])
@@ -127,6 +134,7 @@ fn card_fill(p: &Painter, r: Rect) {
 }
 
 /// `layers` rounded rects growing from `r` by up to `spread`, each faint, so the edge falls off.
+#[expect(clippy::disallowed_methods, reason = "preview art: the halo fades the colour it is given")]
 fn halo(p: &Painter, r: Rect, spread: f32, color: Color32, layers: u32) {
     for i in (1..=layers).rev() {
         let k = i as f32 / layers as f32;
@@ -139,6 +147,7 @@ fn halo(p: &Painter, r: Rect, spread: f32, color: Color32, layers: u32) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "preview art: the sample shadow's ink, the same in every theme")]
 fn paint_shadow(p: &Painter, tile: Rect, id: &str) {
     let r = card(tile);
     let ink = Color32::from_rgba_unmultiplied(0, 0, 0, 120);
@@ -182,6 +191,7 @@ fn paint_glow(p: &Painter, tile: Rect, radius: f64) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "preview art: the feather fades the colour it is given")]
 fn paint_soft(p: &Painter, tile: Rect, radius: f64) {
     let t = Tokens::get(p.ctx());
     let r = card(tile).expand(2.0);

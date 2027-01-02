@@ -10,7 +10,7 @@ use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
 use craft::settings::Location;
 use craft::ui::runtime::InstallSpec;
 use craft::ui::runtime::env::SystemReader;
-use craft::web_host::link::role_token;
+use craft::web_host::{Mode, link::role_token};
 use craft::window::policy::Frame;
 use craft::window::system::SystemWindows;
 use deckcraft_ui_egui::{Platform, SlideApp};
@@ -29,21 +29,35 @@ pub fn start() {
             log::error!("no document");
             return;
         };
-        let Some(canvas) = document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
-            log::error!("missing <canvas id=\"{CANVAS_ID}\">");
-            return;
-        };
+        let canvas = document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok());
         // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing DeckCraft,
         // opens presentations in it and stores what it saves (`host`); `data-host="page"` on the
         // canvas opts a page in that runs DeckCraft in its own document. The presenter popup is
         // never the framed page.
         let hash = web_sys::window().and_then(|window| window.location().hash().ok()).unwrap_or_default();
         let hosted = role_token(&hash).is_none();
-        let bridge = if hosted { crate::host::Bridge::detect(&canvas) } else { None };
+        // Connected before the canvas check, so a page that hosts DeckCraft hears of a missing
+        // canvas. `Host::connect` reads `data-host` from the element it is given; without a canvas,
+        // the document's root stands in (a `?host=parent` page needs no attribute).
+        let host_element = canvas.as_ref().map(|c| -> web_sys::Element { c.clone().into() }).or_else(|| document.document_element());
+        let bridge = if hosted { host_element.as_ref().and_then(crate::host::Bridge::detect) } else { None };
+        let Some(canvas) = canvas else {
+            log::error!("missing <canvas id=\"{CANVAS_ID}\">");
+            if let Some(bridge) = &bridge {
+                bridge.post_failed(&format!("missing <canvas id=\"{CANVAS_ID}\">"));
+            }
+            return;
+        };
         if hosted && bridge.is_none() && query_param("host").as_deref() == Some("parent") {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
         }
+        if hosted && bridge.is_none() && query_param("host_origin").is_some() {
+            log::warn!("?host_origin= is not supported by this build's host bridge (same-origin parents only); saves download instead");
+        }
+        let presenter_disabled =
+            bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
         let app_bridge = bridge.clone();
+        let hide_about_community_link = query_flag("embedded");
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -69,7 +83,7 @@ pub fn start() {
                     }
                     let wake = cc.egui_ctx.clone();
                     let files = BrowserFiles::new(move || wake.request_repaint());
-                    let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
+                    let files = if app_bridge.is_some() { files.page_saves(crate::host::page_save) } else { files };
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
                         .i18n(deckcraft_ui_egui::i18n::host_i18n())
@@ -90,7 +104,15 @@ pub fn start() {
                         bridge.listen(cc.egui_ctx.clone());
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
-                    app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
+                    app.services.presenter = if presenter_disabled {
+                        app.disable_presenter_view();
+                        None
+                    } else {
+                        crate::presenter::opener(&cc.egui_ctx)
+                    };
+                    if hide_about_community_link {
+                        app.hide_about_community_link();
+                    }
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -158,6 +180,18 @@ fn query_has(key: &str) -> bool {
     web_sys::UrlSearchParams::new_with_str(&query()).is_ok_and(|q| q.has(key))
 }
 
+/// PdfCraft-compatible flag: present values are enabled except exact `0` and lowercase `false`.
+fn query_flag(key: &str) -> bool {
+    query_flag_in(&query(), key)
+}
+
+fn query_flag_in(search: &str, key: &str) -> bool {
+    web_sys::UrlSearchParams::new_with_str(search).is_ok_and(|q| {
+        let first_value = q.has(key).then(|| q.get(key)).flatten();
+        crate::query_flag::first_value_enables(first_value.as_deref())
+    })
+}
+
 /// Opens the embedding page's files before app logic and reports dirtiness afterwards.
 struct WebShell {
     app: SlideApp,
@@ -168,10 +202,12 @@ struct WebShell {
 }
 
 impl eframe::App for WebShell {
-    /// Delegate one eframe logic pass to the wrapped application, opening the files the parent
-    /// page sent first and telling it about unsaved changes after.
+    /// Delegate one eframe logic pass to the wrapped application: first the page's save
+    /// confirmations and the files it sent are applied, then the app runs, then unsaved changes are
+    /// reported to the page.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(bridge) = &self.bridge {
+            bridge.sync_saves(&mut self.app, ctx);
             bridge.open_files(&mut self.app);
         }
         self.app.logic(ctx);
@@ -222,21 +258,104 @@ mod wasm_smoke_tests {
 
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
-    // Run with wasm-bindgen-test-runner in a real browser. wasm panic=abort means a panic here
-    // would stop the test process; the hostile requests below must return Results instead.
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn malformed_commands_return_errors_and_the_session_remains_usable() {
+    /// Remove the test's installed global even when a check returns an error.
+    struct InstalledApi;
+
+    impl Drop for InstalledApi {
+        fn drop(&mut self) {
+            let _ = js_sys::Reflect::delete_property(&js_sys::global(), &wasm_bindgen::JsValue::from_str("deckcraft"));
+        }
+    }
+
+    async fn exercise_browser_commands() -> Result<(), wasm_bindgen::JsValue> {
+        use craft::automation::control::{ControlChannel, result_reply};
+        use wasm_bindgen::{JsCast as _, JsValue};
+        use wasm_bindgen_futures::JsFuture;
+
+        let global = js_sys::global();
+        let name = JsValue::from_str("deckcraft");
+        if js_sys::Reflect::has(&global, &name)? {
+            return Err(JsValue::from_str("window.deckcraft already exists"));
+        }
+        let requests = super::super::api::install(egui::Context::default());
+        let _installed = InstalledApi;
+        let mut channel = ControlChannel::new(requests);
+        let api = js_sys::Reflect::get(&global, &name)?;
+        let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
         let mut session = Session::new();
 
-        assert!(session.execute("file.new", &serde_json::json!({})).is_ok(), "a presentation must be active before shape commands");
+        for (command, params, succeeds) in [
+            ("file.new", serde_json::json!({}), true),
+            ("font.add", serde_json::json!({"data": "AAAA"}), false),
+            ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
+            ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
+        ] {
+            let params_js = js_sys::JSON::parse(&params.to_string())?;
+            let promise = execute.call2(&api, &JsValue::from_str(command), &params_js)?.dyn_into::<js_sys::Promise>()?;
+            // The exported function schedules its request in a microtask. Check the real
+            // queue before awaiting the promise so a missing dispatch cannot hang the test.
+            JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
+            if request.method != "engine.execute" || request.params != serde_json::json!({"command": command, "params": params}) {
+                return Err(JsValue::from_str("unexpected browser control request"));
+            }
+            let queued_command =
+                request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing queued command"))?;
+            let queued_params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing queued params"))?;
+            let result = session.execute(queued_command, queued_params).map_err(|e| e.to_string());
+            let reply = result_reply(result);
+            let expected = reply.get("result").cloned();
+            let error = reply.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
+            if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(succeeds) {
+                return Err(JsValue::from_str("unexpected command outcome"));
+            }
+            request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            match (JsFuture::from(promise).await, succeeds) {
+                (Ok(value), true) => {
+                    let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
+                    if actual != expected {
+                        return Err(JsValue::from_str("browser resolved with a different result"));
+                    }
+                }
+                (Err(value), false) => {
+                    let message = value.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
+                    if message != error {
+                        return Err(JsValue::from_str("browser rejected with a different error"));
+                    }
+                }
+                _ => return Err(JsValue::from_str("unexpected browser promise outcome")),
+            }
+        }
+        if channel.next_request().is_some() {
+            return Err(JsValue::from_str("unexpected extra browser request"));
+        }
+        Ok(())
+    }
 
-        let bad_font = session.execute("font.add", &serde_json::json!({"data": "AAAA"}));
-        assert!(bad_font.is_err(), "invalid font data must return an error");
+    // Run in a real browser. Malformed commands must reject without stopping the
+    // session, and a later valid command must still resolve.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let result = exercise_browser_commands().await;
+        assert!(result.is_ok(), "browser execute smoke failed: {result:?}");
+    }
 
-        let bad_geometry = session.execute("shape.insert", &serde_json::json!({"preset": "not-a-shape"}));
-        assert!(bad_geometry.is_err(), "unknown geometry must return an error");
-
-        let valid = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}));
-        assert!(valid.is_ok(), "a valid command must still work after malformed requests");
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn embedded_flag_matches_pdfcraft_query_semantics() {
+        for (search, expected) in [
+            ("", false),
+            ("?other=1", false),
+            ("?embedded", true),
+            ("?embedded=", true),
+            ("?embedded=0", false),
+            ("?embedded=false", false),
+            ("?embedded=1", true),
+            ("?embedded=FALSE", true),
+            ("?Embedded", false),
+            ("?embedded=false&embedded=1", false),
+            ("?embedded=1&embedded=false", true),
+        ] {
+            assert_eq!(super::query_flag_in(search, "embedded"), expected, "{search}");
+        }
     }
 }

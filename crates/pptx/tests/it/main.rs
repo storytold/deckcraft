@@ -1,6 +1,7 @@
 mod anchor;
 mod anim_auto_reverse;
 mod chart_embed;
+mod chart_major_gridlines;
 mod comments;
 mod corpus;
 mod corpus_charts;
@@ -17,11 +18,13 @@ mod locks;
 mod malformed;
 mod master_text_styles;
 mod math_ns;
+mod media_export_audio;
 mod media_timing;
 mod notes;
 mod ole;
 mod ole_vml;
 mod parent_delays;
+mod picture_bullets;
 mod placeholders;
 mod roundtrip;
 mod sample;
@@ -33,3 +36,4 @@ mod transition_xml;
 mod trigger_steps;
 
 mod picture_backing;
+mod svg_blip;

@@ -19,6 +19,7 @@ fn harness() -> Harness<'static, SlideApp> {
     h
 }
 
+#[expect(clippy::disallowed_methods, reason = "the test rebuilds a painted colour to compare it")]
 fn color(c: craft::theme::color::Rgba) -> Color32 {
     let [r, g, b, a] = c.0;
     Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -83,6 +84,7 @@ fn fields_on(h: &Harness<'_, SlideApp>, inside: Option<&str>, outside: &[&str]) 
 
 /// What `c` shows when painted over the opaque `surface`. `Color32` is premultiplied, so each
 /// channel is `c + surface * (255 - alpha) / 255`.
+#[expect(clippy::disallowed_methods, reason = "the test computes a blended colour to compare contrast")]
 fn over(c: Color32, surface: Color32) -> Color32 {
     let behind = |s: u8| (u16::from(s) * u16::from(255 - c.a()) / 255) as u8;
     Color32::from_rgb(c.r().saturating_add(behind(surface.r())), c.g().saturating_add(behind(surface.g())), c.b().saturating_add(behind(surface.b())))
@@ -108,6 +110,7 @@ fn assert_visible(h: &Harness<'_, SlideApp>, what: &str, fields: Vec<Rect>, surf
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "test data: sample colours for the contrast check")]
 fn only_a_painted_fill_or_outline_stands_apart() {
     let surface = Color32::WHITE;
     // Stroke::NONE is transparent black: nothing is painted, whatever its RGB.

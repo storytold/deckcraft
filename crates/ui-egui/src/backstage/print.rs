@@ -1,6 +1,7 @@
 use super::files::in_places;
-use super::info::{SAVE_TYPES, task_row};
+use super::info::{SAVE_TYPES, pdf_resolution_checkbox, task_row};
 use super::{Backstage, ExportTask, Icon, PrintScope, SlideApp, Ui, Value, json};
+use crate::app::files::pdf_resolution;
 use crate::thumb_source::{DeckThumbs, ThumbKey, paint, thumbnails};
 use craft::behavior::{ColumnWidth, Selection, SelectionChange, keyed};
 use craft::ui::buttons::{Arrangement, Button, Link};
@@ -193,6 +194,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
             if let Some(slide) = doc.slides.get(i) {
                 paint(cx, rect, ThumbKey::Slide(slide.id), &thumbs, &source);
                 if frame {
+                    #[expect(clippy::disallowed_methods, reason = "the preview depicts the printed page, the same in every theme")]
                     cx.data_shapes([Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(120)), StrokeKind::Outside)]);
                 }
             }
@@ -214,6 +216,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
                         pos2(page.left() + page.width() * 0.12, rect.bottom() + 20.0 * scale),
                         page.max - vec2(page.width() * 0.12, 30.0 * scale),
                     );
+                    #[expect(clippy::disallowed_methods, reason = "the preview depicts the printed page, the same in every theme")]
                     let runs = [DocRun::new(notes, FontRef::proportional(), (11.0 * scale).clamp(5.0, 13.0), DataColor::new(Color32::from_gray(30)))];
                     let mut text = DocText::new(&runs);
                     text.wrap = Some(text_rect.width());
@@ -242,6 +245,7 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
                     if per == 3 {
                         for line in 1..=5 {
                             let y = slide_rect.top() + slide_rect.height() * line as f32 / 6.0;
+                            #[expect(clippy::disallowed_methods, reason = "the preview depicts the printed page, the same in every theme")]
                             cx.data_shapes([Shape::line_segment(
                                 [pos2(inner.center().x + 10.0, y), pos2(inner.right(), y)],
                                 Stroke::new(0.8, Color32::from_gray(150)),
@@ -253,7 +257,16 @@ fn preview(ui: &mut Ui, bs: &mut Backstage, doc: Arc<deckcraft_model::Presentati
         }
     };
     Stack::new().sizing(Sizing::FillWidth).gap(Gap::Row).show(ui, |ui, _| {
-        Picture::painter("Print preview", ThumbAspect::from_ratio(pw / ph.max(1.0)), paint_page).extent(PictureSize::Fit).show(ui);
+        let aspect = pw / ph.max(1.0);
+        // Reserve room for chrome, page header, pager row, and bottom margin from the viewport
+        // height (not cursor/available height, which can differ between Stack measure and layout).
+        const CHROME_AND_PAGER_RESERVE: f32 = 240.0;
+        let max_h = (ui.ctx().content_rect().height() - CHROME_AND_PAGER_RESERVE).max(160.0);
+        let pic_w = (max_h * aspect).min(ui.available_width()).max(1.0);
+        ui.scope(|ui| {
+            ui.set_max_width(pic_w);
+            Picture::painter("Print preview", ThumbAspect::from_ratio(aspect), paint_page).extent(PictureSize::Fit).show(ui);
+        });
         // PanePager reports only the input delivered to this pass; a second pass cannot repeat its step.
         match (PanePager {
             shown: if count == 0 { 0 } else { index + 1 },
@@ -339,8 +352,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Text::new(format!("• {}", tl!("Opens on any device with a PDF viewer"))).show(ui);
                 Text::new(format!("• {}", tl!("The presentation keeps its own file"))).show(ui);
                 Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label(tl!("Include hidden slides")).show(ui);
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new("Create PDF").icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
+                    app.export_as("pdf", pdf_resolution(json!({"includeHidden": bs.pdf_hidden}), bs.smaller_pdf));
                 }
             }
             ExportTask::Handouts => {
@@ -360,8 +374,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Field::new(tl!("Slides per page")).show(ui, |ui, _| {
                     Select::new(tl!("Slides per page"), Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
                 });
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
+                    app.export_as("pdf", pdf_resolution(json!({"layout": "handouts", "perPage": bs.handouts_per_page}), bs.smaller_pdf));
                 }
             }
             ExportTask::FileType => {

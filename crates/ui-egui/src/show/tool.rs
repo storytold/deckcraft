@@ -200,7 +200,7 @@ impl CanvasTool for ShowTool<'_> {
         // Canvas controls own their initiating presses before the background tool. Media shape
         // clicks are independent of the visibility of their playback controls.
         if self.on_slide()
-            && let Some((id, _)) = media_hit(self.doc, self.show.state.slide, at)
+            && let Some((id, _)) = media_hit(self.doc, self.show, at)
         {
             self.show.media_cues.push((id, "pause".into()));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
@@ -328,6 +328,7 @@ impl CanvasTool for ShowTool<'_> {
             && let Some(pointer) = cx.pointer
         {
             let color = data_color(self.doc.show.laser_color);
+            #[expect(clippy::disallowed_methods, reason = "the document's laser colour with the halo's alpha, not chrome")]
             draw.data_fill(
                 &PaintShape::Circle(pointer.pos, LASER_HALO_RADIUS),
                 DataColor::new(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), LASER_HALO_ALPHA)),
@@ -377,6 +378,7 @@ const LASER_DOT_RADIUS: f32 = 5.5;
 const LASER_HALO_ALPHA: u8 = 70;
 
 /// The document's pen or laser colour as an egui colour.
+#[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
 fn data_color(c: deckcraft_color::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }

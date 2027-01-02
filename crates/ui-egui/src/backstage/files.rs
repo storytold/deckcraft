@@ -106,6 +106,7 @@ fn show_tiles(app: &mut SlideApp, ui: &mut Ui, label: &'static str, tiles: &[New
             Some(theme) => crate::ribbon::paint_theme_tile(cx, rect, theme),
             None => {
                 // The thumbnail depicts document paper, independently of the interface theme.
+                #[expect(clippy::disallowed_methods, reason = "the thumbnail depicts document paper, the same in every theme")]
                 cx.data_shapes([
                     egui::Shape::rect_filled(rect, 0.0, egui::Color32::WHITE),
                     egui::Shape::rect_stroke(rect, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(200)), egui::StrokeKind::Inside),
@@ -166,10 +167,15 @@ fn recent_empty(query: &str) -> String {
     }
 }
 
-fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) {
+/// Applies Recent-list actions and reports an immediate open, so the page can close itself
+/// even when the active document is unchanged (#2661). Background opens close it on adoption.
+fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) -> bool {
+    let mut opened = false;
     for action in actions {
         match action {
-            StartAction::OpenRecent(path) => app.open_path_in_background(&path.to_string_lossy()),
+            StartAction::OpenRecent(path) => {
+                opened |= app.request_path_open(&path.to_string_lossy());
+            }
             StartAction::RemoveRecent(path) => {
                 let _ = app.run("app.forgetRecent", json!({"path": path.to_string_lossy()}));
             }
@@ -182,6 +188,7 @@ fn recent_actions(app: &mut SlideApp, actions: Vec<StartAction>) {
             _ => {}
         }
     }
+    opened
 }
 
 /// Home is also the start screen when no presentation is open.
@@ -219,7 +226,9 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
             let _ = TextField::search(tl!("Search for a file"), Bind::bound(&mut bs.query)).placeholder(tl!("Search for a file")).show(ui);
         })
         .show(ui);
-    recent_actions(app, shown.actions);
+    if recent_actions(app, shown.actions) {
+        out.close = true;
+    }
     if app.ui.recent.len() > 8 && clicked(&Link::new(tl!("More presentations")).show(ui)) {
         out.page = Some(Page::Open);
     }
@@ -265,7 +274,7 @@ pub(super) fn in_places<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// The places to open from and the full list of matching recent presentations.
-pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage) {
+pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
     Row::new().fill_width().show(ui, |ui, _| {
         Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
             let places = [Place::Recent, Place::Browse];
@@ -314,7 +323,9 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
                 .heading_sections()
                 .empty(recent_empty(&bs.query))
                 .show(ui);
-            recent_actions(app, shown.actions);
+            if recent_actions(app, shown.actions) {
+                out.close = true;
+            }
         });
     });
 }

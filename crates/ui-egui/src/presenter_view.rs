@@ -1,7 +1,7 @@
 //! The presenter body shared by a local window and the browser popup.
 
 use crate::presenter::Command;
-use crate::show::commands::ShowCommands;
+use crate::show::commands::{ShowCommands, ShowWindow};
 use crate::show::{Blank, GridSource};
 use craft::i18n::{DateStyle, DateTime, TimeZone, Word, WordTemplate};
 use craft::theme::Mode;
@@ -88,6 +88,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
         .pad(Pad::Roomy)
         .gap(Gap::Stack)
         .show(ui, |ui, cx| {
+            // On the buttons, not the commands: a disabled command would hand PageDown on to the editor.
+            let works = |command: ShowCommands| !model.grid || command.works_over_grid(ShowWindow::Presenter);
             for (command, checked, title) in [
                 (ShowCommands::Black, model.blank == Some(Blank::Black), "Black"),
                 (ShowCommands::White, model.blank == Some(Blank::White), "White"),
@@ -95,7 +97,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
             ] {
-                let title = cx.env.resolve(&Word::plain(title).into());
+                let title = cx.env.resolve(&Word::plain(tl!(title)).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -112,8 +114,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     Text::new(position).shade(Shade::Muted).show(ui);
                 });
                 Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).show(ui);
-                    Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
+                    Button::command(ShowCommands::Previous).label(Word::plain("◀ Previous")).enabled(works(ShowCommands::Previous)).show(ui);
+                    Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).enabled(works(ShowCommands::Next)).show(ui);
                     Button::command(ShowCommands::End).label(Word::plain(tl!("End Show"))).show(ui);
                 });
             });
@@ -121,7 +123,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 ToggleButton::command(ShowCommands::Timer).show(ui);
                 Button::command(ShowCommands::TimerReset).label(Word::plain("Reset")).show(ui);
                 for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
-                    ToggleButton::command(command).show(ui);
+                    ToggleButton::command(command).enabled(works(command)).show(ui);
                 }
             });
             let aspect = slide_aspect(model.aspect);
@@ -130,7 +132,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     GridSource::Deck { doc, thumbs, source } => GridSource::Deck { doc, thumbs, source },
                     GridSource::Pictures(pictures) => GridSource::Pictures(pictures),
                 };
-                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, aspect) {
+                if let Some(slide) = crate::show::grid::sheet(ui, slides, model.slide, model.total, aspect) {
                     out.push(Command::Goto { slide });
                 }
             } else {
@@ -157,7 +159,7 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
     Grid::new(COLUMNS).fill().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, cx| {
             let room = ui.available_size();
-            let zoom_label = cx.env.resolve(&Word::plain("Zoom").into());
+            let zoom_label = cx.env.resolve(&Word::plain(tl!("Zoom")).into());
             // Production's split (current slide: top 80% of the column); no weighted vertical split exists yet (lead ruling, show-w7 review 1).
             Stack::new().fill_width().room_height(room.y * 0.8).show(ui, |ui, _| {
                 let image = match model.current {

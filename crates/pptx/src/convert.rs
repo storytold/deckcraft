@@ -181,7 +181,7 @@ fn picture_adjust_from(a: cd_style::PictureAdjust) -> dm_style::PictureAdjust {
 fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
     cd_style::PictureFill {
         media: media_id_to(p.media),
-        svg: None,
+        svg: p.svg.map(media_id_to),
         crop: p.crop,
         mode: picture_mode_to(&p.mode),
         alpha: p.alpha,
@@ -194,6 +194,7 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
 fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
     dm_style::PictureFill {
         media: media_id_from(p.media),
+        svg: p.svg.map(media_id_from),
         crop: p.crop,
         mode: picture_mode_from(p.mode),
         alpha: p.alpha,
@@ -1339,36 +1340,106 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
     };
     if !c.verbatim
         && let Some(raw) = &c.raw
-        && let Some(parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
+        && let Some(mut parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
     {
-        out.category_format = parsed.category_format;
+        out.category_format = parsed.category_format.clone();
         out.date_1904 = parsed.date_1904;
-        out.data_table = parsed.data_table;
+        out.data_table = parsed.data_table.clone();
         out.first_slice_angle = parsed.first_slice_angle;
-        out.pivot_source = parsed.pivot_source;
-        for (dst, src) in out.series.iter_mut().zip(parsed.series) {
-            dst.refs = src.refs;
+        out.pivot_source = parsed.pivot_source.clone();
+        for (dst, src) in out.series.iter_mut().zip(&parsed.series) {
+            dst.refs = src.refs.clone();
+        }
+        // The adapter understands series-level label deletion, but the shared reader does
+        // not. Compare using the same interpretation as import before letting its writer
+        // discard the original chart and its workbook/style/colour relationships.
+        if apply_series_dlbls_delete(raw, parsed.series.iter_mut().map(|s| &mut s.data_labels)) {
+            let kept = std::mem::take(&mut out.kept);
+            out.verbatim = out == parsed;
+            out.kept = kept;
+            if !out.verbatim {
+                // The shared reader could otherwise mistake an edit back to inherited
+                // labels for unchanged state and resurrect the original deletion.
+                out.raw = None;
+            }
         }
     }
     out
 }
 
-fn apply_series_dlbls_delete(raw: &str, series: &mut [dm_chart::Series]) {
+fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut Option<bool>>) -> bool {
     let Ok(root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
-        return;
+        return false;
     };
     let Some(pa) = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")]) else {
-        return;
+        return false;
     };
+    let mut changed = false;
     let sers = pa.elements().flat_map(|g| g.children(craft_xml::Local("ser")));
     for (ser_el, dst) in sers.zip(series) {
         let deleted = ser_el
             .path(&[craft_xml::Local("dLbls"), craft_xml::Local("delete")])
             .map(|v| v.attr_local("val").and_then(craft_xml::value::to_bool).unwrap_or(true));
         if deleted == Some(true) {
-            dst.data_labels = Some(false);
+            changed |= *dst != Some(false);
+            *dst = Some(false);
         }
     }
+    changed
+}
+
+fn primary_val_ax(pa: &craft_xml::El) -> Option<&craft_xml::El> {
+    use std::collections::HashMap;
+    fn ax_id(ax: &craft_xml::El) -> Option<&str> {
+        ax.child(craft_xml::Local("axId")).and_then(|c| c.attr_local("val"))
+    }
+    fn is_vertical(ax: &craft_xml::El) -> bool {
+        matches!(ax.child(craft_xml::Local("axPos")).and_then(|c| c.attr_local("val")), Some("l" | "r"))
+    }
+    fn secondary_placed(ax: &craft_xml::El) -> bool {
+        ax.child(craft_xml::Local("crosses")).and_then(|c| c.attr_local("val")) == Some("max")
+            || matches!(ax.child(craft_xml::Local("axPos")).and_then(|c| c.attr_local("val")), Some("r" | "t"))
+    }
+    let val_map: HashMap<&str, bool> = pa.children(craft_xml::Local("valAx")).filter_map(|a| Some((ax_id(a)?, is_vertical(a)))).collect();
+    let val_axes_by_id: HashMap<&str, &craft_xml::El> = pa.children(craft_xml::Local("valAx")).filter_map(|a| Some((ax_id(a)?, a))).collect();
+    let used: Vec<&str> = pa
+        .elements()
+        .filter(|g| g.local().ends_with("Chart"))
+        .filter_map(|g| {
+            let ids: Vec<(&str, bool)> = g
+                .children(craft_xml::Local("axId"))
+                .filter_map(|a| a.attr_local("val"))
+                .filter_map(|id| val_map.get(id).copied().map(|v| (id, v)))
+                .collect();
+            ids.iter().find(|(_, vertical)| *vertical).or(ids.first()).map(|(id, _)| *id)
+        })
+        .collect();
+    let primary_id = used.iter().copied().find(|id| val_axes_by_id.get(id).is_some_and(|a| !secondary_placed(a))).or_else(|| used.first().copied());
+    primary_id
+        .and_then(|id| val_axes_by_id.get(id).copied())
+        .or_else(|| pa.children(craft_xml::Local("valAx")).find(|a| is_vertical(a)))
+        .or_else(|| pa.children(craft_xml::Local("valAx")).last())
+}
+
+fn read_major_gridlines_line(raw: &str) -> Option<dm_style::Line> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let pa = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")])?;
+    let val_ax = primary_val_ax(pa)?;
+    let ln = val_ax.path(&[craft_xml::Local("majorGridlines"), craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
+    let mut line = line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln));
+    // Leave fill unset instead of defaulting to black when a solidFill color cannot be read.
+    if let Some(solid) = ln.child(craft_xml::Local("solidFill"))
+        && craft_drawingml::read::color(solid).is_none()
+    {
+        line.fill = None;
+    }
+    Some(line)
+}
+
+fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
+    let root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
+    let ln = root.path(&[craft_xml::Local("spPr"), craft_xml::Local("ln")])?;
+    Some(line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln)))
 }
 
 fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
@@ -1388,12 +1459,14 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         title_size: c.title_size,
         data_labels: c.data_labels,
         gridlines: c.gridlines,
+        gridlines_line: None,
         minor_gridlines: c.minor_gridlines,
         axis_titles: c.axis_titles,
         style: c.style,
         palette: c.palette,
         plot_fill: c.plot_fill.map(fill_from),
         chart_fill: c.chart_fill.map(fill_from),
+        chart_line: None,
         text_color: c.text_color.map(color_ref_from),
         hole_size: c.hole_size,
         gap_width: c.gap_width,
@@ -1423,7 +1496,11 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         kept: chart_kept_from(c.kept),
     };
     if let Some(raw) = &out.raw {
-        apply_series_dlbls_delete(raw, &mut out.series);
+        apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
+        // `gridlines = false` already represents `<a:noFill/>` (and `raw` preserves it for round-trips),
+        // so keeping `Fill::None` in `gridlines_line` would leave gridlines hidden after toggling them back on.
+        out.gridlines_line = read_major_gridlines_line(raw).filter(|l| !matches!(l.fill, Some(dm_style::Fill::None)));
+        out.chart_line = read_chart_line(raw);
     }
     out
 }
