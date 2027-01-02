@@ -509,6 +509,27 @@ fn failed_painter_apply_is_not_consumed_by_a_canvas_drag() {
     assert!(!s.painter_apply_failed);
 }
 
+/// A targetless apply fails when only a caret sits in the speaker notes (a text selection with no
+/// shapes selected): nothing was named to retry, so a sticky painter stays eligible for the canvas
+/// instead of becoming retry-only.
+#[test]
+fn targetless_failed_painter_apply_keeps_the_sticky_pick_usable_on_the_canvas() {
+    use crate::tools::PointerKind::{Down, Drag, Up};
+    let (mut s, id) = painter_armed(true);
+    s.execute("text.edit", &json!({"notes": true})).unwrap();
+    assert!(s.doc().unwrap().selection.text.as_ref().is_some_and(|t| t.notes && !t.is_range()), "a caret in the notes, not a range");
+    assert!(s.execute("format.painterApply", &json!({})).is_err(), "a caret in the notes with no shapes selected has nothing to paint");
+    assert!(s.painter.is_some(), "the sticky painter stays armed");
+    assert!(!s.painter_apply_failed, "a failed targetless apply does not make the pick retry-only");
+    assert!(!bold_at_without_selecting(&s, id, (1, 0)));
+    // Drag across the second line of the text box on the canvas.
+    pointer(&mut s, Down, 68.0, 90.0);
+    pointer(&mut s, Drag, 110.0, 90.0);
+    pointer(&mut s, Up, 110.0, 90.0);
+    assert!(s.painter.is_some(), "a sticky painter stays armed after painting");
+    assert!(bold_at_without_selecting(&s, id, (1, 0)), "the canvas drag painted with the sticky pick");
+}
+
 #[test]
 fn format_painter_applies_to_a_triple_clicked_paragraph() {
     use crate::tools::PointerKind::TripleClick;

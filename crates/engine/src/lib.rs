@@ -769,7 +769,10 @@ impl Session {
                         st.autocorrected = None;
                     }
                 }
-                if id == "format.painterApply" && self.painter.is_some() {
+                // A targetless apply can fail with nothing to paint (only a caret, say). It did
+                // not name shapes to retry, so keep the pick eligible for the canvas; only a call
+                // that actually named target shapes makes it retry-only.
+                if id == "format.painterApply" && self.painter.is_some() && names_target {
                     self.painter_apply_failed = true;
                 }
                 return Err(e);
