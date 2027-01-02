@@ -9,11 +9,17 @@ const SAME: f64 = 0.05;
 const MAX_CELLS: usize = 10_000;
 
 /// The table that the converted `shapes` of the group draw, or `None` if they are not the cells and
-/// borders of one: then it stays a group.
-pub fn table(shapes: &[Shape]) -> Option<Table> {
+/// borders of one, or have what a table can't: then it stays a group. With it, its left, top, right
+/// and bottom.
+pub fn table(shapes: &[Shape]) -> Option<(Table, [f64; 4])> {
     let (lines, cells): (Vec<_>, Vec<_>) = shapes.iter().partition(|s| s.is_line());
-    let plain = |s: &&Shape| matches!(s.kind, ShapeKind::Shape) && s.geom.preset_name() == Some("rect");
-    if cells.is_empty() || !cells.iter().all(plain) || shapes.iter().any(|s| s.xfrm.is_none_or(|x| x.rot != 0.0)) {
+    let plain =
+        |s: &&Shape| matches!(s.kind, ShapeKind::Shape) && s.geom.preset_name() == Some("rect") && s.xfrm.is_some_and(|x| !x.flip_h && !x.flip_v);
+    let odd = |s: &Shape| s.hidden || s.effects.is_some() || s.xfrm.is_none_or(|x| x.rot != 0.0);
+    if cells.is_empty() || !cells.iter().all(plain) || shapes.iter().any(odd) {
+        return None;
+    }
+    if lines.iter().any(|s| s.text.as_ref().is_some_and(|t| !t.is_empty())) {
         return None;
     }
     // Left, top, right and bottom.
@@ -54,21 +60,41 @@ pub fn table(shapes: &[Shape]) -> Option<Table> {
             }
         }
     }
-    let cells: Vec<Vec<Cell>> = grid.into_iter().map(|row| row.into_iter().collect::<Option<_>>()).collect::<Option<_>>()?;
+    let grid: Vec<Vec<Cell>> = grid.into_iter().map(|row| row.into_iter().collect::<Option<_>>()).collect::<Option<_>>()?;
     let sizes = |edges: &[f64]| edges.windows(2).map(|w| w.iter().rev().copied().reduce(|high, low| high - low).unwrap_or(0.0)).collect::<Vec<_>>();
     let mut table = Table {
         cols: sizes(&xs),
-        rows: sizes(&ys).into_iter().zip(cells).map(|(height, cells)| Row { height, cells }).collect(),
+        rows: sizes(&ys).into_iter().zip(grid).map(|(height, cells)| Row { height, cells }).collect(),
         // Everything it shows is in its cells.
         style: "none".into(),
         first_row: false,
         band_row: false,
         ..Default::default()
     };
+    // The outline of a cell, under the lines.
+    for s in &cells {
+        let Some(line) = s.line.as_ref().filter(|l| l.fill != Some(Fill::None)) else { continue };
+        let [left, top, right, bottom] = sides(s)?;
+        let (c0, r0, c1, r1) = (at(&xs, left)?, at(&ys, top)?, at(&xs, right)?, at(&ys, bottom)?);
+        for c in c0..c1 {
+            border(&mut table, Some(r0), Some(c), TOP, line);
+            border(&mut table, r1.checked_sub(1), Some(c), BOTTOM, line);
+        }
+        for r in r0..r1 {
+            border(&mut table, Some(r), Some(c0), LEFT, line);
+            border(&mut table, Some(r), c1.checked_sub(1), RIGHT, line);
+        }
+    }
+    let mut crossed = 0;
     for s in lines {
         let Some(line) = s.line.as_ref().filter(|l| l.fill != Some(Fill::None)) else { continue };
         let [left, top, right, bottom] = sides(s)?;
         let (x0, y0, x1, y1) = (at(&xs, left)?, at(&ys, top)?, at(&xs, right)?, at(&ys, bottom)?);
+        // Each side of a cell has one line or a few; more are not those of a table.
+        crossed += x1.abs_diff(x0).max(y1.abs_diff(y0));
+        if crossed > 4 * MAX_CELLS {
+            return None;
+        }
         if y0 == y1 {
             for c in x0..x1 {
                 border(&mut table, y0.checked_sub(1), Some(c), BOTTOM, line);
@@ -83,8 +109,8 @@ pub fn table(shapes: &[Shape]) -> Option<Table> {
             return None;
         }
     }
-    join_borders(&mut table);
-    Some(table)
+    join_borders(&mut table)?;
+    Some((table, [*xs.first()?, *ys.first()?, *xs.last()?, *ys.last()?]))
 }
 
 const LEFT: usize = 0;
@@ -99,26 +125,42 @@ fn border(t: &mut Table, row: Option<usize>, column: Option<usize>, side: usize,
     }
 }
 
-/// A merged cell has the right border of its last column and the bottom one of its last row.
-fn join_borders(t: &mut Table) {
-    for r in 0..t.rows.len() {
-        for c in 0..t.cols.len() {
+/// A merged cell has one border on each side, all along it. Where the lines differ along a side, the
+/// cells across it have them; `None` when there are no cells there.
+fn join_borders(t: &mut Table) -> Option<()> {
+    let (rows, columns) = (t.rows.len(), t.cols.len());
+    for r in 0..rows {
+        for c in 0..columns {
             let Some(cell) = t.rows.get(r).and_then(|row| row.cells.get(c)).filter(|cell| !cell.is_covered()) else { continue };
-            let (last_row, last_column) = (r + cell.row_span as usize - 1, c + cell.grid_span as usize - 1);
-            for (row, column, side) in [(r, last_column, RIGHT), (last_row, c, BOTTOM)] {
-                let from = t.rows.get(row).and_then(|row| row.cells.get(column)).and_then(|cell| cell.borders.get(side)).cloned().flatten();
-                if let (Some(line), true) = (from, (row, column) != (r, c)) {
-                    border(t, Some(r), Some(c), side, &line);
+            let (r1, c1) = (r + cell.row_span as usize, c + cell.grid_span as usize);
+            if (r1, c1) == (r + 1, c + 1) {
+                continue;
+            }
+            let down = |column: usize| (r..r1).map(|row| (row, column)).collect::<Vec<_>>();
+            let along = |row: usize| (c..c1).map(|column| (row, column)).collect::<Vec<_>>();
+            for (side, places, outer) in
+                [(LEFT, down(c), c == 0), (RIGHT, down(c1 - 1), c1 == columns), (TOP, along(r), r == 0), (BOTTOM, along(r1 - 1), r1 == rows)]
+            {
+                let mut lines = places.iter().map(|&(row, column)| t.rows.get(row)?.cells.get(column)?.borders.get(side)?.clone());
+                let first = lines.next().flatten();
+                let same = lines.all(|line| line == first);
+                if !same && outer {
+                    return None;
+                }
+                if let Some(slot) = t.rows.get_mut(r).and_then(|row| row.cells.get_mut(c)).and_then(|cell| cell.borders.get_mut(side)) {
+                    *slot = first.filter(|_| same);
                 }
             }
         }
     }
+    Some(())
 }
 
 /// The cell a rectangle draws. Its margins and the place of its text are the cell's, not the text's.
 fn cell(s: &Shape) -> Cell {
     let mut text = s.text.clone().unwrap_or_default();
     let body = std::mem::take(&mut text.body);
+    text.body.wrap = body.wrap;
     let margins = || Some([body.inset_l?, body.inset_r?, body.inset_t?, body.inset_b?]);
     Cell {
         fill: s.fill.clone(),

@@ -468,8 +468,12 @@ impl<'a> Ctx<'a> {
             let inner = Map::into_group(&at, &raw.group_rect.unwrap_or(anchor));
             let children: Vec<Shape> = raw.children.iter().filter_map(|c| self.shape(c, scope, depth + 1, inner)).collect();
             if raw.props.get(prop::TABLE_BOOLS).is_some_and(|v| v & 1 != 0)
-                && let Some(table) = crate::table::table(&children)
+                && let Some((table, [left, top, right, bottom])) = crate::table::table(&children)
+                && let grid = (Xfrm { x: left, y: top, w: right - left, h: bottom - top, ..at })
+                // A turned or flipped group is so about its own centre.
+                && (at.rot == 0.0 && !at.flip_h && !at.flip_v || (grid.center() - at.center()).hypot() < 0.5)
             {
+                s.xfrm = Some(grid);
                 s.kind = ShapeKind::Table(table);
                 return Some(s);
             }

@@ -969,11 +969,13 @@ fn slide_of(shapes: &[Vec<u8>]) -> Slide {
 /// A table is a group of rectangles and lines in the file, and one table in the presentation.
 #[test]
 fn tables_are_read() {
-    let inside = |id: u32, kind: u16, at: [u32; 4], more: Vec<u8>| {
-        container(rt::SP_CONTAINER, 0, &[fsp(kind, id, 0x2), fopt(&[(prop::TEXT_LEFT, 12700)]), atom(rt::CHILD_ANCHOR, 0, &le32(&at)), more])
+    let inside = |id: u32, kind: u16, at: [u32; 4], props: &[(u16, u32)], more: Vec<u8>| {
+        container(rt::SP_CONTAINER, 0, &[fsp(kind, id, 0x2), fopt(props), atom(rt::CHILD_ANCHOR, 0, &le32(&at)), more])
     };
-    let cell = |id, at, text| inside(id, 1, at, text_box(4, text, &[]));
-    let line = |id, at| inside(id, 20, at, vec![]);
+    let cell_with = |id, at, text, props: &[(u16, u32)]| inside(id, 1, at, props, text_box(4, text, &[]));
+    let no_outline = (prop::LINE_BOOLS, 0x0008_0000);
+    let cell = |id, at, text| cell_with(id, at, text, &[(prop::TEXT_LEFT, 12700), no_outline]);
+    let line = |id, at| inside(id, 20, at, &[], vec![]);
     // Three columns and two rows; the first cell of the second row goes over two columns.
     let cells = [
         cell(2061, [0, 0, 100, 50], "A"),
@@ -993,7 +995,7 @@ fn tables_are_read() {
         let art = [&[leader], parts].concat();
         slide_of(&[container(rt::SPGR_CONTAINER, 0, &art)]).shapes[0].clone()
     };
-    let all = [&cells[..], &[last], &lines[..]].concat();
+    let all = [&cells[..], std::slice::from_ref(&last), &lines[..]].concat();
     let ShapeKind::Table(t) = group(0x0001_0001, &all).kind else { panic!("no table") };
     let text: Vec<Vec<String>> = t.rows.iter().map(|r| r.cells.iter().map(|c| c.text.text()).collect()).collect();
     assert_eq!(text, [["A", "B", "C"], ["D", "", "E"]]);
@@ -1008,4 +1010,30 @@ fn tables_are_read() {
     for (marked, parts) in [(0, &all[..]), (0x0001_0001, &cells[..])] {
         assert!(matches!(group(marked, parts).kind, ShapeKind::Group { .. }));
     }
+    // So does one with what a cell can't have: a hidden cell, a shadow, a line with text, or a border
+    // under a part of a cell.
+    let others = |last: Vec<u8>, lines: &[Vec<u8>]| group(0x0001_0001, &[&cells[..], &[last], lines].concat());
+    let at = [300, 50, 400, 150];
+    for (last, line) in [
+        (cell_with(2065, at, "E", &[no_outline, (prop::GROUP_BOOLS, 0x0002_0002)]), line(2066, [0, 50, 400, 50])),
+        (cell_with(2065, at, "E", &[no_outline, (prop::SHADOW_BOOLS, 0x0002_0002)]), line(2066, [0, 50, 400, 50])),
+        (last.clone(), inside(2066, 20, [0, 50, 400, 50], &[], text_box(4, "on it", &[]))),
+        (last.clone(), line(2066, [0, 150, 100, 150])),
+    ] {
+        assert!(matches!(others(last, &[line]).kind, ShapeKind::Group { .. }));
+    }
+    // An outline is the four borders of its cell, and text that doesn't wrap stays so.
+    let ShapeKind::Table(t) = others(cell_with(2065, at, "E", &[(prop::WRAP_TEXT, 2)]), &[]).kind else { panic!("no table") };
+    let (wide, last) = (&t.rows[1].cells[0], &t.rows[1].cells[2]);
+    assert_eq!((drawn(last), drawn(wide), last.text.body.wrap, wide.text.body.wrap), ([true; 4], [false; 4], Some(false), Some(true)));
+    // Over half of the cell of two columns: the cell above it has that border.
+    let ShapeKind::Table(t) = others(cell(2065, at, "E"), &[line(2066, [0, 50, 100, 50])]).kind else { panic!("no table") };
+    assert_eq!(
+        (drawn(&t.rows[1].cells[0]), drawn(&t.rows[0].cells[0]), drawn(&t.rows[0].cells[1])),
+        ([false; 4], [false, false, false, true], [false; 4])
+    );
+    // Cells that start inside the box of the group stay where they are.
+    let (apart, whole) = (group(0x0001_0001, &[cell(2061, [100, 0, 200, 150], "A"), cell(2062, [200, 0, 300, 150], "B")]), group(0x0001_0001, &all));
+    let (a, w) = (apart.xfrm.unwrap(), whole.xfrm.unwrap());
+    assert!((a.x - (w.x + w.w / 4.0)).abs() < 1e-6 && (a.w - w.w / 2.0).abs() < 1e-6, "{a:?} {w:?}");
 }
