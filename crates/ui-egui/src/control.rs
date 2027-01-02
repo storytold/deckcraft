@@ -870,18 +870,18 @@ fn prepare_serializing_request(app: &mut SlideApp, command: &str, params: &Value
     crate::panels::flush_alt_text(app);
     crate::show::record::flush_record_notes(app);
     let uid = app.session.active().map(|doc| doc.uid);
-    check_save_staged_take(app, command)?;
+    check_save_staged_take(app, command, params)?;
     if !(command == "file.export" && export_is_image(params)) {
         app.commit_take_before_save(uid)?;
     }
     Ok(())
 }
 
-fn check_save_staged_take(app: &SlideApp, command: &str) -> Result<(), String> {
+fn check_save_staged_take(app: &SlideApp, command: &str, params: &Value) -> Result<(), String> {
     if command != "file.save" {
         return Ok(());
     }
-    check_pending_take_save(app, app.session.active().map(|doc| doc.uid))
+    check_pending_take_save(app, app.session.active().map(|doc| doc.uid), params.get("format").and_then(Value::as_str))
 }
 
 fn staged_take_owner(app: &SlideApp) -> Option<u64> {
@@ -1020,14 +1020,23 @@ fn settling_command(id: &str, params: &Value) -> bool {
 }
 
 fn settle_before_command(app: &mut SlideApp, target: &PreflightTarget) -> Result<(), String> {
-    check_pending_take_save(app, target.uid)?;
+    check_pending_take_save(app, target.uid, target.format.as_deref())?;
     app.commit_take_before_save(target.uid)
 }
 
-pub(crate) fn check_pending_take_save(app: &SlideApp, target: Option<u64>) -> Result<(), String> {
+pub(crate) fn check_pending_take_save(app: &SlideApp, target: Option<u64>, format: Option<&str>) -> Result<(), String> {
     let Some(owner) = staged_take_owner(app) else { return Ok(()) };
     if target == Some(owner) && app.document_save_pending(owner) {
         return Err("A save of this presentation is still waiting".into());
+    }
+    // A staged take may only settle when the inherited save path can actually receive the
+    // requested format; otherwise the engine rejects the save after the take is committed.
+    if target == Some(owner)
+        && let Some(doc) = app.session.documents().iter().find(|d| d.uid == owner)
+        && let Some(path) = doc.path.as_deref()
+        && deckcraft_engine::cmd::file::check_save_target(path, format).is_err()
+    {
+        return Err("Finish or discard the recording before Save As".into());
     }
     Ok(())
 }
@@ -1064,6 +1073,7 @@ struct PreflightTarget {
     uid: Option<u64>,
     write_error: Option<String>,
     settle_take: bool,
+    format: Option<String>,
 }
 
 pub(crate) fn valid_batch_commands(commands: &[Value]) -> bool {
@@ -1084,11 +1094,13 @@ enum DocId {
 /// real undo/redo stacks and are read only if an undo or redo reaches them; entries the
 /// simulation creates (the settled take, the open drag, or the state an undo/redo pushes) carry a
 /// snapshot and the document identity it restores.
+#[derive(Clone)]
 enum SimEntry {
     Real { redo: bool, index: usize },
     Snap { snap: SlideSnap, doc_id: DocId, doc: Arc<deckcraft_model::Presentation>, cost: usize },
 }
 
+#[derive(Clone)]
 struct SlideSim {
     ids: Vec<u32>,
     current: usize,
@@ -1113,6 +1125,8 @@ struct SlideSim {
     undo: Vec<SimEntry>,
     /// The document's redo stack.
     redo: Vec<SimEntry>,
+    /// The clipboard's slides as the simulation has tracked them through earlier batch commands.
+    clipboard_slides: Vec<deckcraft_model::Slide>,
 }
 
 /// What an undo restores: the slide state the preflight simulation tracks.
@@ -1148,6 +1162,7 @@ impl SlideSim {
             byte_limit: 0,
             undo: Vec::new(),
             redo: Vec::new(),
+            clipboard_slides: Vec::new(),
         }
     }
 
@@ -1335,6 +1350,8 @@ fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Prefligh
             let mut sim = SlideSim::from_history(&d.doc, &d.selection, &d.history);
             // The document's own path: a save in this batch may move it.
             sim.path = d.path.clone();
+            // Track the clipboard as earlier batch commands may replace it.
+            sim.clipboard_slides = app.session.clipboard.slides.clone();
             (d.uid, sim)
         })
         .collect();
@@ -1506,7 +1523,7 @@ fn collect_serializing_targets(
             WriteCheck { page_route: !in_batch && id == "file.save", require_destination: true },
         );
         let resolved = write_error.is_none();
-        out.push(PreflightTarget { uid, write_error, settle_take });
+        out.push(PreflightTarget { uid, write_error, settle_take, format: params.get("format").and_then(Value::as_str).map(str::to_owned) });
         // A save that resolved a destination moves the document there.
         if resolved
             && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate")
@@ -1536,6 +1553,21 @@ fn collect_serializing_targets(
             collect_batch_commands(app, commands, uids, sims, active, out);
         } else {
             collect_top_batch(app, id, params, commands, uids, sims, active, out);
+        }
+        return;
+    }
+    if id == "edit.copy"
+        && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
+    {
+        // `edit.copy` replaces the clipboard; a later `edit.paste` must use that result rather
+        // than the clipboard the batch started with. Simulate the slide case when requested;
+        // otherwise the copy carries shapes (or text), so no slides are pasted.
+        if params.get("scope").and_then(Value::as_str) == Some("slides") {
+            let slides: Vec<deckcraft_model::Slide> = sim.selected.iter().filter_map(|id| sim.doc.slide(deckcraft_model::SlideId(*id)).cloned()).collect();
+            sim.clipboard_slides = slides;
+        } else {
+            sim.clipboard_slides.clear();
         }
         return;
     }
@@ -1685,9 +1717,10 @@ fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
 /// Model the engine's `slide.new`: the resolved layout is instantiated like
 /// `defaults::new_slide`, giving the slide and each of its non-footer placeholders a fresh id.
 fn simulate_slide_new(app: &SlideApp, params: &Value, uid: u64, sim: &mut SlideSim) {
-    let master = sim
+    let mut work = sim.clone();
+    let master = work
         .masters
-        .get(sim.current)
+        .get(work.current)
         .copied()
         .or_else(|| {
             app.session.documents().iter().find(|d| d.uid == uid).and_then(|d| {
@@ -1696,17 +1729,17 @@ fn simulate_slide_new(app: &SlideApp, params: &Value, uid: u64, sim: &mut SlideS
             })
         })
         .unwrap_or(0);
-    let Some(layout) = resolve_slide_new_layout(sim, params, master) else { return };
-    let layout_master = sim.doc.masters.iter().position(|m| m.layout(layout).is_some()).unwrap_or(master);
-    let layout_shapes: Vec<deckcraft_model::Shape> = sim.doc.layout(layout).map(|(_, l)| l.shapes.clone()).unwrap_or_default();
-    let Some(next_id) = sim_alloc(sim) else { return };
+    let Some(layout) = resolve_slide_new_layout(&work, params, master) else { return };
+    let layout_master = work.doc.masters.iter().position(|m| m.layout(layout).is_some()).unwrap_or(master);
+    let layout_shapes: Vec<deckcraft_model::Shape> = work.doc.layout(layout).map(|(_, l)| l.shapes.clone()).unwrap_or_default();
+    let Some(next_id) = sim_alloc(&mut work) else { return };
     let mut shapes = Vec::new();
     for ls in &layout_shapes {
         let Some(ph) = ls.ph.clone() else { continue };
         if ph.kind.is_footer_kind() {
             continue;
         }
-        let Some(sid) = sim_alloc(sim) else { return };
+        let Some(sid) = sim_alloc(&mut work) else { return };
         shapes.push(deckcraft_model::Shape {
             id: deckcraft_model::ShapeId(sid),
             name: ls.name.clone(),
@@ -1722,16 +1755,17 @@ fn simulate_slide_new(app: &SlideApp, params: &Value, uid: u64, sim: &mut SlideS
         .get("at")
         .and_then(Value::as_u64)
         .map(|v| v as usize)
-        .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
-        .min(sim.ids.len());
-    sim.ids.insert(at, next_id);
-    sim.shapes.insert(at, shape_count);
-    sim.masters.insert(at, layout_master);
-    sim.current = at;
-    sim.selected = vec![next_id];
-    sim.edit_doc();
+        .unwrap_or(if work.ids.is_empty() { 0 } else { work.current + 1 })
+        .min(work.ids.len());
+    work.ids.insert(at, next_id);
+    work.shapes.insert(at, shape_count);
+    work.masters.insert(at, layout_master);
+    work.current = at;
+    work.selected = vec![next_id];
+    work.edit_doc();
     let slide = deckcraft_model::Slide { id: deckcraft_model::SlideId(next_id), layout, shapes, ..Default::default() };
-    Arc::make_mut(&mut sim.doc).slides.insert(at, Arc::new(slide));
+    Arc::make_mut(&mut work.doc).slides.insert(at, Arc::new(slide));
+    *sim = work;
 }
 
 /// The layout the engine's `slide.new` resolves: the requested one, or the current slide's
@@ -1761,7 +1795,7 @@ fn simulate_pasted_slides(app: &SlideApp, params: &Value, uid: u64, sim: &mut Sl
     if app.session.documents().iter().find(|d| d.uid == uid).is_some_and(|d| d.selection.text.is_some()) {
         return false;
     }
-    let slides = app.session.clipboard.slides.clone();
+    let slides = sim.clipboard_slides.clone();
     if slides.is_empty() {
         return false;
     }
@@ -1773,10 +1807,11 @@ fn simulate_pasted_slides(app: &SlideApp, params: &Value, uid: u64, sim: &mut Sl
 /// `edit.paste` copies each clipboard slide after the current one, giving the slide and every
 /// shape in it fresh ids and moving the selection to the copies.
 fn simulate_slide_paste(sim: &mut SlideSim, slides: &[deckcraft_model::Slide]) {
-    let at = (sim.current + 1).min(sim.ids.len());
+    let mut work = sim.clone();
+    let at = (work.current + 1).min(work.ids.len());
     let mut new_ids = Vec::new();
     for (k, copy) in slides.iter().enumerate() {
-        let Some(slide_id) = sim_alloc(sim) else { return };
+        let Some(slide_id) = sim_alloc(&mut work) else { return };
         let mut slide = copy.clone();
         slide.id = deckcraft_model::SlideId(slide_id);
         slide.instance = deckcraft_model::Slide::fresh_instance();
@@ -1784,28 +1819,29 @@ fn simulate_slide_paste(sim: &mut SlideSim, slides: &[deckcraft_model::Slide]) {
         deckcraft_model::walk(&slide.shapes, &mut |_, _| shape_count += 1);
         let mut ids = Vec::with_capacity(shape_count);
         for _ in 0..shape_count {
-            let Some(id) = sim_alloc(sim) else { return };
+            let Some(id) = sim_alloc(&mut work) else { return };
             ids.push(id);
         }
         let mut ids = ids.into_iter().map(deckcraft_model::ShapeId);
         reassign_shape_ids(&mut slide.shapes, &mut ids, 0);
-        if sim.doc.layout(slide.layout).is_none() {
-            slide.layout = sim.doc.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
+        if work.doc.layout(slide.layout).is_none() {
+            slide.layout = work.doc.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
         }
-        let master = sim.doc.masters.iter().position(|m| m.layout(slide.layout).is_some()).unwrap_or(0);
-        let index = (at + k).min(sim.doc.slides.len());
-        Arc::make_mut(&mut sim.doc).slides.insert(index, Arc::new(slide));
-        sim.ids.insert(index, slide_id);
-        sim.shapes.insert(index, shape_count);
-        sim.masters.insert(index, master);
+        let master = work.doc.masters.iter().position(|m| m.layout(slide.layout).is_some()).unwrap_or(0);
+        let index = (at + k).min(work.doc.slides.len());
+        Arc::make_mut(&mut work.doc).slides.insert(index, Arc::new(slide));
+        work.ids.insert(index, slide_id);
+        work.shapes.insert(index, shape_count);
+        work.masters.insert(index, master);
         new_ids.push(slide_id);
     }
     if new_ids.is_empty() {
         return;
     }
-    sim.current = (at + new_ids.len()).saturating_sub(1).min(sim.ids.len().saturating_sub(1));
-    sim.selected = new_ids;
-    sim.edit_doc();
+    work.current = (at + new_ids.len()).saturating_sub(1).min(work.ids.len().saturating_sub(1));
+    work.selected = new_ids;
+    work.edit_doc();
+    *sim = work;
 }
 
 /// Give every shape in `shapes` (groups included, depth-first like the engine's `reid`) the next

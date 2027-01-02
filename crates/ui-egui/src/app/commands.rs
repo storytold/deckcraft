@@ -74,7 +74,10 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
                 *destination = Some(path.to_owned());
                 false
             }
-            None => destination.is_none(),
+            None => match destination.as_deref() {
+                None => true,
+                Some(path) => !writable_destination(path, params.get("format").and_then(Value::as_str)),
+            },
         },
         "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
             commands.iter().any(|command| {
@@ -204,7 +207,7 @@ impl SlideApp {
                     self.set_status(error.clone());
                     return Err(error);
                 }
-                if let Err(error) = check_pending_take_save(self, uid).and_then(|()| self.commit_take_before_save(uid)) {
+                if let Err(error) = check_pending_take_save(self, uid, params.get("format").and_then(Value::as_str)).and_then(|()| self.commit_take_before_save(uid)) {
                     collapse_split_undo(self, split_undo.take());
                     // A locally fired command discards its returned error, so the status bar is
                     // the only place the refusal is visible: name the pending save here. The take
