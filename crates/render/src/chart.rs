@@ -342,6 +342,28 @@ pub fn default_text_color() -> ColorRef {
     ColorRef::scheme(SchemeSlot::Tx1).with(ColorTransform::LumMod(65000)).with(ColorTransform::LumOff(35000))
 }
 
+fn draw_chart_border(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, w: f64, h: f64, m: Affine) {
+    let Some(line) = c.chart_line.as_ref().filter(|l| !matches!(l.fill, Some(Fill::None))) else {
+        return;
+    };
+    if line.fill.is_none() {
+        return;
+    }
+    let lw = line.width.unwrap_or(0.75);
+    if !lw.is_finite() || lw <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let frame = Rect::new(0.0, 0.0, w, h);
+    let min_w = 0.5 / crate::geometry::scale_of(m).max(1e-6);
+    let sw = lw.max(min_w);
+    let inset = (sw * 0.5).min(w * 0.5).min(h * 0.5);
+    let border = Rect::new(inset, inset, (w - inset).max(inset), (h - inset).max(inset));
+    ctx.set_transform(m);
+    ctx.push_clip_layer(&frame.to_path(0.1));
+    crate::stroke(ctx, rctx, line, None, &border.to_path(0.1), None, m, lw, 1.0);
+    ctx.pop_layer();
+}
+
 fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<'_>) {
     let ChartFrame { transform: m, width: w, height: h, boxes } = frame;
     // Text without a colour of its own takes PowerPoint's default, the theme's text colour at
@@ -363,6 +385,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
             rctx.pres,
         );
     }
+    draw_chart_border(ctx, rctx, c, w, h, m);
     // The file's text sizes when it has them (PowerPoint draws chart text at them); otherwise a size
     // that suits the chart.
     let base = c.text_size.unwrap_or_else(|| (h.min(w) / 22.0).clamp(7.0, 18.0));
@@ -721,6 +744,30 @@ struct GridlineDrawing<'a, 'ctx> {
     to_axis: &'a dyn Fn(bool, f64) -> f64,
 }
 
+pub(crate) fn draw_major_gridline(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, path: &BezPath, default_col: Rgba, m: Affine) {
+    match c.gridlines_line.as_ref() {
+        Some(line) if matches!(line.fill, Some(Fill::None)) => {}
+        Some(line) => {
+            // Pass 0 through so `crate::stroke` renders DrawingML hairlines rather than hiding them.
+            let lw = line.width.filter(|w| w.is_finite()).unwrap_or(0.75).max(0.0);
+            let use_own_fill = matches!(&line.fill, Some(Fill::Solid { .. })) || matches!(&line.fill, Some(Fill::Gradient(g)) if !g.stops.is_empty());
+            if use_own_fill {
+                crate::stroke(ctx, rctx, line, None, path, None, m, lw, 1.0);
+            } else {
+                let mut resolved = line.clone();
+                resolved.fill = Some(Fill::solid(ColorRef::rgb(default_col)));
+                crate::stroke(ctx, rctx, &resolved, None, path, None, m, lw, 1.0);
+            }
+        }
+        None => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(default_col, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(0.75));
+            ctx.stroke_path(path);
+        }
+    }
+}
+
 fn draw_gridlines(ctx: &mut RenderContext, draw: &GridlineDrawing<'_, '_>) {
     let rctx = draw.rctx;
     let c = draw.chart;
@@ -791,10 +838,7 @@ fn draw_gridlines(ctx: &mut RenderContext, draw: &GridlineDrawing<'_, '_>) {
             );
         }
         if c.gridlines {
-            ctx.set_transform(m);
-            ctx.set_paint(color(grid_col, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(0.75));
-            ctx.stroke_path(&g);
+            draw_major_gridline(ctx, rctx, c, &g, grid_col, m);
         }
     }
     // The secondary axis' labels, on the right, without gridlines of their own.
