@@ -48,7 +48,7 @@ pub(super) enum FrameKey {
 }
 
 impl FrameKey {
-    fn revision(&self) -> Revision {
+    pub(super) fn revision(&self) -> Revision {
         Revision::of(self)
     }
 }
@@ -489,6 +489,129 @@ pub(crate) fn prepare(
     if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing(*id)) { Some(0.0) } else { wake }
 }
 
+/// How much of a Morph frame [`MorphCache::draw`] had to rasterise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drawn {
+    Nothing,
+    Part(deckcraft_render::PixelRect),
+    Whole,
+}
+
+/// The Morph frame drawn last. A frame that differs from it only where a few plain shapes moved is
+/// rasterised for that region alone and copied over it.
+#[derive(Default)]
+pub(super) struct MorphCache {
+    /// The document, the frame and its pixels.
+    last: Option<(usize, deckcraft_anim::MorphFrame, ColorImage)>,
+    /// Whether either slide uses blur-based effects (decided on the first frame).
+    filtered: Option<bool>,
+    /// The texture that holds the frame drawn last.
+    uploaded: Option<FrameKey>,
+}
+
+impl MorphCache {
+    /// Puts what [`Self::draw`] changed into `key`'s texture: nothing, one block, or the whole
+    /// picture when the texture doesn't hold the frame drawn before this one.
+    pub(super) fn upload(
+        &mut self,
+        store: &TextureStore<FrameKey>,
+        ctx: &Context,
+        key: FrameKey,
+        doc: &Arc<Presentation>,
+        image: ColorImage,
+        drawn: Drawn,
+    ) {
+        let current = self.uploaded.as_ref() == Some(&key) && store.state(ctx, &key, key.revision()).shown().is_some();
+        match drawn {
+            Drawn::Nothing if current => return,
+            Drawn::Part(block @ (x, y, _, _))
+                if current && store.put_region(ctx, &key, key.revision(), [x, y], cut_block(&image, block)).is_some() =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        put_picture(store, ctx, key.clone(), doc, image);
+        self.uploaded = Some(key);
+    }
+
+    /// The pixels of Morph frame `m` from slide `from` to slide `to` at `size`.
+    pub(super) fn draw(
+        &mut self,
+        doc: &Arc<Presentation>,
+        (from, to): (usize, usize),
+        m: deckcraft_anim::MorphFrame,
+        size: (u32, u32),
+    ) -> (ColorImage, Drawn) {
+        let state = |id| ShapeState { opacity: m.opacity_of(id), ..Default::default() };
+        let opts = RenderOpts {
+            scale: size.0 as f64 / doc.slide_size.width.max(1.0),
+            size: Some(size),
+            state: Some(&state),
+            threads: render_threads(),
+            ..Default::default()
+        };
+        let text: Vec<_> = m
+            .text
+            .iter()
+            .map(|text| deckcraft_render::TextMorph { old: text.old, new: text.new, from: text.from, to: text.to, chars: text.chars, t: m.mix })
+            .collect();
+        let paths: Vec<_> = m
+            .paths
+            .iter()
+            .map(|path| deckcraft_render::PathMorph { id: path.id, from: path.from.clone(), from_box: path.from_box, to_box: path.to_box, t: m.mix })
+            .collect();
+        let render = |opts: &RenderOpts| {
+            let image = deckcraft_render::render_blend(doc, (from, to), m.mix, &m.shapes, &text, &paths, opts);
+            crate::textures::to_color_image(&image, false)
+        };
+        // A shadow, glow or soft edge reaches into a block from a shape that did not change, and a
+        // block drawn alone has not got that shape's pixels to blur: such slides draw whole frames.
+        let filtered = *self
+            .filtered
+            .get_or_insert_with(|| [from, to].iter().any(|i| doc.slides.get(*i).is_some_and(|s| deckcraft_render::needs_filters(doc, s))));
+        let identity = Arc::as_ptr(doc) as usize;
+        let previous = self.last.take().filter(|(d, _, image)| *d == identity && image.size == [size.0 as usize, size.1 as usize] && !filtered);
+        let (image, drawn) = match previous {
+            Some((_, last, mut image)) => match m.changed_since(&last) {
+                deckcraft_anim::MorphChange::Nothing => (image, Drawn::Nothing),
+                deckcraft_anim::MorphChange::Region(r) => match deckcraft_render::pixel_region(r, opts.scale, size) {
+                    Some(block) => {
+                        copy_block(&mut image, &render(&deckcraft_render::opts_for_part(&opts, block)), block);
+                        (image, Drawn::Part(block))
+                    }
+                    None => (image, Drawn::Nothing),
+                },
+                deckcraft_anim::MorphChange::Everything => (render(&opts), Drawn::Whole),
+            },
+            None => (render(&opts), Drawn::Whole),
+        };
+        self.last = Some((identity, m, image.clone()));
+        (image, drawn)
+    }
+}
+
+/// The pixels of `block` in `image`.
+fn cut_block(image: &ColorImage, (x, y, width, height): deckcraft_render::PixelRect) -> ColorImage {
+    let rows = image.pixels.chunks_exact(image.size[0].max(1)).skip(y as usize).take(height as usize);
+    let pixels = rows.flat_map(|row| row.iter().skip(x as usize).take(width as usize).copied()).collect();
+    ColorImage::new([width as usize, height as usize], pixels)
+}
+
+/// Copies `part`, the pixels of `block`, into `image`.
+fn copy_block(image: &mut ColorImage, part: &ColorImage, (x, y, width, _): deckcraft_render::PixelRect) {
+    let stride = image.size[0];
+    if width == 0 {
+        return;
+    }
+    for (row, source) in part.pixels.chunks_exact(width as usize).enumerate() {
+        let start = (y as usize + row) * stride + x as usize;
+        if let Some(target) = image.pixels.get_mut(start..start + source.len()) {
+            target.copy_from_slice(source);
+        }
+    }
+}
+
 fn prepare_transition(
     show: &mut Show,
     doc: &Arc<Presentation>,
@@ -507,7 +630,7 @@ fn prepare_transition(
         }
         return;
     }
-    let Some(tr) = &show.trans else { return };
+    let Some(tr) = &mut show.trans else { return };
     let (slide, size) = (frame.key.slide, frame.key.size);
     if tr.kind == "morph"
         && let Some(from) = tr.from
@@ -519,33 +642,9 @@ fn prepare_transition(
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
         let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
-        let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
-        let opts = RenderOpts {
-            scale: size.0 as f64 / doc.slide_size.width.max(1.0),
-            size: Some(size),
-            state: Some(&state),
-            threads: render_threads(),
-            ..Default::default()
-        };
-        let text: Vec<_> = morph
-            .text
-            .iter()
-            .map(|text| deckcraft_render::TextMorph { old: text.old, new: text.new, from: text.from, to: text.to, chars: text.chars, t: morph.mix })
-            .collect();
-        let paths: Vec<_> = morph
-            .paths
-            .iter()
-            .map(|path| deckcraft_render::PathMorph {
-                id: path.id,
-                from: path.from.clone(),
-                from_box: path.from_box,
-                to_box: path.to_box,
-                t: morph.mix,
-            })
-            .collect();
-        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
+        let (image, drawn) = tr.morph_cache.draw(doc, (from, slide), morph, size);
         let key = FrameKey::Morph(frame.key.clone(), from);
-        put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
+        tr.morph_cache.upload(store, ctx, key.clone(), doc, image, drawn);
         frame.morph = Some(key);
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {

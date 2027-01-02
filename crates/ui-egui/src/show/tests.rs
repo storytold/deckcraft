@@ -1,18 +1,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::frames::{Drawn, FrameKey, MorphCache};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
 use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
-use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
+use super::{BackKey, Blank, Key, Show, ShowZoomInputs, state_for};
 use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
 use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::ui::primitives::{TextureStore, TextureStoreOptions};
 use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
@@ -912,6 +914,85 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     assert_eq!(tr.progress(next_frame + duration * 2.0), 1.0);
     // A hidden show still expires it from the key press.
     assert_eq!(tr.start, 10.0);
+}
+
+/// Two slides with a box that moves across the slide, `still` shapes on both, and an empty
+/// Morph cache.
+fn morph_fixture(still: Vec<deckcraft_model::Shape>) -> (Arc<deckcraft_model::Presentation>, MorphCache) {
+    let mut doc = deckcraft_model::Presentation::default();
+    let boxed = |x: f64| deckcraft_model::Shape {
+        id: ShapeId(10),
+        name: "Box".into(),
+        xfrm: Some(deckcraft_model::Xfrm::new(x, 100.0, 120.0, 80.0)),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut doc.slides[0]).shapes = [vec![boxed(40.0)], still.clone()].concat();
+    let mut next = (*doc.slides[0]).clone();
+    next.shapes = [vec![boxed(700.0)], still].concat();
+    doc.slides.push(std::sync::Arc::new(next));
+    (Arc::new(doc), Default::default())
+}
+
+fn morph_frame_at(doc: &deckcraft_model::Presentation, t: f64) -> deckcraft_anim::MorphFrame {
+    deckcraft_anim::morph_frame(doc, &doc.slides[0], &doc.slides[1], t, &|_| false)
+}
+
+#[test]
+fn a_morph_frame_draws_only_what_changed() {
+    // A box moving across the slide is a small part of every frame (#1004).
+    let (doc, mut cache) = morph_fixture(vec![]);
+    let size = (960, 540);
+    assert_eq!(cache.draw(&doc, (0, 1), morph_frame_at(&doc, 0.2), size).1, Drawn::Whole);
+    // The next one only where the box was and where it is, with the pixels of a whole redraw.
+    let (image, drawn) = cache.draw(&doc, (0, 1), morph_frame_at(&doc, 0.3), size);
+    assert!(matches!(drawn, Drawn::Part((_, _, w, h)) if w * h * 5 < size.0 * size.1), "{drawn:?}");
+    let whole = MorphCache::default().draw(&doc, (0, 1), morph_frame_at(&doc, 0.3), size).0;
+    assert!(image.pixels == whole.pixels, "a patched frame differs from a whole one");
+    assert_eq!(cache.draw(&doc, (0, 1), morph_frame_at(&doc, 0.3), size).1, Drawn::Nothing);
+    // A window that changed size starts over.
+    assert_eq!(cache.draw(&doc, (0, 1), morph_frame_at(&doc, 0.4), (480, 270)).1, Drawn::Whole);
+}
+
+#[test]
+fn a_morph_frame_uploads_only_what_changed() {
+    let (doc, mut cache) = morph_fixture(vec![]);
+    let size = (960, 540);
+    let ctx = egui::Context::default();
+    let store = TextureStore::<FrameKey>::in_context(&ctx, "morph-test", TextureStoreOptions::pages());
+    let key = FrameKey::Morph(Key { slide: 1, step: 0, size, doc: 0, hidden: vec![], plays: vec![], gif: 0 }, 0);
+    // The bytes one frame at `t` sends to the texture.
+    let mut upload = |t: f64| {
+        let before = store.statistics(&ctx).upload_bytes;
+        let (image, drawn) = cache.draw(&doc, (0, 1), morph_frame_at(&doc, t), size);
+        cache.upload(&store, &ctx, key.clone(), &doc, image, drawn);
+        store.statistics(&ctx).upload_bytes - before
+    };
+    let whole = upload(0.2);
+    let patch = upload(0.3);
+    assert!(patch > 0 && patch * 5 < whole, "{patch} of {whole}");
+    assert_eq!(upload(0.3), 0, "a repeated frame uploads nothing");
+    // A texture that was dropped gets the whole picture again.
+    store.clear(&ctx);
+    assert!(store.state(&ctx, &key, key.revision()).shown().is_none());
+    let (image, drawn) = cache.draw(&doc, (0, 1), morph_frame_at(&doc, 0.4), size);
+    cache.upload(&store, &ctx, key.clone(), &doc, image, drawn);
+    assert!(store.state(&ctx, &key, key.revision()).shown().is_some());
+}
+
+#[test]
+fn a_morph_over_a_blurred_effect_draws_whole_frames() {
+    // A soft-edged shape that does not move still blurs into the block the box moves through.
+    let soft = deckcraft_model::Shape {
+        id: ShapeId(20),
+        name: "Soft".into(),
+        xfrm: Some(deckcraft_model::Xfrm::new(300.0, 100.0, 120.0, 80.0)),
+        effects: Some(deckcraft_model::Effects { soft_edge: Some(12.0), ..Default::default() }),
+        ..Default::default()
+    };
+    let (doc, mut cache) = morph_fixture(vec![soft]);
+    for t in [0.2, 0.3, 0.4] {
+        assert_eq!(cache.draw(&doc, (0, 1), morph_frame_at(&doc, t), (960, 540)).1, Drawn::Whole, "t = {t}");
+    }
 }
 
 #[test]
