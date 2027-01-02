@@ -404,15 +404,22 @@ impl<'a> Ctx<'a> {
         let drawing = draw::drawing(&n.rec);
         // Notes masters aren't imported, so there are no master shapes to inherit from.
         let scope = Scope { scheme, styles, outline: &n.outline, numbering: &[], master: false, masters: [None; 2] };
-        for raw in &drawing.shapes {
-            let Some(block) = self.text_block(raw, &scope) else { continue };
-            // The notes body placeholder; a slide number or header placeholder on the page isn't notes.
-            let is_notes = match raw.placeholder.filter(|p| p.kind != 0) {
-                Some(p) => matches!(p.kind, 0x06 | 0x0C),
-                None => block.text_type == ty::NOTES,
-            };
-            if is_notes {
+        // The notes body placeholder; a slide number or header placeholder on the page isn't notes.
+        // Without one, a text typed as notes is, unless it holds only a field: a number copied from
+        // the notes master has that type too, and is often the page's first shape.
+        for placed in [true, false] {
+            for raw in &drawing.shapes {
+                let kind = raw.placeholder.as_ref().map(|p| p.kind).filter(|kind| *kind != 0);
+                let here = if placed { matches!(kind, Some(0x06 | 0x0C)) } else { kind.is_none() };
+                if !here {
+                    continue;
+                }
+                let Some(block) = self.text_block(raw, &scope).filter(|b| placed || b.text_type == ty::NOTES) else { continue };
                 let mut body = self.text_body(&block, &scope, &raw.props);
+                let mut runs = body.paragraphs.iter().flat_map(|p| &p.runs).filter(|r| !r.text.trim().is_empty()).peekable();
+                if !placed && runs.peek().is_some() && runs.all(|r| matches!(r.kind, RunKind::Field { .. })) {
+                    continue;
+                }
                 body.body = BodyProps::default();
                 return body;
             }
