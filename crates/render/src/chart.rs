@@ -1011,30 +1011,43 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
     let zero = draw.zero;
     let base = draw.base;
     let err_marks = &mut draw.error_marks;
-    let mut acc = vec![0.0; ncat];
+    // The top of the stack at each category, on the main and the secondary value axis.
+    let mut tops = [vec![0.0; ncat], vec![0.0; ncat]];
     for (si, s) in c.series.iter().enumerate() {
         let kind = c.series_kind(s);
         if kind.is_bar_like() || kind == ChartType::Stock {
             continue;
         }
         let sec = c.on_secondary(s);
+        let [main, secondary] = &mut tops;
+        let acc = if sec { secondary } else { main };
         let stacked = kind.stacked();
         let area_kind = matches!(kind, ChartType::Area | ChartType::StackedArea | ChartType::FilledRadar);
         let col = if area_kind { series_fill(rctx, c, si, Some(s)) } else { series_line(rctx, c, si, s) };
         let series_stats = s.error_bars.as_ref().map(|_| deckcraft_model::chart::SeriesStats::of(&s.values));
         let mut pts = vec![];
+        // The top of the stack so far, which a stacked area lies on.
+        let mut floor = vec![];
         // Each point's own value (not the stacked total), for its data label.
         let mut values = vec![];
         // Whether the series has any x value, found once rather than per point.
         let any_x = s.x_values.iter().flatten().next().is_some();
         for i in 0..ncat {
-            let Some(v) = s.values.get(i).copied().flatten() else { continue };
+            let given = s.values.get(i).copied().flatten();
+            let v = match given {
+                Some(v) => v,
+                // A stacked area without a value here comes down to the one under it, so the next
+                // one lies on what is drawn.
+                None if stacked && area_kind => 0.0,
+                None => continue,
+            };
             let own = v;
             let v = if stacked {
                 let base_v = acc.get(i).copied().unwrap_or(0.0);
                 if let Some(a) = acc.get_mut(i) {
                     *a += v;
                 }
+                floor.push(base_v);
                 base_v + v
             } else {
                 v
@@ -1050,7 +1063,10 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
                 }
                 _ => plot.x0 + band * (slot(i) + 0.5),
             };
-            if let Some((lo, hi)) = s.error_bars.as_ref().and_then(|e| series_stats.as_ref().and_then(|st| e.range_in(st, i, v))) {
+            // A place with no value has no error either.
+            if given.is_some()
+                && let Some((lo, hi)) = s.error_bars.as_ref().and_then(|e| series_stats.as_ref().and_then(|st| e.range_in(st, i, v)))
+            {
                 err_marks.push((x, to_axis(sec, lo), to_axis(sec, hi), base * 0.4, s.error_bars.as_ref().is_some_and(|e| e.end_cap)));
             }
             pts.push(Point::new(x, to_axis(sec, v)));
@@ -1063,7 +1079,12 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         ctx.set_transform(m);
         if area_kind {
             let mut a = p.clone();
-            if let (Some(l), Some(f)) = (pts.last(), pts.first()) {
+            if stacked {
+                for (top, base_v) in pts.iter().zip(&floor).rev() {
+                    a.line_to((top.x, to_axis(sec, *base_v)));
+                }
+                a.close_path();
+            } else if let (Some(l), Some(f)) = (pts.last(), pts.first()) {
                 a.line_to((l.x, zero));
                 a.line_to((f.x, zero));
                 a.close_path();

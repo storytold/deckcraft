@@ -371,6 +371,89 @@ fn chart_axis_titles_are_drawn() {
     assert!(ink(&titled, bottom) > ink(&bare, bottom) + 30, "category axis title");
 }
 
+/// Each area lies on the one before it. An area is painted see-through, so one that went down to the
+/// axis would tint those under it.
+#[test]
+fn stacked_areas_do_not_cover_those_under_them() {
+    let mut c = Chart::sample(ChartType::StackedArea);
+    let series = |rgb| deckcraft_model::chart::Series {
+        values: vec![Some(10.0), Some(10.0)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into()];
+    c.series = vec![series(Rgba::rgb(255, 0, 0)), series(Rgba::rgb(0, 0, 255))];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(781), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let count = |f: fn([u8; 4]) -> bool| (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| f(img.pixel(*x, *y))).count();
+    let (red, blue) = (count(|p| p[0] > 240 && p[2] < 60), count(|p| p[2] > 240 && p[0] < 60));
+    assert!(red > 5000 && blue > 5000, "{red} {blue}");
+}
+
+/// Where an area has no value the next one takes its place, and covers no more than that.
+#[test]
+fn a_stacked_area_without_a_value_leaves_its_place_to_the_next() {
+    let mut c = Chart::sample(ChartType::StackedArea);
+    let series = |mid, rgb| deckcraft_model::chart::Series {
+        values: vec![Some(10.0), mid, Some(10.0)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into(), "c".into()];
+    c.series = vec![series(None, Rgba::rgb(255, 0, 0)), series(Some(10.0), Rgba::rgb(0, 0, 255))];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(783), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let count = |f: fn([u8; 4]) -> bool| (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| f(img.pixel(*x, *y))).count();
+    let (red, blue, both) = (count(|p| p[0] > 240 && p[2] < 60), count(|p| p[2] > 240 && p[0] < 60), count(|p| p[0].min(p[2]) > 20 && p[1] < 20));
+    assert!(red > 5000 && blue > 2 * red - 1000, "{red} {blue}");
+    assert!(both < 300, "no more than the edge between them: {both}");
+}
+
+#[test]
+fn a_stacked_area_has_no_error_bar_where_it_has_no_value() {
+    let draw = |bars: bool| {
+        let mut c = Chart::sample(ChartType::StackedArea);
+        let series = |mid| deckcraft_model::chart::Series { values: vec![Some(10.0), mid, Some(10.0)], ..Default::default() };
+        c.categories = vec!["a".into(), "b".into(), "c".into()];
+        c.series = vec![series(Some(10.0)), series(None)];
+        c.series[1].error_bars = bars.then(|| deckcraft_model::chart::ErrorBars { value: 5.0, ..Default::default() });
+        (c.title, c.legend, c.gridlines, c.y_max) = (None, None, false, Some(40.0));
+        let kind = ShapeKind::Chart(Box::new(c));
+        let chart = Shape { id: ShapeId(784), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind, ..Default::default() };
+        render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let (with, without) = (draw(true), draw(false));
+    let changed: std::collections::BTreeSet<u32> =
+        (100..500).filter(|x| (100..400).any(|y| with.pixel(*x, y) != without.pixel(*x, y))).map(|x| (x - 100) * 3 / 400).collect();
+    assert_eq!(changed.into_iter().collect::<Vec<_>>(), [0, 2], "the thirds of the chart with a bar");
+}
+
+/// Areas on the secondary axis are a stack of their own, from that axis's zero.
+#[test]
+fn stacked_areas_on_two_axes_are_two_stacks() {
+    let mut c = Chart::sample(ChartType::Combo);
+    let series = |v: f64, rgb, secondary_axis| deckcraft_model::chart::Series {
+        values: vec![Some(v), Some(v)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        kind: Some(ChartType::StackedArea),
+        secondary_axis,
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into()];
+    c.series = vec![series(100.0, Rgba::rgb(255, 0, 0), false), series(10.0, Rgba::rgb(0, 0, 255), true)];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(782), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let blue =
+        (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| img.pixel(*x, *y)[2] > 200 && img.pixel(*x, *y)[0] < 80).count();
+    assert!(blue > 5000, "{blue}");
+}
+
 #[test]
 fn column_series_draw_their_pattern_fill_and_no_fill_with_their_outline() {
     // Three column series, as PowerPoint draws them: a red-on-yellow pattern, no fill with a blue
