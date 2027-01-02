@@ -99,6 +99,8 @@ struct SaveBatch {
 pub(crate) enum SaveOutcome {
     /// The service keeps a file of the serialized snapshot.
     Saved,
+    /// The file is saved, but removing its old recovery checkpoint failed.
+    SavedWithCleanupWarning(String),
     /// The browser handed over a copy without recording a document file.
     Downloaded,
     /// The service could not complete the operation.
@@ -110,7 +112,7 @@ pub(crate) enum SaveOutcome {
 }
 
 fn succeeded(outcome: &SaveOutcome) -> bool {
-    matches!(outcome, SaveOutcome::Saved | SaveOutcome::Downloaded)
+    matches!(outcome, SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded)
 }
 
 fn captures_shapes(command: &str) -> bool {
@@ -601,6 +603,18 @@ impl SlideApp {
         Ok(())
     }
 
+    /// Recover startup work while retaining queued per-document notices for the first frame.
+    pub fn recover_at_startup(&mut self) {
+        match self.session.execute("file.recovery.open", &json!({})) {
+            Ok(value) => {
+                if let Some(n) = value.get("opened").and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0) {
+                    self.set_status(format!("Recovered {n} unsaved presentation{} from the last session", if n == 1 { "" } else { "s" }));
+                }
+            }
+            Err(error) => self.session.ui_requests.push(UiRequest::Message { text: error.to_string() }),
+        }
+    }
+
     /// Act on requests commands left for the UI.
     pub(super) fn drain_requests(&mut self) {
         for r in std::mem::take(&mut self.session.ui_requests) {
@@ -1088,6 +1102,7 @@ impl SlideApp {
         let outcome = match picked {
             Picked::Saved { path, .. } => {
                 let result = self.write_saved_files(&transfer, &path).and_then(|()| {
+                    let mut cleanup_warning = None;
                     if records && let Some(snapshot) = transfer.source.document_snapshot() {
                         let file = path.to_string_lossy().to_string();
                         if self.host.files().saves_to_page() && presentation_save_format(&file) == Some("deckcraft") {
@@ -1095,16 +1110,24 @@ impl SlideApp {
                             // presentation counts as saved only once the page confirms it stored them.
                             self.session.set_saved_path(uid, file.clone());
                         } else {
-                            mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(file.clone())).map_err(|e| e.to_string())?;
+                            cleanup_warning =
+                                mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(file.clone())).map_err(|e| e.to_string())?;
                         }
                         self.ui.recent.retain(|p| p != &file);
                         self.ui.recent.insert(0, file);
                         self.ui.recent.truncate(RECENT_MAX);
                     }
-                    Ok(())
+                    Ok(cleanup_warning)
                 });
                 match result {
-                    Ok(()) => {
+                    Ok(Some(warning)) => {
+                        self.set_status_message(crate::i18n::Message::Fmt(
+                            "Saved {name}, but recovery cleanup failed: {warning}",
+                            vec![("name", path.display().to_string()), ("warning", warning.clone())],
+                        ));
+                        SaveOutcome::SavedWithCleanupWarning(warning)
+                    }
+                    Ok(None) => {
                         self.set_status_message(crate::i18n::Message::Fmt("Saved {name}", vec![("name", path.display().to_string())]));
                         SaveOutcome::Saved
                     }
@@ -1124,7 +1147,9 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             match &outcome {
                 SaveOutcome::Failed(reason) => super::super::dialogs::save_failure::record(self, uid, reason.clone()),
-                SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
+                SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded => {
+                    super::super::dialogs::save_failure::clear(self, uid)
+                }
                 SaveOutcome::Cancelled | SaveOutcome::Pending => {}
             }
         }
@@ -1134,9 +1159,13 @@ impl SlideApp {
             batch.failure = self.status_message.clone();
         }
         batch.outcome = match (&batch.outcome, &outcome) {
-            (SaveOutcome::Failed(_), _) | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::Downloaded) => batch.outcome.clone(),
+            (SaveOutcome::Failed(_), _)
+            | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded) => {
+                batch.outcome.clone()
+            }
             (_, SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => outcome,
             (SaveOutcome::Downloaded, _) => SaveOutcome::Downloaded,
+            (SaveOutcome::SavedWithCleanupWarning(_), SaveOutcome::Saved) => batch.outcome.clone(),
             _ => outcome,
         };
         // The status names the failure the outcome does, not the last file's result.

@@ -64,7 +64,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 };
                 let outcome = app.save_as_outcome_for(uid, format, &name, None);
                 match outcome {
-                    SaveOutcome::Saved | SaveOutcome::Downloaded => {
+                    SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded => {
                         clear(app, uid);
                     }
                     SaveOutcome::Failed(reason) => {

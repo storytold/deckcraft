@@ -40,6 +40,7 @@ impl SlideApp {
                         Err(error) => Err(error.to_string()),
                         Ok(()) => match self.save_document(uid) {
                             SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
+                            SaveOutcome::SavedWithCleanupWarning(warning) => Ok(json!({"path": name, "cleanupWarning": warning})),
                             SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
                             SaveOutcome::Cancelled => Err("The save was cancelled".into()),
                             SaveOutcome::Failed(reason) => Err(reason),
