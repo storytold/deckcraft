@@ -399,12 +399,16 @@ fn apply_master(s: &mut Session, src: &Presentation) -> Result<Value> {
         for (i, l) in &moves {
             super::slide::apply_layout(doc, *i, *l)?;
         }
+        // The source deck's slides do not come along, so its slide ids would name unrelated slides here.
+        // Those links go; the shared styles keep their other links (web pages) for every slide that
+        // uses this master, the existing ones and those added later.
+        let lost = super::reuse::drop_theme_slide_links(doc, mi);
         if let Target::Layout { master, .. } = sel.target {
             sel.target = Target::Master { master };
         }
         sel.shapes.clear();
         sel.text = None;
-        Ok(json!({"theme": theme, "layouts": layouts, "slides": moves.len()}))
+        Ok(json!({"theme": theme, "layouts": layouts, "slides": moves.len(), "lostLinks": lost}))
     })
 }
 

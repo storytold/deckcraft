@@ -722,14 +722,24 @@ impl SlideApp {
             params["picture"] = params["data"].clone();
         }
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
-            self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
+            self.session.execute(&cmd, &params).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params, &slides).map(|_| ())
+            self.execute_on_target(&target, name, &cmd, &params, &slides)
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
             Err(e) => self.set_status(e),
-            Ok(()) => {}
+            Ok(out) => {
+                // A theme's links to its own slides cannot follow it; say how many were removed.
+                let lost = out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0);
+                if cmd == "design.browseTheme" && lost > 0 {
+                    self.set_status_message(crate::i18n::Message::Count(
+                        lost,
+                        "Removed {n} link to a slide of the theme's presentation",
+                        "Removed {n} links to slides of the theme's presentation",
+                    ));
+                }
+            }
         }
         self.drain_requests();
     }
