@@ -102,6 +102,7 @@ fn headless_app_open_shows_the_already_open_copy() {
     let batch =
         call(&mut s, 1, "tools/call", json!({"name": "call_app", "arguments": {"method": "app.open", "params": {"paths": [path], "source": "os"}}}));
     assert_eq!(batch["result"]["isError"], true, "{batch}");
+    assert!(batch["result"]["content"][0]["text"].as_str().unwrap().contains("missing `path`"), "{batch}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
