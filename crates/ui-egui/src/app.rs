@@ -67,7 +67,7 @@ impl std::error::Error for AppError {}
 /// The app's font stack: the embedded craft-fonts faces, egui's monochrome emoji face as the fallback for every
 /// family (the comment reactions and other emoji text) and Hack for symbols such as ◀. Every window that draws the
 /// app's text installs this one.
-pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
+pub fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
     let faces: Vec<_> = deckcraft_fonts::CRAFT_FONTS
         .iter()
         .map(|face| craft::ui::fonts::EmbeddedFace {
@@ -95,6 +95,14 @@ impl SlideApp {
         let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
+        // A build without craft-fonts carries no Arabic face, so borrow system fonts to keep the Arabic interface from drawing as boxes.
+        // Tests are excluded so their results do not depend on the fonts installed on the machine.
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+        let fonts = if deckcraft_fonts::CRAFT_FONTS.iter().any(|face| face.scripts.contains(&"Arab")) {
+            fonts
+        } else {
+            fonts.on_demand(std::sync::Arc::new(craft::ui::fonts::SystemCandidates))
+        };
         embed::install(ctx, install, &fonts)?;
         host.clone().install(ctx);
 
@@ -418,6 +426,7 @@ impl SlideApp {
             };
             root.values.set(craft::ui::primitives::FlagMark::Wave);
             root.values.set(super::state::editor_zoom_scheme(ctx.pixels_per_point()));
+            root.direction = crate::i18n::Lang::from_pref(&self.ui.language).direction();
             let mut input = FrameInput::new(root).commands(commands);
             input.host = craft::host::Host::try_of_ctx(ctx);
             input

@@ -121,9 +121,9 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French, Spanish and Arabic are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
     let mut expected = vec!["en", "de"];
-    for code in ["fr", "es"] {
+    for code in ["fr", "es", "ar"] {
         if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
             expected.push(code);
         }
@@ -411,4 +411,24 @@ fn a_long_field_label_is_not_clipped() {
     assert!(label.width() > 125.0 || label.height() > 25.0, "the label shows its whole text, wider or on two lines: {label:?}");
     let field = h.get_by_role_and_label(Role::TextInput, text).rect();
     assert!(field.width() > 150.0, "the field keeps its width: {field:?}");
+}
+
+/// The "End" action button (go to the last slide) has its own `action-button` row, apart from the
+/// slide show's End; a catalog with only the plain row still words it, and English stays English.
+#[test]
+fn the_end_action_button_is_worded_apart_from_the_shows_end() {
+    const PLAIN: &str = "@id\tlanguage.name\tDeutsch\n\tEnd\tBeenden\n";
+    const OWN: &str = "@id\tlanguage.name\tDeutsch\n\tEnd\tBeenden\naction-button\tEnd\tZum Ende\n";
+    for (language, catalog, item) in
+        [("de", OWN, "Action Button: Zum Ende"), ("de", PLAIN, "Action Button: Beenden"), ("en", OWN, "Action Button: End")]
+    {
+        use_fixture("de", catalog);
+        let mut h = harness(Session::with_new(), Services::default());
+        h.state_mut().run("app.language", json!({"language": language})).unwrap();
+        h.state_mut().run("view.tab", json!({"tab": "Insert"})).unwrap();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Action").click();
+        h.run_steps(3);
+        h.get_by_label(item);
+    }
 }

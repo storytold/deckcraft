@@ -148,6 +148,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             ui,
             |ui, cx| {
                 // Named as the buttons' pictures read, not by their command ids.
+                // Looked up under `action-button`, so "End" (last slide) can differ from the show's End.
                 for (kind, name) in [
                     ("back", "Back or Previous"),
                     ("forward", "Forward or Next"),
@@ -163,7 +164,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     ("custom", "Custom"),
                 ] {
                     MenuItem::command(CommandRef::with_params("insert.actionButton", json!({"kind": kind})))
-                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", tl!(name))]))
+                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", crate::i18n::tc("action-button", name))]))
                         .show(ui);
                 }
                 Divider::horizontal().show(ui);

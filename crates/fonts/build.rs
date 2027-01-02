@@ -4,8 +4,9 @@
 //! `CRAFT_FONTS`, Latin first. Native builds additionally read
 //! `fonts/simplified-chinese-manifest.txt`; it is optional for ordinary local builds but a required
 //! native input (`CRAFT_FONTS_REQUIRED`) fails without it. Unset, `CRAFT_FONTS` is empty. Web
-//! (wasm32) builds embed only Inter Regular/Bold (or a supported Variable face) and BIZ UDPGothic
-//! Regular, to stay within the web size budget; native builds also carry BIZ UDPGothic Bold.
+//! (wasm32) builds embed only Inter Regular/Bold (or a supported Variable face), BIZ UDPGothic
+//! Regular and Noto Sans Arabic Regular (the Arabic interface has no installed fonts to borrow
+//! there), to stay within the web size budget; native builds also carry BIZ UDPGothic Bold.
 //! Required builds verify the faces they promise survive exclusion (and, on wasm, the web filter),
 //! so a pin without the Latin manifest or the native bold face fails instead of silently dropping
 //! them. It only reads the local checkout: no network.
@@ -150,7 +151,12 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Re
         if is_excluded_family(family) {
             continue;
         }
-        if wasm && !matches!((*family, *style), ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable")) {
+        if wasm
+            && !matches!(
+                (*family, *style),
+                ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable") | ("Noto Sans Arabic", "Regular")
+            )
+        {
             continue;
         }
         let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
@@ -507,6 +513,13 @@ mod tests {
             }
             assert!(input_fonts(Some(&fixture.0), wasm, false).is_ok(), "optional builds still work");
         }
+    }
+
+    #[test]
+    fn web_builds_keep_the_arabic_face() {
+        let fixture = InputFixture::new();
+        fixture.main("Noto Sans Arabic | Regular | fonts/fixture.ttf | Arab | OFL-1.1 | OFL.txt | fixture | https://example.invalid\n");
+        assert!(input_fonts(Some(&fixture.0), true, false).unwrap().contains("Noto Sans Arabic"));
     }
 
     /// Native required builds need the real BIZ Bold face for weight metrics; wasm deliberately

@@ -77,14 +77,19 @@ pub(crate) fn show_text_ruler(app: &mut SlideApp, ui: &mut egui::Ui, space: &Can
         .collect();
     let (top, _, corner) = Rulers::strips(ui, full);
     let unit = app.session.prefs.units;
+    let rtl = info["rtl"].as_bool().unwrap_or(false);
+    let start = if rtl { number("x") + number("width") } else { number("x") };
+    let slide_width = app.session.active().map_or(0.0, |st| st.doc.slide_size.width);
+    let before = if rtl { (slide_width - start).max(0.0) } else { start };
     let body_clip = ui.clip_rect();
     ui.set_clip_rect(strips_clip);
     let output = TextRuler::new(tl!("Text ruler"), Bind::given(values.clone()), number("width") as f32)
         .model(ParagraphModel::TextBox)
         .corner(corner)
         .scale(space.view.zoom as f32)
-        .origin(space.view.to_screen(Point::new(number("x"), 0.0)).x)
-        .numbers(RulerNumbers::document(number("x") as f32))
+        .right_to_left(rtl)
+        .origin(space.view.to_screen(Point::new(start, 0.0)).x)
+        .numbers(RulerNumbers::document(before as f32))
         .unit(doc_unit(unit))
         .kind(app.ruler_tab_kind)
         .show_at(ui, top.union(corner));

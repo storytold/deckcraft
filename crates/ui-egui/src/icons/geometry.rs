@@ -71,11 +71,20 @@ pub(super) const WHITE_MARK_BASE_OPACITY: f32 = 0.58;
 pub(super) struct Pen {
     out: RefCell<String>,
     look: Cell<Option<&'static str>>,
+    mirrored: bool,
 }
 
 /// The icon's SVG document, suitable for the framework's app icon registry.
 pub(super) fn document(icon: Icon) -> Vec<u8> {
-    let pen = Pen { out: RefCell::new(String::new()), look: Cell::new(None) };
+    svg(icon, false)
+}
+
+pub(super) fn mirrored_document(icon: Icon) -> Vec<u8> {
+    svg(icon, true)
+}
+
+fn svg(icon: Icon, mirrored: bool) -> Vec<u8> {
+    let pen = Pen { out: RefCell::new(String::new()), look: Cell::new(None), mirrored };
     draw(&pen, icon);
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
@@ -272,11 +281,17 @@ impl Pen {
             let _ = write!(out, "<g class=\"{look}\">");
         }
         let rgb = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+        if self.mirrored {
+            out.push_str("<g transform=\"matrix(-1 0 0 1 24 0)\">");
+        }
         if let Some(w) = stroke {
             let _ =
                 write!(out, "<{tag} {geometry} fill=\"none\" stroke=\"{rgb}\" stroke-opacity=\"{opacity}\" stroke-width=\"{}\"/>", BASE_STROKE * w);
         } else {
             let _ = write!(out, "<{tag} {geometry} fill=\"{rgb}\" fill-opacity=\"{opacity}\" stroke=\"none\"/>");
+        }
+        if self.mirrored {
+            out.push_str("</g>");
         }
         if self.look.get().is_some() {
             out.push_str("</g>");

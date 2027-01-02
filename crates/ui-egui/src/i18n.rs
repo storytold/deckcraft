@@ -71,8 +71,9 @@ pub const AUTO: &str = "auto";
 /// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
 /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it. French (`fr`) likewise for France, Canada,
 /// Belgium and Switzerland: `fr-FR`, `fr-CA`, `fr_BE.UTF-8` …. Spanish (`es`) is one catalog for
-/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` ….
-pub static LANGUAGES: [&str; 4] = ["en", "de", "fr", "es"];
+/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` …. Arabic (`ar`) is written
+/// right to left and mirrors the window.
+pub static LANGUAGES: [&str; 5] = ["en", "de", "fr", "es", "ar"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
@@ -110,6 +111,16 @@ impl Lang {
     /// The language's name in itself (its `@id language.name` row), shown in the Preferences list.
     pub fn name(self) -> &'static str {
         self.i18n().name(self.lang)
+    }
+
+    /// Whether this language is written right to left.
+    pub fn rtl(self) -> bool {
+        self.i18n().rtl(self.lang)
+    }
+
+    /// The layout direction of the interface in this language.
+    pub fn direction(self) -> craft_i18n::Direction {
+        if self.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr }
     }
 
     /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
@@ -317,3 +328,9 @@ mod tests;
 
 #[cfg(test)]
 mod labels_tests;
+
+#[cfg(test)]
+mod rtl_tests;
+
+#[cfg(test)]
+mod rtl_audit;
