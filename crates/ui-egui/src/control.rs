@@ -304,7 +304,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "ui.prefs" => wrap(set_prefs(app, p)),
         #[cfg(not(target_arch = "wasm32"))]
-        "app.agents" => wrap(crate::agents::command(app, p)),
+        "app.agents" => wrap(crate::agents::request(app, p)),
         #[cfg(target_arch = "wasm32")]
         "app.agents" => err("agents in the open window need the desktop app"),
         "ui.iconSheet" => wrap(icon_sheet(app, ctx, p)),
