@@ -722,12 +722,17 @@ impl Session {
         if self.depth == 0 && (spec.journal || spec.undoable) && !matches!(id, "text.compose" | "text.commit") {
             self.settle_composition();
         }
+        // A command told which shapes to act on doesn't depend on what is selected. Only a command
+        // documented to take `id` / `ids` can be given such a target: an ignored extra key must not
+        // turn a command that needs a selection into a successful no-op.
+        let names_target = spec.takes_named_target(params);
         if let Err(e) = (spec.enabled)(self) {
-            // A command told which shapes to act on doesn't depend on what is selected.
-            let named = (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO || e == cmd::SELECT_TEXT_OR_SHAPE || e == cmd::merge::IN_GROUP)
-                && (params.get("ids").is_some() || params.get("id").is_some());
+            let named =
+                (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO || e == cmd::SELECT_TEXT_OR_SHAPE || e == cmd::merge::IN_GROUP) && names_target;
             if !named {
-                if id == "format.painterApply" && self.painter.is_some() {
+                // Refusing a targetless call did not attempt an edit. Keep its pick eligible for
+                // the canvas; only a call that actually named target shapes can make it retry-only.
+                if id == "format.painterApply" && self.painter.is_some() && names_target {
                     self.painter_apply_failed = true;
                 }
                 return Err(EngineError::Disabled(id.into(), e));

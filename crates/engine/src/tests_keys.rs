@@ -452,6 +452,14 @@ fn bold_at(s: &mut Session, at: Pos) -> bool {
     s.execute("format.state", &json!({})).unwrap()["bold"] == true
 }
 
+/// Read the explicit bold flag at `at` without changing the selection, so a probe between a
+/// drag and an explicit apply leaves the dragged range as it was.
+fn bold_at_without_selecting(s: &Session, id: u32, at: Pos) -> bool {
+    let st = s.doc().unwrap();
+    let body = st.shape(deckcraft_model::ShapeId(id)).and_then(|sh| sh.text.as_ref()).expect("the edited text box has a body");
+    deckcraft_model::edit::props_at(body, at).bold == Some(true)
+}
+
 fn pointer(s: &mut Session, kind: crate::tools::PointerKind, x: f64, y: f64) {
     s.pointer(crate::tools::PointerEvent { kind, x, y, tol: 4.0, ..Default::default() }).unwrap();
 }
@@ -478,20 +486,24 @@ fn format_painter_applies_to_a_dragged_text_selection() {
 #[test]
 fn failed_painter_apply_is_not_consumed_by_a_canvas_drag() {
     use crate::tools::PointerKind::{Down, Drag, Up};
-    let (mut s, _) = painter_armed(false);
+    let (mut s, id) = painter_armed(false);
     assert!(s.execute("format.painterApply", &json!({"ids": [999999]})).is_err(), "an apply to a nonexistent shape fails");
     assert!(s.painter.is_some(), "the painter stays armed for a retry");
     assert!(s.painter_apply_failed, "the retained pick is marked as retry-only");
-    assert!(!bold_at(&mut s, (1, 0)));
+    assert!(!bold_at_without_selecting(&s, id, (1, 0)));
     s.execute("text.move", &json!({"to": "start"})).unwrap();
     pointer(&mut s, Down, 68.0, 90.0);
     pointer(&mut s, Drag, 110.0, 90.0);
     pointer(&mut s, Up, 110.0, 90.0);
-    assert!(s.doc().unwrap().selection.text.as_ref().is_some_and(|t| t.is_range()), "the drag still selects text");
-    assert!(!bold_at(&mut s, (1, 0)), "the canvas drag did not consume the retained pick");
+    let dragged = s.doc().unwrap().selection.text.clone().expect("the drag selects text");
+    assert!(dragged.is_range(), "the drag still selects text");
+    let ((first_para, first_char), (last_para, last_end)) = dragged.ordered();
+    assert!(!bold_at_without_selecting(&s, id, (first_para, first_char)), "the canvas drag did not consume the retained pick");
     assert!(s.painter.is_some(), "still armed for an explicit retry");
     s.execute("format.painterApply", &json!({})).unwrap();
-    assert!(bold_at(&mut s, (1, 0)), "the explicit retry applies");
+    assert_eq!(s.doc().unwrap().selection.text.as_ref(), Some(&dragged), "the explicit retry paints the original dragged range");
+    assert!(bold_at_without_selecting(&s, id, (first_para, first_char)), "the explicit retry paints the start of the dragged range");
+    assert!(bold_at_without_selecting(&s, id, (last_para, last_end.saturating_sub(1))), "the explicit retry paints the end of the dragged range");
     assert!(s.painter.is_none(), "the painter is used up");
     assert!(!s.painter_apply_failed);
 }

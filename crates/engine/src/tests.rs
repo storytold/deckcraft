@@ -118,6 +118,8 @@ fn painter_apply_by_id_works_after_the_selection_is_cleared() {
     s.execute("edit.select", &json!({"ids": []})).unwrap();
     // A refused apply (it names no target shapes) leaves the nonsticky painter armed for a retry.
     assert!(s.execute("format.painterApply", &json!({"ids": []})).is_err());
+    assert!(s.execute("format.painterApply", &json!({"ids": [null]})).is_err());
+    assert!(s.painter.is_some(), "a refused apply that named no valid shape keeps the painter");
     s.execute("format.painterApply", &json!({"ids": [target], "slide": 0})).unwrap();
     let shapes = &s.doc().unwrap().doc.slides[0].shapes;
     assert_eq!(
@@ -140,6 +142,39 @@ fn painter_apply_by_id_works_after_the_selection_is_cleared() {
 
     // With nothing picked up, an apply by id still fails rather than painting nothing.
     assert!(s.execute("format.painterApply", &json!({"ids": [target]})).is_err());
+}
+
+/// The no-selection exception for `ids` belongs only to commands that take that target.
+/// `format.columns` ignores `ids`, so it is still refused with nothing selected and opens no
+/// dialog; the named Format Painter apply in the same state succeeds (#3054).
+#[test]
+fn named_target_exception_is_limited_to_commands_that_take_the_target() {
+    let mut s = session();
+    let source = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Source"})).unwrap()["id"].as_u64().unwrap();
+    let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [180, 30, 80, 40], "text": "Target"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.fill", &json!({"ids": [source], "color": "#0000ff"})).unwrap();
+
+    s.execute("edit.select", &json!({"ids": [source]})).unwrap();
+    s.execute("format.painter", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+
+    let targetless = s.execute("format.painterApply", &json!({})).unwrap_err();
+    assert!(matches!(targetless, crate::EngineError::Disabled(ref id, _) if id == "format.painterApply"), "{targetless:?}");
+    assert!(s.painter.is_some() && !s.painter_apply_failed, "a targetless refusal leaves the pick eligible for the canvas");
+
+    let refused = s.execute("format.columns", &json!({"ids": [target]})).unwrap_err();
+    assert!(matches!(refused, crate::EngineError::Disabled(ref id, _) if id == "format.columns"), "{refused:?}");
+    assert!(s.ui_requests.is_empty(), "the refused command does not open the Columns dialog");
+    assert!(s.painter.is_some(), "the refused command leaves the painter untouched");
+
+    // The same cleared selection with an explicit target works for a command that declares `ids`.
+    s.execute("format.painterApply", &json!({"ids": [target]})).unwrap();
+    let shapes = &s.doc().unwrap().doc.slides[0].shapes;
+    assert_eq!(
+        deckcraft_model::find_shape(shapes, ShapeId(target as u32)).unwrap().fill,
+        deckcraft_model::find_shape(shapes, ShapeId(source as u32)).unwrap().fill
+    );
+    assert!(s.doc().unwrap().selection.shapes.is_empty(), "the apply by id does not change the selection");
 }
 
 /// A pick retained only because an apply failed is aimed at its own presentation: switching
