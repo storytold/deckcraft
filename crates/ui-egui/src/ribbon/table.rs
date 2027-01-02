@@ -24,14 +24,21 @@ use serde_json::{Value, json};
 
 /// Opens table style options, shading, borders and drawing tools.
 pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    let table = app.session.active().and_then(|doc| {
-        doc.selected_shapes().into_iter().find_map(|shape| match &shape.kind {
-            ShapeKind::Table(table) => Some(table.clone()),
-            _ => None,
+    // Snapshot only the ribbon state before callbacks can mutate the selection.
+    let (flags, current) = app
+        .session
+        .active()
+        .and_then(|doc| {
+            doc.selected_shapes().into_iter().find_map(|shape| match &shape.kind {
+                ShapeKind::Table(table) => {
+                    let flags = [table.first_row, table.first_col, table.last_row, table.last_col, table.band_row, table.band_col];
+                    Some((flags, table.style.clone()))
+                }
+                _ => None,
+            })
         })
-    });
+        .unwrap_or_default();
     row.group(RibbonGroup::new("table.options", "Table Style Options", Icon::Borders.id().into()), |ui| {
-        let flags = table.as_ref().map(|t| [t.first_row, t.first_col, t.last_row, t.last_col, t.band_row, t.band_col]).unwrap_or_default();
         let options = [
             ("Header Row", "headerRow", flags[0]),
             ("First Column", "firstColumn", flags[1]),
@@ -55,7 +62,6 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("table.styles", "Table Styles", Icon::QuickStyles.id().into()), |ui| {
         let styles = deckcraft_model::table::table_styles();
         let sc = app.color_scheme();
-        let current = table.as_ref().map(|t| t.style.clone()).unwrap_or_default();
         let quick: Vec<_> = styles.iter().filter(|(id, _)| id.starts_with("medium2") || id == "none" || id == "grid").take(8).collect();
         let paints: Vec<_> = quick
             .iter()
