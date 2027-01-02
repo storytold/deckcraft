@@ -30,8 +30,9 @@ use master_view::{
 pub use master_view::{handout_placeholder, notes_placeholder};
 use slide_background::{background, hide_bg_graphics};
 // PLAN: assumed slide_setup::SLIDE_SIZE_RANGE: RangeInclusive<f64> (dialogs-w8)
-pub use slide_setup::{SLIDE_SIZE_RANGE, civil, date_field_text, today};
+pub use slide_setup::{SLIDE_SIZE_RANGE, civil, date_field_text, date_format_lang, date_langs, today};
 use slide_setup::{ShapeScale, cell_default_sizes, header_footer, scale_shapes, slide_size};
+pub(crate) use slide_setup::{date_lang, date_now};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![

@@ -4,7 +4,6 @@ use craft::ui::dialog::DialogHost;
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::Word;
-use deckcraft_text::datetime::DATE_KINDS;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -14,16 +13,20 @@ const DATE_LANGS: &[(&str, &str)] = &[
     ("en-US", "English (United States)"),
     ("en-GB", "English (United Kingdom)"),
     ("fr-FR", "French (France)"),
+    ("de-DE", "German (Germany)"),
+    ("de-AT", "German (Austria)"),
+    ("de-CH", "German (Switzerland)"),
     ("ja-JP", "Japanese"),
     ("sv-SE", "Swedish"),
 ];
 
-/// Samples `field_text` can compute for `lang`. Named months and AM/PM exist for English only;
-/// other languages keep the numeric date and the 24-hour times.
+/// Samples `field_text` can compute for `lang`. Named months exist for English and German only;
+/// other languages keep the numeric date and the 24-hour times. A format that always reads the same as
+/// an earlier one in that language is left out.
 pub(super) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
     let now = deckcraft_text::datetime::DateTime::now_local();
     let mut rows = Vec::new();
-    for kind in DATE_KINDS {
+    for kind in deckcraft_text::datetime::date_kinds(lang) {
         if let Some(now) = now
             && let Some(sample) = deckcraft_text::datetime::field_text(kind, Some(lang), now)
         {
@@ -76,7 +79,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             Param::read_only_text(
                 "language_note",
                 "",
-                tl!("Month names and AM/PM are listed for English. Other languages list the numeric date and 24-hour time."),
+                tl!("Month names are listed for English and German. Other languages list the numeric date and 24-hour time."),
             )
             .full_width(),
             Param::new("update", tl!("Update automatically"), ParamKind::bool(true)),
@@ -90,8 +93,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     let fields = &result.fields;
     let language = fields.text("language").unwrap_or("en-US");
     let mut format = fields.text("format").unwrap_or("datetime1");
-    let probe = deckcraft_text::datetime::DateTime::new(2026, 10, 9, 20, 5, 7);
-    if deckcraft_text::datetime::field_text(format, Some(language), probe).is_none() {
+    if !deckcraft_text::datetime::can_write(format, Some(language)) {
         format = "datetime1";
     }
     app.run("insert.dateTime", json!({"format": format, "update": fields.bool("update").unwrap_or(true), "language": language})).map(|_| ())
