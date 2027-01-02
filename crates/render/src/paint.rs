@@ -190,7 +190,7 @@ pub fn circle_gradient(focus: [f64; 4], bounds: Rect, tile: Rect) -> peniko::Gra
 /// be decoded (a placeholder box is drawn instead).
 pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, bounds: Rect, m: Affine, gif_time: Option<f64>) -> bool {
     let Some(item) = pres.media(pf.media) else {
-        missing(ctx, bounds);
+        missing(ctx, bounds, m);
         return false;
     };
     let px_scale = crate::scale_of(m);
@@ -212,7 +212,7 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
     let want = (dest.width().abs().max(dest.height().abs()) * px_scale).max(1.0);
     let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
     let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {
-        missing(ctx, bounds);
+        missing(ctx, bounds, m);
         return false;
     };
     let (iw, ih) = (pm.width() as f64, pm.height() as f64);
@@ -349,7 +349,8 @@ fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f6
     }
 }
 
-fn missing(ctx: &mut RenderContext, b: Rect) {
+fn missing(ctx: &mut RenderContext, b: Rect, m: Affine) {
+    ctx.set_transform(m);
     ctx.set_paint(peniko::Color::from_rgba8(230, 230, 230, 255));
     ctx.fill_rect(&b);
     ctx.set_paint(peniko::Color::from_rgba8(160, 160, 160, 255));
