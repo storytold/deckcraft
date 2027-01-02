@@ -345,6 +345,7 @@ pub(crate) fn codec_name(c: &CodecConfig) -> String {
         CodecConfig::Ac3 { .. } => "AC-3".into(),
         CodecConfig::Eac3 { .. } => "E-AC-3".into(),
         CodecConfig::Timecode(_) => "timecode".into(),
+        CodecConfig::Cinepak { fourcc, .. } => format!("{fourcc:?}"),
         CodecConfig::Unknown { fourcc, .. } => format!("{fourcc:?}"),
     }
 }

@@ -714,6 +714,7 @@ fn hyperlink_from(h: cd_text::Hyperlink) -> dm_text::Hyperlink {
 
 fn run_props_to(r: &dm_text::RunProps) -> cd_text::RunProps {
     cd_text::RunProps {
+        own_effects: None,
         font: r.font.clone(),
         font_ea: r.font_ea.clone(),
         font_cs: r.font_cs.clone(),
@@ -1283,6 +1284,9 @@ fn chart_kept_from(k: cd_chart::ChartKept) -> dm_chart::ChartKept {
 fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
     // PLAN: plan error: the sheet assigns these Chart fields here, but their P3(unowned) marker forbids replacing their initializer.
     let mut out = cd_chart::Chart {
+        cat_deleted: false,
+        cat_hidden: false,
+        y_deleted: false,
         // P3(unowned): earlier framework Chart fields (no contract id)
         category_format: Default::default(),
         date_1904: Default::default(),
@@ -1295,7 +1299,7 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         legend_entries: c
             .legend_entries
             .iter()
-            .map(|e| cd_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to) })
+            .map(|e| cd_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to), deleted: false })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1771,6 +1775,8 @@ fn geom_from(g: craft_pptx::Geom) -> deckcraft_model::Geom {
 
 fn diagram_to(d: &deckcraft_model::Diagram) -> cd_dgm::Diagram {
     cd_dgm::Diagram {
+        font_size: None,
+        text_color: None,
         kind: d.kind.clone(),
         nodes: d
             .nodes
@@ -1931,6 +1937,7 @@ fn shape_kind_from(k: craft_pptx::ShapeKind) -> deckcraft_model::ShapeKind {
 
 fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
     craft_pptx::Shape {
+        aspect_lock: None,
         id: shape_id_to(s.id),
         name: s.name.clone(),
         xfrm: s.xfrm,
@@ -2141,6 +2148,7 @@ fn layout_from(l: craft_pptx::Layout) -> deckcraft_model::Layout {
 
 pub(crate) fn master_to_craft(m: &deckcraft_model::Master) -> craft_pptx::Master {
     craft_pptx::Master {
+        body_style_present: None,
         id: master_id_to(m.id),
         name: m.name.clone(),
         theme: theme_to_craft(&m.theme),
