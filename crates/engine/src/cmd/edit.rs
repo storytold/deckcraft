@@ -380,10 +380,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 let i = (at + k).min(doc.slides.len());
                 doc.slides.insert(i, Arc::new(sl));
             }
-            // After a slide in no section the copies stay in none, so the sections keep the slide order.
-            if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
-                super::slide::reassign_sections(doc, &new_ids, at);
-            }
+            super::slide::reassign_sections(doc, &new_ids, at);
             sel.slide = (at + new_ids.len()).saturating_sub(1).min(doc.slides.len().saturating_sub(1));
             sel.slides = new_ids.clone();
             sel.shapes.clear();

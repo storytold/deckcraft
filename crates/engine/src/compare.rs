@@ -844,6 +844,26 @@ mod tests {
     }
 
     #[test]
+    fn an_accepted_slide_after_one_in_no_section_joins_none() {
+        let (mut s, rev, n) = decks();
+        // The last slide, which the inserted one follows, is in no section.
+        s.edit(|doc, _| {
+            let last = doc.slides[n - 1].id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != last);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("review.compare", &json!({"name": "rev.deckcraft", "data": rev})).unwrap();
+        s.execute("review.accept", &json!({"all": true})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let new = doc.slides.last().unwrap();
+        assert_eq!(super::slide_title(new), "Brand new");
+        assert_eq!(doc.section_of(new.id), None, "{:?}", doc.sections);
+    }
+
+    #[test]
     fn reject_keeps_the_open_deck_and_accept_all_skips_rejected_revisions() {
         let (mut s, rev, n) = decks();
         s.execute("review.compare", &json!({"name": "rev.deckcraft", "data": rev})).unwrap();

@@ -147,22 +147,8 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let at = usize_param(p, "at").unwrap_or(if doc.slides.is_empty() { 0 } else { sel.slide + 1 }).min(doc.slides.len());
         let id = slide.id;
-        // Inherit the section of the slide before.
-        let section = at.checked_sub(1).and_then(|i| doc.slides.get(i)).and_then(|prev| doc.section_of(prev.id));
         doc.slides.insert(at, Arc::new(slide));
-        if let Some(si) = section
-            && let Some(sec) = doc.sections.get_mut(si)
-        {
-            let pos = at
-                .checked_sub(1)
-                .and_then(|i| doc.slides.get(i))
-                .and_then(|prev| sec.slides.iter().position(|x| *x == prev.id))
-                .map(|k| k + 1)
-                .unwrap_or(sec.slides.len());
-            sec.slides.insert(pos.min(sec.slides.len()), id);
-        } else if let Some(first) = doc.sections.first_mut() {
-            first.slides.insert(0, id);
-        }
+        reassign_sections(doc, &[id], at);
         sel.slide = at;
         sel.slides = vec![id];
         sel.shapes.clear();
@@ -247,9 +233,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             new_ids.push(copy.id);
             doc.slides.insert((last + 1 + joined.len() + k).min(doc.slides.len()), Arc::new(copy));
         }
-        if !joined.is_empty() {
-            reassign_sections(doc, &joined, near);
-        }
+        reassign_sections(doc, &joined, near);
         sel.slide = (last + new_ids.len()).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
         sel.shapes.clear();
@@ -295,7 +279,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Moves one slide (`from`, else the current slide) or several (`ids`) to `to`, in one undo step.
 /// `to` counts in the deck without the moved slides; they land there as one run, in the order
-/// they had, join the section of the slide before them, and stay selected.
+/// they had, join the section of the slide before them (none when it is in none), and stay selected.
 fn move_slide(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = p.get("ids").filter(|v| !v.is_null());
     let from = match ids {
@@ -344,17 +328,22 @@ fn slide_ids_param(v: &Value, doc: &Presentation, cmd: &str) -> Result<HashSet<S
 }
 
 /// Keeps sections in step after `moved` landed as a run at `at`: the run joins the section of
-/// the slide just before it (the first section when it opens the deck), in document order.
+/// the slide just before it (the first section when it opens the deck), in document order. After
+/// a slide in no section the run is in none too: the Slide Sorter lists such slides last, so in
+/// any section the run would be out of deck order.
 pub(crate) fn reassign_sections(doc: &mut Presentation, moved: &[SlideId], at: usize) {
-    if doc.sections.is_empty() {
+    if doc.sections.is_empty() || moved.is_empty() {
         return;
     }
     let moving: HashSet<SlideId> = moved.iter().copied().collect();
     for sec in &mut doc.sections {
         sec.slides.retain(|x| !moving.contains(x));
     }
-    let neighbour = at.checked_sub(1).and_then(|i| doc.slides.get(i)).map(|x| x.id);
-    let si = neighbour.and_then(|n| doc.section_of(n)).unwrap_or(0);
+    let si = match at.checked_sub(1).and_then(|i| doc.slides.get(i)) {
+        Some(prev) => doc.section_of(prev.id),
+        None => Some(0),
+    };
+    let Some(si) = si else { return };
     let order: HashMap<SlideId, usize> = doc.slides.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
     if let Some(sec) = doc.sections.get_mut(si) {
         sec.slides.extend_from_slice(moved);
@@ -803,17 +792,8 @@ fn from_outline(s: &mut Session, p: &Value) -> Result<Value> {
         for (k, sl) in new.into_iter().enumerate() {
             doc.slides.insert(at + k, sl);
         }
-        // Join the section of the slide before, as slide.new does.
         let ids: Vec<SlideId> = doc.slides.iter().skip(at).take(n).map(|x| x.id).collect();
-        let prev = at.checked_sub(1).and_then(|i| doc.slides.get(i)).map(|x| x.id);
-        let section = prev.and_then(|p| doc.section_of(p));
-        if let Some(sec) = section.and_then(|si| doc.sections.get_mut(si)) {
-            let pos = prev.and_then(|p| sec.slides.iter().position(|x| *x == p)).map(|k| k + 1).unwrap_or(sec.slides.len());
-            let pos = pos.min(sec.slides.len());
-            sec.slides.splice(pos..pos, ids);
-        } else if let Some(first) = doc.sections.first_mut() {
-            first.slides.splice(0..0, ids);
-        }
+        reassign_sections(doc, &ids, at);
         Ok(json!({"slides": n}))
     })
 }
@@ -1294,6 +1274,46 @@ mod tests {
         let r = s.execute("slide.duplicate", &json!({"index": usize::MAX})).expect("dup");
         assert_eq!(r["ids"], json!([]));
         assert_eq!(s.doc().expect("doc").doc.sections, sections);
+    }
+
+    /// Deck [A, B, U], sections [A] and [B], U in none: runs `cmd` with U current and checks that
+    /// what lands after U is in no section, as U is. In the first section it would be out of deck
+    /// order.
+    fn lands_in_no_section(cmd: &str, params: &serde_json::Value) {
+        let mut s = two_sections();
+        add_slide_in_no_section(&mut s);
+        let u = slide_order(&s)[2];
+        s.execute("slide.go", &json!({"index": 2})).expect("go");
+        let before = s.doc().expect("doc").doc.sections.clone();
+        s.execute(cmd, params).expect(cmd);
+
+        let order = slide_order(&s);
+        let doc = &s.doc().expect("doc").doc;
+        let landed = &order[doc.slide_index(u).expect("U") + 1..];
+        assert!(!landed.is_empty(), "slides land after U");
+        // The Slide Sorter shows the sections in order, then the slides in none.
+        let mut sorter = section_order(&s);
+        sorter.extend(order.iter().copied().filter(|id| doc.section_of(*id).is_none()));
+        assert_eq!(sorter, order, "the Slide Sorter follows the deck order: {:?}", doc.sections);
+        assert!(landed.iter().all(|id| doc.section_of(*id).is_none()), "they join no section: {:?}", doc.sections);
+
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.sections, before, "undo restores the sections");
+    }
+
+    #[test]
+    fn a_slide_moved_after_one_in_no_section_joins_none() {
+        lands_in_no_section("slide.move", &json!({"from": 0, "to": 2}));
+    }
+
+    #[test]
+    fn a_new_slide_after_one_in_no_section_joins_none() {
+        lands_in_no_section("slide.new", &json!({}));
+    }
+
+    #[test]
+    fn outline_slides_after_one_in_no_section_join_none() {
+        lands_in_no_section("slide.fromOutline", &json!({"text": "One\nTwo"}));
     }
 
     #[test]
