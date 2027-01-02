@@ -169,7 +169,7 @@ impl FontDb {
                 if bundled.contains(fam) {
                     continue;
                 }
-                if self.is_loaded(fam) || (self.system_fallback_enabled() && self.has_family(fam)) {
+                if self.has_script_fallback_family(fam) {
                     // With system fallback off, only a face that is already loaded: `face` could load more catalog files.
                     let f = if self.system_fallback_enabled() {
                         self.face(fam, style)
