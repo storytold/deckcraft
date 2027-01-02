@@ -155,8 +155,26 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                 .actions(&actions)
                 .enabled(commands::resolve(ui.ctx(), "format.font").enabled)
                 .show(ui);
-            if let Some(family) = picked.host_picked.as_ref().or(picked.picked.as_ref()).or_else(|| picked.edit.events.committed()) {
-                let _ = app.run("format.font", json!({"family": family}));
+            if picked.host_picked.is_some() || picked.picked.is_some() || picked.edit.events.committed().is_some() {
+                // A style row picks its weight beside the family (#3367): the flags ride with the
+                // family in one command, so picking Regular also clears a bold left on the run.
+                let font = fonts::picked_font(
+                    picked
+                        .host_picked
+                        .as_deref()
+                        .or(picked.picked.as_deref())
+                        .or_else(|| picked.edit.events.committed().map(String::as_str))
+                        .unwrap_or_default(),
+                    picked.picked_style.as_deref(),
+                );
+                let mut params = json!({"family": font.family});
+                if let Some(bold) = font.bold {
+                    params["bold"] = json!(bold);
+                }
+                if let Some(italic) = font.italic {
+                    params["italic"] = json!(italic);
+                }
+                let _ = app.run("format.font", params);
             }
             // Actions have their own index: action 0 is Rescan even with two theme faces and many families.
             if picked.action == Some(0) {

@@ -404,6 +404,41 @@ mod font_script_tests {
         assert_eq!(typefaces(&mut s), vec![(Some("Lato".into()), Some("Noto Sans CJK SC".into()), None)]);
     }
 
+    #[test]
+    fn format_font_sets_bold_and_italic_with_the_family() {
+        // A font pick names its weight beside the family (#3367): standard styles ride on the
+        // flags, other weights on the legacy family name, and both arrive in the one command.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 50], "text": "Hello"})).unwrap();
+        s.execute("text.exit", &json!({})).unwrap();
+
+        let flags = |s: &mut Session| {
+            let st = s.doc().unwrap();
+            st.doc
+                .slides
+                .iter()
+                .flat_map(|sl| sl.shapes.iter())
+                .filter_map(|sh| sh.text.as_ref())
+                .flat_map(|t| t.paragraphs.iter())
+                .flat_map(|para| para.runs.iter())
+                .map(|r| (r.props.font.clone(), r.props.bold, r.props.italic))
+                .collect::<Vec<_>>()
+        };
+
+        s.execute("format.font", &json!({"family": "Vazirmatn Medium", "bold": false, "italic": true})).unwrap();
+        assert_eq!(flags(&mut s), vec![(Some("Vazirmatn Medium".into()), Some(false), Some(true))]);
+
+        // Left out, the flags keep their value, as the script typefaces do.
+        s.execute("format.font", &json!({"family": "Vazirmatn"})).unwrap();
+        assert_eq!(flags(&mut s), vec![(Some("Vazirmatn".into()), Some(false), Some(true))]);
+
+        // A flag that is present but not a bool is refused, and changes nothing.
+        let e = s.execute("format.font", &json!({"family": "Vazirmatn", "bold": "yes"})).expect_err("a non-bool bold should be rejected");
+        assert!(format!("{e}").contains("must be a bool"), "{e}");
+        assert_eq!(flags(&mut s), vec![(Some("Vazirmatn".into()), Some(false), Some(true))]);
+    }
+
     /// Each script's typeface is set on its own, and a run whose text is entirely CJK takes its
     /// East Asian one: that is the run #786 is about, where `a:latin` alone changes nothing that
     /// is drawn (noted in review).
