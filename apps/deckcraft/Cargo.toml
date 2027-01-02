@@ -3,6 +3,7 @@ name = "deckcraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 description = "DeckCraft desktop app"
 publish = false
 default-run = "deckcraft"
