@@ -530,6 +530,12 @@ pub struct Session {
     pub(crate) untitled: u32,
     /// Format Painter: copied shape/text formatting and whether it stays on (double-click).
     pub painter: Option<(cmd::format::Painted, bool)>,
+    /// The armed Format Painter survived a failed `format.painterApply`: it is retained for an
+    /// explicit retry by ids, but canvas clicks must not consume it (a click after a failed
+    /// automated apply would otherwise paint a different shape, possibly in another
+    /// presentation). Cleared by a successful apply, a fresh pick, disarming, or a change of
+    /// active presentation (which drops the retained pick altogether).
+    pub painter_apply_failed: bool,
     /// Animation Painter: copied shape animations and whether it stays on (double-click).
     pub anim_painter: Option<(Vec<deckcraft_model::anim::Animation>, bool)>,
     /// Set as Default Shape: the look new shapes get.
@@ -580,6 +586,7 @@ impl Session {
             untitled: 0,
             default_look: None,
             painter: None,
+            painter_apply_failed: false,
             anim_painter: None,
             depth: 0,
             recovery_dir: None,
@@ -664,6 +671,12 @@ impl Session {
     /// document can have a shape with the same id: a change of active document forgets it.
     fn forget_vertex_kind_unless(&mut self, was: Option<u64>) {
         if self.active().map(|d| d.uid) != was {
+            // A pick retained only because an apply failed was aimed at the previous
+            // presentation; it must not resurface as a retry (or a canvas paint) here.
+            if self.painter_apply_failed {
+                self.painter = None;
+                self.painter_apply_failed = false;
+            }
             self.tool.vertex_kind = None;
             self.active_generation = self.active_generation.wrapping_add(1);
             self.text_edit_session = None;
@@ -756,11 +769,19 @@ impl Session {
         if self.depth == 0 && (spec.journal || spec.undoable) && !matches!(id, "text.compose" | "text.commit") {
             self.settle_composition();
         }
+        // A command told which shapes to act on doesn't depend on what is selected. Only a command
+        // documented to take `id` / `ids` can be given such a target: an ignored extra key must not
+        // turn a command that needs a selection into a successful no-op.
+        let names_target = spec.takes_named_target(params);
         if let Err(e) = (spec.enabled)(self) {
-            // A command told which shapes to act on doesn't depend on what is selected.
-            let named = (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO || e == cmd::merge::IN_GROUP)
-                && (params.get("ids").is_some() || params.get("id").is_some());
+            let named =
+                (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO || e == cmd::SELECT_TEXT_OR_SHAPE || e == cmd::merge::IN_GROUP) && names_target;
             if !named {
+                // Refusing a targetless call did not attempt an edit. Keep its pick eligible for
+                // the canvas; only a call that actually named target shapes can make it retry-only.
+                if id == "format.painterApply" && self.painter.is_some() && names_target {
+                    self.painter_apply_failed = true;
+                }
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
@@ -771,7 +792,12 @@ impl Session {
         let r = (spec.run)(self, params);
         self.depth -= 1;
         let r = match r {
-            Ok(r) => r,
+            Ok(r) => {
+                if id == "format.painterApply" {
+                    self.painter_apply_failed = false;
+                }
+                r
+            }
             Err(e) => {
                 // A command made of several edits can fail after some of them went through; the
                 // outermost one puts the presentation back, so a failed command changes nothing.
@@ -789,6 +815,12 @@ impl Session {
                     if let Some(st) = self.active_mut() {
                         st.autocorrected = None;
                     }
+                }
+                // A targetless apply can fail with nothing to paint (only a caret, say). It did
+                // not name shapes to retry, so keep the pick eligible for the canvas; only a call
+                // that actually named target shapes makes it retry-only.
+                if id == "format.painterApply" && self.painter.is_some() && names_target {
+                    self.painter_apply_failed = true;
                 }
                 return Err(e);
             }
