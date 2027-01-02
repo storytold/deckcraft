@@ -4,7 +4,7 @@
 use deckcraft_engine::Session;
 use egui::Pos2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -167,13 +167,24 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
 
 /// Clicks the pane row of effect `n` (1-based), left of its timing bar, with `button`.
 fn click_row(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton) {
+    click_row_with(h, n, button, egui::Modifiers::default());
+}
+
+fn click_row_with(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton, modifiers: egui::Modifiers) {
     let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, &format!("Timing bar {n}")).rect();
     let pos = egui::pos2(bar.left() - 20.0, bar.center().y);
+    let has_mods = modifiers.command || modifiers.ctrl || modifiers.shift;
+    if has_mods {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+    }
     h.event(egui::Event::PointerMoved(pos));
     h.run_steps(1);
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::default() });
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
         h.run_steps(1);
+    }
+    if has_mods {
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::default()));
     }
     h.run_steps(2);
 }
@@ -223,4 +234,169 @@ fn preview_rejects_a_from_that_is_not_an_effect_index() {
         assert!(h.state().anim_preview_report().is_none(), "{from}");
     }
     assert_eq!(h.state_mut().run("animation.preview", json!({"from": 1})).unwrap()["from"], 1.0);
+}
+
+#[test]
+fn ctrl_click_selects_arbitrary_effects_and_toggles_them_off() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let third = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [440, 80, 150, 100]})).unwrap()["id"]
+        .as_u64()
+        .unwrap() as u32;
+    h.state_mut().session.execute("edit.select", &json!({"ids": [third]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    for (id, name) in shapes.iter().zip(["First", "Second", "Third"]) {
+        h.state_mut().session.execute("shape.rename", &json!({"id": id, "name": name})).unwrap();
+    }
+    h.run_steps(3);
+
+    let selected_shapes =
+        |h: &Harness<'_, SlideApp>| -> Vec<u32> { h.state().session.active().unwrap().selection.shapes.iter().map(|id| id.0).collect() };
+    let row_selected = |h: &Harness<'_, SlideApp>, name: &str| h.get_by_role_and_label(Role::ListItem, name).accesskit_node().is_selected();
+
+    click_row(&mut h, 1, egui::PointerButton::Primary);
+    assert_eq!(selected_shapes(&h), vec![shapes[0]]);
+    assert_eq!(row_selected(&h, "First"), Some(true));
+    assert_ne!(row_selected(&h, "Second"), Some(true));
+    assert_ne!(row_selected(&h, "Third"), Some(true));
+
+    click_row_with(&mut h, 3, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert_eq!(selected_shapes(&h), vec![shapes[0], shapes[2]]);
+    assert_eq!(row_selected(&h, "First"), Some(true));
+    assert_ne!(row_selected(&h, "Second"), Some(true));
+    assert_eq!(row_selected(&h, "Third"), Some(true));
+
+    click_row_with(&mut h, 1, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert_eq!(selected_shapes(&h), vec![shapes[2]]);
+    assert_ne!(row_selected(&h, "First"), Some(true));
+    assert_ne!(row_selected(&h, "Second"), Some(true));
+    assert_eq!(row_selected(&h, "Third"), Some(true));
+
+    click_row_with(&mut h, 3, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert!(selected_shapes(&h).is_empty());
+    for name in ["First", "Second", "Third"] {
+        assert_ne!(row_selected(&h, name), Some(true));
+    }
+}
+
+#[test]
+fn ctrl_click_tracks_distinct_effects_on_the_same_shape() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 1, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![true, false]);
+
+    click_row_with(&mut h, 3, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert_eq!(alpha_selected(&h), vec![true, true]);
+    assert_eq!(h.state().session.active().unwrap().selection.shapes.iter().map(|id| id.0).collect::<Vec<_>>(), vec![shapes[0]]);
+    assert_ne!(h.get_by_role_and_label(Role::ListItem, "Beta").accesskit_node().is_selected(), Some(true));
+
+    click_row_with(&mut h, 1, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
+    assert_eq!(h.state().session.active().unwrap().selection.shapes.iter().map(|id| id.0).collect::<Vec<_>>(), vec![shapes[0]]);
+    let at = play(&mut h, "▶ Play From");
+    assert!((3.0..3.1).contains(&at), "plays from the remaining selected row: {at}");
+}
+
+#[test]
+fn a_timing_edit_from_the_pane_keeps_the_picked_rows() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 3, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
+
+    let before = timing(&h, 2);
+    let a = h.get_by_role_and_label(Role::Slider, "Timing bar 3").rect();
+    let edge = h.get_by_role_and_label(Role::Slider, "Timing bar 3 end").rect().center();
+    drag(&mut h, edge, edge - egui::vec2(a.width() / 2.0, 0.0));
+    assert_ne!(timing(&h, 2), before);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
+}
+
+#[test]
+fn external_same_shape_reorder_resets_picked_row() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.state_mut()
+        .session
+        .execute("animation.add", &json!({"effect": "spin", "class": "emphasis", "start": "afterPrevious", "duration": 1000}))
+        .unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 3, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![false, true, false]);
+
+    h.state_mut().session.execute("animation.move", &json!({"index": 2, "to": 3})).unwrap();
+    h.run_steps(3);
+    assert_eq!(alpha_selected(&h), vec![true, true, true]);
+}
+
+#[test]
+fn canvas_selection_change_clears_stale_picked_row() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 3, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
+
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[1]]})).unwrap();
+    h.run_steps(3);
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.run_steps(3);
+    assert_eq!(alpha_selected(&h), vec![true, true]);
 }
