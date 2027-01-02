@@ -185,12 +185,27 @@ pub fn circle_gradient(focus: [f64; 4], bounds: Rect, tile: Rect) -> peniko::Gra
     peniko::Gradient::new_two_point_radial(f, 0.0, c, r as f32)
 }
 
+/// Pictures draw explicit fills and inherited placeholder fills, but not style-only fills.
+pub(crate) fn picture_draws_fill(rctx: &Ctx, s: &deckcraft_model::Shape) -> bool {
+    let explicit = |sh: &deckcraft_model::Shape| sh.fill.as_ref().is_some_and(|f| !f.is_none());
+    explicit(s)
+        || (s.fill.is_none() && s.style.is_none() && {
+            let (lp, mp) = deckcraft_model::resolve::parents(rctx, s);
+            [lp, mp].into_iter().flatten().find(|p| p.fill.is_some() || p.style.is_some()).is_some_and(explicit)
+        })
+}
+
 /// Draw a picture fill into `bounds` (shape-local) honouring crop and stretch/tile modes; an animated
 /// GIF shows its frame at `gif_time` seconds. Returns false when the picture is missing or can't
-/// be decoded (a placeholder box is drawn instead).
+/// be decoded (a placeholder box is drawn instead). Intentional no-paint opacity or tile settings
+/// return true without drawing a fallback.
 pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, bounds: Rect, m: Affine, gif_time: Option<f64>) -> bool {
+    let alpha = pf.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return true;
+    }
     let Some(item) = pres.media(pf.media) else {
-        missing(ctx, bounds);
+        missing(ctx, bounds, m, alpha);
         return false;
     };
     let px_scale = crate::scale_of(m);
@@ -212,14 +227,13 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
     let want = (dest.width().abs().max(dest.height().abs()) * px_scale).max(1.0);
     let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
     let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {
-        missing(ctx, bounds);
+        missing(ctx, bounds, m, alpha);
         return false;
     };
     let (iw, ih) = (pm.width() as f64, pm.height() as f64);
     if iw < 1.0 || ih < 1.0 {
         return false;
     }
-    let alpha = pf.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
     let image = vello_cpu::Image {
         image: vello_cpu::ImageSource::Pixmap(pm.clone()),
         sampler: peniko::ImageSampler { quality: peniko::ImageQuality::High, ..Default::default() },
@@ -349,7 +363,11 @@ fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f6
     }
 }
 
-fn missing(ctx: &mut RenderContext, b: Rect) {
+fn missing(ctx: &mut RenderContext, b: Rect, m: Affine, alpha: f64) {
+    ctx.set_transform(m);
+    if alpha < 0.999 {
+        ctx.push_layer(None, None, Some(alpha as f32), None, None);
+    }
     ctx.set_paint(peniko::Color::from_rgba8(230, 230, 230, 255));
     ctx.fill_rect(&b);
     ctx.set_paint(peniko::Color::from_rgba8(160, 160, 160, 255));
@@ -360,6 +378,9 @@ fn missing(ctx: &mut RenderContext, b: Rect) {
     p.move_to((b.x1, b.y0));
     p.line_to((b.x0, b.y1));
     ctx.stroke_path(&p);
+    if alpha < 0.999 {
+        ctx.pop_layer();
+    }
 }
 
 /// The speaker / film glyph on audio and video objects without a picture of their own (and on audio
@@ -380,7 +401,17 @@ pub fn media_glyph(ctx: &mut RenderContext, video: bool, b: Rect) {
         ctx.fill_path(&tri);
         return;
     }
-    let k = s / 48.0;
+    let (speaker, waves, width) = audio_paths(b);
+    ctx.set_paint(peniko::Color::from_rgba8(0x2E, 0x6F, 0xD8, 255));
+    ctx.fill_path(&speaker);
+    ctx.set_stroke(kurbo::Stroke::new(width).with_caps(kurbo::Cap::Round));
+    ctx.stroke_path(&waves);
+}
+
+/// The speaker's actual painted paths, shared with Mouse Over placement.
+pub(crate) fn audio_paths(b: Rect) -> (BezPath, BezPath, f64) {
+    let k = b.width().min(b.height()) / 48.0;
+    let c = b.center();
     let mut p = BezPath::new();
     p.move_to((c.x - 14.0 * k, c.y - 6.0 * k));
     p.line_to((c.x - 6.0 * k, c.y - 6.0 * k));
@@ -389,15 +420,12 @@ pub fn media_glyph(ctx: &mut RenderContext, video: bool, b: Rect) {
     p.line_to((c.x - 6.0 * k, c.y + 6.0 * k));
     p.line_to((c.x - 14.0 * k, c.y + 6.0 * k));
     p.close_path();
-    ctx.set_paint(peniko::Color::from_rgba8(0x2E, 0x6F, 0xD8, 255));
-    ctx.fill_path(&p);
     let mut w = BezPath::new();
     for r in [9.0, 15.0] {
         let arc = kurbo::Arc::new((c.x + 4.0 * k, c.y), (r * k, r * k), -0.8, 1.6, 0.0);
         w.extend(arc.path_elements(0.1));
     }
-    ctx.set_stroke(kurbo::Stroke::new(2.5 * k).with_caps(kurbo::Cap::Round));
-    ctx.stroke_path(&w);
+    (p, w, 2.5 * k)
 }
 
 /// A content-type icon drawn in empty picture/chart/table placeholders.

@@ -106,23 +106,19 @@ struct Item<'a> {
     state: ParaState,
 }
 
-/// Draw `l` (laid out in text rect `tr`, shape transform `m`) through `warp`.
-pub(crate) fn draw(
-    ctx: &mut RenderContext,
-    l: &TextLayout,
-    tr: Rect,
-    m: Affine,
-    state: &ShapeState,
-    warp: &Warp,
-    track_picture_bullet: impl FnMut(Affine, Rect),
-) {
-    let para = |i: usize| state.paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
-    let m = text_transform(m, tr, l.rotation);
+/// Glyph ink and baseline references used by drawing.
+fn layout_items(l: &TextLayout, para: impl Fn(usize) -> ParaState) -> (Vec<Item<'_>>, Vec<WarpLine>) {
+    let mut items = Vec::new();
+    let lines = line_guides(l, Some(&mut items), para);
+    (items, lines)
+}
+
+/// Hover placement needs the same guides, but not owned, transformed glyph outlines.
+fn line_guides<'a>(l: &'a TextLayout, mut items: Option<&mut Vec<Item<'a>>>, para: impl Fn(usize) -> ParaState) -> Vec<WarpLine> {
     let n = l.lines.len();
     let lines_of = LineIndex::new(l);
     let mut ink: Vec<Option<Rect>> = vec![None; n];
     let mut off: Vec<Option<f64>> = vec![None; n];
-    let mut items: Vec<Item> = Vec::new();
     for run in &l.runs {
         let k = run.size / run.face.upem.max(1.0);
         let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
@@ -135,27 +131,63 @@ pub(crate) fn draw(
             if outline.elements().is_empty() {
                 continue;
             }
-            let mut path = (*outline).clone();
-            path.apply_affine(Affine::translate((*x, *y)) * skew * Affine::scale(k));
-            let b = path.bounding_box();
+            let transform = Affine::translate((*x, *y)) * skew * Affine::scale(k);
+            let path = items.is_some().then(|| {
+                let mut path = (*outline).clone();
+                path.apply_affine(transform);
+                path
+            });
+            let Some(b) = path
+                .as_ref()
+                .map(|p| p.bounding_box())
+                .or_else(|| kurbo::segments(outline.iter().map(|el| transform * el)).map(|segment| segment.bounding_box()).reduce(|a, b| a.union(b)))
+            else {
+                continue;
+            };
             if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite()) {
                 continue;
             }
             if let Some(slot) = ink.get_mut(li) {
                 *slot = Some(slot.map_or(b, |r| r.union(b)));
             }
-            items.push(Item { run, path, line: li, state: para(run.para) });
+            if let Some(items) = items.as_mut()
+                && let Some(path) = path
+            {
+                items.push(Item { run, path, line: li, state: para(run.para) });
+            }
         }
     }
-    let lines: Vec<WarpLine> = l
-        .lines
+    l.lines
         .iter()
         .enumerate()
         .map(|(i, li)| {
             let o = off.get(i).copied().flatten().unwrap_or(0.18 * (li.bottom - li.top));
             WarpLine { ink: ink.get(i).copied().flatten(), extent: li.extent, ref_y: li.baseline - o }
         })
-        .collect();
+        .collect()
+}
+
+/// Map each logical text region with exactly the line guides used for the glyph outlines.
+pub(crate) fn hover_paths(l: &TextLayout, warp: &Warp, regions: &[(usize, Rect)]) -> Vec<BezPath> {
+    let lines = line_guides(l, None, |_| ParaState::default());
+    let mapper = warp.mapper(&lines, l.inner);
+    regions.iter().map(|(line, rect)| warp_path(&rect.to_path(0.1), 0.1, 2.0, &|p| mapper.map(*line, p))).collect()
+}
+
+/// Draw `l` (laid out in text rect `tr`, shape transform `m`) through `warp`.
+pub(crate) fn draw(
+    ctx: &mut RenderContext,
+    l: &TextLayout,
+    tr: Rect,
+    m: Affine,
+    state: &ShapeState,
+    warp: &Warp,
+    track_picture_bullet: impl FnMut(Affine, Rect),
+) {
+    let para = |i: usize| state.paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
+    let m = text_transform(m, tr, l.rotation);
+    let lines_of = LineIndex::new(l);
+    let (items, lines) = layout_items(l, para);
     let mapper = warp.mapper(&lines, l.inner);
     let px = scale_of(m).max(1e-6) * mapper.zoom();
     let tol = (0.1 / px).clamp(1e-4, 2.0);

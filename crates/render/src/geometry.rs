@@ -39,6 +39,26 @@ pub fn shape_geometry(shape: &Shape, w: f64, h: f64) -> Geometry {
     }
 }
 
+/// Build size-dependent preset features at the shape's size in slide points, then map back
+/// into its local coordinates. Shared by drawing and precise action hit placement.
+pub(crate) fn scaled_geometry(s: &Shape, relative: Affine, depth: usize, w: f64, h: f64) -> Geometry {
+    let (tw, th, _) = crate::placed::text_space(relative, relative, depth, w, h);
+    if (tw, th) == (w, h) {
+        return shape_geometry(s, w, h);
+    }
+    let mut geo = shape_geometry(s, tw, th);
+    let k = |a: f64, b: f64| if b.abs() > 1e-12 { a / b } else { 1.0 };
+    let back = Affine::scale_non_uniform(k(w, tw), k(h, th));
+    for p in &mut geo.paths {
+        p.path.apply_affine(back);
+    }
+    geo.text_rect = back.transform_rect_bbox(geo.text_rect);
+    for p in &mut geo.sites {
+        *p = back * *p;
+    }
+    geo
+}
+
 /// Parse our custom path syntax (`M x y L x y C … Q … Z`).
 pub fn parse_path(d: &str) -> BezPath {
     let mut bp = BezPath::new();
