@@ -74,3 +74,25 @@ fn apply_to_all_copies_the_picture() {
     assert_eq!(doc.slides[1].background, doc.slides[0].background);
     assert_eq!(doc.masters[0].background, doc.slides[0].background);
 }
+
+#[test]
+fn solid_fill_shows_color_swatch() {
+    let mut s = Session::with_new();
+    s.execute("design.background", &json!({"color": "#00FF00"})).unwrap();
+    let h = harness(s);
+    let expected = egui::Color32::from_rgb(0, 255, 0);
+    let button = h.get_by_role_and_label(Role::Button, "Color color").rect().expand(0.5);
+    assert!(
+        h.output().shapes.iter().any(|shape| shape_paints_color(&shape.shape, button, expected)),
+        "solid background opener paints the current fill color"
+    );
+}
+
+fn shape_paints_color(shape: &egui::Shape, within: egui::Rect, color: egui::Color32) -> bool {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().any(|shape| shape_paints_color(shape, within, color)),
+        egui::Shape::Rect(rect) => rect.fill == color && within.contains_rect(rect.rect),
+        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == color && within.contains(vertex.pos)),
+        _ => false,
+    }
+}
