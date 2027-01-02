@@ -124,7 +124,8 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let (p0, p1) = (a[ia], b[ib]);
-    let id = match id_param(p, "id", "shape.connect")? {
+    let existing = id_param(p, "id", "shape.connect")?;
+    let id = match existing {
         // The ends are in slide space and rerouting follows the slide's own connectors, so a line
         // inside a group would be drawn in the group's space and never follow its shapes.
         Some(id) if !st.shapes().iter().any(|sh| sh.id == id) && st.shape(id).is_some_and(|sh| sh.is_line()) => {
@@ -145,6 +146,9 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         sh.xfrm = Some(crate::tools::line_xfrm(p0, p1, 0.0));
         sh.kind = deckcraft_model::ShapeKind::Connector { start: Some((from, ia as u32)), end: Some((to, ib as u32)) };
+        if existing.is_none() {
+            crate::connect::init_elbow(doc, sel, id);
+        }
         Ok(())
     })?;
     Ok(json!({"id": id.0, "fromSite": ia, "toSite": ib}))

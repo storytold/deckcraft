@@ -44,16 +44,24 @@ impl Session {
                 if sh.locked {
                     continue;
                 }
-                let x = xfrm_of(&st.doc, &st.selection, sh);
                 if sh.is_line() {
-                    let a = x.affine();
-                    for (end, q) in [(0u8, a * Point::new(0.0, 0.0)), (1u8, a * Point::new(x.w, x.h))] {
-                        if (q - p).hypot() <= tol * 1.6 {
-                            return Some(Hit::LineEnd { id: *id, end });
+                    let Some(frame) = crate::connect::line_frame(&st.doc, &st.selection, *id) else { continue };
+                    let (x, a) = (frame.xfrm, frame.affine());
+                    if frame.ends_editable {
+                        for (end, q) in [(0u8, a * Point::ZERO), (1u8, a * Point::new(x.w, x.h))] {
+                            if (q - p).hypot() <= tol * 1.6 {
+                                return Some(Hit::LineEnd { id: *id, end });
+                            }
+                        }
+                    }
+                    for h in crate::connect::bend_handles(sh, &x) {
+                        if (a * h.pos - p).hypot() <= tol * 1.6 {
+                            return Some(Hit::Adjust { id: *id, index: h.index });
                         }
                     }
                     continue;
                 }
+                let x = xfrm_of(&st.doc, &st.selection, sh);
                 let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
                 for hd in &geo.handles {
                     if (x.affine() * hd.pos - p).hypot() <= tol * 1.6 {
@@ -576,6 +584,9 @@ impl Session {
                                     if let Some(list) = crate::shapes_mut(doc, sel) {
                                         crate::connect::set_glue(list, id, 0, g0.map(|g| (g.0, g.1)));
                                         crate::connect::set_glue(list, id, 1, g1.map(|g| (g.0, g.1)));
+                                    }
+                                    if preset == "bentConnector3" {
+                                        crate::connect::init_elbow(doc, sel, id);
                                     }
                                     Ok(())
                                 });

@@ -70,12 +70,22 @@ impl Session {
                 }
             }
             Drag::LineEnd { id, end, orig } => {
-                let a = orig.affine();
-                let (p0, p1) = (a * Point::new(0.0, 0.0), a * Point::new(orig.w, orig.h));
+                let st = self.doc()?;
+                let Some(frame) = crate::connect::line_frame(&st.doc, &st.selection, id).filter(|frame| frame.ends_editable) else {
+                    return Ok(Value::Null);
+                };
+                let (p0, p1) = crate::connect::endpoints(&orig);
                 let mut q = p;
-                let other = if end == 0 { p1 } else { p0 };
                 if mods.shift {
-                    q = constrain_45(other, q);
+                    q = constrain_45(frame.parent * if end == 0 { p1 } else { p0 }, q);
+                }
+                if frame.grouped {
+                    // Only free grouped endpoints reach here. Work in the child's frame
+                    // and leave site snapping and connection relations to top-level lines.
+                    let q = frame.parent.inverse() * q;
+                    let (s0, s1) = if end == 0 { (q, p1) } else { (p0, q) };
+                    self.set_xfrm(id, line_xfrm(s0, s1, orig.rot))?;
+                    return Ok(Value::Null);
                 }
                 let glue = self.update_sites(q, tol, Some(id));
                 if let Some((_, _, at)) = glue {
@@ -269,7 +279,13 @@ impl Session {
     fn drag_adjust(&mut self, id: ShapeId, index: usize, orig: Xfrm, p: Point) -> Result<Value> {
         let st = self.doc()?;
         let Some(sh) = st.shape(id).cloned() else { return Ok(Value::Null) };
-        let local = orig.affine().inverse() * p;
+        let a = if sh.is_line() {
+            let Some(frame) = crate::connect::line_frame(&st.doc, &st.selection, id) else { return Ok(Value::Null) };
+            frame.parent * orig.affine()
+        } else {
+            orig.affine()
+        };
+        let local = a.inverse() * p;
         let geo = deckcraft_render::shape_geometry(&sh, orig.w, orig.h);
         let Some(h) = geo.handles.iter().find(|h| h.index == index) else { return Ok(Value::Null) };
         let free2d = matches!(sh.geom.preset_name(), Some(n) if n.contains("Callout") && !n.contains("Arrow"));

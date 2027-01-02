@@ -20,20 +20,26 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let editing = st.selection.text.as_ref();
     for id in &st.selection.shapes {
         let Some(sh) = st.shape(*id) else { continue };
-        let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
-        let a = x.affine();
         if sh.is_line() {
+            let Some(frame) = deckcraft_engine::connect::line_frame(&st.doc, &st.selection, *id) else { continue };
+            let (x, a) = (frame.xfrm, frame.affine());
             let glued = match &sh.kind {
                 deckcraft_model::ShapeKind::Connector { start, end, .. } => [start.is_some(), end.is_some()],
                 _ => [false, false],
             };
             space.paint_overlay(ui, |draw, style| {
                 for (point, glued) in [Point::ZERO, Point::new(x.w, x.h)].into_iter().zip(glued) {
-                    paint_handle(draw, style, HandleShape::Circle, space.view.to_screen(a * point), glued, sh.locked);
+                    paint_handle(draw, style, HandleShape::Circle, space.view.to_screen(a * point), glued, !frame.ends_editable);
                 }
             });
+            let points: Vec<_> = deckcraft_engine::connect::bend_handles(sh, &x).into_iter().map(|h| a * h.pos).collect();
+            if !points.is_empty() {
+                AdjustHandles::new("Adjustment points", &points).id(ui.scope_id().with(("adjustment_points", *id))).show_at(ui, space.view.rect);
+            }
             continue;
         }
+        let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
+        let a = x.affine();
         if app.session.tool.editing_points(st) == Some(sh.id) {
             space.paint_overlay(ui, |draw, style| {
                 let line = draw.role(|c| c.overlay.line);
