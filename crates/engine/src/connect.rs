@@ -1,6 +1,8 @@
 //! Connectors glued to shapes: connection sites, snapping line ends to them, and rerouting attached
 //! connectors whenever the shapes they connect move, resize or rotate.
 
+use std::collections::HashMap;
+
 use deckcraft_geom::{Affine, Point, Rect, Xfrm};
 use deckcraft_model::{Geom, Presentation, Shape, ShapeId, ShapeKind};
 
@@ -130,9 +132,75 @@ fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
     Xfrm { x: centre.x - w / 2.0, y: centre.y - h / 2.0, w, h, rot: VERTICAL_BEND_ROTATION, flip_h: delta.y < 0.0, flip_v: delta.x > 0.0 }
 }
 
-/// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
-/// Connections to shapes that no longer exist are dropped.
-pub fn reroute(doc: &mut Presentation, sel: &Selection) {
+/// The slide of `before` that `sel` edits in `doc`, which may be at another place by now. `None` when it is new.
+fn same_slide(before: &Presentation, doc: &Presentation, sel: &Selection) -> Option<Selection> {
+    let mut old = sel.clone();
+    if matches!(sel.target, crate::Target::Slides) {
+        let id = doc.slides.get(sel.slide)?.id;
+        old.slide = match before.slides.get(sel.slide) {
+            Some(s) if s.id == id => sel.slide,
+            _ => before.slides.iter().position(|s| s.id == id)?,
+        };
+    }
+    Some(old)
+}
+
+/// The box of each glued connector on the edited slide, with where its targets have their sites.
+type Routes = HashMap<ShapeId, (Xfrm, [Option<Glue>; 2])>;
+type Glue = (ShapeId, u32, Option<Site>);
+/// A site, and which way it faces when that is up or down.
+type Site = (Point, Option<f64>);
+
+fn site(doc: &Presentation, sel: &Selection, shapes: &[Shape], (id, idx): (ShapeId, u32), bent: bool) -> Option<Site> {
+    // Anywhere in the tree: a connector glued to a shape that is then grouped keeps following it.
+    let (shape, to_abs) = locate(doc, sel, shapes, id)?;
+    let sites = sites_in(doc, sel, shape, to_abs);
+    let exact = sites.get(idx as usize);
+    let point = *exact.or(sites.first())?;
+    let vertical = if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(doc, sel, shape), to_abs, idx) } else { None };
+    Some((point, vertical))
+}
+
+fn routes(doc: &Presentation, sel: &Selection) -> Routes {
+    let shapes = crate::shapes_of(doc, sel);
+    let mut found = Routes::new();
+    for s in shapes {
+        let ShapeKind::Connector { start, end } = &s.kind else { continue };
+        if start.is_some() || end.is_some() {
+            let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
+            let glue = [*start, *end].map(|to| to.map(|(id, idx)| (id, idx, site(doc, sel, shapes, (id, idx), bent))));
+            found.insert(s.id, (xfrm_of(doc, sel, s), glue));
+        }
+    }
+    found
+}
+
+/// Whether an edit left a connector and what it is glued to where they were. Its ends then stay as
+/// the file has them, even away from their sites: only moving something routes it again.
+fn untouched(old: &(Xfrm, [Option<Glue>; 2]), new: &(Xfrm, [Option<Glue>; 2])) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+    let (a, b) = (&old.0, &new.0);
+    let still = [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h), (a.rot, b.rot)].into_iter().all(|(a, b)| close(a, b));
+    still
+        && (a.flip_h, a.flip_v) == (b.flip_h, b.flip_v)
+        && old.1.iter().zip(&new.1).all(|(old, new)| match (old, new) {
+            (None, None) => true,
+            (Some((id, idx, old)), Some((to, at, new))) => {
+                (id, idx) == (to, at)
+                    && match (old, new) {
+                        (None, None) => true,
+                        (Some((p, from)), Some((q, to))) => close(p.x, q.x) && close(p.y, q.y) && from.map(f64::signum) == to.map(f64::signum),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        })
+}
+
+/// Move the ends of connectors glued to shapes on the edited slide to the current site positions, if
+/// the edit moved the connector or what it is glued to since `before`. Connections to shapes the edit
+/// deleted are dropped.
+pub fn reroute(before: &Presentation, doc: &mut Presentation, sel: &Selection) {
     // Read first: taking the list mutably would unshare the edited slide even when no connector is glued.
     if !crate::shapes_of(doc, sel)
         .iter()
@@ -140,22 +208,21 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
     {
         return;
     }
+    // A new slide is a copy of another or comes from a file: its connectors are where they belong.
+    let Some(old) = same_slide(before, doc, sel) else { return };
+    let (old, new) = (routes(before, &old), routes(doc, sel));
+    let moved: Vec<ShapeId> = new.iter().filter(|(id, now)| !old.get(id).is_some_and(|was| untouched(was, now))).map(|(id, _)| *id).collect();
+    if moved.is_empty() {
+        return;
+    }
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
     let snapshot: Vec<Shape> = list.clone();
     let view = doc.clone();
-    let site = |id: ShapeId, idx: u32, bent: bool| {
-        // Anywhere in the tree: a connector glued to a shape that is then grouped keeps following it.
-        let (shape, to_abs) = locate(&view, sel, &snapshot, id)?;
-        let sites = sites_in(&view, sel, shape, to_abs);
-        let exact = sites.get(idx as usize);
-        let point = *exact.or(sites.first())?;
-        let vertical = if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(&view, sel, shape), to_abs, idx) } else { None };
-        Some((point, vertical))
-    };
+    let site = |id: ShapeId, idx: u32, bent: bool| site(&view, sel, &snapshot, (id, idx), bent);
     let mut updates: Vec<(usize, Option<Xfrm>, bool, bool)> = vec![];
     for (i, s) in snapshot.iter().enumerate() {
         let ShapeKind::Connector { start, end } = &s.kind else { continue };
-        if start.is_none() && end.is_none() {
+        if (start.is_none() && end.is_none()) || !moved.contains(&s.id) {
             continue;
         }
         let x = xfrm_of(&view, sel, s);
