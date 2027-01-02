@@ -111,7 +111,13 @@ fn validate(metadata: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Rejects reader crates in deckcraft-pdf's own normal/build graph, across all targets.
+/// PDF reader crates that must stay out of the exporter. hayro-ccitt and hayro-jbig2 are bi-level
+/// image codecs shared by PDF, PostScript and TIFF through craft-stream-codecs (craft-metafile needs
+/// TIFF fax strips), so they are not PDF readers and are deliberately not listed. hayro-write is a
+/// writer and is likewise allowed.
+const PDF_READER_CRATES: [&str; 3] = ["hayro", "hayro-syntax", "hayro-interpret"];
+
+/// Rejects PDF reader crates in deckcraft-pdf's own normal/build graph, across all targets.
 /// Metadata edges are unified over the whole workspace, so they can show a reader that only a
 /// different member's feature activates. Fails closed when the exporter is missing from the output.
 fn validate_production_readers(tree: &str) -> Result<(), String> {
@@ -120,8 +126,8 @@ fn validate_production_readers(tree: &str) -> Result<(), String> {
         if name == "deckcraft-pdf" {
             found_exporter = true;
         }
-        if name == "hayro" || name.starts_with("hayro-") {
-            return Err(format!("unexpected production reader dependency {name}"));
+        if PDF_READER_CRATES.contains(&name) {
+            return Err(format!("unexpected production PDF reader dependency {name}"));
         }
     }
     if !found_exporter {
@@ -268,9 +274,15 @@ mod tests {
     fn production_reader_in_exporter_tree_fails_directly_or_transitively() {
         let exporter = "deckcraft-pdf v0.20.0 (path)\n";
         assert!(validate_production_readers(exporter).is_ok());
+        // Each reader crate fails when it is the direct exporter dependency.
         assert!(validate_production_readers(&format!("{exporter}hayro-syntax v0.7.2 (registry)\n")).is_err());
-        assert!(validate_production_readers(&format!("{exporter}craft-pdf v0.1.0 (git)\nhayro-jbig2 v0.3.0 (registry)\n")).is_err());
+        assert!(validate_production_readers(&format!("{exporter}hayro-interpret v0.1.0 (registry)\n")).is_err());
         assert!(validate_production_readers(&format!("{exporter}hayro v0.5.0 (registry)\n")).is_err());
+        // A reader reached only transitively (craft-pdf -> hayro-syntax) is still in the flattened tree.
+        assert!(validate_production_readers(&format!("{exporter}craft-pdf v0.1.0 (git)\nhayro-syntax v0.7.2 (registry)\n")).is_err());
+        // Bi-level codecs are not PDF readers and pass.
+        assert!(validate_production_readers(&format!("{exporter}craft-pdf v0.1.0 (git)\nhayro-jbig2 v0.3.0 (registry)\n")).is_ok());
+        assert!(validate_production_readers(&format!("{exporter}craft-stream-codecs v0.1.0 (git)\nhayro-ccitt v0.2.0 (registry)\n")).is_ok());
     }
 
     #[test]
