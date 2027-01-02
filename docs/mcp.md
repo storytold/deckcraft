@@ -141,6 +141,16 @@ files it was given rather than guarding against other software on the computer.
 | `call_app` | Any [control protocol](control-protocol.md) method (open window) |
 | `agent_folders` | Where the app opens and saves files for agents (`read_folder`, `write_folder`) |
 
+To review possible overlaps, call `run_command` with
+`{"command":"review.overlaps","params":{"index":0}}`. Omit `index` for the
+current slide. Each entry in `pairs` gives the `back` and `front` shape ids
+in drawing order and their intersection `box` as [x, y, width, height] in
+points. The query clips rotated, axis-aligned bounds to the slide and treats
+each top-level group as one frame. It skips hidden shapes, lines, connectors,
+edge contact and full containment. These are candidates for review. Actual
+painted areas may differ and some overlaps are intentional. The query sets
+`truncated` if it stops at 200 pairs or 100,000 candidate comparisons.
+
 A tool refuses an argument that is not in its schema (`insert_chart: unknown argument "data" (expected: categories, h, series, title, type, w, x, y)`). Keys inside `run_command`'s `params` are that command's parameters.
 
 Useful commands for building decks: `slide.new {layout, title, body}`, `shape.insert {preset,

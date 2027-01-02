@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{Result, Session, Target, UiRequest};
 
+mod overlaps;
 mod spatial_order;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -39,6 +40,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_slide,
             |s, p| neighbour(s, p, false)
         ),
+        cmd!(query "review.overlaps", "Inspect Shape Overlaps", [], None, "{index?} → partial overlaps between top-level shape frames, in slide points, with back and front ids and a truncation flag", has_doc, overlaps::inspect),
         cmd!(query "review.accessibility", "Check Accessibility", ["Review", "Accessibility"], None, "{} → [{slide, shape, issue}]", has_doc, accessibility),
         cmd!(query "review.spelling", "Spelling", ["Review", "Proofing"], Some("F7"), "{lang?, ignore?:[word]} → [{slide, shape?, row?, col?, notes?, para, start, end, word, lang, suggestions}] (shapes, table cells and notes; repeated words as {repeated, deleteFrom}; runs marked noProof skipped; each run in its own language, lang? for runs without one; Hunspell dictionaries installed on the system, else a built-in list of common misspellings)", has_doc, spelling),
         cmd!(
