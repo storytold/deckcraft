@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use craft::font_manager::picker::{FontPicker, HostFontGroup, HostFontRow};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -12,9 +12,11 @@ use crate::SlideApp;
 
 fn font_row(key: &'static str, label: &'static str, rows: Arc<Vec<HostFontRow>>) -> Param {
     Param::custom(key, crate::i18n::t(label), move |ui, fields, custom| {
+        // Named as its visible caption; `key` keeps the picker's identity across languages.
         let mut family = fields.text(key).unwrap_or_default().to_owned();
         let groups = [HostFontGroup::new(None, rows.as_slice())];
-        let output = FontPicker::new(label, Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
+        let output =
+            FontPicker::new(crate::i18n::t(label), Bind::bound(&mut family), crate::ribbon::fonts::catalog()).id_salt(key).host(&groups).show(ui);
         if let Some(picked) = output.host_picked {
             family = picked;
         }

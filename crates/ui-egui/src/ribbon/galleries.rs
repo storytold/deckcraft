@@ -353,12 +353,18 @@ pub(crate) fn line_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, ke
             ("Long Dash", "lgDash"),
             ("Long Dash Dot", "lgDashDot"),
         ] {
-            if MenuItem::new(tl!(l)).show(ui).ran {
+            if MenuItem::new(dash_label(l)).show(ui).ran {
                 let _ = app.run("shape.line", json!({"dash": d}));
                 cx.request_close();
             }
         }
     });
+}
+
+/// A line style's name in a list of choices. "Dash" is also the Format Shape field label, and a
+/// language may word the field and the list item differently, so the item has its own context.
+pub fn dash_label(l: &str) -> &str {
+    crate::i18n::tc("dash style", l)
 }
 
 /// Shows the shape outline menu, including endpoint arrow styles.
@@ -409,7 +415,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             let _ = app.run("shape.effects", json!({"glow": null}));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
-            if MenuItem::new(format!("{r} pt glow")).keep_open(true).show(ui).ran {
+            if MenuItem::new(crate::i18n::fmt(tl!("{n} pt glow"), &[("n", &r.to_string())])).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"glow": r}));
             }
         }

@@ -25,7 +25,7 @@ fn master_checks(app: &SlideApp) -> (bool, bool, bool) {
 /// Opens the slide master's layout, placeholder and theme groups.
 pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let (preserve, title, footers) = master_checks(app);
-    row.group(RibbonGroup::new("master.layouts", "Edit Master", Icon::NewSlide.id().into()), |ui| {
+    row.group(RibbonGroup::new("master.layouts", tl!("Edit Master"), Icon::NewSlide.id().into()), |ui| {
         Button::command("master.insertLayout").icon(Icon::NewSlide.id()).label(tl!("Insert Layout")).arrangement(Arrangement::Stacked).show(ui);
         Button::command("master.deleteLayout").icon(Icon::DeleteSlide.id()).label(tl!("Delete")).arrangement(Arrangement::Stacked).show(ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "renameLayout"})))
@@ -34,7 +34,7 @@ pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
-    row.group(RibbonGroup::new("master.options", "Master Layout", Icon::Layout.id().into()), |ui| {
+    row.group(RibbonGroup::new("master.options", tl!("Master Layout"), Icon::Layout.id().into()), |ui| {
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
             for (label, command, key, on) in [
                 ("Preserve", "master.preserve", "preserve", preserve),
@@ -97,7 +97,7 @@ pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 
 /// Opens the notes master's placeholder and background groups.
 pub(crate) fn notes_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("notes.placeholders", "Placeholders", Icon::Table.id().into()), |ui| {
+    row.group(RibbonGroup::new("notes.placeholders", tl!("Placeholders"), Icon::Table.id().into()), |ui| {
         use deckcraft_model::PhType;
         let shown = |app: &SlideApp, k: PhType| {
             app.session.active().and_then(|d| d.doc.notes_master.as_ref()).is_some_and(|m| m.shapes.iter().any(|s| s.ph_type() == Some(k)))
@@ -135,7 +135,7 @@ pub(crate) fn notes_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 
 /// Opens the handout master's page layout, placeholder and background groups.
 pub(crate) fn handout_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("handout.layout", "Page Layout", Icon::Layout.id().into()), |ui| {
+    row.group(RibbonGroup::new("handout.layout", tl!("Page Layout"), Icon::Layout.id().into()), |ui| {
         let opener = Button::new(crate::i18n::fmt(&crate::i18n::t_flat("Slides Per Page: {n}"), &[("n", &app.ui.handout_per_page.to_string())]))
             .icon(Icon::Layout.id())
             .arrangement(Arrangement::Stacked)
@@ -153,7 +153,7 @@ pub(crate) fn handout_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     });
-    row.group(RibbonGroup::new("handout.placeholders", "Placeholders", Icon::Table.id().into()), |ui| {
+    row.group(RibbonGroup::new("handout.placeholders", tl!("Placeholders"), Icon::Table.id().into()), |ui| {
         let shown = |app: &SlideApp, k: deckcraft_model::PhType| {
             app.session.active().and_then(|d| d.doc.handout_master.as_ref()).is_some_and(|m| m.shapes.iter().any(|s| s.ph_type() == Some(k)))
         };

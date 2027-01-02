@@ -146,7 +146,7 @@ fn toolbar(ui: &mut Ui, has_selection: bool, commands: &mut Vec<Command>) {
             for (icon, label, command) in
                 [(Icon::ChevronUp, "Bring Forward", "arrange.bringForward"), (Icon::ChevronDown, "Send Backward", "arrange.sendBackward")]
             {
-                if IconButton::new(icon.id()).label(label).enabled(has_selection).show(ui).clicked() {
+                if IconButton::new(icon.id()).label(tl!(label)).enabled(has_selection).show(ui).clicked() {
                     trailing.push((command, json!({})));
                 }
             }
@@ -289,14 +289,14 @@ fn click(state: &mut State, rows: &[Row], change: &SelectionChange<u32>, shift: 
 
 fn context_menu(ui: &mut Ui, response: &egui::Response, uid: u64, row: &Row, commands: &mut Vec<Command>) {
     let entries = [
-        Entry::new("arrange.bringToFront", "Bring to Front"),
-        Entry::new("arrange.bringForward", "Bring Forward"),
-        Entry::new("arrange.sendBackward", "Send Backward"),
-        Entry::new("arrange.sendToBack", "Send to Back"),
+        Entry::new("arrange.bringToFront", tl!("Bring to Front")),
+        Entry::new("arrange.bringForward", tl!("Bring Forward")),
+        Entry::new("arrange.sendBackward", tl!("Send Backward")),
+        Entry::new("arrange.sendToBack", tl!("Send to Back")),
         Entry::separator(),
         Entry::new("rename", tl!("Rename")),
-        Entry::new("shape.visible", if row.hidden { "Show" } else { "Hide" }),
-        Entry::new("shape.lock", if row.locked { "Unlock" } else { "Lock" }),
+        Entry::new("shape.visible", if row.hidden { tl!("Show") } else { tl!("Hide") }),
+        Entry::new("shape.lock", if row.locked { tl!("Unlock") } else { tl!("Lock") }),
     ];
     if let Some(command) = Menu::context("Selection object", response).pick(ui, &entries).picked {
         match command {
