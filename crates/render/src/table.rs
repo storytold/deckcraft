@@ -1,5 +1,7 @@
 //! Tables: cell fills from the table style (or overrides), borders, and cell text.
 
+use std::collections::BinaryHeap;
+
 use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_model::Shape;
 use deckcraft_model::resolve::Ctx;
@@ -21,6 +23,8 @@ pub struct CellLook {
     /// Left, right, top and bottom borders from a file-defined style (a fully transparent colour
     /// means no border); `None` falls back to `border`.
     pub sides: [Option<(Rgba, f64)>; 4],
+    /// Specificity of each style side (`TablePart::ALL` index + 1; 0 when unset).
+    side_ranks: [u8; 4],
     /// A file-defined style's fill as a paint (gradients, see-through colours), with its
     /// placeholder colour; drawn instead of `fill`.
     pub paint: Option<(Fill, Option<Rgba>)>,
@@ -54,8 +58,8 @@ fn look_def(ctx: &Ctx, def: &TableStyleDef, t: &Table, r: usize, c: usize) -> Ce
     let last_col = t.last_col && c1 == last_c && cols > 1;
     let body_r = r.saturating_sub(usize::from(t.first_row));
     let body_c = c.saturating_sub(usize::from(t.first_col));
-    let mut look = CellLook { fill: None, text: None, bold: false, border: None, sides: [None; 4], paint: None };
-    for part in TablePart::ALL {
+    let mut look = CellLook { fill: None, text: None, bold: false, border: None, sides: [None; 4], side_ranks: [0; 4], paint: None };
+    for (part_idx, part) in TablePart::ALL.into_iter().enumerate() {
         // (applies, region rows, region cols)
         let (on, region) = match part {
             TablePart::WholeTbl => (true, (0, last_r, 0, last_c)),
@@ -92,6 +96,9 @@ fn look_def(ctx: &Ctx, def: &TableStyleDef, t: &Table, r: usize, c: usize) -> Ce
         for (side, i) in pick.iter().enumerate() {
             if let (Some(Some(b)), Some(slot)) = (ps.borders.get(*i), look.sides.get_mut(side)) {
                 *slot = Some(border_look(ctx, b));
+                if let Some(rank) = look.side_ranks.get_mut(side) {
+                    *rank = (part_idx + 1) as u8;
+                }
             }
         }
     }
@@ -171,7 +178,15 @@ fn tint(a: Rgba, k: i32) -> Rgba {
 
 fn light1_look(a: Rgba, p: PresetPart, on: impl Fn(Rgba) -> Rgba) -> CellLook {
     let fill = p.banded.then(|| tint(a, 20000));
-    CellLook { fill, text: fill.map(on), bold: p.strong(), border: if p.header { Some((a, 1.0)) } else { None }, sides: [None; 4], paint: None }
+    CellLook {
+        fill,
+        text: fill.map(on),
+        bold: p.strong(),
+        border: if p.header { Some((a, 1.0)) } else { None },
+        sides: [None; 4],
+        side_ranks: [0; 4],
+        paint: None,
+    }
 }
 
 fn light2_look(a: Rgba, p: PresetPart) -> CellLook {
@@ -181,6 +196,7 @@ fn light2_look(a: Rgba, p: PresetPart) -> CellLook {
         bold: p.header || p.total || p.first_col,
         border: Some((a, 1.0)),
         sides: [None; 4],
+        side_ranks: [0; 4],
         paint: None,
     }
 }
@@ -198,13 +214,14 @@ fn dark1_look(a: Rgba, p: PresetPart) -> CellLook {
         bold: p.header || p.total || p.first_col,
         border: Some((Rgba::WHITE, 1.0)),
         sides: [None; 4],
+        side_ranks: [0; 4],
         paint: None,
     }
 }
 
 fn medium4_look(a: Rgba, p: PresetPart, on: impl Fn(Rgba) -> Rgba) -> CellLook {
     let fill = if p.header || p.banded { tint(a, 40000) } else { tint(a, 20000) };
-    CellLook { fill: Some(fill), text: Some(on(fill)), bold: p.strong(), border: Some((a, 0.75)), sides: [None; 4], paint: None }
+    CellLook { fill: Some(fill), text: Some(on(fill)), bold: p.strong(), border: Some((a, 0.75)), sides: [None; 4], side_ranks: [0; 4], paint: None }
 }
 
 /// medium2: strong header, banded light tints, white grid.
@@ -223,6 +240,7 @@ fn medium2_look(a: Rgba, p: PresetPart, on: impl Fn(Rgba) -> Rgba) -> CellLook {
         bold: strong,
         border: Some((Rgba::WHITE, 1.0)),
         sides: [None; 4],
+        side_ranks: [0; 4],
         paint: None,
     }
 }
@@ -250,8 +268,10 @@ pub fn look_with_def(ctx: &Ctx, def: Option<&TableStyleDef>, t: &Table, r: usize
     let lt1 = ctx.color(&ColorRef::scheme(SchemeSlot::Lt1), None);
     let on = |fill: Rgba| if dk1.contrast(fill) >= lt1.contrast(fill) { dk1 } else { lt1 };
     match kind {
-        "none" => CellLook { fill: None, text: None, bold: false, border: None, sides: [None; 4], paint: None },
-        "grid" => CellLook { fill: None, text: None, bold: false, border: Some((text_color, 0.75)), sides: [None; 4], paint: None },
+        "none" => CellLook { fill: None, text: None, bold: false, border: None, sides: [None; 4], side_ranks: [0; 4], paint: None },
+        "grid" => {
+            CellLook { fill: None, text: None, bold: false, border: Some((text_color, 0.75)), sides: [None; 4], side_ranks: [0; 4], paint: None }
+        }
         "light1" => light1_look(a, p, on),
         "light2" => light2_look(a, p),
         "dark1" => dark1_look(a, p),
@@ -372,6 +392,308 @@ thread_local! {
     pub(crate) static TEXT_CELLS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Finite, non-negative border width ordered exactly without rounding.
+#[derive(Clone, Copy, Debug)]
+struct BorderWidth(f64);
+
+impl BorderWidth {
+    fn new(width: f64) -> Self {
+        Self(if width.is_finite() && width > 0.0 { width } else { 0.0 })
+    }
+}
+
+impl Ord for BorderWidth {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for BorderWidth {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for BorderWidth {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for BorderWidth {}
+
+/// Precedence key for resolving conflicting borders on a shared table grid edge.
+///
+/// Explicit cell borders (`specificity = u8::MAX`) beat table-style defaults; within a
+/// file-defined table style, more specific parts (`TablePart::ALL` order) beat general ones.
+/// Within the same tier, wider borders beat narrower ones, then compound/solid beat dashed,
+/// and document order (`order`) breaks exact ties so later cells match prior draw order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BorderRank {
+    specificity: u8,
+    width: BorderWidth,
+    style_rank: u8,
+    order: usize,
+}
+
+#[derive(Clone, Copy)]
+enum BorderPaint<'a> {
+    Explicit(&'a deckcraft_model::style::Line, f64),
+    Style(Rgba, f64),
+}
+
+#[derive(Clone, Copy)]
+struct GridEdge<'a> {
+    line: usize,
+    start: usize,
+    end: usize,
+    owner: (usize, usize, usize),
+    rank: BorderRank,
+    paint: BorderPaint<'a>,
+}
+
+struct ResolvedSegment<'a> {
+    horizontal: bool,
+    line: usize,
+    start: usize,
+    end: usize,
+    origin_start: usize,
+    origin_end: usize,
+    rank: BorderRank,
+    paint: BorderPaint<'a>,
+}
+
+fn explicit_line_visible(rctx: &Ctx, line: &deckcraft_model::style::Line) -> bool {
+    match &line.fill {
+        None | Some(Fill::None) => false,
+        Some(Fill::Solid { color: c }) => rctx.color(c, None).a > 0,
+        Some(Fill::Gradient(g)) => g.stops.is_empty() || g.stops.iter().any(|s| rctx.color(&s.color, None).a > 0),
+        Some(_) => true,
+    }
+}
+
+fn line_style_rank(line: &deckcraft_model::style::Line) -> u8 {
+    let compound = !matches!(line.compound.unwrap_or_default(), deckcraft_model::style::Compound::Single);
+    let solid = line.dash.as_ref().is_none_or(|d| d.pattern().is_empty());
+    match (compound, solid) {
+        (true, true) => 3,
+        (false, true) => 2,
+        (true, false) => 1,
+        (false, false) => 0,
+    }
+}
+
+fn cell_border<'a>(rctx: &Ctx, cell: &'a Cell, lk: &CellLook, side: usize, order: usize) -> Option<(BorderRank, BorderPaint<'a>)> {
+    match cell.borders.get(side).and_then(|b| b.as_ref()) {
+        Some(l) => {
+            if !explicit_line_visible(rctx, l) {
+                return None;
+            }
+            let raw_w = l.width.filter(|w| w.is_finite()).unwrap_or(1.0).max(0.0);
+            let rank = BorderRank { specificity: u8::MAX, width: BorderWidth::new(raw_w), style_rank: line_style_rank(l), order };
+            Some((rank, BorderPaint::Explicit(l, raw_w.max(0.25))))
+        }
+        None => {
+            let (col, wd, spec) = match lk.sides.get(side).copied().flatten() {
+                Some(b) => (b.0, b.1, lk.side_ranks.get(side).copied().unwrap_or(1).max(1)),
+                None => {
+                    let b = lk.border?;
+                    (b.0, b.1, 1)
+                }
+            };
+            if col.a == 0 || !wd.is_finite() || wd <= 0.0 {
+                return None;
+            }
+            let rank = BorderRank { specificity: spec, width: BorderWidth::new(wd), style_rank: 2, order };
+            Some((rank, BorderPaint::Style(col, wd.max(0.25))))
+        }
+    }
+}
+
+fn canonical_indices(coords: &[f64]) -> Vec<usize> {
+    let mut canon = Vec::with_capacity(coords.len());
+    for (i, &v) in coords.iter().enumerate() {
+        let id = match i.checked_sub(1).and_then(|j| coords.get(j).copied().zip(canon.get(j).copied())) {
+            Some((pv, pid)) if v == pv => pid,
+            _ => i,
+        };
+        canon.push(id);
+    }
+    canon
+}
+
+/// Deduplicates all edge contributions along a single grid line into non-overlapping winning runs,
+/// coalescing adjacent intervals owned by the same cell side so merged-cell dashes stay continuous.
+/// Uses a lazy max-heap so even hostile tables with overlapping spans stay `O(E log E)`.
+fn resolve_line<'a>(horizontal: bool, edges: &[GridEdge<'a>], out: &mut Vec<ResolvedSegment<'a>>) {
+    let mut pts: Vec<usize> = Vec::with_capacity(edges.len() * 2);
+    for e in edges {
+        pts.push(e.start);
+        pts.push(e.end);
+    }
+    pts.sort_unstable();
+    pts.dedup();
+    let mut active: BinaryHeap<(BorderRank, usize)> = BinaryHeap::new();
+    let mut next = 0usize;
+    let mut current: Option<(ResolvedSegment<'a>, (usize, usize, usize))> = None;
+    for pair in pts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        while let Some(e) = edges.get(next)
+            && e.start <= a
+        {
+            if e.end > a {
+                active.push((e.rank, next));
+            }
+            next += 1;
+        }
+        while active.peek().is_some_and(|&(_, i)| edges.get(i).is_none_or(|e| e.end <= a)) {
+            active.pop();
+        }
+        let winner = active.peek().and_then(|&(_, i)| edges.get(i)).copied();
+        match (winner, &mut current) {
+            (Some(w), Some((seg, owner))) if *owner == w.owner && seg.end == a => {
+                seg.end = b;
+            }
+            (Some(w), _) => {
+                if let Some((seg, _)) = current.take() {
+                    out.push(seg);
+                }
+                current = Some((
+                    ResolvedSegment {
+                        horizontal,
+                        line: w.line,
+                        start: a,
+                        end: b,
+                        origin_start: w.start,
+                        origin_end: w.end,
+                        rank: w.rank,
+                        paint: w.paint,
+                    },
+                    w.owner,
+                ));
+            }
+            (None, _) => {
+                if let Some((seg, _)) = current.take() {
+                    out.push(seg);
+                }
+            }
+        }
+    }
+    if let Some((seg, _)) = current {
+        out.push(seg);
+    }
+}
+
+fn resolve_axis<'a>(horizontal: bool, mut edges: Vec<GridEdge<'a>>, out: &mut Vec<ResolvedSegment<'a>>) {
+    edges.sort_unstable_by_key(|e| (e.line, e.start));
+    for chunk in edges.chunk_by(|a, b| a.line == b.line) {
+        resolve_line(horizontal, chunk, out);
+    }
+}
+
+fn segment_endpoints(horizontal: bool, line: usize, start: usize, end: usize, grid: (&[f64], &[f64])) -> Option<((f64, f64), (f64, f64))> {
+    let (xs, ys) = grid;
+    if horizontal {
+        ys.get(line).and_then(|&y| xs.get(start).zip(xs.get(end)).map(|(&x0, &x1)| ((x0, y), (x1, y))))
+    } else {
+        xs.get(line).and_then(|&x| ys.get(start).zip(ys.get(end)).map(|(&y0, &y1)| ((x, y0), (x, y1))))
+    }
+}
+
+fn stroke_resolved_border(ctx: &mut RenderContext, rctx: &Ctx, seg: &ResolvedSegment<'_>, grid: (&[f64], &[f64]), m: Affine) {
+    let Some((a, b)) = segment_endpoints(seg.horizontal, seg.line, seg.start, seg.end, grid) else { return };
+    let mut p = BezPath::new();
+    p.move_to(a);
+    p.line_to(b);
+    match seg.paint {
+        BorderPaint::Explicit(line, wd) => {
+            if (seg.start != seg.origin_start || seg.end != seg.origin_end)
+                && let Some((oa, ob)) = segment_endpoints(seg.horizontal, seg.line, seg.origin_start, seg.origin_end, grid)
+            {
+                let mut full = BezPath::new();
+                full.move_to(oa);
+                full.line_to(ob);
+                let dash_offset = if seg.horizontal { (a.0 - oa.0).abs() } else { (a.1 - oa.1).abs() };
+                crate::stroke_segment(
+                    ctx,
+                    rctx,
+                    crate::StrokeStyle { line, ph: None, m, lw: wd, alpha: 1.0 },
+                    crate::StrokeSegment {
+                        path: &p,
+                        extent: Some(&full),
+                        dash_offset,
+                        cap_start: seg.start == seg.origin_start,
+                        cap_end: seg.end == seg.origin_end,
+                    },
+                );
+                return;
+            }
+            crate::stroke(ctx, rctx, line, None, &p, None, m, wd, 1.0);
+        }
+        BorderPaint::Style(col, wd) => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(col, 1.0));
+            ctx.set_stroke(kurbo::Stroke::new(wd));
+            ctx.stroke_path(&p);
+        }
+    }
+}
+
+/// Deduplicates shared table edges across adjacent and merged cells so each segment draws once
+/// using precedence, then strokes winning segments from lowest to highest precedence so heavier
+/// borders win corners cleanly.
+fn draw_borders(
+    ctx: &mut RenderContext,
+    rctx: &Ctx,
+    style_def: Option<&TableStyleDef>,
+    t: &Table,
+    rects: &[(usize, usize, Rect)],
+    grid: (&[f64], &[f64]),
+    m: Affine,
+) {
+    let (xs, ys) = grid;
+    let canon_x = canonical_indices(xs);
+    let canon_y = canonical_indices(ys);
+    let mut horiz = Vec::with_capacity(rects.len() * 2);
+    let mut vert = Vec::with_capacity(rects.len() * 2);
+    let mut order = 0usize;
+    for &(r, c, _) in rects {
+        let Some(cell) = t.cell(r, c) else { continue };
+        let c1 = c.saturating_add(cell.grid_span.max(1) as usize).min(t.cols.len());
+        let r1 = r.saturating_add(cell.row_span.max(1) as usize).min(t.rows.len());
+        if c1 <= c || r1 <= r {
+            continue;
+        }
+        let lk = look_with_def(rctx, style_def, t, r, c);
+        let specs = [(false, c, r, r1, 0), (false, c1, r, r1, 1), (true, r, c, c1, 2), (true, r1, c, c1, 3)];
+        for (horizontal, line, start, end, side) in specs {
+            let (line_map, span_map) = if horizontal { (&canon_y, &canon_x) } else { (&canon_x, &canon_y) };
+            let (Some(&cl), Some(&cs), Some(&ce)) = (line_map.get(line), span_map.get(start), span_map.get(end)) else {
+                order += 1;
+                continue;
+            };
+            if cs < ce
+                && let Some((rank, paint)) = cell_border(rctx, cell, &lk, side, order)
+            {
+                let edge = GridEdge { line: cl, start: cs, end: ce, owner: (r, c, side), rank, paint };
+                if horizontal {
+                    horiz.push(edge);
+                } else {
+                    vert.push(edge);
+                }
+            }
+            order += 1;
+        }
+    }
+    let mut segments = Vec::with_capacity(horiz.len() + vert.len());
+    resolve_axis(true, horiz, &mut segments);
+    resolve_axis(false, vert, &mut segments);
+    segments.sort_unstable_by_key(|s| (s.rank, s.horizontal, s.line, s.start));
+    for seg in segments {
+        stroke_resolved_border(ctx, rctx, &seg, grid, m);
+    }
+}
+
 /// Draws the table; returns the box its cells cover (table space), which grows with their text.
 /// Picture markers can spill past that box, so report their paint bounds separately.
 pub fn draw(
@@ -384,7 +706,10 @@ pub fn draw(
     mut track_picture_bullet: impl FnMut(Affine, Rect),
 ) -> Option<kurbo::Rect> {
     let style_def = resolve_style(rctx, t);
-    let rects = cell_rects(t, &row_heights_with_def(rctx, style_def, t, fields));
+    let heights = row_heights_with_def(rctx, style_def, t, fields);
+    let rects = cell_rects(t, &heights);
+    let xs = edges(&t.cols);
+    let ys = edges(&heights);
     let covered = rects.iter().map(|(_, _, r)| *r).reduce(|a, b| a.union(b));
     let style_bg = style_def.and_then(|d| d.background.as_ref()).and_then(|b| style_fill(rctx, b));
     let own_bg = t.background.clone().map(|f| (f, None));
@@ -426,43 +751,8 @@ pub fn draw(
             crate::stroke(ctx, rctx, l, None, &p, None, m, l.width.unwrap_or(1.0).max(0.0), 1.0);
         }
     }
-    // Borders: explicit cell borders, else the style's grid.
-    for (r, c, rect) in &rects {
-        let Some(cell) = t.cell(*r, *c) else { continue };
-        let lk = look_with_def(rctx, style_def, t, *r, *c);
-        let edges = [
-            (rect.x0, rect.y0, rect.x0, rect.y1),
-            (rect.x1, rect.y0, rect.x1, rect.y1),
-            (rect.x0, rect.y0, rect.x1, rect.y0),
-            (rect.x0, rect.y1, rect.x1, rect.y1),
-        ];
-        for (i, e) in edges.iter().enumerate() {
-            let line = cell.borders.get(i).and_then(|b| b.as_ref());
-            let (col, wd) = match line {
-                // An explicit border is drawn like any line: dashed, compound, gradient.
-                Some(l) => {
-                    if l.fill.as_ref().is_some_and(|f| !f.is_none()) {
-                        let mut p = BezPath::new();
-                        p.move_to((e.0, e.1));
-                        p.line_to((e.2, e.3));
-                        crate::stroke(ctx, rctx, l, None, &p, None, m, l.width.unwrap_or(1.0).max(0.25), 1.0);
-                    }
-                    continue;
-                }
-                None => match lk.sides.get(i).copied().flatten().or(lk.border) {
-                    Some(b) if b.0.a > 0 && b.1 > 0.0 => b,
-                    _ => continue,
-                },
-            };
-            let mut p = BezPath::new();
-            p.move_to((e.0, e.1));
-            p.line_to((e.2, e.3));
-            ctx.set_transform(m);
-            ctx.set_paint(color(col, 1.0));
-            ctx.set_stroke(kurbo::Stroke::new(wd.max(0.25)));
-            ctx.stroke_path(&p);
-        }
-    }
+    // Borders: deduplicated per shared grid segment with precedence, else the style's grid.
+    draw_borders(ctx, rctx, style_def, t, &rects, (&xs, &ys), m);
     // Text.
     for (r, c, rect) in &rects {
         let Some(cell) = t.cell(*r, *c) else { continue };

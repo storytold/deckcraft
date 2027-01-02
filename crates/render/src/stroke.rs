@@ -1,6 +1,31 @@
 use super::geometry::{color, scale_of};
 use super::*;
 
+/// Common line-stroke parameters shared by full and split-segment strokes.
+pub(crate) struct StrokeStyle<'a> {
+    pub(crate) line: &'a Line,
+    pub(crate) ph: Option<Rgba>,
+    pub(crate) m: Affine,
+    pub(crate) lw: f64,
+    pub(crate) alpha: f64,
+}
+
+/// Geometry and split-segment dash/cap parameters for [`stroke_segment`].
+pub(crate) struct StrokeSegment<'a> {
+    pub(crate) path: &'a BezPath,
+    pub(crate) extent: Option<&'a BezPath>,
+    pub(crate) dash_offset: f64,
+    pub(crate) cap_start: bool,
+    pub(crate) cap_end: bool,
+}
+
+#[derive(Clone, Copy)]
+struct DashEnds {
+    offset: f64,
+    cap_start: bool,
+    cap_end: bool,
+}
+
 /// Stroke `path` with `line`. A gradient line is laid out over `extent` (the untrimmed outline the
 /// line belongs to; `path` itself when `None`).
 #[allow(clippy::too_many_arguments)]
@@ -15,7 +40,21 @@ pub(crate) fn stroke(
     lw: f64,
     alpha: f64,
 ) {
+    stroke_segment(
+        ctx,
+        rctx,
+        StrokeStyle { line, ph, m, lw, alpha },
+        StrokeSegment { path, extent, dash_offset: 0.0, cap_start: true, cap_end: true },
+    );
+}
+
+/// Stroke a possibly split segment `seg.path` of `seg.extent` with `style.line`, advancing dash
+/// phase by `seg.dash_offset` from the original side's start and applying square dash end-caps
+/// only on unsplit endpoints (`seg.cap_start`, `seg.cap_end`).
+pub(crate) fn stroke_segment(ctx: &mut RenderContext, rctx: &Ctx, style: StrokeStyle<'_>, seg: StrokeSegment<'_>) {
     use deckcraft_model::style::{LineCap, LineJoin};
+    let StrokeStyle { line, ph, m, lw, alpha } = style;
+    let StrokeSegment { path, extent, dash_offset, cap_start, cap_end } = seg;
     let cap = match line.cap.unwrap_or_default() {
         LineCap::Flat => kurbo::Cap::Butt,
         LineCap::Round => kurbo::Cap::Round,
@@ -37,13 +76,17 @@ pub(crate) fn stroke(
     if let Some(d) = &line.dash {
         let pat: Vec<f64> = d.pattern().iter().map(|v| v * lw.max(0.75)).collect();
         let pat = dash_with_caps(pat, cap, sw);
-        let pat = limit_dash_count(path, pat);
+        let dash_ref = if !cap_start || !cap_end || dash_offset > 0.0 { extent.unwrap_or(path) } else { path };
+        let pat = limit_dash_count(dash_ref, pat);
         if !pat.is_empty() && pat.iter().all(|v| *v > 0.0) {
+            let period: f64 = pat.iter().sum();
+            let offset =
+                if dash_offset.is_finite() && dash_offset > 0.0 && period.is_finite() && period > 0.0 { dash_offset.rem_euclid(period) } else { 0.0 };
             if cap == kurbo::Cap::Square {
                 sk = sk.with_caps(kurbo::Cap::Butt);
-                square_ends = Some(square_dash_ends(path, &pat, sw));
+                square_ends = Some(square_dash_ends(path, &pat, sw, DashEnds { offset, cap_start, cap_end }));
             }
-            sk = sk.with_dashes(0.0, pat);
+            sk = sk.with_dashes(offset, pat);
         }
     }
     ctx.set_transform(m);
@@ -75,9 +118,9 @@ pub(crate) fn stroke(
 }
 
 /// The square caps of a dashed line drawn `width` wide with dash `pattern`: a half-width square
-/// past the start of each open sub-path (every dash pattern starts with a dash) and past its end
-/// when the pattern is in a dash there.
-fn square_dash_ends(path: &BezPath, pattern: &[f64], width: f64) -> BezPath {
+/// past the start of each open sub-path (when `ends.cap_start` and the pattern is in a dash at
+/// `ends.offset`) and past its end (when `ends.cap_end` and the pattern is in a dash there).
+fn square_dash_ends(path: &BezPath, pattern: &[f64], width: f64, ends: DashEnds) -> BezPath {
     use kurbo::{ParamCurve, ParamCurveArclen};
     let mut out = BezPath::new();
     let period: f64 = pattern.iter().sum();
@@ -128,14 +171,31 @@ fn square_dash_ends(path: &BezPath, pattern: &[f64], width: f64) -> BezPath {
     }
     for segs in subs.iter().filter(|(s, c)| !c && !s.is_empty()).map(|(s, _)| s) {
         let (Some(first), Some(end)) = (segs.first(), segs.last()) else { continue };
-        if let Some(d) = dir(first, 1e-3, 0.0) {
-            cap(first.start(), d);
-        }
-        let len: f64 = segs.iter().map(|s| s.arclen(1e-3)).sum();
-        if !(period > 0.0 && len.is_finite()) {
+        if !(period > 0.0 && period.is_finite()) {
             continue;
         }
-        let mut pos = len % period;
+        if ends.cap_start {
+            let mut pos = ends.offset % period;
+            let mut on = true;
+            for v in pattern.iter().cycle().take(pattern.len()) {
+                if pos < *v {
+                    break;
+                }
+                pos -= v;
+                on = !on;
+            }
+            if on && let Some(d) = dir(first, 1e-3, 0.0) {
+                cap(first.start(), d);
+            }
+        }
+        if !ends.cap_end {
+            continue;
+        }
+        let len: f64 = segs.iter().map(|s| s.arclen(1e-3)).sum();
+        if !(len.is_finite() && (ends.offset + len).is_finite()) {
+            continue;
+        }
+        let mut pos = (ends.offset + len) % period;
         // Ending exactly on a period boundary is the end of a gap.
         let mut on = pos > period * 1e-6;
         for v in pattern.iter().cycle().take(pattern.len()) {
