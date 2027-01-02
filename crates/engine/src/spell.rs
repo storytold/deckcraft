@@ -897,6 +897,12 @@ pub fn word_is_correct(d: &Dictionary, w: &Word) -> bool {
 /// a paragraph would multiply it.
 const MAX_LANG_LEN: usize = 64;
 
+/// Hyphen characters that link compound parts or mark a shortened compound: ASCII hyphen-minus,
+/// Unicode hyphen (U+2010) and non-breaking hyphen (U+2011).
+fn is_hyphen(c: char) -> bool {
+    matches!(c, '-' | '\u{2010}' | '\u{2011}')
+}
+
 /// The words of `p`, each with its run's language (`lang` on the run, else `default`). Words
 /// with digits are skipped; apostrophes inside a word belong to it; hyphenated words are checked
 /// part by part. A language over [`MAX_LANG_LEN`] counts as none.
@@ -916,7 +922,7 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
             .to_string()
     };
     // Combining marks (decomposed accents) belong to the letter before them.
-    let inside = |c: char| c.is_alphanumeric() || deckcraft_model::words::is_combining_mark(c) || c == '\'' || c == '’' || c == '-';
+    let inside = |c: char| c.is_alphanumeric() || deckcraft_model::words::is_combining_mark(c) || c == '\'' || c == '’' || is_hyphen(c);
     let mut out = vec![];
     let mut i = 0;
     while i < chars.len() {
@@ -946,8 +952,8 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
             continue;
         }
         // A hyphen right after the trimmed word ("Arbeits- und …") counts like one inside it.
-        let trailing_hyphen = chars.get(b).is_some_and(|c| c.0 == '-') && b < i;
-        let parts: Vec<&str> = text.split('-').collect();
+        let trailing_hyphen = chars.get(b).is_some_and(|c| is_hyphen(c.0)) && b < i;
+        let parts: Vec<&str> = text.split(is_hyphen).collect();
         let mut k = a;
         for (pi, part) in parts.iter().enumerate() {
             let n = part.chars().count();
@@ -1204,6 +1210,31 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(d.check_before_hyphen("ARBEITS"), "all-caps first part");
         assert!(!d.check("ArBeits") && !d.check_before_hyphen("ArBeits"), "mixed case gets no lowercase fallback, as in check");
         assert!(!d.check_before_hyphen("ArbeitS"), "a capital inside the word is mixed case too");
+    }
+
+    #[test]
+    fn unicode_hyphens_behave_like_ascii_hyphen() {
+        // #2766: U+2010 (hyphen) and U+2011 (non-breaking hyphen) must scan and check like '-'.
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nONLYINCOMPOUND O\nCOMPOUNDMIN 2\n\
+            SFX f Y 1\nSFX f 0 s/BOP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "4\narbeit/f\nplatz/E\nund\nsozialministerium/E\n".as_bytes());
+        install("xx-UH", d);
+        let flagged =
+            |text: &str| -> Vec<String> { misspelt(&deckcraft_model::Paragraph::new(text), "xx-UH", &[]).into_iter().map(|w| w.text).collect() };
+        for h in ['\u{2010}', '\u{2011}'] {
+            for ascii in ["Arbeits- und Sozialministerium", "Arbeits-Platz", "ARBEITS- und Sozialministerium", "Platzs- und Arbeit", "und- Platz"] {
+                let unicode = ascii.replace('-', &h.to_string());
+                assert_eq!(
+                    paragraph_words(&deckcraft_model::Paragraph::new(&unicode), "xx-UH"),
+                    paragraph_words(&deckcraft_model::Paragraph::new(ascii), "xx-UH"),
+                    "words and offsets match ASCII hyphen for U+{:04X}: {unicode}",
+                    h as u32
+                );
+                assert_eq!(flagged(&unicode), flagged(ascii), "spell check result matches ASCII hyphen for U+{:04X}: {unicode}", h as u32);
+            }
+            assert!(flagged(&format!("Arbeits{h} und Sozialministerium")).is_empty());
+            assert!(flagged(&format!("Arbeits{h}Platz")).is_empty());
+        }
     }
 
     #[test]
