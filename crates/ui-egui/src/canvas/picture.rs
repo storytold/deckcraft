@@ -220,7 +220,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         vec![]
     };
     RasterDisplay::painted(
-        "Slide picture",
+        tl!("Slide picture"),
         PixelSize::new(page_size.width.ceil().max(1.0) as u32, page_size.height.ceil().max(1.0) as u32),
         AppPaint::new(|cx, view| {
             cx.with_draw(|draw| draw.texture_quad(picture_quad(view, area, ppp), texture.id, texture.uv()));

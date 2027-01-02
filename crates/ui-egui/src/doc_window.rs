@@ -106,7 +106,7 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 .fill()
                 .surface(SurfaceKind::Canvas)
                 .header(|ui, _| {
-                    Bar::new("Document navigation", BarKind::Tool)
+                    Bar::new(tl!("Document navigation"), BarKind::Tool)
                         .trailing(|ui, _| {
                             if Button::new(tl!("Previous")).variant(Variant::GHOST).enabled(slide > 0).show(ui).clicked() {
                                 delta = Some(-1);
@@ -126,7 +126,7 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                     Stack::new().fill().pad(Pad::Roomy).show(ui, |ui, _| {
                         let (w, h) = pixel_size(&doc, ui.available_width() * ui.ctx().pixels_per_point());
                         let key = (uid, revision, slide, w, h, grayscale, crate::i18n::current().code());
-                        Picture::new("Slide preview", uid, &|| slide_image(&doc, key))
+                        Picture::new(tl!("Slide preview"), uid, &|| slide_image(&doc, key))
                             .revision(Revision::of(&key))
                             .aspect(ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32))
                             .extent(PictureSize::FitCentred)

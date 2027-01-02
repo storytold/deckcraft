@@ -14,7 +14,7 @@ fn font_row(key: &'static str, label: &'static str, rows: Arc<Vec<HostFontRow>>)
     Param::custom(key, crate::i18n::t(label), move |ui, fields, custom| {
         let mut family = fields.text(key).unwrap_or_default().to_owned();
         let groups = [HostFontGroup::new(None, rows.as_slice())];
-        let output = FontPicker::new(label, Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
+        let output = FontPicker::new(crate::i18n::t(label), Bind::bound(&mut family), crate::ribbon::fonts::catalog()).host(&groups).show(ui);
         if let Some(picked) = output.host_picked {
             family = picked;
         }
@@ -70,7 +70,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let required = |key, reason: &str| {
         let value = result.fields.text(key).unwrap_or_default().trim();
-        if value.is_empty() { Err(reason.to_owned()) } else { Ok(value) }
+        if value.is_empty() { Err(tl!(reason).to_owned()) } else { Ok(value) }
     };
     let name = required("schemeName", "Enter a scheme name.")?;
     let major = required("major", "Choose a heading font.")?;

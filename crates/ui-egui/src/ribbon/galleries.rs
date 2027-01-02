@@ -131,8 +131,8 @@ pub(crate) fn diagram_layout_tiles(
             groups.push(TileGroup::new(title, start, layouts.len() - start, crate::i18n::t(title)));
         }
     }
-    let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| (*label).into());
-    TileGrid::new("Diagram layouts")
+    let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| tl!(*label).into());
+    TileGrid::new(tl!("Diagram layouts"))
         .id_salt(salt)
         .card_columns(4)
         .aspect(DIAGRAM_TILE_ASPECT)
@@ -144,7 +144,7 @@ pub(crate) fn diagram_layout_tiles(
         .slow_click_rename(false)
         .max_rows(max_rows)
         .show_items(ui, &source, &mut |kind, item| {
-            let label = layouts.iter().find(|(name, _)| name == kind).map_or(*kind, |(_, label)| *label);
+            let label = tl!(layouts.iter().find(|(name, _)| name == kind).map_or(*kind, |(_, label)| *label));
             // Layout pictures are opaque drawings on the tile: no transparency grid behind them.
             let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, pictures)
                 .aspect(ThumbAspect::new(96, 60))
@@ -156,7 +156,7 @@ pub(crate) fn diagram_layout_tiles(
                 let width = 310.0_f32.min((viewport.x - 24.0).max(0.0));
                 let height = 185.0_f32.min((viewport.y - 48.0).max(0.0));
                 ui.set_width(width);
-                Text::new(crate::i18n::t(label)).role(TypeRole::BodyStrong).show(ui);
+                Text::new(label).role(TypeRole::BodyStrong).show(ui);
                 ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_max_size(egui::vec2(width, height));
                     preview.show(ui);
@@ -207,7 +207,7 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> 
                 tiles.push((*name, *label, IconSpec::glyph(glyph)));
             }
         }
-        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, cat.label()));
+        groups.push(TileGroup::new(cat.label(), start, tiles.len() - start, tl!(cat.label())));
     }
     let source = craft::behavior::keyed(&tiles, |(name, _, _)| *name).with_text(|(_, label, _)| (*label).into());
     let out = TileGrid::new(tl!("Shapes"))
@@ -409,7 +409,7 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
             let _ = app.run("shape.effects", json!({"glow": null}));
         }
         for r in [5.0, 8.0, 11.0, 18.0] {
-            if MenuItem::new(format!("{r} pt glow")).keep_open(true).show(ui).ran {
+            if MenuItem::new(crate::i18n::fmt(tl!("{n} pt glow"), &[("n", &r.to_string())])).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"glow": r}));
             }
         }
@@ -422,22 +422,22 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         }
     });
     Menu::submenu_row(ui, tl!("Bevel"), |ui, _| {
-        for b in [
-            "none",
-            "circle",
-            "relaxedInset",
-            "cross",
-            "coolSlant",
-            "angle",
-            "softRound",
-            "convex",
-            "slope",
-            "divot",
-            "riblet",
-            "hardEdge",
-            "artDeco",
+        for (l, b) in [
+            ("No Bevel", "none"),
+            ("Circle", "circle"),
+            ("Relaxed Inset", "relaxedInset"),
+            ("Cross", "cross"),
+            ("Cool Slant", "coolSlant"),
+            ("Angle", "angle"),
+            ("Soft Round", "softRound"),
+            ("Convex", "convex"),
+            ("Slope", "slope"),
+            ("Divot", "divot"),
+            ("Riblet", "riblet"),
+            ("Hard Edge", "hardEdge"),
+            ("Art Deco", "artDeco"),
         ] {
-            if MenuItem::new(b).keep_open(true).show(ui).ran {
+            if MenuItem::new(tl!(l)).keep_open(true).show(ui).ran {
                 let _ = app.run("shape.effects", json!({"bevel": b}));
             }
         }
@@ -473,7 +473,8 @@ pub(super) fn quick_styles(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
         .show_items(ui, &source, &mut |index, _| {
             let row = index / slots.len();
             let c = theme::to_color32(sc.get(slots[index % slots.len()]));
-            Tile::new(format!("Quick Style {}", index + 1)).thumb(ThumbAspect::new(40, 26), move |cx, rect| {
+            let label = crate::i18n::fmt(tl!("Quick Style {n}"), &[("n", &(index + 1).to_string())]);
+            Tile::new(label).thumb(ThumbAspect::new(40, 26), move |cx, rect| {
                 let (fill, stroke, text) = match row {
                     0 => (Color32::WHITE, c, Color32::BLACK),
                     2 => (c.gamma_multiply(0.35).to_opaque().lerp_to_gamma(Color32::WHITE, 0.6), Color32::TRANSPARENT, c),
@@ -539,7 +540,7 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
     // #2398: a template with many layouts scrolls the gallery itself, within the room the menu has
     // left once the items below it are placed, so those items stay on screen and the wheel over the
     // gallery reaches every layout. Where the menu has room for hardly a row, it is the only scroll owner.
-    let grid = TileGrid::new("Slide layouts").id_salt(cmd);
+    let grid = TileGrid::new(tl!("Slide layouts")).id_salt(cmd);
     let grid = match layout_gallery_rows(cx.rect.height() - below) {
         Some(rows) => grid.max_rows(rows),
         None => grid.natural_height(true),

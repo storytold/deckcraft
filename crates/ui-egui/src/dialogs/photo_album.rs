@@ -28,9 +28,9 @@ craft::ui::words! {
 fn album_item_label(v: &Value) -> String {
     if let Some(text) = v.get("text").and_then(Value::as_str) {
         let text = text.trim();
-        if text.is_empty() { "Text Box".to_string() } else { format!("Text: {text}") }
+        if text.is_empty() { tl!("Text Box").to_string() } else { crate::i18n::fmt(tl!("Text: {text}"), &[("text", text)]) }
     } else {
-        v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("Picture").to_string()
+        v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or_else(|| tl!("Picture")).to_string()
     }
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             Stack::new()
                 .show(ui, |ui, _| {
                     let Ok(mut list) = items(fields) else {
-                        Text::new("The picture list is invalid").show(ui);
+                        Text::new(tl!("The picture list is invalid")).show(ui);
                         return;
                     };
                     let mut sel = selected(fields, &list);
@@ -129,7 +129,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                     let mut edited = false;
                     let mut selection = sel.map(Selection::single).unwrap_or_default();
                     Text::new(tl!("Pictures in album")).show(ui);
-                    let output = List::new("Pictures in album")
+                    let output = List::new(tl!("Pictures in album"))
                         .select(SelectMode::Single)
                         .selection(Bind::bound(&mut selection))
                         .min_rows(5)
@@ -149,7 +149,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                     let mut text = fields.text("boxText").unwrap_or("Text Box").to_string();
                     Row::new().show(ui, |ui, _| {
                         let can_pick = Host::of(ui).files().can_pick();
-                        let add = Button::new(tl!("Add Pictures…")).enabled(can_pick).tooltip("Pass pictures to insert.photoAlbum").show(ui);
+                        let add = Button::new(tl!("Add Pictures…")).enabled(can_pick).tooltip(tl!("Pass pictures to insert.photoAlbum")).show(ui);
                         if clicked(&add) {
                             context.request_action("addPictures");
                         }
@@ -177,7 +177,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                         // #1488 showed this caption translated; a caption the words left in English is looked up here.
                         let caption = Env::of(ui).words::<AlbumWords>().text_box_caption.clone();
                         Text::new(crate::i18n::t(caption.as_str()).to_owned()).show(ui);
-                        let edit = TextField::new("Text box", Bind::bound(&mut text)).show(ui);
+                        let edit = TextField::new(tl!("Text box"), Bind::bound(&mut text)).show(ui);
                         if edit.value().is_some() {
                             fields.set("boxText", text.clone());
                         }
@@ -193,7 +193,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
         })
         .companions(["sel", "boxText"])
         .full_width();
-        let options = Param::custom("pictureOptions", "Picture options", |ui, fields, _| {
+        let options = Param::custom("pictureOptions", tl!("Picture options"), |ui, fields, _| {
             Stack::new()
                 .show(ui, |ui, _| {
                     let Ok(mut list) = items(fields) else { return };
@@ -303,7 +303,7 @@ fn picture_bytes(list: &[Value]) -> Result<usize, String> {
         let bytes = item
             .get("data")
             .and_then(Value::as_str)
-            .map(|data| deckcraft_engine::cmd::base64_decode(data).ok_or_else(|| "Invalid picture data".to_string()))
+            .map(|data| deckcraft_engine::cmd::base64_decode(data).ok_or_else(|| tl!("Invalid picture data").to_string()))
             .transpose()?;
         album_check_total_bytes(total, bytes.as_ref().map_or(0, Vec::len))
     })
@@ -331,7 +331,7 @@ pub(crate) fn each_pass(app: &mut SlideApp, _ctx: &egui::Context, dialog: &mut H
             if files.can_pick() {
                 app.dialogs.album_pick = Some(files.pick(PickRequest::open_many("picture")));
             } else {
-                dialog.set_notes(vec![Label::from("Pass pictures to insert.photoAlbum")]);
+                dialog.set_notes(vec![Label::from(tl!("Pass pictures to insert.photoAlbum"))]);
             }
         }
     }
@@ -366,7 +366,7 @@ pub(crate) fn each_pass(app: &mut SlideApp, _ctx: &egui::Context, dialog: &mut H
         }
         Picked::Unavailable(message) | Picked::Failed(message) => notes.push(Label::from(message)),
         Picked::Cancelled => {}
-        _ => notes.push(Label::from("Choose pictures to add to the album")),
+        _ => notes.push(Label::from(tl!("Choose pictures to add to the album"))),
     }
     dialog.set_notes(notes);
 }
@@ -376,7 +376,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     let fields = &result.fields;
     let list = items(fields)?;
     if list.is_empty() {
-        return Err("Add a picture or a text box first".into());
+        return Err(tl!("Add a picture or a text box first").into());
     }
     let mut payload = json!({
         "pictures": list,
