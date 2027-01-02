@@ -97,7 +97,7 @@ pub(crate) struct DialogState {
     /// A native save failure awaiting an explicit retry or dismissal.
     pub save_failures: std::collections::BTreeMap<u64, String>,
     /// Settings restored when Preferences closes with Cancel.
-    pub preferences_opening: Option<preferences::PrefDraft>,
+    pub preferences_opening: Option<preferences::PreferencesOpening>,
     /// The agent settings restored when Preferences closes with Cancel.
     #[cfg(not(target_arch = "wasm32"))]
     pub agents_opening: Option<craft::automation::agents::AgentSettings>,

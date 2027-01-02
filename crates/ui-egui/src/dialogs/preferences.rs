@@ -37,6 +37,13 @@ pub(crate) struct PrefDraft {
     smart_quotes: bool,
     autocorrect: bool,
     author: String,
+    /// Whether this transaction edited the author row (typed, cleared, or set through
+    /// automation). It stays out of the automation field list (`serde(skip)`): it is how the
+    /// field was arrived at, not a value others may set. Only an edited field is written on
+    /// OK/Apply/Cancel, so a draft that opened before the first-start account lookup answered
+    /// cannot put the stale placeholder over the name it applied.
+    #[serde(skip)]
+    author_edited: bool,
     ac_two_initials: bool,
     ac_sentence_caps: bool,
     ac_days: bool,
@@ -91,6 +98,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
         smart_quotes: prefs.smart_quotes,
         autocorrect: prefs.autocorrect,
         author: prefs.author.clone(),
+        author_edited: false,
         ac_two_initials: prefs.ac_two_initials,
         ac_sentence_caps: prefs.ac_sentence_caps,
         ac_days: prefs.ac_days,
@@ -141,8 +149,12 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
         ac_ordinals,
         ac_lists,
     );
-    if prefs.author != draft.author {
-        prefs.author.clone_from(&draft.author);
+    if draft.author_edited {
+        // Typing a name in the dialog, clearing it, or retyping this exact placeholder is the
+        // person's own choice: it must survive the first-run system-name lookup after a restart.
+        // An untouched field is never written, so a draft that opened before the first-start
+        // lookup applied the account's name cannot restore the placeholder over it.
+        prefs.set_author(draft.author.clone());
     }
 }
 
@@ -263,6 +275,18 @@ struct PreferencesOk {
     agents: Option<craft::automation::agents::AgentSettings>,
 }
 
+/// The settings Cancel puts back: the draft as it was when the dialog opened, plus the author
+/// provenance the transaction may have moved (an applied author edit marks the name chosen, and
+/// Cancel restores what was saved before, without marking again). The draft's author follows the
+/// saved name while the field is untouched, so an account name the first-start lookup applied
+/// after the dialog opened is what a Cancel puts back for it, and the field stops following at
+/// the first edit so that Cancel restores exactly the name the dialog opened with.
+pub(crate) struct PreferencesOpening {
+    draft: PrefDraft,
+    /// Whether the saved author was a choice when the dialog opened ([`Prefs::author_chosen`]).
+    author_chosen: bool,
+}
+
 struct PreferencesDialog {
     state: PreferencesState,
     draft: PrefDraft,
@@ -343,8 +367,14 @@ impl PreferencesModel for PreferencesDialog {
             PrefValue::Float(value) => json!(value),
             _ => return,
         };
-        if set_serde_field(&mut self.draft, key, json).is_ok() && key == "uiScale" {
-            self.scale_shown = self.draft.ui_scale;
+        if set_serde_field(&mut self.draft, key, json).is_ok() {
+            // An author row edit is the person's own choice, even the exact placeholder retyped.
+            if key == "author" {
+                self.draft.author_edited = true;
+            }
+            if key == "uiScale" {
+                self.scale_shown = self.draft.ui_scale;
+            }
         }
     }
 
@@ -522,6 +552,10 @@ impl StackDialog for PreferencesDialog {
             value
         };
         set_serde_field(&mut self.draft, field, value)?;
+        // Set through automation like one typed in the row: an author edit is a choice.
+        if field == "author" {
+            self.draft.author_edited = true;
+        }
         if field == "uiScale" {
             self.scale_shown = self.draft.ui_scale;
         }
@@ -535,7 +569,7 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
     pump(app, ctx, host);
     if host.get_mut::<PreferencesDialog>().is_none() {
         let draft = of(app);
-        app.dialogs.preferences_opening = Some(draft.clone());
+        app.dialogs.preferences_opening = Some(PreferencesOpening { draft: draft.clone(), author_chosen: app.session.prefs.author_chosen });
         host.open(PreferencesDialog {
             state: PreferencesState::default(),
             saved: draft.clone(),
@@ -579,6 +613,25 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
     if let Some(draft) = applied {
         write(app, &draft);
     }
+    // The first-start account lookup can answer while Preferences is open. A draft whose author
+    // field was untouched adopts the name it applied: the row shows the name that is saved now,
+    // and neither OK nor Cancel can put the stale placeholder back over it. An edited field is
+    // the person's own choice, so it is left alone, and the opening baseline stops following the
+    // saved name at the first edit, for Cancel to restore exactly what the dialog opened with.
+    if let Some(dialog) = host.get_mut::<PreferencesDialog>() {
+        if dialog.draft.author_edited {
+            if let Some(opening) = &mut app.dialogs.preferences_opening {
+                opening.draft.author_edited = true;
+            }
+        } else if dialog.draft.author != app.session.prefs.author {
+            let saved = app.session.prefs.author.clone();
+            dialog.draft.author.clone_from(&saved);
+            dialog.saved.author.clone_from(&saved);
+            if let Some(opening) = &mut app.dialogs.preferences_opening {
+                opening.draft.author.clone_from(&saved);
+            }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pump_agents(app, host);
     if let Some(result) = host.take_by_id::<PreferencesDialog>(dialog_id("preferences")) {
@@ -597,7 +650,17 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
             }
             DialogResult::Cancel => {
                 if let Some(opening) = app.dialogs.preferences_opening.take() {
-                    write(app, &opening);
+                    write(app, &opening.draft);
+                    if opening.draft.author_edited {
+                        // The transaction moved the author (an applied edit marked the name
+                        // chosen): put back the name and the provenance the dialog opened with,
+                        // after the write, whose own author pass would mark the restored name a
+                        // choice again. An untouched field needs no restore at all, so a name the
+                        // first-start lookup applied while the dialog was open stays saved.
+                        let prefs = &mut app.session.prefs;
+                        prefs.author = opening.draft.author.clone();
+                        prefs.author_chosen = opening.author_chosen;
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(opening) = app.dialogs.agents_opening.take() {
