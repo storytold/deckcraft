@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft::automation::args::{ControlOptions, EnvNames, FlagNames};
+use craft::automation::args::ControlOptions;
 use deckcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -677,17 +677,37 @@ fn remark(args: &str) -> &str {
     after.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(after)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn control_token(flags: ControlOptions) -> Result<String, String> {
-    let names = EnvNames::for_app("DECKCRAFT");
-    let options = ControlOptions::resolve_tokens(flags, &names).map_err(|error| error.to_string())?;
-    craft::automation::security::client_token(options.token.as_deref(), options.token_file.as_deref(), &FlagNames::default(), &names)
-        .map_err(|error| error.to_string())
-}
-
 #[cfg(target_arch = "wasm32")]
 fn app(_args: &[String]) -> Result<(), String> {
     Err("app: connecting to a desktop app requires a native build of deckcraft-cli".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn app_connect_error(port: &str, error: &std::io::Error) -> String {
+    if deckcraft_mcp::Remote::is_invalid_address(error) {
+        return error.to_string();
+    }
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("DeckCraft app on port {port} refused the control token: {error}"),
+        std::io::ErrorKind::ConnectionRefused => format!("DeckCraft app on port {port} refused the connection: {error}"),
+        std::io::ErrorKind::InvalidInput => format!("can't use the control token for port {port}: {error}"),
+        _ => format!(
+            "no DeckCraft app on port {port} ({error}); start it with `deckcraft --control {port}` and pass its token with --control-token-file PATH or --control-token TOKEN"
+        ),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// `mcp --connect`: token configuration and a refused token are not an unreachable app.
+fn mcp_connect_error(addr: &str, error: &std::io::Error) -> String {
+    if deckcraft_mcp::Remote::is_invalid_address(error) {
+        return error.to_string();
+    }
+    match error.kind() {
+        std::io::ErrorKind::InvalidInput => format!("can't use the control token for the app at {addr}: {error}"),
+        std::io::ErrorKind::PermissionDenied => format!("DeckCraft app at {addr} refused the control token: {error}"),
+        _ => format!("can't reach the app at {addr}: {error}"),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -699,7 +719,6 @@ fn app(args: &[String]) -> Result<(), String> {
     let mut tokens = ControlOptions::default();
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
-        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
         if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
             continue;
         }
@@ -713,14 +732,7 @@ fn app(args: &[String]) -> Result<(), String> {
             other => rest.push(other.to_string()),
         }
     }
-    let token = control_token(tokens)?;
-    let mut r = Remote::connect(&control_addr(&port), &token).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            format!("DeckCraft app on port {port} refused the control token: {e}")
-        } else {
-            format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}` and pass its token with --control-token-file PATH or --control-token TOKEN")
-        }
-    })?;
+    let mut r = Remote::connect_with_options(&control_addr(&port), tokens).map_err(|e| app_connect_error(&port, &e))?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
@@ -835,8 +847,7 @@ so drop --connect (or use --connect without the roots)"
             #[cfg(not(target_arch = "wasm32"))]
             {
                 eprintln!("{CONNECT_DEPRECATED}");
-                let token = control_token(tokens)?;
-                Box::new(Remote::connect(&control_addr(&c), &token).map_err(|e| format!("can't reach the app at {c}: {e}"))?)
+                Box::new(Remote::connect_with_options(&control_addr(&c), tokens).map_err(|e| mcp_connect_error(&c, &e))?)
             }
         }
         None => {
@@ -872,6 +883,84 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn app_connection_errors_do_not_blame_the_token_for_a_full_app() {
+        let full = app_connect_error("7979", &std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connection limit reached"));
+        assert!(full.contains("refused the connection: connection limit reached"), "{full}");
+        assert!(!full.contains("no DeckCraft app"), "{full}");
+        assert!(!full.contains("control token:"), "{full}");
+
+        let token = app_connect_error("7979", &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "authentication required"));
+        assert!(token.contains("refused the control token: authentication required"), "{token}");
+        assert!(!token.contains("no DeckCraft app"), "{token}");
+
+        let missing = app_connect_error("7979", &std::io::Error::new(std::io::ErrorKind::InvalidInput, "bridge mode needs a token"));
+        assert!(missing.contains("can't use the control token"), "{missing}");
+
+        let absent = app_connect_error("7979", &std::io::Error::new(std::io::ErrorKind::NotFound, "connection refused"));
+        assert!(absent.contains("no DeckCraft app on port 7979"), "{absent}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn app_connection_errors_distinguish_a_bad_address_from_a_bad_token() {
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let error = deckcraft_mcp::Remote::connect_with_options(
+            "127.0.0.1:not-a-port",
+            ControlOptions { token: Some(token.into()), ..ControlOptions::default() },
+        )
+        .err()
+        .expect("a malformed address cannot connect");
+        let message = app_connect_error("127.0.0.1:not-a-port", &error);
+        assert!(message.contains("invalid DeckCraft app address"), "{message}");
+        assert!(!message.contains("control token"), "{message}");
+
+        // A genuine token-resolution InvalidInput still names the token.
+        let missing = app_connect_error("7979", &std::io::Error::new(std::io::ErrorKind::InvalidInput, "bridge mode needs a token"));
+        assert!(missing.contains("can't use the control token"), "{missing}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn mcp_connect_errors_keep_token_configuration_apart_from_an_unreachable_app() {
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").to_string()
+        };
+
+        // A real refusal with usable token configuration is an unreachable app.
+        let refused = deckcraft_mcp::Remote::connect_with_options(&closed, ControlOptions { token: Some(token.into()), ..ControlOptions::default() })
+            .err()
+            .expect("a closed port refuses");
+        let message = mcp_connect_error(&closed, &refused);
+        assert!(message.contains("can't reach the app"), "{message}");
+
+        // No token configuration is a token problem, even when the port is closed.
+        if std::env::var_os("DECKCRAFT_CONTROL_TOKEN").is_none() && std::env::var_os("DECKCRAFT_CONTROL_TOKEN_FILE").is_none() {
+            let missing = deckcraft_mcp::Remote::connect_with_options(&closed, ControlOptions::default()).err().expect("no token");
+            assert_eq!(missing.kind(), std::io::ErrorKind::InvalidInput, "{missing}");
+            let message = mcp_connect_error(&closed, &missing);
+            assert!(message.contains("control token"), "{message}");
+            assert!(!message.contains("can't reach the app"), "{message}");
+        }
+
+        // A missing or unreadable token file is a token problem too.
+        let dir = std::env::temp_dir().join(format!("dc-cli-mcp-token-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("token test folder");
+        for path in [dir.join("missing.token"), dir.clone()] {
+            let options = ControlOptions { token_file: Some(path), ..ControlOptions::default() };
+            let error = deckcraft_mcp::Remote::connect_with_options(&closed, options).err().expect("unusable token file");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+            let message = mcp_connect_error(&closed, &error);
+            assert!(message.contains("control token"), "{message}");
+            assert!(!message.contains("can't reach the app"), "{message}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

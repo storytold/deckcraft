@@ -57,8 +57,13 @@ Connected mode uses the framework's `ControlClient` for reply reading and framin
 oversized replies and transport failures close the connection and report that the command may
 or may not have run; they never cause a replay. Check the document before retrying a mutation.
 Before sending another request, an unusable connection (including unsolicited buffered or socket
-bytes) is replaced and authenticated again. Large image replies must fit this budget; render
-to a file or use a smaller scale when necessary.
+bytes) is replaced and authenticated again. A token from the environment or the token file is read
+again for that new connection, so a restarted app's fresh per-launch token is followed; if that
+lookup fails after a connection has authenticated, the last token that worked is used, so a removed
+or unreadable token file does not strand the session. An explicit `--control-token` is kept as
+given. A full app's refusal is reported as such, separately from a refused token, and a malformed
+app address is reported as an address error rather than a token error. Large image replies must fit
+this budget; render to a file or use a smaller scale when necessary.
 
 Regression coverage for #718 includes the framework trials in
 craft-libs' `crates/automation/src/client_tests.rs`: `replies_are_matched_by_id`,
