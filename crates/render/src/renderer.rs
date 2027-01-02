@@ -150,7 +150,7 @@ impl Renderer {
         self.background(ctx, f, rctx, Some(slide), view);
         let (show_layout, show_master) = resolve::show_master_shapes(slide, rctx.layout);
         if show_master {
-            let mctx = Ctx::for_master(f.pres, rctx.master);
+            let mctx = Ctx::for_master(f.pres, rctx.master).to_show();
             for s in &rctx.master.shapes {
                 if s.ph.is_none() {
                     self.shape(ctx, f, &mctx, s, view, 0);
@@ -158,7 +158,7 @@ impl Renderer {
             }
         }
         if show_layout && let Some(l) = rctx.layout {
-            let lctx = Ctx::for_layout(f.pres, rctx.master, l);
+            let lctx = Ctx::for_layout(f.pres, rctx.master, l).to_show();
             for s in &l.shapes {
                 if s.ph.is_none() {
                     self.shape(ctx, f, &lctx, s, view, 0);
@@ -174,7 +174,7 @@ impl Renderer {
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
-        if let Some(rctx) = Ctx::for_slide(pres, slide) {
+        if let Some(rctx) = Ctx::for_slide(pres, slide).map(Ctx::to_show) {
             self.backdrop(&mut ctx, &f, &rctx, slide, view);
             for s in &slide.shapes {
                 self.shape(&mut ctx, &f, &rctx, s, view, 0);
@@ -190,7 +190,7 @@ impl Renderer {
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
-        if let Some(rctx) = Ctx::for_slide(pres, slide) {
+        if let Some(rctx) = Ctx::for_slide(pres, slide).map(Ctx::to_show) {
             match part {
                 SlidePart::Backdrop => self.backdrop(&mut ctx, &f, &rctx, slide, view),
                 SlidePart::Content => {
@@ -224,7 +224,9 @@ impl Renderer {
         self.skip = None;
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
-        let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0), Ctx::for_slide(pres, new.0)) else { return self.finish(ctx, w, h) };
+        let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0).map(Ctx::to_show), Ctx::for_slide(pres, new.0).map(Ctx::to_show)) else {
+            return self.finish(ctx, w, h);
+        };
         if mix < 1.0 {
             let f = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
             self.backdrop(&mut ctx, &f, &co, old.0, view);
@@ -279,10 +281,10 @@ impl Renderer {
         if let Some(m) = pres.masters.get(mi) {
             match li.and_then(|i| m.layouts.get(i)) {
                 Some(l) => {
-                    let c = Ctx::for_layout(pres, m, l);
+                    let c = Ctx::for_layout(pres, m, l).to_show();
                     self.background(&mut ctx, &f, &c, None, view);
                     if l.show_master_shapes {
-                        let mc = Ctx::for_master(pres, m);
+                        let mc = Ctx::for_master(pres, m).to_show();
                         for s in m.shapes.iter().filter(|s| s.ph.is_none()) {
                             self.shape(&mut ctx, &f, &mc, s, view, 0);
                         }
@@ -292,7 +294,7 @@ impl Renderer {
                     }
                 }
                 None => {
-                    let c = Ctx::for_master(pres, m);
+                    let c = Ctx::for_master(pres, m).to_show();
                     self.background(&mut ctx, &f, &c, None, view);
                     for s in &m.shapes {
                         self.shape(&mut ctx, &f, &c, s, view, 0);
@@ -476,9 +478,11 @@ impl Renderer {
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sh.blur / 3.0 * k)));
                         self.in_shadow_pass = true;
-                        for ch in children {
-                            self.shape(ctx, f, rctx, ch, shift * gm, depth + 1);
-                        }
+                        rctx.in_shadow(|| {
+                            for ch in children {
+                                self.shape(ctx, f, rctx, ch, shift * gm, depth + 1);
+                            }
+                        });
                         self.in_shadow_pass = false;
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);

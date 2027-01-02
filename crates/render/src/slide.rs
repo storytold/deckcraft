@@ -16,7 +16,7 @@ pub fn panics_caught() -> u64 {
 
 /// Does anything on this slide (or its layout/master graphics) use blur-based effects?
 pub fn needs_filters(pres: &Presentation, slide: &Slide) -> bool {
-    let Some(rctx) = Ctx::for_slide(pres, slide) else { return false };
+    let Some(rctx) = Ctx::for_slide(pres, slide).map(Ctx::to_show) else { return false };
     let mut any = false;
     let mut check = |shapes: &[Shape]| {
         deckcraft_model::walk(shapes, &mut |s, _| {
@@ -173,7 +173,7 @@ pub fn render_shapes(pres: &Presentation, slide: &Slide, ids: &[ShapeId], scale:
     if ids.is_empty() || !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let rctx = Ctx::for_slide(pres, slide)?;
+    let rctx = Ctx::for_slide(pres, slide).map(Ctx::to_show)?;
     let mut items = Vec::new();
     let mut bounds: Option<Rect> = None;
     for id in ids.iter().take(256) {
@@ -213,7 +213,7 @@ pub fn render_shapes(pres: &Presentation, slide: &Slide, ids: &[ShapeId], scale:
 
 /// Render one shape alone onto a transparent canvas (drag previews, copy as picture).
 pub fn render_shape(pres: &Presentation, slide: &Slide, id: ShapeId, scale: f64) -> Option<Image> {
-    let rctx = Ctx::for_slide(pres, slide)?;
+    let rctx = Ctx::for_slide(pres, slide).map(Ctx::to_show)?;
     let s = slide.shape(id)?;
     let x = resolve::xfrm(&rctx, s);
     let b = x.bounds().inflate(8.0, 8.0);
