@@ -1,6 +1,6 @@
 //! Check the immutable writer sources and keep PDF reading out of production exports.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -30,6 +30,16 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     let version = String::from_utf8(output.stdout).map_err(|e| format!("rustc host: {e}"))?;
     let host = version.lines().find_map(|line| line.strip_prefix("host: ")).ok_or("rustc did not report its host target")?;
+    // Exporter graph across all targets: covers every platform's reader edges, not only host and wasm.
+    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .current_dir(root)
+        .args(["tree", "--locked", "--target", "all", "--edges", "normal,build", "--package", "deckcraft-pdf", "--prefix", "none", "--format", "{p}"])
+        .output()
+        .map_err(|e| format!("cargo tree (all targets): {e}"))?;
+    if !output.status.success() {
+        return Err(format!("cargo tree (all targets): {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    validate_production_readers(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("all targets: {e}"))?;
     for (target, parallel) in [(host, true), ("wasm32-unknown-unknown", false)] {
         let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .current_dir(root)
@@ -55,7 +65,9 @@ pub fn run(root: &Path) -> Result<(), String> {
         if !output.status.success() {
             return Err(format!("cargo tree ({target}): {}", String::from_utf8_lossy(&output.stderr)));
         }
-        validate_target_features(&String::from_utf8_lossy(&output.stdout), parallel).map_err(|e| format!("{target}: {e}"))?;
+        let tree = String::from_utf8_lossy(&output.stdout);
+        validate_target_features(&tree, parallel).map_err(|e| format!("{target}: {e}"))?;
+        validate_craft_pdf_features(&tree).map_err(|e| format!("{target}: {e}"))?;
     }
     println!("PDF writer: pinned craft-pdf/Krilla; native-only parallel compression; parser assertions are development-only");
     Ok(())
@@ -73,14 +85,20 @@ fn validate(metadata: &Value) -> Result<(), String> {
     };
     let source = format!("git+{SHARED_REPO}?rev={SHARED_REV}#{SHARED_REV}");
     for (name, version, expected_source, expected_features) in [
-        ("craft-pdf", "0.1.0", source.as_str(), vec!["write", "write-simple-text"]),
-        ("krilla", "0.8.2", source.as_str(), vec!["raster-images", "rayon", "simple-text"]),
-        ("hayro-syntax", "0.7.2", REGISTRY, vec!["std"]),
+        ("craft-pdf", "0.1.0", source.as_str(), None),
+        ("krilla", "0.8.2", source.as_str(), Some(vec!["raster-images", "rayon", "simple-text"])),
+        ("hayro-syntax", "0.7.2", REGISTRY, Some(vec!["std"])),
     ] {
         let package = one_package(name)?;
         if package.get("version").and_then(Value::as_str) != Some(version) || package.get("source").and_then(Value::as_str) != Some(expected_source) {
             return Err(format!("{name}: expected {version} from {expected_source}; got {package}"));
         }
+        // craft-pdf features are checked per target in validate_craft_pdf_features: this
+        // metadata is unified across the whole workspace and every target, so a Windows-only
+        // print dependency would otherwise be reported as an exporter feature.
+        let Some(expected_features) = expected_features else {
+            continue;
+        };
         let id = package.get("id").and_then(Value::as_str).ok_or_else(|| format!("{name}: missing package id"))?;
         let node = nodes.iter().find(|n| n.get("id").and_then(Value::as_str) == Some(id)).ok_or_else(|| format!("{name}: no resolved node"))?;
         let features = node.get("features").and_then(Value::as_array).ok_or_else(|| format!("{name}: no resolved features"))?;
@@ -90,31 +108,24 @@ fn validate(metadata: &Value) -> Result<(), String> {
             return Err(format!("{name}: expected features {expected:?}; got {features:?}"));
         }
     }
-    // Metadata includes development dependencies. Follow only normal/build edges from
-    // the production exporter so a parser accidentally promoted into it cannot hide there.
-    let by_id: HashMap<_, _> = packages.iter().filter_map(|p| p.get("id").and_then(Value::as_str).map(|id| (id, p))).collect();
-    let root = one_package("deckcraft-pdf")?.get("id").and_then(Value::as_str).ok_or("deckcraft-pdf has no id")?;
-    let mut pending = vec![root];
-    let mut seen = BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
+    Ok(())
+}
+
+/// Rejects reader crates in deckcraft-pdf's own normal/build graph, across all targets.
+/// Metadata edges are unified over the whole workspace, so they can show a reader that only a
+/// different member's feature activates. Fails closed when the exporter is missing from the output.
+fn validate_production_readers(tree: &str) -> Result<(), String> {
+    let mut found_exporter = false;
+    for name in tree.lines().filter_map(|line| line.split_whitespace().next()) {
+        if name == "deckcraft-pdf" {
+            found_exporter = true;
         }
-        let package = by_id.get(id).ok_or_else(|| format!("unresolved package {id}"))?;
-        let name = package.get("name").and_then(Value::as_str).ok_or("resolved package has no name")?;
         if name == "hayro" || name.starts_with("hayro-") {
             return Err(format!("unexpected production reader dependency {name}"));
         }
-        let node = nodes.iter().find(|n| n.get("id").and_then(Value::as_str) == Some(id)).ok_or_else(|| format!("no resolved node for {id}"))?;
-        for dep in node.get("deps").and_then(Value::as_array).ok_or_else(|| format!("no dependency edges for {id}"))? {
-            let kinds = dep.get("dep_kinds").and_then(Value::as_array).ok_or("dependency has no kinds")?;
-            if kinds.is_empty() {
-                return Err("dependency has no kinds".into());
-            }
-            if kinds.iter().any(|k| k.get("kind").and_then(Value::as_str) != Some("dev")) {
-                pending.push(dep.get("pkg").and_then(Value::as_str).ok_or("dependency has no package id")?);
-            }
-        }
+    }
+    if !found_exporter {
+        return Err("missing deckcraft-pdf in the exporter's dependency graph".into());
     }
     Ok(())
 }
@@ -134,6 +145,24 @@ fn validate_target_features(tree: &str, parallel: bool) -> Result<(), String> {
     }
     if !found {
         return Err("missing Krilla in the exporter's target dependency graph".into());
+    }
+    Ok(())
+}
+
+/// Checks the craft-pdf features selected for the exporter in one target's normal/build graph.
+/// Every craft-pdf line must match exactly, and at least one must exist (fails closed on an empty graph).
+fn validate_craft_pdf_features(tree: &str) -> Result<(), String> {
+    let expected = BTreeSet::from(["write", "write-simple-text"]);
+    let mut found = false;
+    for (package, features) in tree.lines().filter_map(|line| line.split_once('|')).filter(|(package, _)| package.starts_with("craft-pdf v")) {
+        found = true;
+        let actual: BTreeSet<_> = features.split(',').collect();
+        if actual != expected {
+            return Err(format!("{package}: expected features {expected:?}; got {actual:?}"));
+        }
+    }
+    if !found {
+        return Err("missing craft-pdf in the exporter's target dependency graph".into());
     }
     Ok(())
 }
@@ -188,42 +217,88 @@ mod tests {
 
     #[test]
     fn rejects_import_features_and_missing_text_shaping() {
-        for (node, features) in [
-            (1, json!([])),
-            (1, json!(["write"])),
-            (1, json!(["write", "write-simple-text", "write-pdf"])),
-            (2, json!(["raster-images", "rayon", "simple-text", "pdf"])),
-            (2, json!(["raster-images"])),
-            (3, json!(["std", "images"])),
-        ] {
+        for (node, features) in
+            [(2, json!(["raster-images", "rayon", "simple-text", "pdf"])), (2, json!(["raster-images"])), (3, json!(["std", "images"]))]
+        {
             let mut m = metadata();
             m["resolve"]["nodes"][node]["features"] = features;
             assert!(validate(&m).is_err());
         }
     }
 
+    const WRITER: &str = "craft-pdf v0.1.0 (git+https://github.com/storytold/craft-libs?rev=c8d0749ed004c8fc9a3b3f83095fd7ab9013e6cc#c8d0749ed004c8fc9a3b3f83095fd7ab9013e6cc)";
+
+    fn writer_line(features: &str) -> String {
+        format!("{WRITER}|{features}\n")
+    }
+
     #[test]
-    fn rejects_dev_parser_promoted_to_production_directly_or_transitively() {
-        for kind in [Value::Null, json!("build")] {
-            let mut m = metadata();
-            m["resolve"]["nodes"][0]["deps"][1]["dep_kinds"][0]["kind"] = kind;
-            assert!(validate(&m).is_err());
+    fn craft_pdf_exporter_features_must_match_exactly_per_target() {
+        // (b) the exact exporter set passes.
+        assert!(validate_craft_pdf_features(&writer_line("write,write-simple-text")).is_ok());
+        // (a) extra features selected for the exporter fail, including reader-side ones.
+        for features in ["content,write,write-simple-text", "cos,write,write-simple-text", "write,write-simple-text,crypt", "write", ""] {
+            assert!(validate_craft_pdf_features(&writer_line(features)).is_err(), "{features}");
         }
+        // (c) the exporter graph must contain craft-pdf at all; krilla alone is not enough.
+        assert!(validate_craft_pdf_features("").is_err());
+        assert!(validate_craft_pdf_features("krilla v0.8.2 (pinned)|raster-images,simple-text\n").is_err());
+    }
+
+    #[test]
+    fn craft_pdf_duplicate_lines_must_all_match() {
+        let tree = format!("{}{}", writer_line("write,write-simple-text"), writer_line("content,write,write-simple-text"));
+        assert!(validate_craft_pdf_features(&tree).is_err());
+        let tree = format!("{}{}", writer_line("write,write-simple-text"), writer_line("write,write-simple-text"));
+        assert!(validate_craft_pdf_features(&tree).is_ok());
+    }
+
+    #[test]
+    fn windows_print_features_do_not_fail_the_exporter_metadata_check() {
+        // craft-libs craft-print enables craft-pdf/content on Windows only. Workspace-wide
+        // metadata then unifies it with the exporter's features; the exporter check must still pass.
         let mut m = metadata();
-        m["resolve"]["nodes"][2]["deps"] = json!([{"pkg":"parser", "dep_kinds":[{"kind":null}]}]);
-        assert!(validate(&m).is_err());
+        m["resolve"]["nodes"][1]["features"] = json!(["content", "default", "write", "write-simple-text"]);
+        assert!(validate(&m).is_ok());
+        // Target-scoped exporter features are still exact, so the real exporter graph is checked.
+        assert!(validate_craft_pdf_features(&writer_line("content,write,write-simple-text")).is_err());
+    }
+
+    #[test]
+    fn production_reader_in_exporter_tree_fails_directly_or_transitively() {
+        let exporter = "deckcraft-pdf v0.20.0 (path)\n";
+        assert!(validate_production_readers(exporter).is_ok());
+        assert!(validate_production_readers(&format!("{exporter}hayro-syntax v0.7.2 (registry)\n")).is_err());
+        assert!(validate_production_readers(&format!("{exporter}craft-pdf v0.1.0 (git)\nhayro-jbig2 v0.3.0 (registry)\n")).is_err());
+        assert!(validate_production_readers(&format!("{exporter}hayro v0.5.0 (registry)\n")).is_err());
+    }
+
+    #[test]
+    fn workspace_unified_reader_edge_does_not_fail_the_exporter_checks() {
+        // Metadata lists craft-pdf -> hayro-syntax when some workspace member enables a feature
+        // that needs it. The exporter's own tree, which lacks hayro, is what the gate checks.
+        let mut m = metadata();
+        m["resolve"]["nodes"][1]["deps"] = json!([
+            {"pkg":"backend", "dep_kinds":[{"kind":null}]},
+            {"pkg":"parser", "dep_kinds":[{"kind":null}]}
+        ]);
+        assert!(validate(&m).is_ok());
+        assert!(validate_production_readers("deckcraft-pdf v0.20.0 (path)\ncraft-pdf v0.1.0 (git)\nkrilla v0.8.2 (git)\n").is_ok());
     }
 
     #[test]
     fn rejects_incomplete_dependency_metadata() {
-        let mut m = metadata();
-        m["resolve"]["nodes"][2]["deps"] = json!([{"pkg":"missing", "dep_kinds":[{"kind":null}]}]);
-        assert!(validate(&m).is_err());
         let mut m = metadata();
         m["resolve"] = Value::Null;
         assert!(validate(&m).is_err());
         let mut m = metadata();
         m["packages"].as_array_mut().unwrap().retain(|p| p["name"] != "hayro-syntax");
         assert!(validate(&m).is_err());
+    }
+
+    #[test]
+    fn empty_or_exporterless_tree_fails_closed() {
+        assert!(validate_production_readers("").is_err());
+        assert!(validate_production_readers("krilla v0.8.2 (git)\n").is_err());
     }
 }
