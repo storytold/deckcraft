@@ -1,6 +1,6 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; native macOS menu bar remains a Beta blocker; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-29 · **Change:** trivial (the Reuse Slides dialog shows each slide's picture; a docked pane remains a gap; previous: trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; native macOS menu bar remains a Beta blocker; implementation status unchanged)) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Every known shortfall, one entry each, ranked by how much it stops someone who presents with
 PowerPoint from switching. This is the work list: pick from the top. Numbers are summarized in
@@ -274,8 +274,8 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
 
 ### Smaller missing rows
 Zoom: live thumbnails, the zoom-in animation and the native `p166:sldZm` element (3–5 h;
-`insert.zoom` makes linked pictures with Return to Zoom), reuse slides pane with thumbnails
-(1–2 h; `slide.reuseList` partial UI landed, though #1103 remains open; reused content now fits the destination size), laser pointer from the presenter window (1–2 h),
+`insert.zoom` makes linked pictures with Return to Zoom), reuse slides as a docked pane
+(1–2 h; the Reuse Slides dialog lists a file's slides with their pictures and inserts the ticked ones, #1103; reused content now fits the destination size), laser pointer from the presenter window (1–2 h),
 artistic effects (3–6 h for the other 15 of 22; 7 approximated and round-tripped), remove
 background (6–10 h; needs a model or a classical matte), insert screenshot (2–3 h), record
 audio/screen and record slide show (8–12 h), compare presentations beyond accepting and rejecting each revision, or all (#850; per-object accept and reject, markers on the slide: 2–4 h), password protection (4–6 h, ECMA-376
@@ -359,6 +359,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-29 | trivial | The Reuse Slides dialog shows each slide's picture; the docked pane remains the reuse gap |
 | 2026-12-27 | trivial | Aligned native OS print dialog with #3306: Post-Beta (`File › Print` PDF flow covers Beta); cleared `B` on ranked row 5; native macOS menu bar remains a Beta blocker; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, narrowed `#101` to web font, noted `#1103` still open, clarified Print PDF flow vs native OS print, updated dialog count (41 keys / 40 distinct) and `Diagram` naming |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |

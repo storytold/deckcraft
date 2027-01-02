@@ -1,6 +1,6 @@
 # DeckCraft vs Microsoft PowerPoint: parity assessment
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (synced remaining effort to beta to 110–197 h after aligning native OS print dialog as Post-Beta with #3306; implementation status and percentages unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-29 · **Change:** trivial (the Reuse Slides picker shows each slide's picture; parity estimates unchanged; previous: trivial (synced remaining effort to beta to 110–197 h after aligning native OS print dialog as Post-Beta with #3306; implementation status and percentages unchanged)) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 The authoritative answer to "how close is DeckCraft to PowerPoint, and how much work is left?".
 [ROADMAP.md](../ROADMAP.md) summarizes it; [gaps.md](gaps.md) itemizes every shortfall;
@@ -171,7 +171,7 @@ Features row of the dimension table keeps ~62% until the next full re-measure). 
 | Area | Weight | Breadth (measured) | Ready (est.) | Hours | Main shortfalls | Doc |
 |---|---:|---:|---:|---|---|---|
 | Application shell | 5 | 79% | ~55% | 8–14 | No native macOS menu bar, contextual tabs and multiple-window handling thinner than PowerPoint's | [ui-parity.md](ui-parity.md) |
-| Files (commands) | 4 | 78% | ~50% | see file formats | Native OS print dialog, passwords, macro formats, video export; reuse content now fits destination size, but the picker still lacks thumbnails | [file-format-parity.md](file-format-parity.md) |
+| Files (commands) | 4 | 78% | ~50% | see file formats | Native OS print dialog, passwords, macro formats, video export; reuse content now fits destination size and the picker shows each slide's picture | [file-format-parity.md](file-format-parity.md) |
 | Slides and sections | 6 | 92% | ~85% | 3–5 | Zoom (summary/section/slide) is partial, copying slides between decks keeps formatting only partly | [parity-checklist.md](parity-checklist.md) |
 | Views | 4 | 98% | ~80% | 3–6 | Arrange All (Grid Options and New Window are in) | [ui-parity.md](ui-parity.md) |
 | Masters and themes | 7 | 95% | ~70% | 8–14 | Effect-scheme depth, Designer suggestions | [parity-checklist.md](parity-checklist.md) |
@@ -278,6 +278,7 @@ scored done (16 open issues).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-29 | trivial | The Reuse Slides picker shows each slide's picture; parity estimates unchanged |
 | 2026-12-27 | trivial | Synced remaining effort to beta (110–197 h) after aligning native OS print dialog as Post-Beta with #3306; scores and implementation status unchanged |
 | 2026-12-26 | minor | DeckCraft `v0.21.0` refresh: target bumped to PowerPoint `16.118` (clean-room observable metrics), synced checklist (197 features, `84%`, `P2 56%`) and codebase counts (331 commands, 2,546 tests, 41 dialog keys), updated localization to EN built-in + DE/FR/ES `craft-i18n` catalogs when `CRAFT_I18N_DIR` is set (`~21%`), removed closed `#60`/`#70`/`#74`/`#78`/EMF+ bugs, replaced `#1414`→`#763` and `#203`→`#1993`, added `.ppt` import and animated GIF export, aligned `Diagram`/`Decorative Text` naming |
 | 2026-11-15 | trivial | DeckCraft v0.19.0 version preparation; the SmartArt and WordArt display names become Diagram and Decorative Text in DeckCraft's own labels (#1981; the PowerPoint-matching empty-placeholder prompt still reads "Click icon to add SmartArt graphic"); wasm32 build fix (#1954); control-protocol method reference corrected (#2132). Parity estimates unchanged, not re-measured |
