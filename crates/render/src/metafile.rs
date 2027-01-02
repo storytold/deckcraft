@@ -31,13 +31,21 @@ pub fn is_metafile(bytes: &[u8]) -> bool {
     craft_metafile::is_metafile(bytes)
 }
 
+/// Is it a sound EMF with empty bounds? PowerPoint saves one where there was no picture to save: it
+/// is not damaged, there is just nothing in it.
+fn draws_nothing(bytes: &[u8]) -> bool {
+    let word = |at: usize| Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    // The header record, whose bounds (left, top, right, bottom) are inclusive, and its signature.
+    let empty = |[l, t, r, b]: [Option<i32>; 4]| r < l && b < t && r.is_some() && b.is_some();
+    word(0) == Some(1) && bytes.get(40..44) == Some(b" EMF") && empty([word(8), word(12), word(16), word(20)])
+}
+
 /// Draw the metafile `bytes` into straight RGBA with its longer side `side` px (transparent where
 /// it draws nothing). `None` when it doesn't parse or has no size.
 pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
-    let mut pic = craft_metafile::parse(bytes).ok()?;
-    if !pic.has_size() {
-        return None;
-    }
+    let Some(mut pic) = craft_metafile::parse(bytes).ok().filter(|pic| pic.has_size()) else {
+        return draws_nothing(bytes).then(|| image::RgbaImage::new(1, 1));
+    };
     let side = side.clamp(16, MAX_SIDE) as f64;
     let (pw, ph) = (pic.width as f64, pic.height as f64);
     let k = side / pw.max(ph);
