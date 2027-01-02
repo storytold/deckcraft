@@ -99,14 +99,29 @@ pub fn has_picture(s: &Session) -> std::result::Result<(), String> {
 
 const NOT_IN_PLACE: &str = "a picture that doesn't rotate with its shape can't be cropped with handles while turned or flipped";
 
-/// Crop mode works on one picture: with anything else selected too it is off.
+/// Why crop mode can't work on `sh`, or `Ok` when it can: the one rule behind both the command's
+/// enabled state and its run, so the button never offers what the command refuses.
+fn check_crop_mode(st: &crate::DocState, sh: &Shape) -> std::result::Result<(), String> {
+    check_croppable(&[sh])?;
+    if !crops_in_place(sh) {
+        return Err(NOT_IN_PLACE.into());
+    }
+    if sh.locked {
+        return Err("the object is locked".into());
+    }
+    if !st.shapes().iter().any(|t| t.id == sh.id) {
+        return Err("a picture in a group can't be cropped; ungroup it first".into());
+    }
+    Ok(())
+}
+
+/// Crop mode works on one unlocked picture on the slide itself: with anything else selected too it
+/// is off.
 pub fn has_one_picture(s: &Session) -> std::result::Result<(), String> {
     has_selection(s)?;
-    match s.active().map(|d| d.selected_shapes()).as_deref() {
-        Some([sh]) => {
-            check_croppable(&[*sh])?;
-            if crops_in_place(sh) { Ok(()) } else { Err(NOT_IN_PLACE.into()) }
-        }
+    let Some(st) = s.active() else { return Err("select one picture".into()) };
+    match st.selected_shapes().as_slice() {
+        [sh] => check_crop_mode(st, sh),
         _ => Err("select one picture".into()),
     }
 }
@@ -295,21 +310,7 @@ fn crop_target(s: &Session, p: &Value, cmd: &str) -> Result<ShapeId> {
         },
     };
     let sh = st.shape(id).ok_or_else(|| bad(cmd, "no such shape"))?;
-    if !matches!(sh.kind, ShapeKind::Picture { .. }) {
-        return Err(bad(cmd, "only a picture can be cropped"));
-    }
-    if !croppable(sh) {
-        return Err(bad(cmd, "a tiled picture can't be cropped"));
-    }
-    if !crops_in_place(sh) {
-        return Err(bad(cmd, NOT_IN_PLACE));
-    }
-    if sh.locked {
-        return Err(bad(cmd, "the object is locked"));
-    }
-    if !st.shapes().iter().any(|t| t.id == id) {
-        return Err(bad(cmd, "a picture in a group can't be cropped; ungroup it first"));
-    }
+    check_crop_mode(st, sh).map_err(|why| bad(cmd, why))?;
     Ok(id)
 }
 

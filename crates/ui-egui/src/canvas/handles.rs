@@ -9,7 +9,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::{Draw, HandleShape, PaintShape, StrokeWidth};
 use craft::ui::style::{Flags, State, StateSet, StyleCx};
 use deckcraft_geom::Xfrm;
-use egui::{Color32, Pos2, Stroke, pos2};
+use egui::{Pos2, pos2};
 
 use crate::SlideApp;
 
@@ -138,75 +138,79 @@ pub(super) fn paint_handle(draw: &Draw<'_>, style: &StyleCx<'_>, shape: HandleSh
     draw.handle(&look, shape, at, &state);
 }
 
-/// Crop mode, as in PowerPoint: the part of the picture outside its box shows faded with round
-/// handles at its edges (they scale it), and the box carries black crop marks.
+/// How opaque the part of the picture outside its box is in crop mode.
+const CROPPED_AWAY_OPACITY: f32 = 0.47;
+/// The length of a crop mark's arm, in points.
+const CROP_MARK: f32 = 12.0;
+
+/// Crop mode: the part of the picture outside its box shows faded with round handles at its edges
+/// (they scale it), and the box carries crop marks. Every line is a theme overlay colour; the marks
+/// lie on the theme's halo, so they read on any picture.
 fn crop_overlay(ui: &egui::Ui, doc: &deckcraft_model::Presentation, space: &CanvasSpace, x: &Xfrm, fill: &deckcraft_model::style::PictureFill) {
     use deckcraft_engine::cmd::crop;
-    let ctx = ui.ctx();
-    let painter = &ui.painter().with_clip_rect(space.view.rect);
-    let xf = &space.view;
-    let t = &ui.visuals().selection;
     let a = x.affine();
-    let to = |q: Point| xf.to_screen(a * q);
-    let frame = deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h);
-    if let Some(img) = crop::stretch_inset(fill).and_then(|inset| crop::image_rect(x.w, x.h, inset, fill.crop)) {
-        if let Some(tex) = crop_ghost(ctx, doc, fill.media) {
-            // The image outside the box, in bands above, below, left and right of it.
-            let (y0, y1) = (img.y0.max(frame.y0), img.y1.min(frame.y1));
-            let bands = [
-                (img.x0, img.y0, img.x1, img.y1.min(frame.y0)),
-                (img.x0, img.y0.max(frame.y1), img.x1, img.y1),
-                (img.x0, y0, img.x1.min(frame.x0), y1),
-                (img.x0.max(frame.x1), y0, img.x1, y1),
-            ];
-            let mut mesh = egui::Mesh::with_texture(tex.id());
-            let tint = Color32::from_white_alpha(120);
-            for (bx0, by0, bx1, by1) in bands {
-                if bx1 - bx0 <= 1e-6 || by1 - by0 <= 1e-6 {
-                    continue;
-                }
-                let base = mesh.vertices.len() as u32;
-                for (px, py) in [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)] {
-                    let uv = pos2(((px - img.x0) / img.width()) as f32, ((py - img.y0) / img.height()) as f32);
-                    mesh.vertices.push(egui::epaint::Vertex { pos: to(Point::new(px, py)), uv, color: tint });
-                }
-                mesh.add_triangle(base, base + 1, base + 2);
-                mesh.add_triangle(base, base + 2, base + 3);
+    let to = |q: Point| space.view.to_screen(a * q);
+    let corners = |r: Rect| [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)].map(to);
+    let frame = Rect::new(0.0, 0.0, x.w, x.h);
+    let image = crop::stretch_inset(fill).and_then(|inset| crop::image_rect(x.w, x.h, inset, fill.crop));
+    let ghost = image.and_then(|_| crop_ghost(ui.ctx(), doc, fill.media));
+    space.paint_overlay(ui, |draw, style| {
+        let line = draw.role(|c| c.overlay.line);
+        if let Some(img) = image {
+            if let Some(texture) = &ghost {
+                // The image outside the box, in bands above, below, left and right of it.
+                let (y0, y1) = (img.y0.max(frame.y0), img.y1.min(frame.y1));
+                let bands = [
+                    Rect::new(img.x0, img.y0, img.x1, img.y1.min(frame.y0)),
+                    Rect::new(img.x0, img.y0.max(frame.y1), img.x1, img.y1),
+                    Rect::new(img.x0, y0, img.x1.min(frame.x0), y1),
+                    Rect::new(img.x0.max(frame.x1), y0, img.x1, y1),
+                ];
+                let uv = |x: f64, y: f64| pos2(((x - img.x0) / img.width()) as f32, ((y - img.y0) / img.height()) as f32);
+                draw.faded(CROPPED_AWAY_OPACITY, |draw| {
+                    for band in bands.into_iter().filter(|b| b.x1 - b.x0 > 1e-6 && b.y1 - b.y0 > 1e-6) {
+                        let part = egui::Rect::from_min_max(uv(band.x0, band.y0), uv(band.x1, band.y1));
+                        draw.texture_quad(corners(band), texture.id(), part);
+                    }
+                });
             }
-            painter.add(mesh);
+            draw.stroke(&PaintShape::Polygon(corners(img).to_vec()), StrokeWidth::Hairline, line);
+            for q in crop::rect_handles(img) {
+                paint_handle(draw, style, HandleShape::Circle, to(q), false, false);
+            }
         }
-        let ic = [Point::new(img.x0, img.y0), Point::new(img.x1, img.y0), Point::new(img.x1, img.y1), Point::new(img.x0, img.y1)].map(to);
-        poly(painter, ic, Stroke::new(1.0, Color32::from_gray(150)));
-        for q in crop::rect_handles(img) {
-            painter.circle(to(q), 4.5, ui.visuals().panel_fill, Stroke::new(1.0, t.stroke.color));
+        draw.stroke(&PaintShape::Polygon(corners(frame).to_vec()), StrokeWidth::Thin, line);
+        let marks = crop_marks(frame, to);
+        for (width, color) in [(StrokeWidth::Heavy, draw.role(|c| c.overlay.halo)), (StrokeWidth::Medium, draw.role(|c| c.overlay.stroke))] {
+            for mark in &marks {
+                draw.stroke(&PaintShape::Path(mark.clone()), width, color);
+            }
         }
-    }
-    let fc = [Point::new(0.0, 0.0), Point::new(x.w, 0.0), Point::new(x.w, x.h), Point::new(0.0, x.h)].map(to);
-    poly(painter, fc, Stroke::new(1.0, t.stroke.color));
-    // Crop marks: an L at each corner and a bar mid-side, along the box's edges.
-    let dir = |q: Point, d: deckcraft_geom::Vec2| {
-        let v = to(q + d) - to(q);
-        if v.length() > 1e-3 { v.normalized() } else { egui::Vec2::ZERO }
+    });
+}
+
+/// The crop marks of `frame` on screen: an L at each corner and a bar mid-side, along its edges.
+fn crop_marks(frame: Rect, to: impl Fn(Point) -> Pos2) -> Vec<Vec<Pos2>> {
+    use deckcraft_geom::Vec2;
+    let (right, down) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+    let arm = |q: Point, along: Vec2, share: f32| {
+        let v = to(q + along) - to(q);
+        to(q) + if v.length() > 1e-3 { v.normalized() * CROP_MARK * share } else { egui::Vec2::ZERO }
     };
-    let (ux, uy) = (deckcraft_geom::Vec2::new(1.0, 0.0), deckcraft_geom::Vec2::new(0.0, 1.0));
-    let len = 12.0;
-    for (i, q) in crop::rect_handles(frame).into_iter().enumerate() {
-        let c = to(q);
-        let arms: Vec<(Pos2, Pos2)> = match i {
-            0 => vec![(c, c + dir(q, ux) * len), (c, c + dir(q, uy) * len)],
-            2 => vec![(c, c + dir(q, -ux) * len), (c, c + dir(q, uy) * len)],
-            4 => vec![(c, c + dir(q, -ux) * len), (c, c + dir(q, -uy) * len)],
-            6 => vec![(c, c + dir(q, ux) * len), (c, c + dir(q, -uy) * len)],
-            1 | 5 => vec![(c - dir(q, ux) * len * 0.75, c + dir(q, ux) * len * 0.75)],
-            _ => vec![(c - dir(q, uy) * len * 0.75, c + dir(q, uy) * len * 0.75)],
-        };
-        for (s, e) in &arms {
-            painter.line_segment([*s, *e], Stroke::new(6.0, Color32::WHITE));
-        }
-        for (s, e) in arms {
-            painter.line_segment([s, e], Stroke::new(4.0, Color32::BLACK));
-        }
-    }
+    let corner = |q, x, y| vec![arm(q, x, 1.0), to(q), arm(q, y, 1.0)];
+    let bar = |q, along: Vec2| vec![arm(q, -along, 0.75), arm(q, along, 0.75)];
+    deckcraft_engine::cmd::crop::rect_handles(frame)
+        .into_iter()
+        .enumerate()
+        .map(|(i, q)| match i {
+            0 => corner(q, right, down),
+            2 => corner(q, -right, down),
+            4 => corner(q, -right, -down),
+            6 => corner(q, right, -down),
+            1 | 5 => bar(q, right),
+            _ => bar(q, down),
+        })
+        .collect()
 }
 
 /// The one cached crop ghost: the image bytes it was decoded from (pointer and length) and its
@@ -257,10 +261,4 @@ fn crop_ghost(ctx: &egui::Context, doc: &deckcraft_model::Presentation, media: d
     });
     ctx.data_mut(|d| d.insert_temp::<Ghost>(ghost_slot(), (key, tex.clone())));
     tex
-}
-
-fn poly(p: &egui::Painter, pts: [Pos2; 4], stroke: Stroke) {
-    for i in 0..4 {
-        p.line_segment([pts[i], pts[(i + 1) % 4]], stroke);
-    }
 }

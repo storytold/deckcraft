@@ -3,7 +3,7 @@ use super::galleries::{apply_line_answer, line_menu, shapes_gallery};
 use crate::{SlideApp, icons::Icon};
 use craft::behavior::{Selection, SelectionChange, keyed};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, RibbonGroup, RibbonRow};
-use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, SplitMenuEnablement};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
@@ -203,6 +203,8 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     arrange_group(app, row);
     row.group(RibbonGroup::new("picture.crop", tl!("Crop"), Icon::Crop.id().into()), |ui| {
+        // Crop mode takes one unlocked picture on the slide; the menu's other crops also take several, or one in a group.
+        let menu_available = ["picture.cropAspect", "picture.crop", "shape.change"].iter().any(|id| resolve(ui.ctx(), *id).enabled);
         SplitButton::<()>::command(
             "picture.cropMode",
             SplitMenu::Body(Box::new(|ui, cx| {
@@ -237,6 +239,9 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         )
         .label(tl!("Crop"))
         .icon(Icon::Crop.id())
+        .menu_enablement(SplitMenuEnablement::Independent)
+        .body_menu_available(menu_available)
+        .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Crop"))]))
         .arrangement(Arrangement::Stacked)
         .show(ui);
     });

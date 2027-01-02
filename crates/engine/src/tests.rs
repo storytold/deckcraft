@@ -8722,6 +8722,27 @@ fn a_turned_picture_that_stays_upright_has_no_crop_mode() {
 }
 
 #[test]
+fn crop_mode_is_offered_only_where_it_runs() {
+    let offered = |s: &Session| (cmd::find_command("picture.cropMode").unwrap().enabled)(s);
+    let (mut s, ids) = two_selected_pictures();
+    assert!(offered(&s).is_err(), "two pictures");
+
+    s.execute("edit.select", &json!({"ids": [ids[0]]})).unwrap();
+    assert_eq!(offered(&s), Ok(()));
+    s.execute("shape.lock", &json!({"id": ids[0], "locked": true})).unwrap();
+    assert!(offered(&s).unwrap_err().contains("locked"));
+    assert!(s.execute("picture.cropMode", &json!({"on": true})).is_err());
+    s.execute("shape.lock", &json!({"id": ids[0], "locked": false})).unwrap();
+
+    s.execute("arrange.group", &json!({"ids": ids})).unwrap();
+    s.execute("edit.select", &json!({"ids": [ids[0]]})).unwrap();
+    assert!(offered(&s).unwrap_err().contains("group"));
+    assert!(s.execute("picture.cropMode", &json!({"on": true})).is_err());
+    assert_eq!(s.tool.crop, None);
+    assert_eq!(cmd::crop::has_picture(&s), Ok(()), "Aspect Ratio, Fill and Fit still work inside the group");
+}
+
+#[test]
 fn crop_aspect_fill_and_fit() {
     let mut s = session();
     let id = cropped_picture(&mut s);
