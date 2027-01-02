@@ -121,10 +121,11 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French, Spanish and Japanese are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`),
+    // Japanese only with its interface face.
     let mut expected = vec!["en", "de"];
-    for code in ["fr", "es"] {
-        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
+    for code in ["fr", "es", "ja"] {
+        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) && (code != "ja" || has_japanese_face()) {
             expected.push(code);
         }
     }
@@ -356,6 +357,61 @@ fn spanish_catalog_lookups_and_plurals() {
     assert_eq!(count(0), "0 elementos");
     assert_eq!(count(1), "1 elemento");
     assert_eq!(count(2), "2 elementos");
+}
+
+/// A Japanese catalog for the tests, in craft-i18n's format; exact wording and the one plural form
+/// are checked against it, not against the real catalog.
+const JA: &str = "@id\tlanguage.name\t日本語
+\tInsert\t挿入
+\tCancel\tキャンセル
+\tNew\\nSlide\t新しい\\nスライド
+\tSlide {n} of {total}\tスライド {n} / {total}
+@plural\t{n} item|{n} items\t{n} 項目
+";
+
+/// Whether this build has the interface face for Japanese (`CRAFT_FONTS_DIR`).
+fn has_japanese_face() -> bool {
+    deckcraft_fonts::CRAFT_FONTS.iter().any(|f| f.family == "BIZ UDPGothic")
+}
+
+/// A build whose craft-i18n has `ja/deckcraft.tsv` must offer Japanese and use its rows (not their
+/// wording), unless no interface face draws it. Skipped without that catalog: `CRAFT_I18N_DIR`
+/// unset, or `craft-i18n.rev` still at a commit from before it.
+#[test]
+fn an_embedded_japanese_catalog_is_offered_and_used() {
+    if !CRAFT_I18N.iter().any(|(code, ..)| *code == "ja") {
+        eprintln!("skipped: this build embeds no ja/deckcraft.tsv");
+        return;
+    }
+    if !has_japanese_face() {
+        assert_eq!((Lang::from_code("ja"), lang_from_tag("ja-JP")), (None, None), "its name would be boxes");
+        return;
+    }
+    let japanese = Lang::from_code("ja").expect("ja is embedded and drawn, so it is offered");
+    assert_eq!(japanese.name(), "日本語");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(japanese, key), "the Japanese catalog has no row for {key:?}");
+        assert_ne!(tr(japanese, key), key, "{key:?} is not translated");
+    }
+    assert_ne!(tr(japanese, "Slide {n} of {total}"), "Slide {n} of {total}");
+    for tag in ["ja", "ja-JP", "ja_JP.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(japanese), "{tag}");
+    }
+}
+
+/// Japanese wording, a two-line ribbon label, a placeholder line and the one plural form Japanese
+/// has for every count, from a fixture.
+#[test]
+fn japanese_catalog_lookups_and_plurals() {
+    let japanese = fixture_lang("ja", JA);
+    assert_eq!(japanese.name(), "日本語");
+    assert_eq!(tr(japanese, "Insert"), "挿入");
+    assert_eq!(tr(japanese, "New\nSlide"), "新しい\nスライド");
+    assert_eq!(fmt(tr(japanese, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "スライド 1 / 8");
+    let count = |n| japanese.i18n().trn(japanese.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 項目");
+    assert_eq!(count(1), "1 項目");
+    assert_eq!(count(2), "2 項目");
 }
 
 /// The renderer draws the placeholder prompts below the UI (#2107): the editor hands it the

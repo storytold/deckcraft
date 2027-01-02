@@ -44,10 +44,13 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-/// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
-/// a locale is parsed on its first lookup.
+/// The embedded catalogs, offering the languages in [`LANGUAGES`] that the interface fonts can draw.
+/// Built on first use; a locale is parsed on its first lookup.
 static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
-    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    // Without craft-fonts a build has no face for Japanese: its name would be boxes in the list.
+    let fonts = crate::app::ui_fonts().stack();
+    let offered: Vec<&str> = LANGUAGES.into_iter().filter(|code| fonts.covers_language(code, true)).collect();
+    let (i18n, problems) = I18n::new(CRAFT_I18N, &offered);
     problems.iter().for_each(|p| log::warn!("interface catalogs: {p}"));
     Arc::new(i18n)
 });
@@ -67,12 +70,14 @@ pub fn host_lang(lang: Lang) -> craft_i18n::Lang {
 pub const AUTO: &str = "auto";
 
 /// The languages DeckCraft offers, as lowercase BCP 47 codes (also the `language` setting's value
-/// and the craft-i18n locale), when their catalogs are embedded. English first: it is the source
+/// and the craft-i18n locale), when their catalogs are embedded and the interface fonts can draw
+/// them (Japanese needs a build with craft-fonts). English first: it is the source
 /// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
 /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it. French (`fr`) likewise for France, Canada,
 /// Belgium and Switzerland: `fr-FR`, `fr-CA`, `fr_BE.UTF-8` …. Spanish (`es`) is one catalog for
-/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` ….
-pub static LANGUAGES: [&str; 4] = ["en", "de", "fr", "es"];
+/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` …. Japanese (`ja`): `ja-JP`,
+/// `ja_JP.UTF-8` ….
+pub static LANGUAGES: [&str; 5] = ["en", "de", "fr", "es", "ja"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
