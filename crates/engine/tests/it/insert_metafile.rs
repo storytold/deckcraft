@@ -39,8 +39,14 @@ fn standalone_emf_and_wmf_files_insert_as_pictures_and_save_as_metafile_parts() 
         // Saved as a metafile part, and read back as the same picture.
         let pptx = deckcraft_pptx::export(doc).expect("export");
         let mut z = zip::ZipArchive::new(Cursor::new(&pptx)).expect("zip");
-        let part = z.file_names().find(|n| n.starts_with("ppt/media/") && n.ends_with(&format!(".{ext}"))).map(str::to_string);
-        let part = part.unwrap_or_else(|| panic!("{name} is saved as a .{ext} part: {:?}", z.file_names().collect::<Vec<_>>()));
+        let part = z
+            .file_names()
+            .map(|n| n.expect("ZIP member name"))
+            .find(|n| n.starts_with("ppt/media/") && n.ends_with(&format!(".{ext}")))
+            .map(String::from);
+        let part = part.unwrap_or_else(|| {
+            panic!("{name} is saved as a .{ext} part: {:?}", z.file_names().map(|n| n.expect("ZIP member name")).collect::<Vec<_>>())
+        });
         let mut saved = Vec::new();
         z.by_name(&part).expect("part").read_to_end(&mut saved).expect("read");
         assert_eq!(saved, bytes, "{part} holds the file's bytes");

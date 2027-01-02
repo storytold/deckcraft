@@ -13,8 +13,8 @@ fn imported_with_style(style_xml: &str) -> Presentation {
     let mut fixture = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..original.len() {
         let mut part = original.by_index(i).expect("package part");
-        fixture.start_file(part.name(), zip::write::SimpleFileOptions::default()).expect("write package part");
-        if part.name() == PRESENTATION {
+        fixture.start_file(part.name().expect("ZIP member name"), zip::write::SimpleFileOptions::default()).expect("write package part");
+        if part.name().expect("ZIP member name") == PRESENTATION {
             let mut xml = String::new();
             part.read_to_string(&mut xml).expect("author fixture presentation XML");
             let start = xml.find("<p:defaultTextStyle>").expect("new decks have a populated style");
