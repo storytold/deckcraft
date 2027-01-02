@@ -498,7 +498,8 @@ impl Dictionary {
         let mut out: Vec<String> = vec![];
         let mut seen = HashSet::new();
         let mut push = |s: String, out: &mut Vec<String>| {
-            if s == lower {
+            // Taking the letter out of a one-letter word leaves nothing to put in its place.
+            if s == lower || s.is_empty() {
                 return;
             }
             // Checked in capitals, so a KEEPCASE entry ("NASA") is offered for an all-caps word.
@@ -884,12 +885,33 @@ pub struct Word {
     /// A hyphen follows the word (`Arbeits-` in "Arbeits- und Sozialministerium", or `well` in
     /// "well-known"), so it may be the first part of a compound: see [`word_is_correct`].
     pub before_hyphen: bool,
+    /// A number comes just before the word, with or without a space ("20 mm").
+    pub after_number: bool,
 }
 
+/// Units that dictionaries leave out, as they are written after a number.
+#[rustfmt::skip]
+const UNITS: &[&str] = &[
+    // Length, area, volume and mass.
+    "nm", "µm", "μm", "mm", "cm", "dm", "km", "ha", "ml", "mL", "cl", "cL", "dl", "dL", "hl", "hL",
+    "mg", "µg", "μg", "kg", "ft", "yd", "mi", "lb", "lbs", "oz",
+    // Time and speed.
+    "ns", "µs", "μs", "ms", "min", "hrs", "mph", "rpm",
+    // Electricity, energy, pressure, sound and temperature.
+    "mA", "Ah", "mAh", "mV", "kV", "mW", "kW", "MW", "GW", "Wh", "kWh", "MWh", "GWh", "TWh", "kJ", "MJ", "cal", "kcal",
+    "Pa", "hPa", "kPa", "MPa", "dB", "Hz", "kHz", "MHz", "GHz", "ºC", "ºF",
+    // Data and screens.
+    "kB", "KB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "kbps", "Mbps", "Gbps", "fps", "px", "pt", "dpi", "ppp",
+];
+
 /// Is `w` right: [`is_correct`], or, with a hyphen after it, a first part of a compound
-/// ([`Dictionary::check_before_hyphen`]).
+/// ([`Dictionary::check_before_hyphen`]). Single letters pass, and so do units after a
+/// number.
 pub fn word_is_correct(d: &Dictionary, w: &Word) -> bool {
-    is_correct(d, &w.text) || (w.before_hyphen && d.check_before_hyphen(&w.text))
+    w.text.chars().nth(1).is_none()
+        || (w.after_number && UNITS.contains(&w.text.as_str()))
+        || is_correct(d, &w.text)
+        || (w.before_hyphen && d.check_before_hyphen(&w.text))
 }
 
 /// Longest language tag a word is checked in. BCP 47 tags in documents are a few bytes; a longer
@@ -947,6 +969,11 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
         }
         // A hyphen right after the trimmed word ("Arbeits- und …") counts like one inside it.
         let trailing_hyphen = chars.get(b).is_some_and(|c| c.0 == '-') && b < i;
+        let mut before =
+            chars.get(..a).unwrap_or(&[]).iter().rev().map(|c| c.0).skip_while(|c| matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}')).peekable();
+        // The whole of it: "10x15 cm", but not "ISO9001 mm".
+        let after_number = before.peek().is_some_and(|c| c.is_numeric())
+            && before.take_while(|c| inside(*c) || matches!(c, '.' | ',')).filter(|c| c.is_alphanumeric()).last().is_some_and(char::is_numeric);
         let parts: Vec<&str> = text.split('-').collect();
         let mut k = a;
         for (pi, part) in parts.iter().enumerate() {
@@ -958,7 +985,15 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
                 if p.runs.get(c.1).is_some_and(|r| r.props.no_proof == Some(true)) {
                     // Marked "do not check spelling".
                 } else {
-                    out.push(Word { start: k, end: k + n, text: part.to_string(), lang: lang_of(c.1), repeated: None, before_hyphen });
+                    out.push(Word {
+                        start: k,
+                        end: k + n,
+                        text: part.to_string(),
+                        lang: lang_of(c.1),
+                        repeated: None,
+                        before_hyphen,
+                        after_number: after_number && pi == 0,
+                    });
                 }
             }
             k += n + 1;
@@ -1082,6 +1117,18 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(find_in(std::slice::from_ref(&inner), "en/../../evil").is_none());
         assert!(!valid_lang("") && !valid_lang("a".repeat(17).as_str()) && valid_lang("en-US") && valid_lang("pt_BR"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn letters_and_units_after_a_number_are_right() {
+        let d = d();
+        assert!(d.suggest("m", 5).iter().all(|s| !s.is_empty()));
+        let p = deckcraft_model::Paragraph::new("20 m 5mm 5 mm 3\u{a0}kWh mm slidez 5 slidez");
+        let wrong: Vec<usize> = paragraph_words(&p, "en-US").iter().filter(|w| !word_is_correct(&d, w)).map(|w| w.start).collect();
+        assert_eq!(wrong, [20, 23, 32]);
+        let p = deckcraft_model::Paragraph::new("ISO9001 mm v1.5 mm 10x15 cm (2,5 kg) -3 km x=5 mm");
+        let wrong: Vec<usize> = paragraph_words(&p, "en-US").iter().filter(|w| !word_is_correct(&d, w)).map(|w| w.start).collect();
+        assert_eq!(wrong, [8, 16], "names that end in a digit are no numbers");
     }
 
     #[test]
