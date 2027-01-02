@@ -137,7 +137,7 @@ impl SlideApp {
             None => 0.0,
         };
         if matches!(self.ui.view, ViewMode::Sorter | ViewMode::NotesPage) {
-            self.ui.view = ViewMode::Normal;
+            self.set_view(ViewMode::Normal);
         }
         self.close_backstage();
         let duration = timeline.total_duration();
@@ -210,6 +210,8 @@ impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
         self.anim_preview = None;
+        // The show covers the Sorter, and the body is not drawn while it is up.
+        self.drop_section_menu();
         self.media.stop_owned(media::Owner::Editor);
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);
