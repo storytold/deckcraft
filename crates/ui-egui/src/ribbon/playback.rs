@@ -15,7 +15,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         .active()
         .and_then(|d| d.selected_shapes().into_iter().find_map(|s| if let ShapeKind::Media(m) = &s.kind { Some(m.clone()) } else { None }));
     let playing = app.session.active().and_then(|d| d.selection.shapes.first().copied()).is_some_and(|id| app.media.is_playing(id));
-    row.group(RibbonGroup::new("media.playback", "Playback", Icon::Play.id().into()), |ui| {
+    row.group(RibbonGroup::new("media.playback", tl!("Playback"), Icon::Play.id().into()), |ui| {
         Button::command("media.toggle")
             .icon(if playing { Icon::Pause } else { Icon::Play }.id())
             .label(if playing { tl!("Pause") } else { tl!("Play") })
@@ -50,7 +50,7 @@ pub(crate) fn playback(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             });
         }
     });
-    row.group(RibbonGroup::new("media.volume", "Volume", Icon::Volume.id().into()), |ui| {
+    row.group(RibbonGroup::new("media.volume", tl!("Volume"), Icon::Volume.id().into()), |ui| {
         let opener = Button::new(tl!("Volume"))
             .icon(Icon::Volume.id())
             .arrangement(Arrangement::Stacked)

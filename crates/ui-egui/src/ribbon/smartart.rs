@@ -73,7 +73,7 @@ pub(crate) fn smartart_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     });
-    row.group(RibbonGroup::new("diagram.layouts", "Layouts", Icon::Layout.id().into()), |ui| {
+    row.group(RibbonGroup::new("diagram.layouts", tl!("Layouts"), Icon::Layout.id().into()), |ui| {
         let opener = Button::new(tl!("Layouts"))
             .icon(Icon::Layout.id())
             .trailing_icon(DisclosureGlyph::menu_button())

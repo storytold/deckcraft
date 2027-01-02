@@ -1,6 +1,6 @@
 # DeckCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; recalculated Plan to beta sum to 110–197 h; clarified M11; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; recalculated Plan to beta sum to 110–197 h; clarified M11; implementation status unchanged; previous: minor, Japanese interface, first step: the string catalog exists, so the Ukrainian review item points at it) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Forward-looking: where DeckCraft is going and in what order. The one-page summary is
 [ROADMAP.md](../ROADMAP.md); every shortfall is in [gaps.md](gaps.md); numbers are in
@@ -115,6 +115,7 @@ plan above.
 | 2026-12-27 | trivial | Aligned native OS print dialog with #3306: moved out of Plan to beta into After beta (`File › Print` PDF flow covers Beta); row 5 is vector PDF only (5–8 h), exact sum 110–197 h; clarified M11; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: removed closed `#60`/`#75`/`#70`/`#74`/`#78`/EMF+ items and `#55`/`#68`/`#80`/`#34`; replaced `#1414`→`#763` and `#203`→`#1993`; fixed `9`/`10` row order; updated languages to EN/DE/FR/ES (`craft-i18n`); moved legacy `.ppt` import (`#239`) out of After beta; aligned `Diagram`/`Decorative Text` names and `v0.21.0` |
 | 2026-10-22 | trivial | Beta item 9: Animation Pane ▸ Play From landed, the item keeps effect options (3–6 h) |
+| 2026-10-21 | minor | Japanese interface, first step: the string catalog landed, so the Ukrainian review item points at it. Milestones, scores and hours unchanged |
 | 2026-10-18 | minor | Native chart payloads use referenced ZIP members and share media byte/item limits; old inline sidecars remain readable. Synthetic tests cover multi-megabyte layout, all shape owners, shared budgets, missing/corrupt members and invalid references. Scores and milestone scope unchanged |
 | 2026-10-15 | trivial | Native save/reopen retains imported chart workbooks and related parts; headless command tests cover a PPTX → native → PPTX cycle and stale-workbook rejection. Milestone scope and scores unchanged |
 | 2026-10-15 | trivial | PPTX trigger click steps survive save, including by-paragraph builds. Interactive-deck gaps remain media actions, audio triggers and click-box geometry; milestone scope and feature scores unchanged |
