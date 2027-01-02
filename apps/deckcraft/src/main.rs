@@ -349,7 +349,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         Startup::Version => {
-            println!("deckcraft {}", env!("CARGO_PKG_VERSION"));
+            println!("deckcraft {}", env!("DECKCRAFT_BUILT_VERSION"));
             return Ok(());
         }
         Startup::Run { control, files, sample, show } => (control, files, sample, show),

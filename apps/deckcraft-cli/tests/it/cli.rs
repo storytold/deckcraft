@@ -312,3 +312,14 @@ fn the_desktop_launcher_protocol_is_refused() {
     let o = cli(&["--", "--launch-profile"]);
     assert_eq!(o.status.code(), Some(1), "`--` is an unknown subcommand, not a profile");
 }
+
+#[test]
+fn version_prints_built_version() {
+    let expected = format!("deckcraft-cli {}", env!("DECKCRAFT_BUILT_VERSION"));
+    for flag in ["--version", "-V", "version"] {
+        assert_eq!(stdout(&cli(&[flag])).trim_end(), expected, "{flag}");
+    }
+    if std::env::var("DECKCRAFT_BUILD_CHANNEL").as_deref() == Ok("nightly-v1") {
+        assert_eq!(env!("DECKCRAFT_BUILT_VERSION"), std::env::var("DECKCRAFT_VERSION").unwrap());
+    }
+}

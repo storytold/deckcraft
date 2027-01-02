@@ -87,7 +87,7 @@ fn main() -> ExitCode {
             },
         },
         Some("--version" | "-V" | "version") => {
-            outln!("deckcraft-cli {}", env!("CARGO_PKG_VERSION"));
+            outln!("deckcraft-cli {}", env!("DECKCRAFT_BUILT_VERSION"));
             ExitCode::SUCCESS
         }
         Some("info") => report(info(rest)),
