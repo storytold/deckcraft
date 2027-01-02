@@ -240,9 +240,10 @@ impl CanvasTool for ShowTool<'_> {
                 return;
             }
             // Keep the stroke for live drawing and, during a take, also hand it to the recording
-            // in normalized slide coordinates with its entry-relative time.
-            if self.show.capturing
-                && let Some(stroke) = self.show.strokes.last()
+            // in normalized slide coordinates with its entry-relative time. Capture is decided per
+            // point (stroke_captured), so a stroke released after Pause still keeps its captured
+            // prefix.
+            if let Some(stroke) = self.show.strokes.last()
             {
                 let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
                 if w > 0.0 && h > 0.0 {

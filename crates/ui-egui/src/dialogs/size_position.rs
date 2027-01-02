@@ -25,7 +25,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let selection = selection_xfrm(app);
     // The ids the launcher named travel with the fields: the commit runs after the dialog
     // closed and must reach the same shapes the dialog showed.
-    let ids: Vec<u32> = params["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
+    let ids: Vec<u32> = params["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect()).unwrap_or_default();
     let number = |key: &str, fallback| params[key].as_f64().filter(|value| value.is_finite()).unwrap_or(fallback);
     let x = number("x", selection.map_or(0.0, |x| x.x));
     let y = number("y", selection.map_or(0.0, |x| x.y));
@@ -36,6 +36,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
     if !ids.is_empty() {
         fields.set("ids", ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(","));
+        if let Some(state) = app.session.active() {
+            fields.set("idsDoc", state.uid.to_string());
+            fields.set("idsSlide", state.selection.slide.to_string());
+        }
     }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
@@ -132,6 +136,12 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     if let Some(ids) = fields.text("ids") {
         let ids: Vec<u32> = ids.split(',').filter_map(|id| id.trim().parse::<u32>().ok()).collect();
         if !ids.is_empty() {
+            if let (Some(stored_doc), Some(stored_slide)) = (fields.text("idsDoc"), fields.text("idsSlide")) {
+                let active = app.session.active().ok_or_else(|| "no document is open".to_string())?;
+                if stored_doc != active.uid.to_string() || stored_slide != active.selection.slide.to_string() {
+                    return Err("the selection changed; reopen Size and Position".to_string());
+                }
+            }
             params["ids"] = json!(ids);
         }
     }

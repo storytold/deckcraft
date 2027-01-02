@@ -506,6 +506,9 @@ fn is_svg_item(m: &deckcraft_model::MediaItem) -> bool {
 
 fn collect_cameos(p: &Presentation, shapes: &[Shape], out: &mut Vec<CameoOut>) {
     assign_spids(shapes, |spid, s| {
+        if !s.is_cameo() {
+            return;
+        }
         let Some(cameo) = s.cameo.clone() else { return };
         let svg_fill = match &s.kind {
             ShapeKind::Picture { fill } => p.media(fill.media).is_some_and(|m| is_svg_item(m) && !(m.data.is_empty() && m.link.is_some())),
@@ -541,8 +544,9 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[CameoOut]) -> Vec<u8> {
         let id = cam.spid;
         let marker = format!("<p:cNvPr id=\"{id}\"");
         if let Some(at) = xml.find(&marker)
-            && let Some(open) = xml[at..].find("<p:cNvPicPr").map(|o| at + o)
-            && let Some(end) = xml[open..].find('>')
+            && let Some((_, shape_end)) = owning_shape_end(&xml, at, xml.len())
+            && let Some(open) = xml[at..shape_end].find("<p:cNvPicPr").map(|o| at + o)
+            && let Some(end) = xml[open..shape_end].find('>')
         {
             let close = open + end + 1;
             // Only this picture's non-visual properties matter: a marker written for an earlier
@@ -1403,8 +1407,8 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         // fill): read the fill from the `asvg:svgBlip` extension. Clone the slide handle (an
         // `Arc`, not the shapes) so the fill pass can compare the imported shapes with the raw
         // tree while it registers their media on the presentation.
-        let slide = pres.slides.get(i).cloned();
         let fills = if sb.windows(7).any(|w| w == b"svgBlip") {
+            let slide = pres.slides.get(i).cloned();
             slide.as_ref().map(|slide| svg_blip_fills(&mut pkg, &target, &se, &slide.shapes, pres)).unwrap_or_default()
         } else {
             Vec::new()

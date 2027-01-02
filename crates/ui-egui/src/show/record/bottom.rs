@@ -213,7 +213,7 @@ pub(super) fn ui(
         swatches.reserve(INK_COLORS.len());
         for (i, ink_name) in INK_NAMES.iter().enumerate() {
             let n = (i + 1).to_string();
-            let name = crate::i18n::fmt(tl!("Ink colour {n}"), &[("n", &n)]);
+            let name = format!("{} {}", crate::i18n::fmt(tl!("Ink colour {n}"), &[("n", &n)]), tl!(*ink_name));
             let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
             let selected = rec.ink.color == i;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));

@@ -407,7 +407,10 @@ impl SlideApp {
                     return Err("no recording is open".into());
                 }
                 let Some(mut show) = self.show.take() else { return Err("no recording is open".into()) };
-                self.stop_mic();
+                let owns_mic = show.record && !show.rehearse;
+                if owns_mic {
+                    self.stop_mic();
+                }
                 show.discard_take();
                 self.show = None;
                 self.media.stop_owned(media::Owner::Show);

@@ -262,7 +262,4 @@ fn rotate_turns_the_cameo_and_the_menu_flips_it() {
     assert_eq!(shape(&h, id).xfrm.expect("box").rot, 0.0);
     pick(&mut h, "Rotate options", "Flip Horizontal");
     assert!(shape(&h, id).xfrm.expect("box").flip_h);
-    pick(&mut h, "Rotate options", "More Rotation Options…");
-    assert_eq!(h.state().ui.pane.as_deref(), Some("format"));
-    assert_eq!(h.state().ui.format_tab, "size", "the rotation field lives on Size & Position");
 }

@@ -1727,6 +1727,10 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         if show.mic_tried {
             app.stop_mic();
         }
+        // Keep pending annotations tied to their captured slide instead of letting them be
+        // assigned to whatever slide is current after the mismatch.
+        show.stash_ink(doc, show.state.slide, false, now);
+        show.stash_laser(show.state.slide, false);
         show.take_save_failed = true;
         app.set_status("Recording not saved: return to the presentation it was recorded in and try again.");
         return false;

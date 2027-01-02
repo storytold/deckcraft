@@ -22,7 +22,7 @@ fn shared<T: Eq>(values: impl IntoIterator<Item = T>, empty: T) -> Mixed<T> {
 pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
     let shapes = app.session.active().map(|state| state.selected_shapes()).unwrap_or_default();
     let wanted: Vec<u32> = match params.get("ids").and_then(Value::as_array) {
-        Some(ids) => ids.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect(),
+        Some(ids) => ids.iter().filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect(),
         None => Vec::new(),
     };
     let shapes = if wanted.is_empty() { shapes } else { shapes.into_iter().filter(|s| wanted.contains(&s.id.0)).collect() };
@@ -31,6 +31,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     // same shapes the dialog showed.
     if !wanted.is_empty() {
         fields.set("ids", wanted.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(","));
+        if let Some(state) = app.session.active() {
+            fields.set("idsDoc", state.uid.to_string());
+            fields.set("idsSlide", state.selection.slide.to_string());
+        }
     }
     match shared(shapes.iter().map(|shape| shape.descr.clone()), String::new()) {
         Mixed::Same(text) => fields.set("text", text),
@@ -70,6 +74,13 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     if let Some(ids) = result.fields.text("ids") {
         let ids: Vec<u32> = ids.split(',').filter_map(|id| id.trim().parse::<u32>().ok()).collect();
         if !ids.is_empty() {
+            // Bind the stored ids to their original document and slide.
+            if let (Some(stored_doc), Some(stored_slide)) = (result.fields.text("idsDoc"), result.fields.text("idsSlide")) {
+                let active = app.session.active().ok_or_else(|| "no document is open".to_string())?;
+                if stored_doc != active.uid.to_string() || stored_slide != active.selection.slide.to_string() {
+                    return Err("the selection changed; reopen Alt Text".to_string());
+                }
+            }
             params["ids"] = json!(ids);
         }
     }

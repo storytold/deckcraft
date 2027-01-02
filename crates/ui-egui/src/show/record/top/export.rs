@@ -11,6 +11,7 @@ use super::button;
 /// Queue the export request on the view. Returns whether the request was recorded.
 pub(super) fn request(rec: &mut RecordView) -> bool {
     rec.pending = Some(RecordCommand::Export);
+    rec.export_message = Some(crate::i18n::t_flat("Export is waiting for the recording pipeline.").to_owned());
     true
 }
 

@@ -112,6 +112,8 @@ pub(crate) struct RecordView {
     undo_elapsed: Option<(f64, f64)>,
     /// The microphone error last announced to screen readers, so one failure is announced once.
     pub(super) announced_mic_error: Option<String>,
+    /// A translated notice shown in the Record view (the editor status bar is hidden there).
+    pub(super) export_message: Option<String>,
 }
 
 impl Default for RecordView {
@@ -139,6 +141,7 @@ impl Default for RecordView {
             close_confirm: false,
             undo_elapsed: None,
             announced_mic_error: None,
+            export_message: None,
         }
     }
 }
@@ -533,7 +536,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     show.record_view = rec;
-    if !keep && show.record_view.captured {
+    if show.record_view.captured {
         if crate::show::save_take(app, show, doc, now) {
             show.record_view.finish_capture();
         } else {

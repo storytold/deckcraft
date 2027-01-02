@@ -368,11 +368,12 @@ impl WorkerState {
 impl MicIn for CpalIn {
     fn start(&mut self) -> Result<(), String> {
         self.stop();
-        self.dead.store(false, Ordering::Relaxed);
+        // Isolate failure state per attempt: a detached worker from an older attempt keeps its
+        // own Arcs and cannot touch the new take's dead/error/errors.
+        self.dead = Arc::new(AtomicBool::new(false));
         self.dropped.store(false, Ordering::Relaxed);
-        self.errors.store(0, Ordering::Relaxed);
-        // A previous failure has been reported; the new take starts clean.
-        let _ = take_stream_error(&self.error);
+        self.errors = Arc::new(AtomicU32::new(0));
+        self.error = ErrorSlot::default();
         *self.requested.lock().unwrap_or_else(PoisonError::into_inner) = Some(web_time::Instant::now());
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;

@@ -129,7 +129,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
                     export::request(rec);
-                    app.set_status("Export is waiting for the recording pipeline.");
+                    rec.export_message = Some(tl!("Export is waiting for the recording pipeline.").to_owned());
                 }
             }
         }
@@ -210,6 +210,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         }
     } else {
         rec.announced_mic_error = None;
+    }
+
+    if let Some(msg) = rec.export_message.clone() {
+        let rect = painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 20.0), egui::Align2::LEFT_BOTTOM, msg.clone(), theme::font(10.0), FG);
+        let _ = rect;
+        rec.export_message = None;
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)

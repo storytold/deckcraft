@@ -167,7 +167,12 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
                 None => no_line,
             };
             let want = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
-            line_ok && sh.effects.as_ref().is_none_or(|e| *e == want) && (sh.effects.is_some() || want == Effects::default())
+            // A shape whose effects come from an inherited style reference (effect_ref != 0) may
+            // carry effects we cannot see here, so do not claim a preset matches without explicit
+            // shape-level effects.
+            let inherited_effects = sh.style.as_ref().map(|st| st.effect_ref.0 != 0).unwrap_or(false);
+            let explicit_ok = sh.effects.is_some() || !inherited_effects;
+            line_ok && explicit_ok && sh.effects.as_ref().is_none_or(|e| *e == want) && (sh.effects.is_some() || want == Effects::default())
         })
         .map(|s| s.id)
 }
