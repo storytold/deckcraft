@@ -380,7 +380,7 @@ pub fn draw(
     t: &Table,
     m: Affine,
     fields: &dyn deckcraft_text::Fields,
-    editing: bool,
+    (editing, highlight): (bool, Option<&crate::TextHighlight>),
     mut track_picture_bullet: impl FnMut(Affine, Rect),
 ) -> Option<kurbo::Rect> {
     let style_def = resolve_style(rctx, t);
@@ -477,7 +477,8 @@ pub fn draw(
         if editing {
             crate::preview_empty_bullets(&mut l);
         }
-        crate::text_draw::draw_animated_layout(ctx, &l, *rect, m, &[], 0.0, &mut track_picture_bullet);
+        let selection = highlight.filter(|h| h.cell == Some((*r, *c))).map(|h| (h.from, h.to, h.color));
+        crate::text_draw::draw_animated_layout(ctx, &l, (*rect, m), &[], 0.0, selection, &mut track_picture_bullet);
     }
     covered
 }

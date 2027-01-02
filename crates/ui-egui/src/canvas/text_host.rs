@@ -182,6 +182,12 @@ impl TextEditorHost for EngineTextHost<'_> {
 
     fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
         let Some((layout, transform)) = &self.frame else { return Vec::new() };
+        // The picture shades the selection behind the glyphs; veil only what it can't (WordArt, notes).
+        let mut selected = self.target.clone();
+        self.offsets.apply(TextSelection::new(range.start, range.end), &mut selected);
+        if self.session.active().is_some_and(|state| text::shades_selection(state, &selected)) {
+            return Vec::new();
+        }
         layout
             .selection_rects(self.offsets.pos(range.start), self.offsets.pos(range.end))
             .into_iter()

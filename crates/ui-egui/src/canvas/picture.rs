@@ -85,6 +85,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let doc = d.doc.clone();
     let (uid, index, target) = (d.uid, d.selection.slide, d.selection.target);
     let editing_text = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
+    let highlight = d.selection.text.as_ref().and_then(|t| {
+        let c = crate::theme::Tokens::get(ui.ctx()).text_highlight;
+        deckcraft_engine::cmd::text::selection_highlight(d, t, deckcraft_color::Rgba::rgb(c.r(), c.g(), c.b()))
+    });
     let (page, slide, master, layout) = match target {
         Target::Slides => {
             let Some(slide) = doc.slides.get(index).cloned() else { return };
@@ -132,6 +136,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         Revision::of(&(
             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
             (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
+            highlight.map(|h| (h.shape, h.cell, h.from, h.to, [h.color.r, h.color.g, h.color.b, h.color.a])),
             // The interface language the placeholder prompts are drawn in; a master or layout page
             // draws none, so a language switch doesn't redraw it.
             layout.is_none().then(|| crate::i18n::current().code()),
@@ -157,6 +162,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     state,
                     prompt: layout.is_none().then_some(&prompts as &dyn Fn(&str) -> String),
                     editing_text,
+                    text_highlight: highlight,
                     ..Default::default()
                 };
                 match layout {
