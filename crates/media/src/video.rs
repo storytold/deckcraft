@@ -384,7 +384,7 @@ pub struct VideoDecoder {
 
 impl VideoDecoder {
     pub fn open(bytes: Bytes) -> Result<VideoDecoder> {
-        let (demux, track, codec) = open_track(&bytes)?;
+        let (demux, track, codec) = crate::read_media(|| open_track(&bytes))?;
         Ok(VideoDecoder { bytes, demux, track, codec, next: 0, ready: VecDeque::new(), skip_before: f64::NEG_INFINITY, eos: false, errors: 0 })
     }
     pub fn size(&self) -> (u32, u32) {

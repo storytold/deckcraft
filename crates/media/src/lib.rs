@@ -49,6 +49,12 @@ pub enum MediaError {
 
 pub type Result<T> = std::result::Result<T, MediaError>;
 
+/// Header probes and video setup can run on the window thread. If a reader unwinds,
+/// discard its partial state and let the caller handle an unreadable clip.
+fn read_media<T>(read: impl FnOnce() -> Result<T> + std::panic::UnwindSafe) -> Result<T> {
+    std::panic::catch_unwind(read).unwrap_or_else(|_| Err(MediaError::Corrupt("media reader panicked".into())))
+}
+
 /// Container formats recognised from the first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Container {
@@ -136,6 +142,15 @@ pub(crate) const THREADS: bool = !cfg!(target_arch = "wasm32");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn a_reader_panic_is_a_corrupt_clip_but_a_missing_track_stays_missing() {
+        let failed = read_media::<()>(|| std::panic::resume_unwind(Box::new(())));
+        assert!(matches!(failed, Err(MediaError::Corrupt(_))));
+        let missing = read_media::<()>(|| Err(MediaError::Missing("video track")));
+        assert_eq!(missing, Err(MediaError::Missing("video track")));
+    }
 
     #[test]
     fn id3_tag_chains_do_not_recurse_the_stack() {
