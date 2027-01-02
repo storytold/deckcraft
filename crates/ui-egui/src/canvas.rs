@@ -3,6 +3,7 @@
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::behavior::{Proposal, ZoomScheme};
+use craft::keymap::Mods as KeyMods;
 use craft::ui::canvas::{
     Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ScrollBounds, ShownBars, ToolHost, ViewTarget, WheelScheme,
     canvas_space, tool_pass,
@@ -10,6 +11,7 @@ use craft::ui::canvas::{
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, response_of};
 use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::env::{Env, Word};
+use craft::ui::runtime::focus::NudgeMods;
 use craft::ui::style::TypeRole;
 use deckcraft_engine::Target;
 use egui::{Rect, Ui};
@@ -73,6 +75,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         .view(Bind::given(view))
         .navigation(navigation())
         .keys_to_body(true)
+        // Ctrl (Cmd) with an arrow is the fine nudge of the selected shapes, so those arrows are the slide's too.
+        .body_nudges(NudgeMods::NONE.with(KeyMods::CMD).with(KeyMods::CTRL))
         .with_rulers(strips)
         .rulers(rulers::ruler_text(app.session.prefs.units), rulers::ruler_text(app.session.prefs.units));
     if jumped {

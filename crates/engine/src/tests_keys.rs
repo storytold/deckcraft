@@ -581,3 +581,20 @@ fn format_painter_ignores_a_shift_press_that_leaves_the_selection() {
     assert!(s.painter.is_some(), "the painter stays armed");
     assert!(!bold_at(&mut s, (1, 0)));
 }
+
+/// #3051: Ctrl+arrow nudges the selected shape by a finer step than the plain arrow.
+#[test]
+fn ctrl_arrow_nudges_a_selected_shape_by_a_finer_step() {
+    let (mut s, id) = editing("x", (0, 0));
+    s.execute("text.exit", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let x =
+        |s: &Session| s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == id).and_then(|shape| shape.xfrm).unwrap().x;
+    let start = x(&s);
+    assert_eq!(press(&mut s, "Right", NONE)["handled"], true);
+    let coarse = x(&s) - start;
+    let r = press(&mut s, "Right", CTRL);
+    let fine = x(&s) - start - coarse;
+    assert_eq!(r["handled"], true);
+    assert!(fine > 0.0 && fine < coarse, "Ctrl+Right moved {fine}, Right moved {coarse}");
+}

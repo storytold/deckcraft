@@ -101,8 +101,9 @@ impl Session {
                 return Ok(json!({"handled": true}));
             }
         }
-        if !editing && has_shapes && !mods.cmd {
-            let step = if mods.alt { 1.0 } else { 6.0 };
+        // Arrows nudge the selected shapes; Ctrl (or Alt) takes the fine step, as PowerPoint does.
+        if !editing && has_shapes && !(mods.cmd && mods.shift) {
+            let step = if mods.alt || mods.cmd { 1.0 } else { 6.0 };
             let d = match k {
                 "left" => Some((-step, 0.0)),
                 "right" => Some((step, 0.0)),
@@ -114,6 +115,8 @@ impl Session {
                 self.execute("shape.move", &json!({"dx": dx, "dy": dy}))?;
                 return Ok(json!({"handled": true}));
             }
+        }
+        if !editing && has_shapes && !mods.cmd {
             match k {
                 "backspace" | "delete" => {
                     self.execute("edit.delete", &json!({}))?;
