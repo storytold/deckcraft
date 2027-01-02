@@ -66,10 +66,8 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
             }
             None => true,
         },
-        "file.export" => match params.get("path").and_then(Value::as_str) {
-            Some(_) => false,
-            None => true,
-        },
+        // An export with a path writes there; one without a path has no destination yet.
+        "file.export" => params.get("path").and_then(Value::as_str).is_none(),
         "file.save" => match params.get("path").and_then(Value::as_str) {
             Some(path) => {
                 if !writable_destination(path, params.get("format").and_then(Value::as_str)) {
