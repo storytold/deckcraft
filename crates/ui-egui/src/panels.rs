@@ -30,7 +30,7 @@ use background::background;
 use comments::comments;
 use designer::designer;
 use format_shape::format_shape;
-pub(crate) use format_shape::text_transparency_slider;
+pub(crate) use format_shape::{text_outline_width_slider, text_shadow_transparency_slider, text_transparency_slider};
 use revisions::revisions;
 use smartart::smartart;
 use thesaurus::thesaurus;

@@ -201,6 +201,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 if let Some(pick) = color_menu(app, ui, cx, "ribbon.shapeFormat.textOutline", Some("No Outline")) {
                     apply_text_color(app, "format.textOutline", pick);
                 }
+                crate::panes::text_outline_width_slider(app, ui);
             });
             let response = Button::new(tl!("Text Effects"))
                 .icon(Icon::TextEffects.id())
@@ -210,6 +211,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
             Menu::new(tl!("Text Effects")).opened_by(&response.response, Trigger::Click).show(ui, |ui, cx| {
                 MenuItem::command("format.textShadow").label(tl!("Shadow")).show(ui);
+                crate::panes::text_shadow_transparency_slider(app, ui);
                 Divider::horizontal().show(ui);
                 MenuItem::heading(tl!("Transform")).show(ui);
                 let follow: Vec<_> =

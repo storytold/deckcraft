@@ -11,6 +11,132 @@ pub(crate) fn format_run(s: &mut Session, f: &(dyn Fn(&mut RunProps) + Send + Sy
     format_run_levels(s, f, &|r, _| f(r))
 }
 
+/// Apply a run-property change using each run's resolved values as its starting point. This is
+/// for controls that edit a subfield of an inherited property: materialize only the changed
+/// property on the affected runs, leaving their other explicit properties untouched.
+pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync)) -> Result<Value> {
+    let st = s.doc()?;
+    let doc = st.doc.clone();
+    let selection = st.selection.clone();
+    let ctx = crate::cmd::text::ctx_for(&doc, &selection);
+    if let Some(t) = selection.text.clone() {
+        let (a, b) = format_range(st, &t);
+        if t.notes {
+            edit_text(s, |body, _| format_resolved_body(body, None, None, Some((a, b)), f))?;
+            return ok();
+        }
+        let Some(shape) = st.shape(t.shape).cloned() else { return ok() };
+        let level_end = if b.0 > a.0 && b.1 == 0 { (b.0 - 1, usize::MAX) } else { b };
+        let levels = if a == b { Vec::new() } else { master_levels(st, &t, (a, level_end)) };
+        edit_text(s, |body, _| {
+            format_resolved_body(body, Some(&shape), ctx.as_ref(), Some((a, b)), f);
+            for (level, effective) in &levels {
+                let mut style = body.list_style.level(*level).cloned().unwrap_or_default();
+                f(&mut style.run, effective);
+                body.list_style.set(*level, style);
+            }
+        })?;
+        return ok();
+    }
+
+    let ids = selection.shapes.clone();
+    if ids.is_empty() {
+        return Err(bad("format", SELECT_TEXT_OR_SHAPE));
+    }
+    let cells = selection.cells;
+    let master_effective: Vec<(ShapeId, Vec<RunProps>)> = if editing_master(st) {
+        ids.iter()
+            .filter_map(|id| {
+                let shape = st.shape(*id).filter(|shape| shape.ph.is_some())?;
+                let ctx = ctx.as_ref()?;
+                Some((*id, (0..LIST_LEVELS).map(|level| deckcraft_model::resolve::level_style(ctx, shape, level).run).collect()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
+        let shape = sh.clone();
+        match &mut sh.kind {
+            ShapeKind::Table(table) => {
+                let range = crate::cmd::table::selected_range(cells, sh.id, table);
+                for (row, cells) in table.rows.iter_mut().enumerate() {
+                    for (column, cell) in cells.cells.iter_mut().enumerate() {
+                        if crate::cmd::table::in_range(range, row, column) {
+                            if cell.text.paragraphs.is_empty() {
+                                cell.text.paragraphs.push(Default::default());
+                            }
+                            format_resolved_body(&mut cell.text, Some(&shape), ctx.as_ref(), None, f);
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(body) = sh.text.as_mut() {
+                    if body.paragraphs.is_empty() {
+                        body.paragraphs.push(Default::default());
+                    }
+                    format_resolved_body(body, Some(&shape), ctx.as_ref(), None, f);
+                    if let Some((_, effective)) = master_effective.iter().find(|(id, _)| *id == sh.id) {
+                        for (level, effective) in (0..LIST_LEVELS).zip(effective) {
+                            let mut style = body.list_style.level(level).cloned().unwrap_or_default();
+                            f(&mut style.run, effective);
+                            body.list_style.set(level, style);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    for id in ids {
+        fit_text_box(s, id)?;
+    }
+    ok()
+}
+
+fn format_resolved_body(
+    body: &mut TextBody,
+    shape: Option<&deckcraft_model::Shape>,
+    ctx: Option<&deckcraft_model::resolve::Ctx<'_>>,
+    range: Option<(Pos, Pos)>,
+    f: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync),
+) {
+    if body.paragraphs.is_empty() {
+        body.paragraphs.push(Default::default());
+    }
+    let Some(last) = body.paragraphs.len().checked_sub(1) else { return };
+    let (start, end) = range.unwrap_or(((0, 0), (last, usize::MAX)));
+    let start_para = start.0.min(last);
+    // A cross-paragraph selection ending at character zero does not include a run in that
+    // paragraph. Leave its end mark and formatting alone.
+    let excluded_endpoint_para = end.0 > start.0 && end.1 == 0;
+    let end_para = end.0.min(last).saturating_sub(usize::from(excluded_endpoint_para));
+    let end_character = if excluded_endpoint_para { usize::MAX } else { end.1 };
+    for (pi, paragraph) in body.paragraphs.iter_mut().enumerate().take(end_para + 1).skip(start_para) {
+        let original = paragraph.clone();
+        let from = if pi == start_para { start.1.min(original.char_len()) } else { 0 };
+        let to = if pi == end_para { end_character.min(original.char_len()) } else { original.char_len() };
+        let cell_level =
+            shape.is_some_and(|shape| matches!(shape.kind, ShapeKind::Table(_))).then(|| body.list_style.level(original.level).cloned()).flatten();
+        let mut one = TextBody { paragraphs: vec![original.clone()], ..TextBody::default() };
+        ed::format(&mut one, (0, from), (0, to), &|raw| {
+            let mut effective = raw.clone();
+            effective.inherit(&original.def_props);
+            if let Some(level) = &cell_level {
+                effective.inherit(&level.run);
+            }
+            if let (Some(ctx), Some(shape)) = (ctx, shape) {
+                effective.inherit(&deckcraft_model::resolve::run(ctx, shape, &original, raw));
+            }
+            f(raw, &effective);
+        });
+        if let Some(updated) = one.paragraphs.into_iter().next() {
+            *paragraph = updated;
+        }
+    }
+}
+
 /// Like [`format_run`], with a separate change for the list-style levels of a layout or master
 /// placeholder: `lf` gets the level's own run props and the level's effective ones (what a run at
 /// that level resolves to), so a relative change (grow/shrink) steps each level from its own value.
