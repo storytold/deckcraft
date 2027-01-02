@@ -4,7 +4,7 @@
 //! through the list. Everything it changes goes through engine commands.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft::behavior::{ColumnKey, DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::ui::bars::{Bar, BarKind};
@@ -190,7 +190,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         .can_drag(|_| true)
         .reorder(ReorderRule::new().siblings_only())
         .drag_selection(DragSelection::SelectUnselected)
-        .drag_scope(DragScope::Grabbed)
+        // @rcmola 2026-12-03 (#2453): the drag carries the selection, so dragging one of several
+        // selected rows moves them all; an unselected row still moves alone (`SelectUnselected`).
+        // A selection holding a group and something inside it drags the grabbed row alone, as
+        // before: the list refuses every drop inside a dragged group, so the child could not move.
+        .drag_scope(if selection_nests(&rows, &selected) { DragScope::Grabbed } else { DragScope::Selection })
         .show_items(ui, &source, &mut |_, icx| {
             let row = &rows[icx.at];
             let mut line = ListRow::new(row.name.clone())
@@ -240,14 +244,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 }
             }
             CollectionEvent::Reorder(edit) => {
+                // @rcmola 2026-12-03 (#2453): send every moved sibling, not only the grabbed row.
                 if let Some(moved) = edit.value()
-                    && let Some(from) = rows.iter().position(|row| row.id == moved.key)
+                    && let Some(params) = reorder_params(&rows, moved.key, &moved.keys, moved.to)
                 {
-                    let parent = rows[from].parent;
-                    let others: Vec<_> = rows.iter().enumerate().filter(|(_, row)| row.parent == parent && row.id != moved.key).collect();
-                    // `to` excludes the grabbed row, but includes descendants. Count only sibling subtree heads.
-                    let above = others.iter().filter(|(at, _)| *at - usize::from(*at > from) < moved.to).count();
-                    commands.push(("arrange.reorder", json!({"id": moved.key, "index": others.len() - above})));
+                    commands.push(("arrange.reorder", params));
                 }
             }
             _ => {}
@@ -261,6 +262,53 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     for (id, params) in commands {
         run(app, id, params);
     }
+}
+
+/// The `arrange.reorder` params for a drop: `keys` (the dragged rows, `key` the grabbed one) land
+/// at `to`, counted in the rows left once all of `keys` are taken out (descendants of a moved
+/// group stay in). Only the grabbed row's siblings move: a group's child never leaves its group,
+/// so selected rows elsewhere stay put. `index` counts the siblings left, from the back.
+// @rcmola 2026-12-03 (#2453): the list now reports the whole dragged selection; this turns it into
+// one `ids` block so the drop is a single command and a single undo step.
+fn reorder_params(rows: &[Row], key: u32, keys: &[u32], to: usize) -> Option<serde_json::Value> {
+    let parent = rows.iter().find(|row| row.id == key)?.parent;
+    let block: Vec<u32> = rows.iter().filter(|row| row.parent == parent && (row.id == key || keys.contains(&row.id))).map(|row| row.id).collect();
+    let left: Vec<&Row> = rows.iter().filter(|row| row.id != key && !keys.contains(&row.id)).collect();
+    let others: Vec<usize> = left.iter().enumerate().filter(|(_, row)| row.parent == parent).map(|(at, _)| at).collect();
+    let above = others.iter().filter(|at| **at < to).count();
+    Some(json!({"ids": block, "index": others.len() - above}))
+}
+
+/// Whether the selection holds a group together with something inside it (rows as shown).
+// @rcmola 2026-12-03 (#2453): such a selection keeps the one-row drag, so a child can still be
+// restacked inside its selected group.
+// @rcmola 2026-12-06 (#2453): this runs on every paint, so the parent lookup and the selection
+// test are hash lookups built once per call, not row scans per selected object (review on #2598:
+// Select All on a large slide made the scans grow with the square of the row count).
+fn selection_nests(rows: &[Row], selected: &[u32]) -> bool {
+    // One selected object cannot hold another.
+    if selected.len() < 2 {
+        return false;
+    }
+    // The first row with an id wins, as the row scan did, should a damaged file repeat an id.
+    let mut parents: HashMap<u32, Option<u32>> = HashMap::with_capacity(rows.len());
+    for row in rows {
+        parents.entry(row.id).or_insert(row.parent);
+    }
+    let chosen: HashSet<u32> = selected.iter().copied().collect();
+    let parent_of = |id: u32| parents.get(&id).copied().flatten();
+    selected.iter().any(|id| {
+        let mut up = parent_of(*id);
+        // Rows nest at most 64 deep (`rows`), so the walk ends even on a malformed list.
+        for _ in 0..=64 {
+            match up {
+                Some(p) if chosen.contains(&p) => return true,
+                Some(p) => up = parent_of(p),
+                None => return false,
+            }
+        }
+        false
+    })
 }
 
 fn click(state: &mut State, rows: &[Row], change: &SelectionChange<u32>, shift: bool, cmd: bool, commands: &mut Vec<Command>) {
@@ -305,6 +353,65 @@ fn context_menu(ui: &mut Ui, response: &egui::Response, uid: u64, row: &Row, com
             "shape.lock" => commands.push((command, json!({"id": row.id}))),
             _ => commands.push((command, json!({"ids": [row.id]}))),
         }
+    }
+}
+
+// @rcmola 2026-12-03 (#2453): unit tests for the drop-to-command step of the multi-row drag.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @rcmola 2026-12-03 (#2453): a mixed selection moves only the grabbed row's siblings, and the
+    // index counts the siblings left, so the block lands where the list showed it.
+    #[test]
+    fn reorder_params_move_only_the_grabbed_rows_siblings() {
+        let row = |id: u32, parent: Option<u32>| Row {
+            id,
+            name: String::new(),
+            depth: usize::from(parent.is_some()),
+            group: parent.is_none() && id == 9,
+            hidden: false,
+            dimmed: false,
+            locked: false,
+            parent,
+        };
+        // Shown front-most first: group 9 holding 5 and 4, then 3, 2, 1 at the top level.
+        let rows = [row(9, None), row(5, Some(9)), row(4, Some(9)), row(3, None), row(2, None), row(1, None)];
+        // 2, 1 and the child 4 dragged by 2 above everything: the child stays out of the block,
+        // and the block goes in front of both top-level rows left (9 and 3).
+        let p = reorder_params(&rows, 2, &[4, 2, 1], 0).unwrap();
+        assert_eq!(p["ids"], json!([2, 1]));
+        assert_eq!(p["index"], 2);
+        // Dropped at the bottom: behind everything left.
+        let p = reorder_params(&rows, 2, &[2, 1], 4).unwrap();
+        assert_eq!(p["index"], 0);
+        // An unknown grabbed row makes no command.
+        assert!(reorder_params(&rows, 42, &[42], 0).is_none());
+        // A group with its own child selected nests; siblings or a lone child do not.
+        assert!(selection_nests(&rows, &[9, 4]));
+        assert!(!selection_nests(&rows, &[9, 3, 1]));
+        assert!(!selection_nests(&rows, &[5, 4]));
+    }
+
+    // @rcmola 2026-12-06 (#2453): the walk must climb past a group that is not selected, so a
+    // grandchild with its outer group still nests; the one-level cases above miss a walk that
+    // stops at the direct parent.
+    #[test]
+    fn selection_nests_climbs_past_an_unselected_inner_group() {
+        let row = |id: u32, parent: Option<u32>| Row {
+            id,
+            name: String::new(),
+            depth: 0,
+            group: false,
+            hidden: false,
+            dimmed: false,
+            locked: false,
+            parent,
+        };
+        // Group 9 holds group 7, which holds 6; 3 is a top-level sibling of 9.
+        let rows = [row(9, None), row(7, Some(9)), row(6, Some(7)), row(3, None)];
+        assert!(selection_nests(&rows, &[6, 9]));
+        assert!(!selection_nests(&rows, &[6, 3]));
     }
 }
 
