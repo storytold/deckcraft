@@ -66,6 +66,10 @@ pub fn probe(bytes: &Bytes) -> Result<MediaInfo> {
 /// [`probe`] from the headers alone, without decoding: a raw MP3 or ADTS stream without an
 /// index reports a `duration_ms` of 0.
 pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
+    crate::read_media(|| read_headers(bytes))
+}
+
+fn read_headers(bytes: &Bytes) -> Result<MediaInfo> {
     let c = Container::sniff(bytes);
     let mut info = match c {
         Container::Mp4 => probe_mp4(bytes)?,
