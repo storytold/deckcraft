@@ -246,6 +246,7 @@ impl TextColor {
 }
 
 fn text_color(app: &mut SlideApp, ui: &mut Ui, target: TextColor) {
+    #[expect(clippy::disallowed_methods, reason = "document content: the font colour a new deck's button applies")]
     let (key, label, command, icon, color, none) = match target {
         TextColor::Highlight => (HIGHLIGHT_KEY, "Text Highlight Color", "format.highlight", Icon::Highlight, Color32::YELLOW, Some(tl!("No Color"))),
         TextColor::Font => (FONT_COLOR_KEY, "Font Color", "format.color", Icon::FontColor, Color32::from_rgb(0xC0, 0, 0), None),
@@ -337,9 +338,9 @@ fn paragraph(app: &mut SlideApp, ui: &mut Ui) {
                 .enabled(commands::resolve(ui.ctx(), "format.columns").enabled)
                 .show(ui);
             Menu::new(Word::plain(tl!("Columns"))).opened_by(&columns.response, Trigger::Click).show(ui, |ui, _| {
-                for (count, label) in [(1, "1 Column"), (2, "2 Columns"), (3, "3 Columns")] {
+                for count in [1u64, 2, 3] {
                     MenuItem::command(CommandRef::with_params("format.columns", json!({"count": count, "spacing": 18})))
-                        .label(Word::plain(tl!(label)))
+                        .label(crate::i18n::tn(count, "{n} Column", "{n} Columns"))
                         .show(ui);
                 }
                 MenuItem::command("format.columns").label(Word::plain(tl!("More Columns…"))).show(ui);

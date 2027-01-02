@@ -315,6 +315,43 @@ fn reuse_slides_uses_the_nonblocking_dialog() {
     }
 }
 
+/// #3255: Reuse Slides tells the user how many links to slides that were not reused it removed,
+/// in a counted message the catalogs translate, whether the slides go to the window in view or to
+/// another one; with none removed it doesn't mention links.
+#[test]
+fn reuse_slides_reports_links_removed_to_slides_left_behind() {
+    let mut source = Session::with_new();
+    source.execute("slide.new", &json!({})).unwrap();
+    source.execute("slide.new", &json!({"title": "Left behind"})).unwrap();
+    for index in [0, 1] {
+        source.execute("slide.go", &json!({"index": index})).unwrap();
+        let shape = source.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 100, 80]})).unwrap()["id"].clone();
+        source.execute("insert.hyperlink", &json!({"id": shape, "slide": 2})).unwrap();
+    }
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "deckcraft").unwrap();
+    let params = json!({"name": "source.deckcraft", "data": deckcraft_engine::cmd::base64_encode(&bytes)});
+    for switch_document in [false, true] {
+        for (picked, lost) in [(&[0usize][..], 1u64), (&[0, 1], 2), (&[2], 0)] {
+            let (mut h, files) = setup();
+            let app = h.state_mut();
+            app.run("app.reuseSlidesDialog", json!({})).unwrap();
+            let ticket = app.pending_files[0].ticket;
+            if switch_document {
+                app.session.execute("file.new", &json!({})).unwrap();
+            }
+            deliver(&files, ticket, "source.deckcraft", bytes.clone());
+            app.take_file_answers();
+            app.reuse_slides(&params, false, picked).unwrap();
+            let shown = app.status_message.clone().unwrap();
+            let english = shown.english();
+            match shown {
+                crate::i18n::Message::Count(n, ..) if lost > 0 => assert!(n == lost && english.contains("link"), "picked {picked:?}: {english}"),
+                _ => assert!(lost == 0 && !english.contains("link"), "switch {switch_document}, picked {picked:?}: {english}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn an_immediate_dialog_cancel_changes_nothing_and_releases_the_slot() {
     let (mut h, files) = setup();

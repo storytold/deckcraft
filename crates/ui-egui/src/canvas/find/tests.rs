@@ -17,6 +17,7 @@ fn painted_matches(h: &Harness<'_, SlideApp>) -> Vec<Rect> {
         }
     }
     let [r, g, b, a] = Env::of_root(&h.ctx).tokens.color.state.text_selection.0;
+    #[expect(clippy::disallowed_methods, reason = "the test rebuilds the token colour to compare painted shapes")]
     let fill = Color32::from_rgba_unmultiplied(r, g, b, a);
     let mut matches = Vec::new();
     for clipped in &h.output().shapes {

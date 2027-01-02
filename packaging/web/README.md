@@ -81,7 +81,8 @@ A page that keeps the files itself (a Nextcloud app, a file server) can frame De
 `?host=parent` on the iframe `src`, hand it a presentation and take back what it saves, instead of
 the user downloading. GridCraft, WordCraft and PdfCraft have the same bridge with their own prefix.
 The page and DeckCraft must be on the **same origin**: DeckCraft only hears and answers its parent
-window on its own origin, and without one it downloads as usual.
+window on its own origin, and without one it downloads as usual. `?host_origin=` (a cross-origin
+parent) is not supported yet: DeckCraft ignores it, logs a warning and downloads.
 
 Messages are plain objects with a `type`:
 
@@ -89,9 +90,10 @@ Messages are plain objects with a `type`:
 |---|---|---|
 | `deckcraft:ready` | to the page | `version`, `appVersion`. The app runs and listens: send the file now. |
 | `deckcraft:open` | from the page | `name` (a bare file name, such as `Talk.pptx`), `bytes` (`ArrayBuffer` or `Uint8Array`). Opens like File › Open: a presentation (.pptx, .potx, .ppsx, .deckcraft) has that name as its file; an outline (.txt, .md, .rtf), a file sent without a name and a damaged file open untitled. |
-| `deckcraft:save` | to the page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`), for every file DeckCraft would otherwise download. The page stores it. |
+| `deckcraft:save` | to the page | `name`, `saveAs`, `bytes` (a transferred `ArrayBuffer`), for every file DeckCraft would otherwise download, and `id` for a `.deckcraft`. The page stores it. |
+| `deckcraft:saved` | from the page | `id`, the `deckcraft:save` it stored. A `.deckcraft` is saved only then, as it was posted: edits made since stay unsaved. |
 | `deckcraft:dirty` | to the page | `dirty`, whenever unsaved changes appear or go away. |
-| `deckcraft:failed` | to the page | `error`, when the app couldn't start (no WebGPU or WebGL2) or refused a file of 2 GiB or larger. |
+| `deckcraft:failed` | to the page | `error`, when the app couldn't start (no WebGPU or WebGL2) or refused a file of 2 GiB or larger. With an `id`, a `.deckcraft` save had no `deckcraft:saved` within 30 s; it stays unsaved. |
 
 `saveAs` says whether the file becomes the presentation's file, as on the desktop:
 

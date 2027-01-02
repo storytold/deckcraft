@@ -97,6 +97,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     }
     row.group(RibbonGroup::new("table.shading", "Shading", Icon::Shading.id().into()), |ui| {
         let accent = app.color_scheme().get(deckcraft_color::SchemeSlot::Accent1);
+        #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
         let accent = Color32::from_rgb(accent.r, accent.g, accent.b);
         // A small swatch split on the group's top row, as the font colour's.
         Stack::new().show(ui, |ui, _| {
@@ -208,6 +209,7 @@ fn paint_table_style(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraf
         _ => deckcraft_color::SchemeSlot::Accent1,
     };
     let accent = sc.get(slot);
+    #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
     let a = Color32::from_rgb(accent.r, accent.g, accent.b);
     let kind = id.split('-').next().unwrap_or("");
     cx.with_draw(|d| {
@@ -288,10 +290,14 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             });
             Row::new().show(ui, |ui, _| {
-                for (label, anchor, position) in [("Top", "top", "top"), ("Center", "middle", "center"), ("Bottom", "bottom", "bottom")] {
+                for (label, anchor, tip) in [
+                    ("Top", "top", "Align text to the top of the cell"),
+                    ("Center", "middle", "Align text to the center of the cell"),
+                    ("Bottom", "bottom", "Align text to the bottom of the cell"),
+                ] {
                     Button::command(CommandRef::with_params("table.cellAlign", json!({"anchor": anchor})))
-                        .label(label)
-                        .tooltip(format!("Align text to the {position} of the cell"))
+                        .label(tl!(label))
+                        .tooltip(tl!(tip))
                         .show(ui);
                 }
                 let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);

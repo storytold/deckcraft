@@ -388,7 +388,10 @@ mod tests {
                         .unwrap_or_default()
                         .iter()
                         .enumerate()
-                        .map(|(index, preview)| store.get_or_put(ui.ctx(), index, Revision::new(0), || preview.image().unwrap()))
+                        .map(|(index, preview)| {
+                            let image = preview.image()?;
+                            Some(store.get_or_put(ui.ctx(), index, Revision::new(0), || image))
+                        })
                         .collect();
                     AppShell::new(WindowKey::main())
                         .page(
@@ -489,6 +492,38 @@ mod tests {
         assert_eq!(picked, vec![&Command::Goto { slide: 2 }], "Enter chooses the focused tile once");
         assert_eq!(h.state().snapshot.slide, original_slide);
         // PLAN: assumed enter_with_the_presenter_grid_open_moves_to_the_picked_slide_only in show/tests.rs (show-w10)
+    }
+
+    #[test]
+    fn malformed_thumbnail_keeps_other_slides_and_indices() {
+        use egui_kittest::kittest::Queryable;
+        let thumb = Preview { width: 16, height: 9, rgba: vec![200; 16 * 9 * 4] };
+        let bad = Preview { width: 1, height: 1, rgba: vec![0; 3] };
+        let mut snapshot = snapshot();
+        snapshot.total = 3;
+        snapshot.grid = true;
+        snapshot.slides = Some(vec![thumb.clone(), bad, thumb]);
+        let mut h = popup_harness(snapshot);
+        h.run_steps(2);
+        for label in ["1", "2", "3"] {
+            assert!(h.query_by_label(label).is_some(), "tile {label} stays visible when another thumbnail fails to decode");
+        }
+        h.get_by_label("3").click();
+        h.run_steps(2);
+        assert_eq!(h.state().sent, vec![Command::Goto { slide: 2 }], "clicking tile 3 still targets slide index 2");
+    }
+
+    #[test]
+    fn all_slides_grid_shows_cap_notice_past_48_slides() {
+        use egui_kittest::kittest::Queryable;
+        let thumb = Preview { width: 16, height: 9, rgba: vec![200; 16 * 9 * 4] };
+        let mut snapshot = snapshot();
+        snapshot.total = 50;
+        snapshot.grid = true;
+        snapshot.slides = Some(vec![thumb; 48]);
+        let mut h = popup_harness(snapshot);
+        h.run_steps(2);
+        assert!(h.query_by_label("First 48 slides").is_some(), "remote All-slides grid discloses the 48-slide cap when total > 48");
     }
 
     #[test]
