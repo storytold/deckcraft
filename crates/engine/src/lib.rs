@@ -222,7 +222,8 @@ pub struct DocState {
     /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
     pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
-    pub saved_doc: Arc<Presentation>,
+    /// The pristine opening or most recently saved snapshot; recovery has no saved baseline.
+    pub saved_doc: Option<Arc<Presentation>>,
     /// The order of the last host confirmation applied to this document ([`Session::confirm_saved`]).
     pub confirmed_order: u64,
     /// The themes read when this document opened, keyed by its original masters.
@@ -266,7 +267,7 @@ impl DocState {
     pub fn new(doc: Presentation, path: Option<String>, title: String) -> Self {
         let doc = Arc::new(doc);
         DocState {
-            saved_doc: doc.clone(),
+            saved_doc: Some(doc.clone()),
             confirmed_order: 0,
             opened_themes: Vec::new(),
             doc,
@@ -290,7 +291,7 @@ impl DocState {
         }
     }
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.doc, &self.saved_doc)
+        self.saved_doc.as_ref().is_none_or(|saved| !Arc::ptr_eq(&self.doc, saved))
     }
     pub fn title(&self) -> String {
         self.path
@@ -694,7 +695,7 @@ impl Session {
             return false;
         }
         st.confirmed_order = order;
-        st.saved_doc = snapshot;
+        st.saved_doc = Some(snapshot);
         st.revision += 1;
         if !st.is_dirty()
             && let Some(dir) = &self.recovery_dir

@@ -8041,13 +8041,13 @@ fn a_late_older_confirmation_does_not_replace_a_newer_saved_state() {
     assert!(s.confirm_saved(uid, second.clone(), 2));
     assert!(!s.confirm_saved(uid, first, 1), "an older confirmation is refused");
     let doc = s.doc().unwrap();
-    assert!(std::sync::Arc::ptr_eq(&doc.saved_doc, &second), "the newer saved state stays");
+    assert!(doc.saved_doc.as_ref().is_some_and(|saved| std::sync::Arc::ptr_eq(saved, &second)), "the newer saved state stays");
     assert_eq!(doc.path.as_deref(), Some("deck.deckcraft"), "the path is what the save went to, not changed by a confirmation");
     assert!(doc.is_dirty(), "the edit after the newer save is unsaved");
 
     assert!(!s.confirm_saved(uid, second, 2), "the same save confirmed twice applies once");
     assert!(s.confirm_saved(uid, third.clone(), 3));
-    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().saved_doc, &third));
+    assert!(s.doc().unwrap().saved_doc.as_ref().is_some_and(|saved| std::sync::Arc::ptr_eq(saved, &third)));
     assert!(!s.doc().unwrap().is_dirty());
 }
 
@@ -9420,7 +9420,8 @@ fn refused_presentation_saves_preserve_ime_until_an_accepted_save() {
         s.execute("text.edit", &json!({"id": title})).unwrap();
         s.compose_text("한글", None).unwrap();
         let st = s.doc().unwrap();
-        let (doc, baseline, undo, redo, revision) = (st.doc.clone(), st.saved_doc.clone(), st.history.undo.len(), st.history.redo.len(), st.revision);
+        let baseline = st.saved_doc.clone().expect("a new presentation has a saved baseline");
+        let (doc, undo, redo, revision) = (st.doc.clone(), st.history.undo.len(), st.history.redo.len(), st.revision);
         let settles = s.composition_settles();
         for params in [
             json!({"path": dir.join("copy.txt").to_string_lossy()}),
@@ -9430,7 +9431,7 @@ fn refused_presentation_saves_preserve_ime_until_an_accepted_save() {
             assert!(s.execute(command, &params).is_err(), "{command}: {params}");
             let st = s.doc().unwrap();
             assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
-            assert!(std::sync::Arc::ptr_eq(&st.saved_doc, &baseline));
+            assert!(st.saved_doc.as_ref().is_some_and(|saved| std::sync::Arc::ptr_eq(saved, &baseline)));
             assert_eq!((st.history.undo.len(), st.history.redo.len(), st.revision), (undo, redo, revision));
             assert!(st.composition.is_some(), "{command} must leave the preedit active");
             assert_eq!(s.composition_settles(), settles);
