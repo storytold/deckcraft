@@ -185,7 +185,7 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
     let page_of: HashMap<usize, usize> = pages.iter().enumerate().flat_map(|(p, v)| v.iter().map(move |(i, _)| (*i, p))).collect();
     pdf.set_outline(build_outline(pres, &pages));
 
-    for v in &pages {
+    for (page_index, v) in pages.iter().enumerate() {
         let (pw, ph) = match opts.layout {
             PageLayout::Slides => (sw, sh),
             _ => opts.paper,
@@ -213,7 +213,7 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
                             ex.note_lines(&mut s, Rect::new(b.x1 + 24.0, b.y0, pw - 54.0, b.y1));
                         }
                     }
-                    ex.page_texts(&mut s, pres.handout_master.as_deref(), pw, ph, page_of.get(&v[0].0).map(|p| p + 1).unwrap_or(1))?;
+                    ex.page_texts(&mut s, pres.handout_master.as_deref(), pw, ph, page_index + 1)?;
                 }
                 PageLayout::Slides => {}
             }
