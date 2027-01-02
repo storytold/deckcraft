@@ -480,6 +480,64 @@ fn clipboard_copy_paste_shapes_and_slides() {
     assert!(s.doc().unwrap().doc.validate().is_empty());
 }
 
+/// `{picture: true}` makes Copy and Cut answer with a PNG of the shapes they copied, for programs
+/// that paste pictures: the shapes alone, so a larger shape gives a larger picture. A cut's picture
+/// still shows the shape it removed. Copied text has no picture.
+#[test]
+fn copy_and_cut_answer_with_a_picture_of_the_copied_shapes() {
+    fn size(reply: &serde_json::Value) -> (u32, u32) {
+        let png = crate::cmd::base64_decode(reply["png"].as_str().expect("a picture")).unwrap();
+        let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+        (image.width(), image.height())
+    }
+    let mut s = session();
+    let small = s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.execute("edit.copy", &json!({})).unwrap().get("png").is_none(), "only when asked for");
+    let one = size(&s.execute("edit.copy", &json!({"picture": true})).unwrap());
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [200, 10, 300, 50]})).unwrap();
+    let wide = size(&s.execute("edit.copy", &json!({"picture": true})).unwrap());
+    assert!(wide.0 > one.0 && wide.1 == one.1, "{one:?} {wide:?}");
+    s.execute("edit.select", &json!({"ids": [small]})).unwrap();
+    assert_eq!(size(&s.execute("edit.cut", &json!({"picture": true})).unwrap()), one, "a cut draws what it removed");
+    let slide = size(&s.execute("edit.copy", &json!({"scope": "slides", "picture": true})).unwrap());
+    assert!(wide.0 < slide.0 && wide.1 < slide.1, "a copied slide is drawn whole: {wide:?} {slide:?}");
+
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.type_text("Aurora").unwrap();
+    s.execute("edit.selectAll", &json!({})).unwrap();
+    let text = s.execute("edit.copy", &json!({"picture": true})).unwrap();
+    assert_eq!(text["text"], "Aurora");
+    assert!(text.get("png").is_none(), "copied text is text");
+}
+
+/// Shapes too far apart to draw at full size are drawn smaller, whole: the picture keeps the
+/// proportions of what was copied. Before, the far side was cut off at the renderer's limit.
+#[test]
+fn a_picture_of_far_apart_shapes_is_scaled_down_not_cropped() {
+    let mut s = session();
+    let far = f64::from(deckcraft_render::MAX_SIDE) * 2.0;
+    let mut insert = |x: f64| s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 0, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let ids = [insert(0.0), insert(far)];
+    s.execute("edit.select", &json!({"ids": ids})).unwrap();
+    let reply = s.execute("edit.copy", &json!({"picture": true})).unwrap();
+    let png = crate::cmd::base64_decode(reply["png"].as_str().expect("a picture")).unwrap();
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+    // The copied row is over 300 times as wide as it is tall; cut off at the limit it was about 70 times.
+    let (drawn, copied) = (f64::from(image.width()) / f64::from(image.height()), (far + 100.0) / 100.0);
+    assert!(image.width() <= deckcraft_render::MAX_SIDE && drawn > copied * 0.5, "{}x{}", image.width(), image.height());
+
+    // A large shape's picture stays inside what a paste accepts, also after each side is rounded
+    // up to a whole pixel; it is scaled down, so it is still larger than at one pixel a point.
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 3000, 2000]})).unwrap();
+    let reply = s.execute("edit.copy", &json!({"picture": true})).unwrap();
+    let png = crate::cmd::base64_decode(reply["png"].as_str().expect("a picture")).unwrap();
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+    let pixels = u64::from(image.width()) * u64::from(image.height());
+    assert!(pixels <= 16_000_000 && image.width() > 3000, "{}x{}", image.width(), image.height());
+}
+
 /// A shape copied or cut from inside a group pastes where it was drawn: on another slide in the
 /// same place, on its own slide offset as any paste there is. Its box is mapped out through each
 /// group around it, however the groups were moved, stretched, turned or flipped. Before, the

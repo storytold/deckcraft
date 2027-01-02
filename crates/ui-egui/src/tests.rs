@@ -885,6 +885,91 @@ fn copy_then_paste_shortcut_duplicates_an_object_without_text() {
     assert!(pasted.text.as_ref().is_none_or(|t| t.text().is_empty()), "a copy of the rectangle, not a text box");
 }
 
+/// Copied shapes go to the system clipboard as a picture, so a chat or a web editor pastes what
+/// was copied. Ctrl+V inside DeckCraft still pastes the shapes themselves, not that picture, until
+/// another program puts a picture of its own on the clipboard.
+#[test]
+fn copied_shapes_are_offered_as_a_picture_and_still_paste_as_shapes() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    harness.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    let shapes = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.doc().unwrap().current_slide().unwrap().shapes.clone();
+    let pictures =
+        |h: &egui_kittest::Harness<'_, SlideApp>| shapes(h).iter().filter(|s| matches!(s.kind, deckcraft_model::ShapeKind::Picture { .. })).count();
+    let before = shapes(&harness).len();
+
+    harness.event(egui::Event::Copy);
+    harness.run_steps(2);
+    let clipboard = ClipboardHandle::of(&harness.ctx);
+    let png = clipboard.read(&["image/png"]).unwrap().expect("the copy offers a picture").data;
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG other programs can paste");
+
+    // The window hands an image-only clipboard back as a pasted image, here DeckCraft's own picture.
+    let paste = |h: &mut egui_kittest::Harness<'_, SlideApp>| {
+        h.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED))));
+        h.run_steps(2);
+    };
+    paste(&mut harness);
+    assert_eq!((shapes(&harness).len(), pictures(&harness)), (before + 1, 0), "DeckCraft pastes the rectangle, not its picture");
+
+    let other = ClipItem::Image(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+    assert_eq!(clipboard.offer(&[other]).unwrap(), Written::Written);
+    paste(&mut harness);
+    assert_eq!(pictures(&harness), 1, "another program's picture is pasted as a picture");
+}
+
+/// A copied slide goes to other programs as its picture, also when it has no title to offer as
+/// text. A paste inside DeckCraft still pastes the slide, not that picture.
+#[test]
+fn a_slide_copied_after_shapes_is_what_a_paste_brings_back() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    harness.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    harness.event(egui::Event::Copy);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    let reply = harness.state_mut().run("edit.copy", json!({"scope": "slides", "picture": true})).unwrap();
+    assert_eq!(reply["text"], "", "an untitled slide");
+    let shapes_png = ClipboardHandle::of(&ctx).read(&["image/png"]).unwrap().expect("the shapes' picture").data;
+    harness.state_mut().offer_clipboard(&ctx, &reply);
+    let slide_png = ClipboardHandle::of(&ctx).read(&["image/png"]).unwrap().expect("the slide's picture").data;
+    assert!(slide_png.starts_with(b"\x89PNG\r\n\x1a\n") && slide_png != shapes_png, "the slide's picture replaced the shapes'");
+    let counts = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        let doc = &h.state().session.active().unwrap().doc;
+        (doc.slides.len(), doc.slides[0].shapes.len())
+    };
+    let (slides, shapes) = counts(&harness);
+    harness.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED))));
+    harness.run_steps(2);
+    assert_eq!(counts(&harness), (slides + 1, shapes), "the slide is pasted, not a picture");
+}
+
+/// Where the host kept only the picture of copied shapes, Paste Text Only still pastes their text.
+#[test]
+fn paste_text_only_pastes_copied_shapes_text_beside_their_picture() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    let id = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    h.state_mut().session.execute("text.edit", &json!({"id": id})).unwrap();
+    h.event(egui::Event::Text("Aurora".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.exit", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    // As the desktop hosts do with a picture-first offer: the picture alone.
+    let png = clipboard.read(&["image/png"]).unwrap().expect("the copy offers a picture").data;
+    assert_eq!(clipboard.offer(&[ClipItem::custom("image/png", png)]).unwrap(), Written::Written);
+
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Aurora");
+}
+
 /// #188: Ctrl/Cmd+A with the slide thumbnail pane focused selects every slide; with the
 /// canvas focused it still selects shapes.
 #[test]
