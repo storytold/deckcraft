@@ -108,6 +108,7 @@ pub(crate) static DEFAULT_CHORDS: &[DefaultChord] = &[
     DefaultChord { keys: &["F5", "Cmd+Shift+Enter"], id: "show.start", params: "", label: "Slide Show" },
     DefaultChord { keys: &["Shift+F5", "Cmd+Enter"], id: "show.fromCurrent", params: "", label: "Play from Current Slide" },
     DefaultChord { keys: &["Cmd+S"], id: "file.save", params: "", label: "Save" },
+    DefaultChord { keys: &["Cmd+M"], id: "slide.new", params: "", label: "New Slide" },
     DefaultChord { keys: &["Cmd+Shift+S"], id: "app.saveAsDialog", params: "", label: "Save As…" },
     DefaultChord { keys: &["Alt+F"], id: "app.backstage", params: r#"{"page":"home","keyboard":true}"#, label: "File" },
     DefaultChord { keys: &["Cmd+P"], id: "app.backstage", params: r#"{"page":"print"}"#, label: "Print" },
