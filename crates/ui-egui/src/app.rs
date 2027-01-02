@@ -1,7 +1,7 @@
 pub(crate) mod catalog;
 pub(crate) mod scheme;
 
-use super::services::Services;
+use super::camera;
 use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
@@ -92,7 +92,8 @@ impl SlideApp {
     /// Installs one window's runtime, fonts, host services and persisted preferences.
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
-        let Platform { mut install, host, settings: location, intake, audio_out, control, frame, at_exit } = platform;
+        let Platform { mut install, host, settings: location, intake, audio_out, mut services, control, frame, at_exit } = platform;
+        let camera = services.camera.take().unwrap_or_else(|| Box::new(deckcraft_media::camera::NoCamera));
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -155,6 +156,7 @@ impl SlideApp {
             injected_target: None,
             twist_frame: None,
             clock: Default::default(),
+            frame_time: 0.0,
             root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
@@ -182,7 +184,7 @@ impl SlideApp {
             last_font_color: None,
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
@@ -192,9 +194,13 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
+            camera_preview: camera::Preview::new(camera),
+            record: crate::record::Recorder::default(),
             status: None,
             status_message: None,
             standing_status: None,
+            toast: None,
+            toast_queue: Vec::new(),
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
@@ -240,10 +246,50 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
-        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
-        if !dirty.is_empty() && !self.quit_allowed() {
-            if self.dialogs.closing.is_none() {
-                self.show = None;
+        crate::panels::flush_alt_text(self);
+        // A focused Record script is in-memory unsaved work: write the owning draft before the
+        // dirty check so the Quit question covers it. A failed write keeps the window open and is
+        // answered by the owner's prompt rather than dropped.
+        let active = self.session.active().map(|doc| doc.uid);
+        let notes_uid = self
+            .show
+            .as_ref()
+            .and_then(|show| show.doc_uid.or(active))
+            .filter(|uid| crate::show::has_unsaved_notes(self.show.as_ref(), active, *uid));
+        let mut notes_failed = false;
+        if let Some(uid) = notes_uid
+            && let Err(reason) = crate::show::flush_record_notes(self, Some(uid))
+        {
+            self.set_status(reason);
+            notes_failed = true;
+        }
+        // A recorded take belongs to the presentation the show was opened over. Other clean
+        // presentations need no question just because that one has unsaved recording work.
+        let take_uid = self
+            .show
+            .as_ref()
+            .filter(|show| show.has_unsaved_take())
+            .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
+        // A recording whose presentation or slide is gone gets its own Save/Discard/Cancel prompt
+        // instead of being attributed to whichever presentation happens to be active.
+        let audio_uid = if self.audio_recording() { self.audio_owner_uid() } else { None };
+        // An orphaned recording is answered first: its Save inserts the recording on the active
+        // presentation, so that presentation's own Save must come after it, not before it.
+        let mut dirty = Vec::new();
+        if self.audio_orphaned() {
+            dirty.push(crate::record::ORPHAN_AUDIO_UID);
+        }
+        dirty.extend(
+            self.session
+                .documents()
+                .iter()
+                .filter(|doc| {
+                    doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid) || (notes_failed && notes_uid == Some(doc.uid))
+                })
+                .map(|doc| doc.uid),
+        );
+        if (!dirty.is_empty() || self.audio_recording()) && !self.quit_allowed() {
+            if self.dialogs.closing.is_none() && !dirty.is_empty() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
             embed::CloseDecision::Hold
@@ -309,7 +355,17 @@ impl SlideApp {
 
     /// Posts a notice through the next shell pass, including over the File and show pages.
     pub fn notify(&mut self, msg: impl Into<String>) {
-        self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+        let msg = msg.into();
+        if self.toast.as_ref().is_some_and(|t| t.sticky) {
+            // A failure the user must read stays up; this notice waits behind it.
+            if !crate::toast::note(self, msg.clone()) {
+                // The waiting queue is bounded; hand the overflow to the notice center rather
+                // than dropping a message such as a later file-opening error.
+                self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+            }
+        } else {
+            self.notices.enqueue(craft::ui::notices::PostedNotice::new(msg));
+        }
     }
 
     /// Returns a status message only while its six-second linger is active.
@@ -379,6 +435,9 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        if let Some(time) = raw.time.filter(|time| time.is_finite()) {
+            self.frame_time = time;
+        }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);
         }
@@ -444,6 +503,8 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock();
+        self.poll_camera(ctx);
+        self.tick_audio_recording();
         self.tick_hidden_show(ctx, web_time::Instant::now());
         // Hidden authored cues can start a voice after the media clock was ticked.
         if self.media.publish_status(&mut self.session) {
@@ -471,6 +532,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
+        self.frame_time = ctx.input(|input| input.time);
         // The language every label this pass draws is looked up in (Preferences › Language).
         let lang = crate::i18n::Lang::from_pref(&self.ui.language);
         crate::i18n::set_current(lang);
@@ -481,6 +543,9 @@ impl SlideApp {
             self.host.clone().install(&ctx);
         }
         let started = craft::platform::clock::monotonic_ms();
+        // The Alt Text pane commits its draft when it is not drawn: a closed pane, a view that
+        // hides it or a pane that took another object must not drop a typed description.
+        self.ui.alt_text_shown = false;
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
@@ -528,6 +593,9 @@ impl SlideApp {
                 app.shell_body_end(ui);
             })
             .show(ui, self);
+        if !self.ui.alt_text_shown {
+            crate::panels::flush_alt_text(self);
+        }
         self.perf.frame_ms = craft::platform::clock::monotonic_ms() - started;
         self.issue_captures(ui);
     }
@@ -538,6 +606,8 @@ impl SlideApp {
         // PLAN: assumed doc_window::show(&mut SlideApp, &mut Ui) (shell-w3)
         doc_window::show(self, ui);
         toast::note_missing_fonts(self);
+        toast::show(self, &ctx);
+        crate::record::bar(self, &ctx);
         if self.palette_open {
             let entries = menus::palette_entries(&self.session);
             let env = craft::ui::runtime::env::Env::of(ui);

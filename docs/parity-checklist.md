@@ -3,6 +3,15 @@
 > **Generated:** 2026-12-26 (summary by `cargo xtask parity`; updated for DeckCraft `v0.21.0` and PowerPoint for Mac `16.118` offline rows) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 > **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
+>
+> **Previously (2026-11-09):** Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
+>
+> **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
+> **Previously (2026-11-03, Record):** Record ▸ Audio records a default-microphone take on desktop, while screen recording is not available; the audio/screen recording row remains M in the measured table and P2 parity stays 56%.
+>
+> **Previously (2026-11-02):** Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P. Scores unchanged.
+>
+> **Previously (2026-11-01):** Locked-shape and no-outline regressions added for #1621; fill row re-assessed: remains D; No Fill hit-testing now follows resolved appearance. Scores unchanged.
 
 The summary between `<!-- SUMMARY -->
 **Weighted breadth parity: 84%** over 197 features.

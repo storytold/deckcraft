@@ -43,7 +43,8 @@ pub fn all_commands(app: &SlideApp) -> Value {
             .filter(|def| def.command.id == row.id)
             .find_map(|def| def.defaults.first().map(|binding| binding.text(&def.scope)))
             .unwrap_or_default();
-        v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": true, "ui": true}));
+        let enabled = if row.id == "audio.record" { crate::app::catalog::audio_record_enabled(app) } else { true };
+        v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": enabled, "ui": true}));
     }
     Value::Array(v)
 }
@@ -252,12 +253,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
-            if app.show.is_some() {
-                host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
-                app.note_injected(ctx);
-                return Reply::AfterInput;
-            }
-            ok(Value::Null)
+            let now = ctx.input(|input| input.time);
+            wrap(crate::show::end_show(app, now).map(|()| Value::Null))
         }
         "ui.show.hold" => wrap(hold_show(app, p)),
         "app.open" => wrap(open_request(app, p)),
@@ -313,8 +310,47 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.save" => wrap(app.run("file.save", p.clone())),
         "app.export" => wrap(app.run("file.export", p.clone())),
         "app.quit" => {
-            if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
-                return err("not every presentation could be saved");
+            // A description typed into the Alt Text pane is written before the quit saves.
+            crate::panels::flush_alt_text(app);
+            let save = p.get("save").and_then(Value::as_bool) == Some(true);
+            if save {
+                // A script typed into the Record view's notes field is not in the document yet:
+                // write it before the take is finalized and the snapshot is saved.
+                if let Err(error) = crate::show::flush_record_notes(app, None) {
+                    return err(error);
+                }
+                if app.audio_recording()
+                    && let Err(error) = app.stop_audio_recording()
+                {
+                    return err(error);
+                }
+                if app.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+                    let now = ctx.input(|input| input.time);
+                    let Some(mut show) = app.show.take() else { return err("no show is running") };
+                    let result = crate::show::finalize_show_take(app, &mut show, now);
+                    app.show = Some(show);
+                    if let Err(error) = result {
+                        return err(error);
+                    }
+                }
+                if !app.save_all() {
+                    return err("not every presentation could be saved");
+                }
+            }
+            if !save {
+                // An explicit Quit without saving discards the pending Record notes drafts too: the
+                // decision is recorded here so `quit_allowed` can grant permission without asking.
+                let active = app.session.active().map(|d| d.uid);
+                let pending: Vec<u64> = app
+                    .session
+                    .documents()
+                    .iter()
+                    .map(|doc| doc.uid)
+                    .filter(|uid| crate::show::has_unsaved_notes(app.show.as_ref(), active, *uid))
+                    .collect();
+                for uid in pending {
+                    crate::show::discard_notes_for(app, uid);
+                }
             }
             // An empty Quit guard records automation's decision to discard without a prompt.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
@@ -552,14 +588,28 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         None => Ok(false),
         Some(value) => value.as_bool().ok_or_else(|| format!("`{key}` must be true or false")),
     };
-    let (rehearse, preview, presenter) = (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?);
-    if preview && (rehearse || presenter) {
-        return Err("`transitionPreview` cannot be combined with `rehearse` or `presenter`".into());
+    let (rehearse, transition_preview, presenter, record, preview) =
+        (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?, flag("record")?, flag("preview")?);
+    let any_preview = preview || transition_preview;
+    if any_preview && (rehearse || presenter) {
+        return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
+    }
+    if record && rehearse {
+        return Err("`record` cannot be combined with `rehearse`".into());
+    }
+    if record && any_preview {
+        return Err("`record` cannot be combined with `preview` or `transitionPreview`".into());
+    }
+    if (record || any_preview) && app.audio_recording() {
+        return Err("stop or cancel the audio recording first: it owns the microphone".into());
+    }
+    if record && deckcraft_engine::file_access::current().is_some() {
+        return Err("microphone recording is not available to agent requests: start it in the app".into());
     }
     if presenter && app.presenter_disabled {
         return Err("presenter view is disabled by the host".into());
     }
-    let reading = flag("reading")? || preview;
+    let reading = flag("reading")? || any_preview;
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
         return Err("no presentation open".into());
@@ -569,22 +619,32 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         Some(value) => Some(value.as_str().ok_or("`custom` must be text")?).filter(|name| !name.is_empty()),
     };
     if let Some(name) = custom {
-        if presenter || preview {
+        if presenter || any_preview {
             return Err("`presenter` and `transitionPreview` do not apply to a custom show".into());
         }
         if app.session.active().and_then(|document| deckcraft_anim::ShowState::play_custom(&document.doc, name)).is_none() {
             return Err(format!("custom show `{name}` has no playable slides"));
         }
-        app.start_custom_show(name, reading);
+        app.try_start_custom_show(name, reading)?;
     } else {
-        let from = from
-            .unwrap_or_else(|| if preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
+        let from = from.unwrap_or_else(|| {
+            if any_preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() }
+        });
         let presenter = if presenter { crate::show::PresenterStart::Forced } else { crate::show::PresenterStart::Setting };
-        app.start_show_with(from, reading, presenter);
+        app.try_start_show_with(from, reading, presenter)?;
     }
     if let Some(show) = app.show.as_mut() {
         show.rehearse |= rehearse;
-        if preview && let Some(document) = app.session.active() {
+        show.record = record && !preview;
+        show.recording_preview = preview;
+        if show.record {
+            // Start through the Record view: its status, clock and captured flag must match the
+            // capture, or the shell shows Idle while the show records and `save_take` has to rely
+            // on a flag only the shell otherwise sets.
+            show.start_record_view(ctx.input(|input| input.time));
+            crate::show::start_show_mic(&mut app.services.mic, show);
+        }
+        if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));
         }
     }

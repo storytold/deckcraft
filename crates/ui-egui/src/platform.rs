@@ -12,6 +12,8 @@ pub struct Platform {
     pub intake: Option<craft::platform::open::FileIntake>,
     /// The platform audio output.
     pub audio_out: Option<Box<dyn deckcraft_media::AudioOut>>,
+    /// Microphone and camera devices supplied by the host for Record and Camera Format.
+    pub services: crate::Services,
     /// The automation control channel.
     pub control: Option<craft::automation::control::ControlChannel>,
     /// The platform window frame policy.

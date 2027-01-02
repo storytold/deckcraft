@@ -240,11 +240,18 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        crate::panels::flush_alt_text(self);
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
-            Some(_) => {
-                let _ = self.run("file.close", json!({}));
+            Some(d) => {
+                let uid = d.uid;
+                let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
+                let notes = crate::show::has_unsaved_notes(self.show.as_ref(), self.session.active().map(|d| d.uid), uid);
+                if d.is_dirty() || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) || audio || notes {
+                    self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
+                } else {
+                    let _ = self.run("file.close", json!({}));
+                }
             }
         }
     }
@@ -262,8 +269,18 @@ impl SlideApp {
         succeeded(&self.export_copies(fmt, extra, None))
     }
 
-    fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
-        let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
+    pub(crate) fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the export snapshots the document. A Record notes script is held the
+        // same way, and a failed write must block the export rather than snapshot stale notes.
+        crate::panels::flush_alt_text(self);
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            return self.file_failure(reason);
+        }
+        let Some((doc, slide, title)) = self.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         let (ext, format, all) = match fmt {
@@ -273,6 +290,7 @@ impl SlideApp {
             "jpeg" | "jpg" => ("jpg", "jpeg", false),
             "jpegAll" => ("jpg", "jpeg", true),
             "pptx" => ("pptx", "pptx", false),
+            "ppsx" => ("ppsx", "ppsx", false),
             "outline" | "txt" => ("txt", "txt", false),
             "rtf" => ("rtf", "rtf", false),
             "deckcraft" => ("deckcraft", "deckcraft", false),
@@ -449,6 +467,19 @@ impl SlideApp {
     /// Insert the chosen source slides at the stable place captured by the picker.
     /// An error retains the chosen slides so the form can show the reason and retry.
     pub fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> {
+        let target_uid = match &self.reuse_target {
+            Some(FileTarget::Document { doc, .. }) => Some(*doc),
+            _ => self.session.active().map(|doc| doc.uid),
+        };
+        if target_uid.is_some_and(|uid| {
+            self.show
+                .as_ref()
+                .is_some_and(|show| !show.recording_preview && (show.has_unsaved_take_for(uid) || show.paused_take_holds_slides_for(uid)))
+        }) {
+            let message = "finish the recording before changing the slide order".to_string();
+            self.set_status(message.clone());
+            return Err(message);
+        }
         let mut args = if source.is_object() { source.clone() } else { json!({}) };
         args["keepFormatting"] = json!(keep);
         args["slides"] = json!(picked);
@@ -506,6 +537,10 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the save snapshots the document. A Record notes script is held the same
+        // way, and a failed write must block the save rather than snapshot stale notes.
+        crate::panels::flush_alt_text(self);
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -516,13 +551,19 @@ impl SlideApp {
 
     /// Ask for a new file for the named document, even if another document is now active.
     pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, suggested: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        if !self.session.documents().iter().any(|doc| doc.uid == uid) {
+            return SaveOutcome::Failed("the presentation is no longer open".into());
+        }
+        if self.document_save_pending(uid) {
+            return self.file_failure("A save of this presentation is still waiting".into());
+        }
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            return self.file_failure(reason);
+        }
         let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid) else {
             return SaveOutcome::Failed("the presentation is no longer open".into());
         };
         let snapshot = doc.doc.clone();
-        if self.document_save_pending(uid) {
-            return self.file_failure("A save of this presentation is still waiting".into());
-        }
         let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
         let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
@@ -563,7 +604,14 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
-        let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
+        crate::panels::flush_alt_text(self);
+        let active = self.session.active().map(|doc| doc.uid);
+        let blank = self.host_start.filter(|&uid| {
+            self.session.documents().iter().any(|doc| doc.uid == uid && doc.path.is_none() && !doc.is_dirty())
+                && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid))
+                && !crate::show::has_unsaved_notes(self.show.as_ref(), active, uid)
+                && !(self.audio_recording() && self.audio_target_uid() == Some(uid))
+        });
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
@@ -607,7 +655,32 @@ impl SlideApp {
             match r {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
-                UiRequest::StartShow { from } => self.start_show(from, false),
+                UiRequest::StartShow { from, record, preview } => {
+                    if self.audio_recording() && (record || preview) {
+                        self.set_status("Stop or cancel the audio recording first: it owns the microphone");
+                        continue;
+                    }
+                    if record && deckcraft_engine::file_access::current().is_some() {
+                        self.set_status("Microphone recording is not available to agent requests: start it in the app");
+                        continue;
+                    }
+                    let presenter = if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                    if self.try_start_show_with(from, false, presenter).is_err() {
+                        continue;
+                    }
+                    let now = self.frame_time;
+                    if let Some(show) = self.show.as_mut() {
+                        show.recording_preview = preview;
+                        show.record = record && !preview;
+                        if show.record {
+                            show.start_record_view(now);
+                            crate::show::start_show_mic(&mut self.services.mic, show);
+                        }
+                    }
+                }
+                UiRequest::CameraPreview { on, device } => {
+                    self.apply_camera_request(on, device);
+                }
                 UiRequest::Message { text } => self.set_status(text),
                 UiRequest::PickFile { purpose } => {
                     if purpose == "saveAs" {
@@ -636,7 +709,7 @@ impl SlideApp {
         self.apply_external_file(FileOperation::Apply(purpose_of("drop")), target, name, &bytes);
     }
 
-    fn capture_file_target(&self) -> FileTarget {
+    pub(crate) fn capture_file_target(&self) -> FileTarget {
         let Some(d) = self.session.active() else {
             return FileTarget::Absent;
         };
@@ -662,7 +735,7 @@ impl SlideApp {
     }
 
     /// True when the user is still looking at the place this request captured.
-    fn viewing_target(&self, target: &FileTarget) -> bool {
+    pub(crate) fn viewing_target(&self, target: &FileTarget) -> bool {
         let FileTarget::Document { doc, place } = target else {
             return false;
         };
@@ -736,7 +809,7 @@ impl SlideApp {
 
     /// Run on the captured place and slide selection, restoring the user's current view afterward.
     /// A missing document or slide cancels the file. Returns the command's result.
-    fn execute_on_target(
+    pub(crate) fn execute_on_target(
         &mut self,
         target: &FileTarget,
         name: &str,
@@ -916,9 +989,19 @@ impl SlideApp {
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
+        // The Alt Text pane holds a typed description the document does not have yet: it must be
+        // written before the save snapshots the document.
+        crate::panels::flush_alt_text(self);
+        // A script typed into the Record view is held in its draft until saved: write it before
+        // the snapshot, and report a failed write instead of dropping the text.
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            let outcome = SaveOutcome::Failed(reason);
+            self.save_settled(uid, None, outcome.clone());
+            return outcome;
+        }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());
-            self.save_settled(uid, outcome.clone());
+            self.save_settled(uid, None, outcome.clone());
             return outcome;
         };
         let snapshot = d.doc.clone();
@@ -938,7 +1021,7 @@ impl SlideApp {
             Ok(bytes) => bytes,
             Err(e) => {
                 let outcome = self.file_failure(e.to_string());
-                self.save_settled(uid, outcome.clone());
+                self.save_settled(uid, None, outcome.clone());
                 return outcome;
             }
         };
@@ -961,11 +1044,11 @@ impl SlideApp {
     }
 
     /// Delivers terminal outcomes to the closing pump, which owns all guard transitions.
-    pub(crate) fn save_settled(&mut self, uid: u64, outcome: SaveOutcome) {
+    pub(crate) fn save_settled(&mut self, uid: u64, snapshot: Option<Arc<Presentation>>, outcome: SaveOutcome) {
         if !matches!(outcome, SaveOutcome::Pending)
             && let Some(closing) = self.dialogs.closing.as_mut()
         {
-            closing.settle(uid, outcome);
+            closing.settle(uid, snapshot, outcome);
         }
     }
 
@@ -979,6 +1062,7 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
+    /// Whether a save of `uid` is already waiting; closing must not accept its older snapshot.
     pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
         self.pending_files
             .iter()
@@ -1120,7 +1204,7 @@ impl SlideApp {
             _ => self.save_failure(name, "the picker did not return a save result".into()),
         };
         if transfer.source.document_snapshot().is_some() {
-            self.save_settled(uid, outcome.clone());
+            self.save_settled(uid, transfer.source.document_snapshot().cloned(), outcome.clone());
             #[cfg(not(target_arch = "wasm32"))]
             match &outcome {
                 SaveOutcome::Failed(reason) => super::super::dialogs::save_failure::record(self, uid, reason.clone()),

@@ -78,8 +78,8 @@ pub use raster::{Image, MAX_SIDE, dpi_for_scale, image_dpi};
 use renderer::RENDERER;
 pub use renderer::Renderer;
 pub use slide::{
-    SlidePart, needs_filters, panics_caught, render_blend, render_layout, render_shape, render_shapes, render_slide, render_slide_drawn,
-    render_slide_part,
+    SlidePart, needs_filters, panics_caught, render_blend, render_blend_with_ink, render_layout, render_shape, render_shapes, render_slide,
+    render_slide_drawn, render_slide_part,
 };
 pub(crate) use stroke::stroke;
 #[cfg(test)]

@@ -537,6 +537,36 @@ pub fn morph_crop(ca: [f64; 4], xa: Xfrm, cb: [f64; 4], xb: Xfrm, x: Xfrm, t: f6
     if c.iter().all(|v| v.is_finite()) { c } else { cb }
 }
 
+/// Whether a stroke stamped at `at` is drawn under `cutoff`.
+fn ink_visible(cutoff: Option<u32>, at: u32) -> bool {
+    cutoff.is_none_or(|until| at <= until)
+}
+
+/// Whether `ink_cutoffs` (outgoing, incoming) show a stamped stroke of this pair differently:
+/// only then does a merged layer lose (or add) strokes, so only then are the two instances kept
+/// apart. Groups are walked so nested ink counts too; equal cutoffs (including neither side set)
+/// leave the pair a single instance.
+fn ink_clocks_differ(sa: &Shape, sb: &Shape, ink_cutoffs: (Option<u32>, Option<u32>)) -> bool {
+    let (old, new) = ink_cutoffs;
+    if old == new {
+        return false;
+    }
+    let differs = |s: &Shape| {
+        let mut found = false;
+        walk(std::slice::from_ref(s), &mut |x, _| {
+            if let ShapeKind::Ink { strokes } = &x.kind {
+                for st in strokes {
+                    if let Some(at) = st.at_ms {
+                        found |= ink_visible(old, at) != ink_visible(new, at);
+                    }
+                }
+            }
+        });
+        found
+    };
+    differs(sa) || differs(sb)
+}
+
 /// Morph frame from slide `a` to slide `b` at progress `t` (0..1, eased here). Paired shapes
 /// ([`morph_pairs`]) move along [`morph_xfrm`]; when they differ only in solid fill colour the
 /// colour blends, when pictures differ only in crop the crop morphs ([`morph_crop`]), when only
@@ -545,7 +575,16 @@ pub fn morph_crop(ca: [f64; 4], xa: Xfrm, cb: [f64; 4], xb: Xfrm, x: Xfrm, t: f6
 /// box; with the transition option `words` or `characters` their texts are listed in
 /// [`MorphFrame::text`] to morph word by word or character by character. Unpaired shapes of `a` fade out, unpaired shapes of `b` fade in, and shapes of `b` for
 /// which `hidden_b` is true (entrance animations, hidden media) stay out of the frame.
-pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: &dyn Fn(ShapeId) -> bool) -> MorphFrame {
+/// `ink_cutoffs` are the outgoing and incoming recording cutoffs: ink whose stamped strokes are
+/// shown differently by them keeps two instances (one per side).
+pub fn morph_frame(
+    pres: &Presentation,
+    a: &Slide,
+    b: &Slide,
+    t: f64,
+    hidden_b: &dyn Fn(ShapeId) -> bool,
+    ink_cutoffs: (Option<u32>, Option<u32>),
+) -> MorphFrame {
     let s = smooth(clampf(t, 0.0, 1.0, 0.0));
     let ca = Ctx::for_slide(pres, a);
     let cb = Ctx::for_slide(pres, b);
@@ -599,7 +638,11 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
         };
         let reshape = reshaped(sa, sb);
         let recrop = recropped(sa, sb);
-        if reshape || recrop || content(sa) == content(sb) {
+        // Ink has a per-stroke visibility clock: merging identical layers would hide the outgoing
+        // strokes behind one cutoff. Separate the two instances only when the two cutoffs show
+        // different stamped strokes (a group's nested ink counts too).
+        let ink = ink_clocks_differ(sa, sb, ink_cutoffs);
+        if !ink && (reshape || recrop || content(sa) == content(sb)) {
             let mut m = Shape { xfrm: x, ..sb.clone() };
             if recrop && let ShapeKind::Picture { fill } = &mut m.kind {
                 fill.crop = match (xa, xb, x) {

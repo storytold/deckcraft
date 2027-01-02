@@ -7,6 +7,33 @@ pub(crate) fn harness(session: Session, services: Services) -> egui_kittest::Har
     harness_with(session, services, egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {})
 }
 
+/// A bare window for unit tests that only touch app state, with no eframe frame to render.
+pub(crate) fn test_app(session: Session, services: Services) -> SlideApp {
+    let ctx = egui::Context::default();
+    let host =
+        craft::host::Host::builder(craft::host::AppInfo { id: "deckcraft", name: crate::flavor::app_name(), version: crate::flavor::version() })
+            .files(Arc::new(craft::host::ScriptedFiles::new()))
+            .build();
+    let platform = Platform {
+        install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
+            .app_id("deckcraft")
+            .clipboard(craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default())),
+        host,
+        settings: craft::settings::Location::Memory,
+        intake: None,
+        audio_out: None,
+        services,
+        control: None,
+        frame: craft::window::policy::Frame::Native,
+        at_exit: None,
+    };
+    let mut app = SlideApp::new(&ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
+    app.session = session;
+    let generation = app.catalog.generation().wrapping_add(1);
+    app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
+    app
+}
+
 /// The production window with the trial's own frame body, for trials that wrap the window's pass
 /// (inspection records, a discarded first pass). Derefs to the window.
 pub(crate) struct Framed {
@@ -47,6 +74,21 @@ pub(crate) fn harness_framed(
     builder.build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
 }
 
+/// Builds a harness for a test-prepared app, running the production input, logic and UI passes as
+/// the window does.
+pub(crate) fn harness_ui(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<SlideApp>,
+    adjust: impl FnOnce(&mut SlideApp),
+) -> egui_kittest::Harness<'static, SlideApp> {
+    builder.build_eframe(move |cc| {
+        let mut app = window(cc, session, services, |_| {});
+        adjust(&mut app);
+        app
+    })
+}
+
 /// Builds on the caller's size and clock, allowing shared file scripts or control services.
 pub(crate) fn harness_with(
     session: Session,
@@ -72,6 +114,7 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
             settings: craft::settings::Location::Memory,
             intake: None,
             audio_out: None,
+            services,
             control: None,
             frame: craft::window::policy::Frame::Native,
             at_exit: None,
@@ -79,7 +122,7 @@ fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Serv
         adjust(&mut platform);
         let mut app = SlideApp::new(&cc.egui_ctx, platform).unwrap_or_else(|error| panic!("test window installation failed: {error}"));
         app.session = session;
-        app.services = services;
+
         let generation = app.catalog.generation().wrapping_add(1);
         app.catalog = super::app::catalog::build(&app.session, generation).unwrap_or_else(|error| panic!("test command catalogue failed: {error}"));
         app

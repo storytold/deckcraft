@@ -44,18 +44,40 @@ impl SlideApp {
     /// Leave animation preview, stop editor-owned media, and create a show at the requested slide
     /// with the current reading/presenter configuration; an out-of-range slide starts an ended show.
     pub fn start_show(&mut self, from: usize, reading: bool) {
-        self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off });
+        let presenter = if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off };
+        if let Err(error) = self.try_start_show_with(from, reading, presenter) {
+            self.set_status(error);
+        }
+    }
+
+    /// Reject replacing a show that still holds an unsaved recording take.
+    fn refuse_unsaved_show_take(&mut self) -> Result<(), String> {
+        if self.show.as_ref().is_some_and(show::Show::has_unsaved_take) {
+            let message = "Finish the recording before starting another show".to_string();
+            self.set_status(message.clone());
+            return Err(message);
+        }
+        Ok(())
     }
 
     /// Play custom show `name` from its first slide. Set Up Slide Show is left as it was.
     pub fn start_custom_show(&mut self, name: &str, reading: bool) {
+        if let Err(error) = self.try_start_custom_show(name, reading) {
+            self.set_status(error);
+        }
+    }
+
+    pub(crate) fn try_start_custom_show(&mut self, name: &str, reading: bool) -> Result<(), String> {
+        self.refuse_unsaved_show_take()?;
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));
-        let Some(state) = state else { return };
+        let Some(state) = state else { return Ok(()) };
         let from = state.slide;
-        self.start_show(from, reading);
+        let presenter = if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off };
+        self.try_start_show_with(from, reading, presenter)?;
         if let Some(show) = self.show.as_mut() {
             show.state = state;
         }
+        Ok(())
     }
 
     /// The current slide's animations are playing on the editor canvas.
@@ -153,8 +175,21 @@ impl SlideApp {
     /// advance it a second time, and no paused-show product policy is invented.
     pub(crate) fn tick_hidden_show(&mut self, ctx: &egui::Context, now: web_time::Instant) {
         let visible = WindowHost::of(ctx).visible();
-        let Some((doc_uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
-        let Some(show) = self.show.as_mut() else { return };
+        let Some(mut show) = self.show.take() else { return };
+        let owner_uid = show.doc_uid.or_else(|| self.session.active().map(|d| d.uid));
+        let Some((doc_uid, doc)) = owner_uid.and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid).map(|d| (uid, d.doc.clone())))
+        else {
+            if let Some(host) = self.services.presenter.as_mut() {
+                host.close();
+            }
+            self.media.stop_owned(media::Owner::Show);
+            // Only the microphone this show opened goes with it; a standalone recorder stays.
+            if show.mic_tried {
+                self.stop_mic();
+            }
+            self.show = None;
+            return;
+        };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
             // A web popup closed with its grid open must not hold auto-advance while this tab is hidden (#1866).
             show.presenter_grid = false;
@@ -164,25 +199,29 @@ impl SlideApp {
             // Anchoring that stale time to `now` would move the hidden clock backwards if the
             // window hides before the next full pass. The show page body calls
             // `observe_visible_frame` on every visible full pass with the current pass time.
+            self.show = Some(show);
             return;
         }
         if !show.hidden_started() {
+            self.show = Some(show);
             return;
         }
         let input_time = frame::clock(ctx);
-        let show_time = show.hidden_logic_time(input_time, now);
-        let keep = show.advance_hidden(&doc, &self.media, show_time);
+        let raw_time = show.hidden_logic_time(input_time, now);
+        let show_time = show.clock(raw_time);
+        let keep = show.advance_hidden(&mut self.services.mic, &self.media, &doc, raw_time);
         if !keep {
             self.show = None;
             self.media.stop_owned(media::Owner::Show);
             return;
         }
-        show.sync_media(&mut self.media, doc_uid, &doc);
+        show.sync_media(&mut self.media, doc_uid, &doc, show_time);
         if let Some(deadline) = show.next_wake(&doc, &self.media, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
         }
+        self.show = Some(show);
     }
 }
 
@@ -208,7 +247,17 @@ impl crate::SlideApp {
 
 impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
-    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
+    pub(crate) fn try_start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) -> Result<(), String> {
+        self.refuse_unsaved_show_take()?;
+        // A focused notes draft is not part of `has_unsaved_take`; write it before the old show is
+        // replaced, or its blur-save targets a show that no longer exists.
+        if let Some(mut old) = self.show.take() {
+            let mut rec = std::mem::take(&mut old.record_view);
+            let result = crate::show::record::notes::flush(self, &mut rec, old.state.slide);
+            old.record_view = rec;
+            self.show = Some(old);
+            result?;
+        }
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
         if let Some(d) = self.session.active() {
@@ -220,8 +269,11 @@ impl crate::SlideApp {
                 presenter
             };
             show.instance = self.show_instance;
+            show.doc_uid = Some(d.uid);
             show.keep_cursor = self.ui.show_keep_cursor;
+            show.remember_slide(&d.doc, from);
             self.show = Some(show);
         }
+        Ok(())
     }
 }

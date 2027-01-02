@@ -15,6 +15,7 @@ use crate::icons::Icon;
 
 mod animations;
 mod arrange;
+mod camera_format;
 mod chart;
 mod design;
 pub(crate) mod diagram_thumbs;
@@ -38,6 +39,7 @@ mod transitions;
 mod view;
 
 use animations::animations;
+use camera_format::camera_format;
 use chart::chart_design;
 use design::design;
 pub use design::paint_theme_tile;
@@ -77,9 +79,14 @@ fn contextual(app: &SlideApp) -> Vec<&'static str> {
     {
         v.push("Shape Format");
     }
-    if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture { .. })) {
+
+    if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture { .. }) && s.cameo.is_none()) {
         v.push("Picture Format");
     }
+    if shapes.iter().any(|s| s.is_cameo()) {
+        v.push("Camera Format");
+    }
+
     if shapes.iter().any(|s| matches!(s.kind, ShapeKind::Table(_))) || st.selection.text.as_ref().is_some_and(|t| t.cell.is_some()) {
         v.push("Table Design");
         v.push("Layout");
@@ -217,6 +224,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             TabKey::Tab("View") => view(app, row),
             TabKey::Tab("Shape Format") => shape_format(app, row),
             TabKey::Tab("Picture Format") => picture_format(app, row),
+            TabKey::Tab("Camera Format") => camera_format(app, row),
             TabKey::Tab("Table Design") => table_design(app, row),
             TabKey::Tab("Layout") => table_layout(app, row),
             TabKey::Tab("Chart Design") => chart_design(app, row),
@@ -257,6 +265,9 @@ pub(crate) fn scroll_position(app: &SlideApp, ctx: &egui::Context) -> craft::beh
 }
 
 #[cfg(test)]
+mod camera_format_tests;
+
+#[cfg(test)]
 mod master_layout_tests;
 
 #[cfg(test)]
@@ -273,6 +284,9 @@ mod picture_styles_tests;
 
 #[cfg(test)]
 mod popup_tests;
+
+#[cfg(test)]
+mod save_show_tests;
 
 #[cfg(test)]
 mod record_tests;
