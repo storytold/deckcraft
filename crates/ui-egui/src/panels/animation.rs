@@ -206,7 +206,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
         Menu::context("Animation", &out.response).show(ui, |ui, _| {
             for (label, start) in [("Start On Click", "onClick"), ("Start With Previous", "withPrevious"), ("Start After Previous", "afterPrevious")]
             {
-                if MenuItem::new(label).show(ui).ran {
+                if MenuItem::new(tl!(label)).show(ui).ran {
                     run(app, "animation.timing", json!({"index": i, "start": start}));
                 }
             }

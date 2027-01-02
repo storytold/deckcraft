@@ -71,8 +71,9 @@ pub const AUTO: &str = "auto";
 /// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
 /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it. French (`fr`) likewise for France, Canada,
 /// Belgium and Switzerland: `fr-FR`, `fr-CA`, `fr_BE.UTF-8` …. Spanish (`es`) is one catalog for
-/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` ….
-pub static LANGUAGES: [&str; 4] = ["en", "de", "fr", "es"];
+/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` …. Russian (`ru`): `ru-RU`, `ru-SK`,
+/// `ru_RU.UTF-8` …; Ukrainian and Belarusian tags don't resolve to it.
+pub static LANGUAGES: [&str; 5] = ["en", "de", "fr", "es", "ru"];
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
