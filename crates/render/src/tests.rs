@@ -3683,6 +3683,50 @@ fn line_chart_value_labels_are_drawn_above_their_points() {
     }
 }
 
+/// #2463: a series with a dashed line (`a:prstDash`) is drawn with gaps on the plot and in the
+/// legend; an unknown or `solid` dash draws the line as before.
+#[test]
+fn dashed_series_lines_are_drawn_with_gaps() {
+    use deckcraft_model::style::LineCap;
+    let ink_with = |kind: ChartType, legend: Option<&str>, dash: Option<&str>, cap: LineCap| {
+        let mut c = Chart::sample(kind);
+        c.title = None;
+        c.legend = legend.map(String::from);
+        c.series.truncate(1);
+        // Without points only the legend key is drawn.
+        c.series[0].values = vec![legend.is_none().then_some(3.0); c.categories.len()];
+        c.series[0].marker = None;
+        let mut line = deckcraft_model::style::Line::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 255)), 2.0);
+        line.dash = dash.map(|d| deckcraft_model::style::Dash::Preset { name: d.into() });
+        line.cap = Some(cap);
+        c.series[0].line = Some(line);
+        let sh = Shape { id: ShapeId(636), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        magenta_pixels(&render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 4.0, ..Default::default() }))
+    };
+    let ink = |kind, legend, dash| ink_with(kind, legend, dash, LineCap::Flat);
+    // Square caps make the line itself longer, not each of its dashes.
+    for legend in [None, Some("r")] {
+        let (flat, square) = (ink(ChartType::Line, legend, Some("dash")), ink_with(ChartType::Line, legend, Some("dash"), LineCap::Square));
+        let left = |pixels: &[(u32, u32)]| pixels.iter().map(|(x, _)| *x).min();
+        assert!(left(&square) < left(&flat), "legend {legend:?}: the first dash starts further left");
+        assert!(square.len() - flat.len() < flat.len() / 4, "legend {legend:?}: the dashes keep their length");
+    }
+    for kind in [ChartType::Line, ChartType::StackedLine, ChartType::Radar] {
+        let solid = ink(kind, None, None);
+        assert_eq!(ink(kind, None, Some("solid")), solid, "{kind:?}");
+        let (dash, dots) = (ink(kind, None, Some("dash")), ink(kind, None, Some("dot")));
+        assert!(dots.len() < dash.len() && dash.len() < solid.len(), "{kind:?}: {} dots, {} dash, {} solid", dots.len(), dash.len(), solid.len());
+        for legend in ["r", "b"] {
+            let columns = |dash| ink(kind, Some(legend), dash).iter().map(|(x, _)| *x).collect::<std::collections::BTreeSet<_>>();
+            let gaps = |xs: &std::collections::BTreeSet<u32>| xs.iter().zip(xs.iter().skip(1)).filter(|(a, b)| *b - *a > 1).count();
+            assert_eq!(gaps(&columns(None)), 0, "{kind:?}, legend {legend}: a solid key has no gap");
+            for dash in ["sysDot", "dash", "lgDash"] {
+                assert!(gaps(&columns(Some(dash))) > 0, "{kind:?}, legend {legend}: the key shows its {dash}");
+            }
+        }
+    }
+}
+
 /// The magenta pixels the labels add to a line chart of two series, only the second labelled,
 /// with the chart's text magenta (no series, gridline or axis line is): its axis labels are
 /// magenta too, so they are what the unlabelled chart has.

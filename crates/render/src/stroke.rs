@@ -15,12 +15,8 @@ pub(crate) fn stroke(
     lw: f64,
     alpha: f64,
 ) {
-    use deckcraft_model::style::{LineCap, LineJoin};
-    let cap = match line.cap.unwrap_or_default() {
-        LineCap::Flat => kurbo::Cap::Butt,
-        LineCap::Round => kurbo::Cap::Round,
-        LineCap::Square => kurbo::Cap::Square,
-    };
+    use deckcraft_model::style::LineJoin;
+    let cap = cap_of(line);
     let join = match line.join.unwrap_or_default() {
         LineJoin::Round => kurbo::Join::Round,
         LineJoin::Bevel => kurbo::Join::Bevel,
@@ -31,20 +27,9 @@ pub(crate) fn stroke(
     let sw = lw.max(min_w);
     // PowerPoint's default miter limit is 8 widths (`a:miter lim="800000"`).
     let mut sk = kurbo::Stroke::new(sw).with_caps(cap).with_join(join).with_miter_limit(8.0);
-    // Square caps on a dashed line square off only the line's own two ends (where a dash is
-    // drawn): each dash itself ends flat, as PowerPoint draws them.
     let mut square_ends = None;
-    if let Some(d) = &line.dash {
-        let pat: Vec<f64> = d.pattern().iter().map(|v| v * lw.max(0.75)).collect();
-        let pat = dash_with_caps(pat, cap, sw);
-        let pat = limit_dash_count(path, pat);
-        if !pat.is_empty() && pat.iter().all(|v| *v > 0.0) {
-            if cap == kurbo::Cap::Square {
-                sk = sk.with_caps(kurbo::Cap::Butt);
-                square_ends = Some(square_dash_ends(path, &pat, sw));
-            }
-            sk = sk.with_dashes(0.0, pat);
-        }
+    if let Some(pat) = dash_lengths(line, path, cap, lw, sw) {
+        (sk, square_ends) = dashed(sk, path, pat);
     }
     ctx.set_transform(m);
     match &line.fill {
@@ -68,6 +53,49 @@ pub(crate) fn stroke(
         return;
     }
     ctx.set_stroke(sk);
+    ctx.stroke_path(path);
+    if let Some(ends) = square_ends {
+        ctx.fill_path(&ends);
+    }
+}
+
+/// The dash and gap lengths of `line` along `path`, for a line `lw` wide drawn `drawn_width` wide;
+/// `None` for a solid line.
+fn dash_lengths(line: &Line, path: &BezPath, cap: kurbo::Cap, lw: f64, drawn_width: f64) -> Option<Vec<f64>> {
+    let pat = line.dash.as_ref()?.pattern().iter().map(|v| v * lw.max(0.75)).collect();
+    let pat = limit_dash_count(path, dash_with_caps(pat, cap, drawn_width));
+    (!pat.is_empty() && pat.iter().all(|v| *v > 0.0)).then_some(pat)
+}
+
+fn cap_of(line: &Line) -> kurbo::Cap {
+    use deckcraft_model::style::LineCap;
+    match line.cap.unwrap_or_default() {
+        LineCap::Flat => kurbo::Cap::Butt,
+        LineCap::Round => kurbo::Cap::Round,
+        LineCap::Square => kurbo::Cap::Square,
+    }
+}
+
+/// `stroke` with the dashes `pattern`, and what to fill besides it: square caps square off only the
+/// line's own two ends (where a dash is drawn), each dash itself ends flat, as PowerPoint draws them.
+fn dashed(stroke: kurbo::Stroke, path: &BezPath, pattern: Vec<f64>) -> (kurbo::Stroke, Option<BezPath>) {
+    if stroke.start_cap != kurbo::Cap::Square {
+        return (stroke.with_dashes(0.0, pattern), None);
+    }
+    let ends = square_dash_ends(path, &pattern, stroke.width);
+    (stroke.with_caps(kurbo::Cap::Butt).with_dashes(0.0, pattern), Some(ends))
+}
+
+/// Strokes a chart series' line, `lw` wide along `path`, in the paint that is set: round joins and
+/// ends, or the file's dashes and their caps.
+pub(crate) fn stroke_series(ctx: &mut RenderContext, line: Option<&Line>, path: &BezPath, lw: f64) {
+    let solid = kurbo::Stroke::new(lw).with_join(kurbo::Join::Round).with_caps(kurbo::Cap::Round);
+    let dashes = line.and_then(|line| Some((cap_of(line), dash_lengths(line, path, cap_of(line), lw, lw)?)));
+    let (stroke, square_ends) = match dashes {
+        Some((cap, pattern)) => dashed(solid.with_caps(cap), path, pattern),
+        None => (solid, None),
+    };
+    ctx.set_stroke(stroke);
     ctx.stroke_path(path);
     if let Some(ends) = square_ends {
         ctx.fill_path(&ends);
