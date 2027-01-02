@@ -18,6 +18,7 @@ pub use craft_pptx::MAX_TAG_BYTES;
 pub use xml::{Doc as XmlDoc, El as XmlEl, parse as parse_xml};
 
 use deckcraft_model::{Presentation, Shape, ShapeKind, defaults};
+use std::collections::HashSet;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PptxError {
@@ -691,11 +692,84 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let (p, lost, mut warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
     post_import_timing(bytes, &mut pres);
+    if pptx_has_active_x_controls(bytes) {
+        warnings.push("ActiveX controls are opened as pictures and won't remain interactive when saved".into());
+    }
     Ok((pres, missing, warnings))
+}
+
+/// ActiveX controls are represented by fallback pictures in the editable model. Inspect only
+/// slide XML parts, where the control elements live, so unrelated package text and media do not
+/// trigger a warning.
+fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
+    let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
+        return false;
+    };
+    let root_rels = pkg.rels("").unwrap_or_default();
+    let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+    let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else {
+        return false;
+    };
+    let Ok(mut pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else {
+        return false;
+    };
+    let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+    craft_drawingml::xmlx::resolve_mc_keeping(&mut pres_el, &|ac| {
+        ac.children(craft_xml::Local("Choice")).any(|choice| choice_has_model3d(choice, &pres_rels))
+    });
+    let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
+        return false;
+    };
+    let mut scanned_targets = HashSet::new();
+    for (index, entry) in list.children(craft_xml::Local("sldId")).enumerate() {
+        if index >= MAX_SLIDE_ENTRIES {
+            break;
+        }
+        let Some(slide) = entry.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
+            continue;
+        };
+        if !scanned_targets.insert(slide.to_owned()) {
+            continue;
+        }
+        let Ok(Some(raw)) = pkg.read_limited(slide, craft_pptx::MAX_XML_PART as u64) else {
+            continue;
+        };
+        let utf8 = craft_xml::to_utf8(&raw);
+        let slide_rels = pkg.rels(slide).unwrap_or_default();
+        if craft_drawingml::xmlx::parse(&utf8).is_ok_and(|mut root| {
+            // Match the provider's model3d exception, then resolve the same Choice/Fallback
+            // branch so only controls in the branch the importer selects trigger a warning.
+            craft_drawingml::xmlx::resolve_mc_keeping(&mut root, &|ac| {
+                ac.children(craft_xml::Local("Choice")).any(|choice| choice_has_model3d(choice, &slide_rels))
+            });
+            root.child(craft_xml::Local("cSld"))
+                .and_then(|slide| slide.child(craft_xml::Local("controls")))
+                .is_some_and(|controls| controls.children(craft_xml::Local("control")).next().is_some())
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn choice_has_model3d(choice: &craft_xml::El, rels: &craft_opc::Rels) -> bool {
+    fn contains_model(el: &craft_xml::El, rels: &craft_opc::Rels, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        if el.is(craft_xml::Local("contentPart"))
+            && let Some(id) = el.attr_local("r:id").filter(|id| !id.is_empty())
+            && rels.by_id(id).is_some_and(|rel| !rel.external && (rel.kind() == "model3d" || rel.target.to_ascii_lowercase().ends_with(".glb")))
+        {
+            return true;
+        }
+        el.elements().any(|child| contains_model(child, rels, depth + 1))
+    }
+    contains_model(choice, rels, 0)
 }
 
 /// [`import`] with a lower presentation-wide chart point budget, so tests reach the over-budget

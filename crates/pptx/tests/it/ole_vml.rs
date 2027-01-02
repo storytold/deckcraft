@@ -279,6 +279,161 @@ fn activex_controls_show_their_pictures() {
 }
 
 #[test]
+fn import_report_warns_for_active_x_fallback_pictures_only() {
+    let fallback_only = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("slide XML").replace("<p:control name=\"NoPicture\" r:id=\"rIdY\"/>", "");
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let slide = package_part(&fallback_only, "ppt/slides/slide1.xml");
+    assert!(slide.contains("<mc:AlternateContent"));
+    assert!(slide.contains("<mc:Fallback>"));
+    assert!(!slide.contains("NoPicture"));
+    let (_, _, warnings) = deckcraft_pptx::import_report(&fallback_only).expect("import ActiveX fallback deck");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls") && warning.contains("pictures")));
+
+    let direct = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("slide XML").replace(CONTROLS, "<p:controls><p:control name=\"Direct\"/></p:controls>");
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    assert!(!package_part(&direct, "ppt/slides/slide1.xml").contains("AlternateContent"));
+    let (_, _, warnings) = deckcraft_pptx::import_report(&direct).expect("import direct ActiveX deck");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
+    let model3d_choice = rewrite_package(&fallback_only, |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("slide XML").replacen(
+                "<p:control spid=\"1137\" name=\"CheckBox1\" r:id=\"rIdX\" imgW=\"1933560\" imgH=\"514440\"/>",
+                "<p:contentPart r:id=\"rIdModel\"/>",
+                1,
+            );
+            (name.into(), xml.into_bytes())
+        } else if name == "ppt/slides/_rels/slide1.xml.rels" {
+            let xml = String::from_utf8(data).expect("slide relationships").replace(
+                "</Relationships>",
+                "<Relationship Id=\"rIdModel\" Type=\"http://schemas.microsoft.com/office/2017/06/relationships/model3d\" Target=\"../media/model.glb\"/></Relationships>",
+            );
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&model3d_choice).expect("import model3d choice");
+    assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
+    let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
+    let (_, _, warnings) = deckcraft_pptx::import_report(&ordinary).expect("import ordinary deck");
+    assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
+fn package_part(bytes: &[u8], name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip package");
+    let mut file = archive.by_name(name).expect("package part");
+    let mut content = String::new();
+    file.read_to_string(&mut content).expect("read package part");
+    content
+}
+
+#[test]
+fn import_warning_follows_presentation_slide_relationships() {
+    let active_x = deck();
+    let renamed = rewrite_package(&active_x, |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            ("ppt/slides/custom-name.xml".into(), data)
+        } else if name == "ppt/_rels/presentation.xml.rels" {
+            (name.into(), String::from_utf8(data).unwrap().replace("slides/slide1.xml", "slides/custom-name.xml").into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&renamed).expect("import renamed slide");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
+    let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
+    let orphaned = rewrite_package(&ordinary, |name, data| (name.into(), data));
+    let orphaned = add_package_part(&orphaned, "ppt/slides/orphan.xml", b"<p:sld><p:cSld><p:controls><p:control/></p:controls></p:cSld></p:sld>");
+    let (_, _, warnings) = deckcraft_pptx::import_report(&orphaned).expect("import orphan control part");
+    assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
+#[test]
+fn import_warning_resolves_fallback_presentation_slide_list_and_duplicate_targets() {
+    let fallback_slides = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/presentation.xml" {
+            let xml = String::from_utf8(data).expect("presentation XML");
+            let xml = xml
+                .replacen("</p:sldIdLst>", "</p:sldIdLst></mc:Fallback></mc:AlternateContent>", 1)
+                .replacen(
+                    "<p:sldIdLst>",
+                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:p17=\"urn:deckcraft:test\"><mc:Choice Requires=\"p17\"></mc:Choice><mc:Fallback><p:sldIdLst>",
+                    1,
+                );
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let presentation = package_part(&fallback_slides, "ppt/presentation.xml");
+    assert!(presentation.contains("<mc:Fallback><p:sldIdLst>"));
+    let (_, _, warnings) = deckcraft_pptx::import_report(&fallback_slides).expect("import fallback slide list");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
+    let duplicate_target = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/presentation.xml" {
+            let xml = String::from_utf8(data).expect("presentation XML");
+            let start = xml.find("<p:sldId ").expect("slide ID");
+            let end = xml[start..].find("/>").expect("slide ID end") + start + 2;
+            let entry = &xml[start..end];
+            let id_start = entry.find("id=\"").expect("slide ID attribute") + 4;
+            let id_end = entry[id_start..].find('"').expect("slide ID value end") + id_start;
+            let next_id = entry[id_start..id_end].parse::<u32>().expect("numeric slide ID") + 1;
+            let entry = format!("{}{}{}", &entry[..id_start], next_id, &entry[id_end..]);
+            (name.into(), format!("{}{}{}", &xml[..end], entry, &xml[end..]).into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&duplicate_target).expect("import duplicate slide target");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
+fn rewrite_package(bytes: &[u8], mut rewrite: impl FnMut(&str, Vec<u8>) -> (String, Vec<u8>)) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip input");
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).expect("entry");
+        let mut data = vec![];
+        file.read_to_end(&mut data).expect("read entry");
+        let (name, data) = rewrite(file.name(), data);
+        output.start_file(name, zip::write::SimpleFileOptions::default()).expect("start entry");
+        output.write_all(&data).expect("write entry");
+    }
+    output.finish().expect("finish zip").into_inner()
+}
+
+fn add_package_part(bytes: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip input");
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).expect("entry");
+        let mut content = vec![];
+        file.read_to_end(&mut content).expect("read entry");
+        output.start_file(file.name(), zip::write::SimpleFileOptions::default()).expect("start entry");
+        output.write_all(&content).expect("write entry");
+    }
+    output.start_file(name, zip::write::SimpleFileOptions::default()).expect("start orphan");
+    output.write_all(data).expect("write orphan");
+    output.finish().expect("finish zip").into_inner()
+}
+
+#[test]
 fn many_objects_sharing_one_vml_drawing_each_get_their_preview() {
     // 200 frames look up the same drawing (it is parsed once); every other one names a shape id
     // the drawing doesn't have.
