@@ -1,6 +1,6 @@
 use super::keys::{color_image_png, paste_image_pixels};
 use super::{SlideApp, Value, json};
-use craft::platform::clipboard::HTML;
+use craft::platform::clipboard::{HTML, PNG};
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
@@ -53,7 +53,7 @@ impl SlideApp {
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let command = if cut { "edit.cut" } else { "edit.copy" };
-        if let Ok(reply) = self.run(command, json!({})) {
+        if let Ok(reply) = self.run(command, json!({"picture": true})) {
             self.offer_clipboard(ctx, &reply);
         }
     }
@@ -62,24 +62,40 @@ impl SlideApp {
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if self.session.clipboard.slides.is_empty()
+        // Copied shapes go out as a picture first, so a chat or a web editor pastes what was copied; a
+        // host that can't hold a picture beside text keeps the text and HTML alone.
+        let picture = reply.get("png").and_then(Value::as_str).and_then(deckcraft_engine::cmd::base64_decode);
+        let mut items: Vec<ClipItem> = picture.into_iter().map(|png| ClipItem::custom(PNG, png)).collect();
+        if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
         {
-            vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
+            items.extend([ClipItem::Html(html.into()), ClipItem::Text(text.into())]);
         } else if !text.is_empty() {
-            vec![ClipItem::Text(text.into())]
-        } else {
+            items.push(ClipItem::Text(text.into()));
+        }
+        if items.is_empty() {
             return;
-        };
+        }
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
         }
+    }
+
+    /// Whether the picture on the clipboard is the one DeckCraft offered with its own copy of shapes. It
+    /// then stands for what DeckCraft copied last: those shapes, or slides copied since with nothing to
+    /// offer in their place. Looks the PNG up among the offered formats: not every host answers a query for it.
+    fn holds_own_picture(&self, clipboard: &ClipboardHandle) -> bool {
+        let copied = &self.session.clipboard;
+        (!copied.shapes.is_empty() || !copied.slides.is_empty()) && clipboard.formats().iter().any(|mime| mime == PNG) && clipboard.holds_ours()
     }
 
     /// Pastes this event's content, or reads the installed clipboard for a bare paste chord.
     pub(crate) fn paste(&mut self, ctx: &egui::Context, pasted: Option<ClipContent>) {
         let result = (|| -> Result<(), String> {
             let clipboard = ClipboardHandle::of(ctx);
+            if self.holds_own_picture(&clipboard) {
+                return self.run("edit.paste", json!({})).map(|_| ());
+            }
             let pasted = pasted.unwrap_or_default();
             if let Some(image) = pasted.image {
                 return self.paste_picture(&image);
@@ -129,13 +145,16 @@ impl SlideApp {
     pub(crate) fn paste_text(&mut self, ctx: &egui::Context) {
         let result = (|| -> Result<(), String> {
             // The text last copied inside DeckCraft stands in for a host that has no readable system clipboard
-            // (the web app) and for DeckCraft's own sentinel, never for a picture or HTML the user copied elsewhere.
+            // (the web app), for DeckCraft's own sentinel and for its own copy where the host kept only the picture,
+            // never for a picture or HTML the user copied elsewhere.
             let clipboard = ClipboardHandle::of(ctx);
             let system = clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty());
             let text = match system {
                 Some(text) if text != "\u{2060}" => text,
                 Some(_) => self.session.clipboard.plain.clone(),
-                None if clipboard.formats().iter().all(|mime| mime.starts_with("text/plain")) => self.session.clipboard.plain.clone(),
+                None if self.holds_own_picture(&clipboard) || clipboard.formats().iter().all(|mime| mime.starts_with("text/plain")) => {
+                    self.session.clipboard.plain.clone()
+                }
                 None => String::new(),
             };
             if text.is_empty() {
