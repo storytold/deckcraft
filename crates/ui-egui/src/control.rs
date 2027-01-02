@@ -1020,21 +1020,34 @@ fn settling_command(id: &str, params: &Value) -> bool {
 }
 
 fn settle_before_command(app: &mut SlideApp, target: &PreflightTarget) -> Result<(), String> {
-    check_pending_take_save(app, target.uid, target.format.as_deref())?;
+    check_pending_take_save(app, target.uid, target.path.as_deref(), target.is_export, target.format.as_deref())?;
     app.commit_take_before_save(target.uid)
 }
 
-pub(crate) fn check_pending_take_save(app: &SlideApp, target: Option<u64>, format: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_pending_take_save(app: &SlideApp, target: Option<u64>, path: Option<&str>, is_export: bool, format: Option<&str>) -> Result<(), String> {
     let Some(owner) = staged_take_owner(app) else { return Ok(()) };
     if target == Some(owner) && app.document_save_pending(owner) {
         return Err("A save of this presentation is still waiting".into());
     }
-    // A staged take may only settle when the inherited save path can actually receive the
-    // requested format; otherwise the engine rejects the save after the take is committed.
-    if target == Some(owner)
+    if target != Some(owner) { return Ok(()); }
+    // A staged take may only settle when the destination can actually receive the requested
+    // format; otherwise the engine rejects the save/export after the take is committed.
+    let resolved = path.or_else(|| app.session.documents().iter().find(|d| d.uid == owner).and_then(|d| d.path.as_deref()));
+    if is_export {
+        // Export paths are validated by the export scanner; an inherited path is not a
+        // save destination, so do not reject valid exports here.
+        return Ok(());
+    }
+    if let Some(p) = resolved
+        && deckcraft_engine::cmd::file::check_save_target(p, format).is_err()
+    {
+        return Err("Finish or discard the recording before Save As".into());
+    }
+    // Pathless saves keep the inherited-path guard.
+    if path.is_none()
         && let Some(doc) = app.session.documents().iter().find(|d| d.uid == owner)
-        && let Some(path) = doc.path.as_deref()
-        && deckcraft_engine::cmd::file::check_save_target(path, format).is_err()
+        && let Some(p) = doc.path.as_deref()
+        && deckcraft_engine::cmd::file::check_save_target(p, format).is_err()
     {
         return Err("Finish or discard the recording before Save As".into());
     }
@@ -1074,6 +1087,8 @@ struct PreflightTarget {
     write_error: Option<String>,
     settle_take: bool,
     format: Option<String>,
+    path: Option<String>,
+    is_export: bool,
 }
 
 pub(crate) fn valid_batch_commands(commands: &[Value]) -> bool {
@@ -1523,7 +1538,7 @@ fn collect_serializing_targets(
             WriteCheck { page_route: !in_batch && id == "file.save", require_destination: true },
         );
         let resolved = write_error.is_none();
-        out.push(PreflightTarget { uid, write_error, settle_take, format: params.get("format").and_then(Value::as_str).map(str::to_owned) });
+        out.push(PreflightTarget { uid, write_error, settle_take, format: params.get("format").and_then(Value::as_str).map(str::to_owned), path: params.get("path").and_then(Value::as_str).map(str::to_owned), is_export: id == "file.export" });
         // A save that resolved a destination moves the document there.
         if resolved
             && matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate")
