@@ -37,7 +37,7 @@ pub(crate) fn stroke(
     if let Some(d) = &line.dash {
         let pat: Vec<f64> = d.pattern().iter().map(|v| v * lw.max(0.75)).collect();
         let pat = dash_with_caps(pat, cap, sw);
-        let pat = limit_dash_count(path, pat);
+        let (pat, _) = limit_dash_count(path, pat);
         if !pat.is_empty() && pat.iter().all(|v| *v > 0.0) {
             if cap == kurbo::Cap::Square {
                 sk = sk.with_caps(kurbo::Cap::Butt);
@@ -184,23 +184,23 @@ pub(crate) fn dash_with_caps(mut pat: Vec<f64>, cap: kurbo::Cap, width: f64) -> 
 /// pattern is scaled up evenly, which looks the same: the dashes are far below a pixel by then.
 pub(crate) const MAX_DASHES: f64 = 20_000.0;
 
-pub(crate) fn limit_dash_count(path: &BezPath, pat: Vec<f64>) -> Vec<f64> {
+pub(crate) fn limit_dash_count(path: &BezPath, pat: Vec<f64>) -> (Vec<f64>, bool) {
     use kurbo::ParamCurveArclen;
     let period: f64 = pat.iter().sum();
     if !(period.is_finite() && period > 0.0) {
-        return pat;
+        return (pat, false);
     }
     let len: f64 = path.segments().map(|s| s.arclen(1e-2)).sum();
     // Every dash of the pattern counts, not each repeat of it: a custom pattern can hold many.
     let dashes = len / period * pat.len().div_ceil(2) as f64;
     if !len.is_finite() {
-        return vec![];
+        return (vec![], true);
     }
     if dashes <= MAX_DASHES {
-        return pat;
+        return (pat, false);
     }
     let k = dashes / MAX_DASHES;
-    pat.into_iter().map(|v| v * k).collect()
+    (pat.into_iter().map(|v| v * k).collect(), true)
 }
 
 fn end_points(path: &BezPath) -> Option<((Point, Point), (Point, Point))> {

@@ -27,8 +27,8 @@ format plus PPTX), scriptable by agents (CLI, JSON control channel, MCP), and av
 | Audience | Ready | Opus 5.5 agent hours to ~95% | Work that dominates |
 |---|---:|---|---|
 | Full target (ready for real work) | ~55% | 340–600 (~60% parallelizes: ~120–210 h wall clock with 3–4 agents) | Feature depth across all 20 areas, legacy `.ppt`/`.odp` and video export, localization in 11+ languages, GPU raster and hardware decode, AI features |
-| Mainstream practitioner | ~53% | 150–250 (~50% parallelizes: ~70–120 h with 3 agents) | `.pptx` exchange (real-deck corpus, round-trip losses, EMF/SVG, embedded fonts) 45–75 h; depth in charts, animations, pictures, text, presenting, print/vector PDF 70–110 h; interaction (menu bar, Format Shape pane, font faces, dialogs) 25–40 h; stability 10–20 h |
-| Essentials user | ~62% | 50–90 (~40% parallelizes: ~30–55 h with 2–3 agents) | Opening received decks (corpus subset, EMF, SVG icons) 25–45 h; Windows launch fallback and Close prompt 6–12 h; font faces, Tab, paste, print, show navigation 12–20 h; start screen, menu bar, palette 6–10 h |
+| Mainstream practitioner | ~53% | 150–250 (~50% parallelizes: ~70–120 h with 3 agents) | `.pptx` exchange (real-deck corpus, round-trip losses, EMF, embedded fonts) 45–75 h; depth in charts, animations, pictures, text, presenting, print/vector PDF 70–110 h; interaction (menu bar, Format Shape pane, font faces, dialogs) 25–40 h; stability 10–20 h |
+| Essentials user | ~62% | 50–90 (~40% parallelizes: ~30–55 h with 2–3 agents) | Opening received decks (corpus subset, EMF, SVG pictures) 25–45 h; Windows launch fallback and Close prompt 6–12 h; font faces, Tab, paste, print, show navigation 12–20 h; start screen, menu bar, palette 6–10 h |
 
 Calibration is the same as for the full number (see [docs/target-app-parity.md](docs/target-app-parity.md#calibration-how-the-hours-were-derived)): a fix is 0.5–1 h, a checklist row to PowerPoint depth 2–4 h, a subsystem 6–35 h. The sets are nested, so essentials ≤ mainstream ≤ full. The full number is an additive weighted sum over the dimension table; only mainstream and essentials use multiplicative discounts.
 
@@ -37,7 +37,7 @@ Calibration is the same as for the full number (see [docs/target-app-parity.md](
 `.pptx`, present, add tables and charts, share as PDF, review. Core workflows work end to end (build a deck, open and save `.pptx`, present with
 transitions, animations, media and presenter view, export PDF), but depth, fidelity and polish
 have known gaps, and PPTX has never been tested on a corpus of real decks. Beta needs ~75% ready
-and no blocking gap in `.pptx`: the real-deck corpus, SVG pictures,
+and no blocking gap in `.pptx`: the real-deck corpus,
 the startup-crash bugs (#40, #59), image paste on Windows (#763), and the beta list in
 [docs/roadmap.md](docs/roadmap.md). (The UI Close prompt #60, comment threads #70, media playback
 options #74, and EMF/WMF/EMF+ rendering are already implemented.)
@@ -73,7 +73,7 @@ options #74, and EMF/WMF/EMF+ rendering are already implemented.)
 | Tables | 97% | ~75% | 3–6 | [checklist](docs/parity-checklist.md) |
 | Charts | 65% | ~45% | 12–20 | [gaps](docs/gaps.md#charts-data-grid-elements-and-the-newer-chart-types) |
 | Diagram | 50% | ~35% | 8–14 | [gaps](docs/gaps.md#diagram-editing-is-shallow) |
-| Pictures | 59% | ~45% | 12–20 | [file formats](docs/file-format-parity.md) |
+| Pictures | 63% | ~45% | 12–20 | [file formats](docs/file-format-parity.md) |
 | Media | 62% | ~60% | 8–14 | [file formats](docs/file-format-parity.md) |
 | Transitions | 100% | ~80% | 4–8 | [animation-parity](docs/animation-parity.md) |
 | Animations | 85% | ~65% | 10–16 | [animation-parity](docs/animation-parity.md) |
@@ -116,7 +116,7 @@ Ranked; detail and the full beta plan in [docs/roadmap.md](docs/roadmap.md).
    shows, rotated groups, inherited placeholders, text effects and body layout, theme effects,
    fills, bevels, connectors, tables, charts, animations, media (including playback options), sections, masters, 3-D models,
    animation bounce end, and EMF/WMF/EMF+ pictures. Still open: a corpus of real decks,
-   MicroType Express font subsets, and SVG. 36–64 h.
+   MicroType Express font subsets. 36–64 h.
 3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French and Spanish have shipped). 10–17 h.
 4. **Output:** vector PDF. 5–8 h. (Native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306.)
 5. **Depth that users hit:** font weights (#69), chart data and elements, Animation Pane timeline,

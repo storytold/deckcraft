@@ -326,7 +326,7 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
         if !ct.starts_with("image/") {
             return Err(bad("insert.photoAlbum", format!("{name} is not a picture")));
         }
-        if ct != "image/svg+xml" && deckcraft_render::decode_image(&bytes).is_none() {
+        if !crate::cmd::picture_readable(&bytes) {
             return Err(bad("insert.photoAlbum", format!("{name}: the picture can't be read")));
         }
         let (px_w, px_h) = image_px(&bytes);
@@ -343,6 +343,7 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
     Ok(items)
 }
 
+/// The picture's own size in pixels, which sets its place in the album.
 fn image_px(bytes: &[u8]) -> (f64, f64) {
     // A metafile's frame gives its aspect; the raster reader can't size it.
     if craft_metafile::is_metafile(bytes)
@@ -351,13 +352,7 @@ fn image_px(bytes: &[u8]) -> (f64, f64) {
     {
         return (f64::from(pic.width), f64::from(pic.height));
     }
-    image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .map(|(w, h)| (w as f64, h as f64))
-        .filter(|(w, h)| *w > 0.0 && *h > 0.0)
-        .unwrap_or((4.0, 3.0))
+    deckcraft_render::natural_size(bytes).filter(|(w, h)| *w > 0.0 && *h > 0.0).unwrap_or((4.0, 3.0))
 }
 
 fn file_stem(name: &str) -> String {
@@ -822,6 +817,16 @@ mod seed_tests {
         assert!(s.execute("insert.photoAlbum", &json!({"pictures": [{"name": "empty.svg", "data": ""}]})).is_err());
         assert!(Arc::ptr_eq(&s.active().unwrap().doc, &before));
         assert!(s.active().unwrap().history.undo.is_empty());
+    }
+
+    #[test]
+    fn a_size_refused_svg_still_joins_an_album() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+        let mut s = Session::with_new();
+        let r = s
+            .execute("insert.photoAlbum", &json!({"pictures": [{"name": "degraded.svg", "data": crate::cmd::base64_encode(svg)}], "layout": "1"}))
+            .expect("the parser admits the SVG even when the default draw refuses");
+        assert_eq!(r["pictures"], 1);
     }
 
     #[test]

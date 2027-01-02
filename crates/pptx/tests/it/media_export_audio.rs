@@ -208,3 +208,24 @@ fn empty_linked_flac_stays_external_and_unreferenced_flac_is_omitted() {
     }
     assert!(!pkg.names().any(|part| part.ends_with(".flac") || part.ends_with(".wav")), "neither asset is embedded");
 }
+
+#[test]
+fn svg_aware_exports_convert_embedded_flac() {
+    let flac = stereo_flac(&[0x1000_0001, -3, 0, 5], &[-0x1000_0001, 2, 0, 7]);
+    let mut p = defaults::new_presentation(None);
+    let id = p.add_media("transition.flac", "audio/flac", flac).expect("transition FLAC");
+    set_transition_sound(&mut p, id);
+
+    let none = |_: &deckcraft_model::MediaItem| None;
+    for bytes in [
+        deckcraft_pptx::export_with(&p, &none).expect("export_with"),
+        deckcraft_pptx::export_as_with(&p, "pptx", &none).expect("export_as_with"),
+        deckcraft_pptx::export_as_with(&p, "potx", &none).expect("export as potx"),
+    ] {
+        let pkg = Package::open(&bytes, &craft_pptx::LIMITS).expect("package");
+        let target = transition_audio_target(&pkg);
+        assert!(target.ends_with(".wav"), "the FLAC sound converts on the rasterizer path: {target}");
+        assert_eq!(pkg.content_types().of(&target), Some("audio/wav"));
+        assert!(!pkg.names().any(|part| part.ends_with(".flac")), "FLAC must not be packaged");
+    }
+}

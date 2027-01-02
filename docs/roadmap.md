@@ -31,7 +31,7 @@ points and lead the beta plan.
    theme effects, fills, bevels, connectors, 3-D models, animation bounce end, and EMF/WMF/EMF+ pictures, and keeps notes-
    and handout-master text, paragraph defaults and action sounds. Still open: decks from outside
    this repo, relationship-bearing Diagram and OLE parts
-   (#1993), and SVG. 31–55 h.
+   (#1993). 27–47 h.
 3. **Review open PRs:** equations (#192) and browser print (#66). (Former items `#55`, `#68`→`#432`, `#80`, and `#34` are closed or merged.) 4–8 h.
 
 ## Plan to beta (110–197 h; ~37–66 h wall clock with 3–4 agents)
@@ -43,7 +43,7 @@ Beta means ~75% ready for real work and opening and saving PowerPoint's `.pptx` 
 | 1 | Stability: #40/#59, soak and fuzz the editor | 10–20 | Stability 60 → 85% |
 | 2 | PPTX real-deck corpus and fixes | 20–35 | File formats 58 → 75% |
 | 3 | `.potx`/`.ppsx`/`.pptm` content types, MicroType embedded-font subsets | 8–15 | File formats → 80% |
-| 4 | SVG pictures | 8–14 | File formats, Pictures |
+| 4 | SVG filters and masks (clip paths and plain patterns are mapped; display rasterizes) | 6–10 | File formats, Pictures |
 | 5 | Vector PDF (native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306) | 5–8 | File formats, Files |
 | 6 | Localization: zh-Hant, ru, zh-Hans, ja (with IME); `en`, `de`, `fr`, `es` are shipped via `craft-i18n` | 25–44 | Localization 21 → ~40% |
 | 7 | Font weights (#69), image paste on Windows (#763) | 6–11 | Features |
@@ -78,13 +78,13 @@ From the local execution plan (`plan/execution-plan.md`, gitignored). Status as 
 | M2 | PPTX import/export | done for generated decks | real-deck corpus, round-trip losses |
 | M3 | Shapes complete | mostly | edit points, Format Shape pane depth, bevel/3-D |
 | M4 | Design | mostly | Notes/Handout masters, variants, Designer |
-| M5 | Pictures and media | mostly | SVG/EMF, remove background, compress, icons, WMA/WMV |
+| M5 | Pictures and media | mostly | SVG filters/masks, EMF leftovers, remove background, compress, icons, WMA/WMV |
 | M6 | Transitions and animations | mostly | Animation Pane timeline, remaining effects, transition sounds |
 | M7 | Slide show | mostly | second-display placement, laser, record |
 | M8 | Tables and charts | partly | chart data grid, elements, chartex types, draw table |
 | M9 | Diagram, equations, Decorative Text | partly | Diagram layouts and PowerPoint-diagram fidelity, equations (PR #192); the text pane, warp gallery and warp handles are in |
 | M10 | Views | done | Arrange All (grid options and New Window are in) |
-| M11 | Output | partly | vector PDF, SVG, GIF, MP4, native OS print (Post-Beta; `File › Print` PDF flow covers Beta, #3306) |
+| M11 | Output | partly | vector PDF, GIF, MP4, native OS print (Post-Beta; `File › Print` PDF flow covers Beta, #3306) |
 | M12 | Review | partly | dictionaries, AutoCorrect, find/replace dialog, compare |
 | M13 | Automation and CLI parity | done | |
 | M14 | 1.0 polish and release | partly | i18n, native menu bar, signed releases done (v0.21.0) |

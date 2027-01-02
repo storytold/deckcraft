@@ -189,10 +189,6 @@ pub fn circle_gradient(focus: [f64; 4], bounds: Rect, tile: Rect) -> peniko::Gra
 /// GIF shows its frame at `gif_time` seconds. Returns false when the picture is missing or can't
 /// be decoded (a placeholder box is drawn instead).
 pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, bounds: Rect, m: Affine, gif_time: Option<f64>) -> bool {
-    let Some(item) = pres.media(pf.media) else {
-        missing(ctx, bounds);
-        return false;
-    };
     let px_scale = crate::scale_of(m);
     let dest = match &pf.mode {
         PictureMode::Stretch { fill_rect } => {
@@ -210,8 +206,18 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
     // Decode for the whole image's size on screen, not the box's: a cropped picture shows only part
     // of it, magnified (#762).
     let want = (dest.width().abs().max(dest.height().abs()) * px_scale).max(1.0);
-    let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
-    let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {
+    // Prefer the vector original when one is attached; fall back to the raster media if it cannot
+    // be decoded, so a dual-media picture always draws.
+    let mut picked = None;
+    for id in pf.svg.filter(|id| *id != pf.media).into_iter().chain(std::iter::once(pf.media)) {
+        let Some(item) = pres.media(id) else { continue };
+        let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
+        if let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) {
+            picked = Some((item, pm));
+            break;
+        }
+    }
+    let Some((item, pm)) = picked else {
         missing(ctx, bounds);
         return false;
     };

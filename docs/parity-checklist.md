@@ -2,7 +2,9 @@
 
 > **Generated:** 2026-12-26 (summary by `cargo xtask parity`; updated for DeckCraft `v0.21.0` and PowerPoint for Mac `16.118` offline rows) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
-> **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
+> **Last updated:** 2026-12-29 · SVG pictures read through the shared `craft-svg` crate and saved with a complete PNG fallback; Pictures 59% → 63%, weighted breadth unchanged.
+>
+> **Previously (2026-12-26):** DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
 
 The summary between `<!-- SUMMARY -->
 **Weighted breadth parity: 84%** over 197 features.
@@ -10,7 +12,7 @@ The summary between `<!-- SUMMARY -->
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
-| P1 | 66 | 45 | 18 | 3 | 82% |
+| P1 | 66 | 45 | 19 | 2 | 83% |
 | P2 | 59 | 19 | 28 | 12 | 56% |
 
 | Area | Parity |
@@ -27,7 +29,7 @@ The summary between `<!-- SUMMARY -->
 | Tables | 97% |
 | Charts | 65% |
 | Diagram | 50% |
-| Pictures | 59% |
+| Pictures | 63% |
 | Media | 62% |
 | Transitions | 100% |
 | Animations | 85% |
@@ -186,7 +188,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Diagram | Text pane and layout switching | P2 | P |
 | Pictures | Insert picture (PNG, JPEG, GIF, WebP, BMP, TIFF) | P0 | D |
 | Pictures | Standalone EMF/WMF pictures (engine and drag-drop work; open-dialog filter omits `.emf`/`.wmf`) | P2 | P |
-| Pictures | SVG pictures | P1 | M |
+| Pictures | SVG pictures (read through the shared `craft-svg` crate, which runs usvg: paths, shapes, groups, `use`, nested `svg`, text as glyph outlines, markers, gradient ramps; the vector mapping keeps single-shape clip paths and plain pattern fills, and `paint::picture` rasterizes the mapped SVG for display into a bitmap capped at 8192 px; multi-shape clip paths, nested patterns and over-budget patterns, filters and masks are composed by the shared bounded resvg draw at display size, and if that draw is refused the picture falls back to the vector mapping, which may omit those effects; a PNG fallback is saved beside the vector when the engine exports through its renderer and that render is complete (a degraded preview is not written as a fallback)) | P1 | P |
 | Pictures | Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232) | P0 | P |
 | Pictures | Numeric crop offsets & Reset Aspect Ratio (Format Picture pane) | P2 | M |
 | Pictures | Corrections, colour, transparency (recolor, Set Transparent Color, and transparency sliders done; sharpen/soften and colour temperature pending) | P1 | P |
@@ -248,6 +250,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-29 | minor | SVG pictures read through the shared `craft-svg` crate (usvg behind its preflight); displayed as a capped bitmap with shared-rasterizer fallback; row Missing → Partial, Pictures 59 → 63%, weighted breadth unchanged |
 | 2026-12-26 | minor | DeckCraft `v0.21.0` & PowerPoint `16.118` refresh: added EN/DE/FR/ES UI row, standalone EMF/WMF (`P`), MOV export (`M`), offline closed captions (`M`), Reading Order Pane (`M`), numeric crop offsets (`M`); reconciled `Handout and Notes masters` (`D`), `Print`/`Equations`/`Remove background` (`P`); renamed `SmartArt`/`WordArt` display labels to `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated transparency note |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
