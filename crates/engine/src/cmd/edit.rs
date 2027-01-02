@@ -132,6 +132,24 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
     detach_on_slide(&st.doc, &st.selection, &mut shapes);
     let mids = crate::media_refs::shapes_media(&shapes);
     let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
+    // Paste and paint in stacking order, including shapes selected inside groups.
+    if shapes.len() > 1 {
+        let mut order: HashMap<_, _> = shapes.iter().map(|sh| (sh.id, 0)).collect();
+        let mut selected_depth = None;
+        let mut index = 0;
+        deckcraft_model::walk(st.shapes(), &mut |sh, depth| {
+            // Keep a selected group and its selected members tied: reid maps connectors to the last copy.
+            selected_depth = selected_depth.filter(|&d| d < depth);
+            if let Some(rank) = order.get_mut(&sh.id) {
+                if selected_depth.is_none() {
+                    selected_depth = Some(depth);
+                    index += 1;
+                }
+                *rank = index;
+            }
+        });
+        shapes.sort_by_key(|sh| order.get(&sh.id).copied());
+    }
     let plain = shapes.iter().filter_map(|x| x.text.as_ref().map(|t| t.text())).collect::<Vec<_>>().join("\n");
     // The theme of what is being edited: a slide's or layout's colour map, else the master's.
     let source_theme = super::text::ctx_for(&st.doc, &st.selection).map(|ctx| crate::SourceTheme {
@@ -865,6 +883,42 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_shapes_keep_slide_order() {
+        let mut s = Session::with_new();
+        let [below, above] =
+            [100, 200].map(|width| s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, width, 50]})).unwrap()["id"].clone());
+        let before = s.doc().unwrap().shapes().len();
+        s.execute("edit.select", &json!({"ids": [above, below]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+
+        let [lower, upper] = &s.doc().unwrap().shapes()[before..] else { panic!("missing pasted shapes") };
+        assert!(lower.xfrm.unwrap().w < upper.xfrm.unwrap().w, "the wider rectangle should still be on top");
+    }
+
+    #[test]
+    fn copying_a_group_and_its_member_keeps_the_connector_on_the_last_copy() {
+        for member_first in [true, false] {
+            let mut s = Session::with_new();
+            let [a, b, c] =
+                [10, 100, 200].map(|x| s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 10, 50, 50]})).unwrap()["id"].clone());
+            let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].clone();
+            let line = s.execute("shape.connect", &json!({"from": c, "to": a})).unwrap()["id"].clone();
+            let pair = if member_first { [a, group] } else { [group, a] };
+            s.execute("edit.select", &json!({"ids": [pair[0], pair[1], c, line]})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            let before = s.doc().unwrap().shapes().len();
+            s.execute("edit.paste", &json!({})).unwrap();
+
+            let [first, second, _, connector] = &s.doc().unwrap().shapes()[before..] else { panic!("missing pasted shapes") };
+            let (group, member) = if first.children().is_empty() { (second, first) } else { (first, second) };
+            let target = if member_first { group.children()[0].id } else { member.id };
+            let deckcraft_model::ShapeKind::Connector { end: Some((id, _)), .. } = connector.kind else { panic!("detached connector") };
+            assert_eq!(id, target);
+        }
+    }
 
     #[test]
     fn pasted_slides_keep_comments_attached_to_their_copied_shapes() {
