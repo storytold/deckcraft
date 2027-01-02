@@ -1442,7 +1442,7 @@ fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
     Some(line_from(craft_drawingml::read::line(&mut craft_drawingml::part::NoSource, ln)))
 }
 
-fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
+pub(crate) fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     let mut out = dm_chart::Chart {
         kind: chart_type_from(c.kind),
         title: c.title,
