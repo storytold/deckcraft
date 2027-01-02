@@ -155,6 +155,21 @@ group/ungroup, bold/italic/underline, alignment, font size, list levels, Format 
 dialog (Cmd+T), show from start/current, view switching. Not yet: Cmd+F Find opening a find bar on the slide, Option+drag
 precision without snapping, F6 pane cycling, ribbon KeyTips (Windows).
 
+Cut/Copy shortcuts scope slides only when the slide list has the keyboard and the editing target
+is presentation slides, never a master or layout. Ribbon Cut/Copy keep a slide-only selection's
+explicit scope after clicking the ribbon. Plain Delete removes selected slides when the slide
+list is focused and no text or shapes are selected; Backspace is unchanged. Engine callers must
+pass `{"scope":"slides"}` explicitly for slide Cut/Copy/Delete: an unscoped call never falls back
+from an empty shape selection to deleting presentation slides (#1845).
+The shared collection command scopes now own these pane shortcuts and forward explicit slide
+parameters only for a nonempty slide-only selection; a focused list does not override shape/text
+selection. Plain Delete excludes every modifier, including Control on macOS. No legacy
+`slides_focused` flag or global empty-selection fallback is used.
+Empty Copy/Cut preserves both the internal object clipboard and the installed system clipboard.
+An unscoped Copy/Cut never infers slides from a retained slide selection after focus leaves
+the list, including bare native-menu and palette commands. Focused-list Delete also keeps shape
+editing and empty selections unscoped. Ribbon and slide-context-menu actions retain explicit scope.
+
 ### Text editing keys
 
 Observed black-box in PowerPoint for Windows (Microsoft 365, October 2026) on synthetic text, and
@@ -270,3 +285,4 @@ consistency is open (#73, #56).
 | 2026-10-12 | minor | Text editing keys: Ctrl+arrows, Ctrl+Backspace/Delete, Ctrl+Up/Down, Home/End on wrapped lines, Shift+F3, font size keys, as observed in PowerPoint for Windows (#268) |
 | 2026-10-11 | minor | Tab in text boxes keeps editing (#78) |
 | 2026-10-10 | major | Created: shell, panes and dialogs, direct manipulation, shortcuts and visual fidelity against PowerPoint 16.113 |
+| 2026-11-09 | trivial | Ribbon slide Cut/Copy and focused plain Delete use explicit slide scope; master/layout clipboard shortcuts never target presentation slides (#1845) |
