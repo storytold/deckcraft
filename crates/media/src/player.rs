@@ -1,9 +1,9 @@
 //! The playback mixer and clock.
 //!
-//! The UI host owns a [`Player`] and an optional [`AudioOut`] (cpal on desktop). Each playing
+//! The UI host owns a [`Player`] and an optional [`AudioOut`] (CPAL on desktop and web). Each playing
 //! media shape is a *voice* with its own clock (`position`, in media seconds), advanced by the
 //! audio callback as it pulls samples — so video frames synced to it stay in step with what is
-//! heard. Without an output device (web, CI, no sound card) [`Player::tick`] advances the clocks on
+//! heard. Without an output device (CI, no sound card) [`Player::tick`] advances the clocks on
 //! wall time instead, so playback, looping and video still work silently.
 //!
 //! Audio is decoded once per media item (on a worker thread where there are threads) and cached.

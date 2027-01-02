@@ -1142,6 +1142,8 @@ dependencies = [
  "coreaudio-rs",
  "dasp_sample",
  "futures",
+ "futures-channel",
+ "futures-util",
  "jni",
  "js-sys",
  "libc",
@@ -1159,6 +1161,8 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "portable-atomic",
  "pulseaudio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "windows",
  "windows-core",
@@ -2712,8 +2716,10 @@ dependencies = [
 name = "deckcraft-web"
 version = "0.20.0"
 dependencies = [
+ "cpal",
  "craft",
  "deckcraft-engine",
+ "deckcraft-media",
  "deckcraft-ui-egui",
  "eframe",
  "egui",

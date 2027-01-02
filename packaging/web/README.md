@@ -50,6 +50,19 @@ location /deckcraft/ {
 
 Local test: `python3 -m http.server 8765` inside the folder, then open http://localhost:8765/.
 
+## Slide show audio
+
+DeckCraft uses Web Audio for embedded audio and video. The player opens the
+audio device on first playback. For decks that start automatically, provide a
+way to start playback with a click or key press inside the app. Browsers can
+block sound until the user interacts with the page.
+
+To check playback, open a presentation with a short embedded WAV that has
+several distinct sounds. Start the slide show and click the clip. Listen for
+each sound as the playhead moves. Let the clip finish, wait a few seconds,
+then replay it and exit the show during playback. The clip should play again
+and go silent on exit.
+
 ## Embedding in a page (iframe)
 
 ```html
