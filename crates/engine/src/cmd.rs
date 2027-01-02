@@ -70,7 +70,7 @@ pub struct CommandInfo {
 }
 
 impl CommandSpec {
-    /// Holds because `Session::execute` skips the selection check when `id` or `ids` is given.
+    /// Holds because `Session::execute` skips the selection check when `id` or `ids` names a shape.
     pub fn acts_on(&self) -> Option<String> {
         let keys = param_keys(self.params).unwrap_or_default();
         let named = if keys.contains(&"ids") {
@@ -82,7 +82,8 @@ impl CommandSpec {
         };
         let reason = (self.enabled)(&Session::with_new()).err()?;
         Some(match (reason.as_str(), named) {
-            (SELECT_TEXT_OR_SHAPE, _) => "Acts on the selected text or shapes.".into(),
+            (SELECT_TEXT_OR_SHAPE, Some(n)) => format!("Acts on {n}, else on the selected text or shapes."),
+            (SELECT_TEXT_OR_SHAPE, None) => "Acts on the selected text or shapes.".into(),
             (NOTHING_SELECTED, Some(n)) => format!("Acts on {n}, else on the selected shapes."),
             (NOTHING_SELECTED, None) => "Acts on the selected shapes.".into(),
             (SELECT_TWO, Some(n)) => format!("Acts on two or more shapes: {n}, else the selected ones."),
