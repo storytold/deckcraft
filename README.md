@@ -259,6 +259,8 @@ Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename u
 
 RISC-V 64 (riscv64): `deckcraft-<ver>-linux-riscv64.tar.gz`, a tarball only (cross-compiled; needs glibc 2.39+, e.g. Ubuntu 24.04+).
 
+The AppImage also bundles the command-line tool: `./deckcraft-<ver>-linux-x86_64.AppImage --cli --help`, or `--cli mcp` to serve MCP on stdio. A leading `--cli` is removed and the other arguments, stdio and exit status pass through unchanged; CLI launches skip desktop integration. A symlink named `deckcraft-cli` to the AppImage also selects the CLI.
+
 **Flatpak updates.** Stable and Nightly Flatpaks do not self-update or start host update helpers.
 Use your software manager or run `flatpak update` outside the sandbox. For a standalone bundle
 without an update remote, install the newer bundle externally with
