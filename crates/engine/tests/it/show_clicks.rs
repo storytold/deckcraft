@@ -269,3 +269,25 @@ fn a_score_ring_goes_round() {
     }
     assert_eq!(showing(&show), vec![0]);
 }
+
+/// A shape whose action is "Play the shape's media" asks the show to play that shape's clip: the
+/// click carries the shape instead of doing nothing, and never navigates.
+#[test]
+fn a_play_media_action_click_asks_for_the_shapes_clip() {
+    let mut p = defaults::new_presentation(None);
+    start(&mut p);
+    let mut button = shape(&mut p, "Ding", "!", 100.0, 100.0, 200.0, 100.0);
+    button.click = Some(Hyperlink {
+        action: Action::PlayMedia,
+        tooltip: String::new(),
+        highlight_click: false,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    });
+    add_slide(&mut p, vec![button], vec![], false);
+    let mut show = Show::open(&p);
+    let id = show.pres.slides[show.state.slide].shapes[0].id;
+    assert_eq!(show.click("Ding"), Click::PlayMedia(id));
+    assert_eq!(show.state.slide, 0, "a media click never navigates");
+}

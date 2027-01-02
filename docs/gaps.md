@@ -1,6 +1,6 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** trivial (aligned native OS print dialog as Post-Beta with #3306; `File › Print` PDF flow covers Beta; native macOS menu bar remains a Beta blocker; implementation status unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-30 · **Change:** minor (a slide-show click on a shape whose action is "play sound" (`ppaction://media`) plays the shape's media; the interactive-decks entry stays open for `onStopAudio`/`begin` triggers, click boxes, and plain shapes whose sound the action carries; otherwise unchanged) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 Every known shortfall, one entry each, ranked by how much it stops someone who presents with
 PowerPoint from switching. This is the work list: pick from the top. Numbers are summarized in
@@ -203,16 +203,19 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
 
 ### Interactive decks: media-action links, audio-triggered effects and click boxes
 - **Evidence:** the slide show plays click-triggered animations, keeps each slide's state across
-  visits and ignores shapes an animation has hidden (`crates/anim/src/interact.rs`). Still open,
-  found by running three classroom game decks (Jeopardy-style boards, hide-and-reveal, score
-  counters): a click on a shape whose action is "play sound" (`ppaction://media`, 126 and 486
-  shapes in two decks) does nothing; triggers that start on `onStopAudio` or `begin` conditions are
-  not read as triggers; click boxes are the shape's bounding box (a hexagon's corners count).
-  Slide-show click targets now follow animated translations and scales, including text links.
+  visits and ignores shapes an animation has hidden (`crates/anim/src/interact.rs`). A click on a
+  shape whose action is "play sound" (`ppaction://media`) now plays the shape's own media,
+  restarting it when it already plays; a shape that is not itself a media shape still plays
+  nothing, so whether the classroom decks' such shapes carry their sound in the action needs a
+  craft-libs answer. Still open, found by running three classroom game decks (Jeopardy-style
+  boards, hide-and-reveal, score counters): triggers that start on `onStopAudio` or `begin`
+  conditions are not read as triggers; click boxes are the shape's bounding box (a hexagon's
+  corners count). Slide-show click targets now follow animated translations and scales, including
+  text links.
   Trigger sequences now keep their separate
   click steps on PPTX save, including paragraph builds (`crates/pptx/tests/it/trigger_steps.rs`).
-- **Impact:** games built around sound effects on buttons or audio-triggered effects do not play
-  as authored.
+- **Impact:** games built around audio-triggered effects, click boxes, or sound effects on shapes
+  that are not themselves media do not play as authored.
 - **Estimate:** 4–8 h.
 
 ### Notes and Handout masters
@@ -359,6 +362,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | minor | A slide-show click on a shape whose action is "play sound" (`ppaction://media`) plays the shape's media, restarting it when it already plays; the interactive-decks entry stays open for `onStopAudio`/`begin` triggers, click boxes, and plain shapes whose sound the action carries |
 | 2026-12-27 | trivial | Aligned native OS print dialog with #3306: Post-Beta (`File › Print` PDF flow covers Beta); cleared `B` on ranked row 5; native macOS menu bar remains a Beta blocker; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, narrowed `#101` to web font, noted `#1103` still open, clarified Print PDF flow vs native OS print, updated dialog count (41 keys / 40 distinct) and `Diagram` naming |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
