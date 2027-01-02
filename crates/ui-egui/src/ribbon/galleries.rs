@@ -530,8 +530,9 @@ fn layout_gallery_rows(room: f32) -> Option<u16> {
 /// Shows the slide layout gallery for a command. `below` is the height the caller's own items take under the gallery.
 pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, cmd: &str, below: f32) {
     use crate::thumb_source::{self, DeckThumbs, ThumbKey};
-    let Some(doc) = app.session.active().map(|active| active.doc.clone()) else { return };
-    let Some(master) = doc.masters.first() else { return };
+    let Some((doc, slide)) = app.session.active().map(|active| (active.doc.clone(), active.selection.slide)) else { return };
+    let master_index = deckcraft_engine::cmd::slide::master_of_slide(&doc, slide);
+    let Some(master) = doc.masters.get(master_index) else { return };
     let layouts = &master.layouts;
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
@@ -555,7 +556,7 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
             let name = &layouts[item.at].name;
             Tile::new(name.clone()).picture(
                 ThumbAspect::new(96, 54),
-                thumb_source::picture(name.clone(), ThumbKey::Layout { master: 0, layout: Some(item.at) }, &thumbs, &pictures),
+                thumb_source::picture(name.clone(), ThumbKey::Layout { master: master_index, layout: Some(item.at) }, &thumbs, &pictures),
             )
         });
     if let Some(layout) = activated(&out.response.events) {
