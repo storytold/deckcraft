@@ -3,6 +3,23 @@ use super::{SlideApp, Value, json};
 use craft::platform::clipboard::HTML;
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 
+const OBJECTS_MARKER_PREFIX: &str = "\u{2060}\u{2063}";
+
+#[derive(Clone)]
+struct CanvasPaste {
+    frame: u64,
+    document: u64,
+    editor: egui::Id,
+    content: ClipContent,
+}
+
+fn canvas_paste_id() -> egui::Id {
+    egui::Id::unique("deckcraft-canvas-paste")
+}
+
+fn is_objects_marker(text: &str) -> bool {
+    text == "\u{2060}" || text.starts_with(OBJECTS_MARKER_PREFIX)
+}
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
 /// text, or HTML that is a lone `<img>`. Then Ctrl+V pastes the picture, as PowerPoint does.
@@ -50,6 +67,30 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
+    /// Bind a textless clipboard offer to this copy, never to an older or foreign object.
+    fn system_clipboard_text(&mut self, text: &str) -> String {
+        self.objects_marker = None;
+        if !text.is_empty() {
+            return text.to_owned();
+        }
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_COPY: AtomicU64 = AtomicU64::new(0);
+        let mut hash = std::collections::hash_map::RandomState::new().build_hasher();
+        hash.write_u64(deckcraft_engine::recovery::instance_id());
+        hash.write_u64(NEXT_COPY.fetch_add(1, Ordering::Relaxed));
+        let identity = hash.finish();
+        let mut marker = String::with_capacity(OBJECTS_MARKER_PREFIX.len() + 16 * 3);
+        marker.push_str(OBJECTS_MARKER_PREFIX);
+        for shift in (0..64).step_by(4) {
+            if let Some(ch) = char::from_u32(0xfe00 + ((identity >> shift) & 0xf) as u32) {
+                marker.push(ch);
+            }
+        }
+        self.objects_marker = Some(marker.clone());
+        marker
+    }
+
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let command = if cut { "edit.cut" } else { "edit.copy" };
@@ -60,20 +101,77 @@ impl SlideApp {
 
     /// Offers an already executed copy reply without executing the command again.
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
+        if reply.get("copied").and_then(Value::as_bool) == Some(false) {
+            return;
+        }
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
+        let system_text = self.system_clipboard_text(text);
         let items = if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
         {
-            vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
-        } else if !text.is_empty() {
-            vec![ClipItem::Text(text.into())]
+            vec![ClipItem::Html(html.into()), ClipItem::Text(system_text.into())]
         } else {
-            return;
+            vec![ClipItem::Text(system_text.into())]
         };
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
         }
+    }
+
+    /// Preserve only app-owned paste content before the framework consumes the native events.
+    /// It remains bound to this frame, document and focused canvas editor.
+    pub(super) fn capture_canvas_paste(&self, ctx: &egui::Context, raw: &egui::RawInput) -> Result<(), String> {
+        ctx.data_mut(|data| data.remove::<CanvasPaste>(canvas_paste_id()));
+        if crate::dialogs::modal_open(ctx) || self.palette_open || self.backstage_open() || self.opening.is_some() {
+            return Ok(());
+        }
+        let Some(state) = self.session.active().filter(|state| state.selection.text.as_ref().is_some_and(|target| !target.notes)) else {
+            return Ok(());
+        };
+        let Some(editor) = crate::canvas::text_host::focused_editor(ctx) else {
+            return Ok(());
+        };
+        let structured = !self.session.clipboard.shapes.is_empty() || !self.session.clipboard.slides.is_empty();
+        let route_text = |text: &str| {
+            text.is_empty()
+                || is_objects_marker(text)
+                || (structured && text == self.session.clipboard.plain && ClipboardHandle::of(ctx).holds_ours())
+        };
+        let mut content = ClipContent::default();
+        match raw.events.iter().rev().find(|event| matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))) {
+            Some(egui::Event::Paste(text)) if route_text(text) => content.text = Some(text.as_str().into()),
+            Some(egui::Event::PasteImage(image)) => content.image = Some(image.clone()),
+            Some(_) => return Ok(()),
+            None if raw.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift)
+            }) => {
+                let text = ClipboardHandle::of(ctx).read_text().map_err(|error| error.to_string())?.unwrap_or_default();
+                if !route_text(&text) {
+                    return Ok(());
+                }
+                content.text = Some(text.into());
+            }
+            None => return Ok(()),
+        }
+        let paste = CanvasPaste { frame: ctx.cumulative_frame_nr(), document: state.uid, editor, content };
+        ctx.data_mut(|data| data.insert_temp(canvas_paste_id(), paste));
+        Ok(())
+    }
+
+    /// Reads without taking the framework's Paste intent; the editor still consumes it normally.
+    pub(crate) fn canvas_paste(&self, ctx: &egui::Context, editor: egui::Id) -> Option<ClipContent> {
+        let paste = ctx.data_mut(|data| {
+            let paste = data.get_temp::<CanvasPaste>(canvas_paste_id());
+            data.remove::<CanvasPaste>(canvas_paste_id());
+            paste
+        })?;
+        let current = paste.frame == ctx.cumulative_frame_nr()
+            && paste.editor == editor
+            && self.session.active().is_some_and(|state| state.uid == paste.document);
+        let routed = craft::ui::runtime::keys::intents_of(ctx, Some(editor), false)
+            .untaken(&craft::ui::runtime::keys::Intent::Edit(craft::behavior::EditCommand::Paste));
+        (current && routed).then_some(paste.content)
     }
 
     /// Pastes this event's content, or reads the installed clipboard for a bare paste chord.
@@ -111,6 +209,13 @@ impl SlideApp {
                 Some(text) => Some(text.to_string()),
                 None => clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty()),
             };
+            let local_objects = text.as_deref().is_some_and(|text| self.objects_marker.as_deref() == Some(text));
+            if text.as_deref().is_some_and(is_objects_marker) && !local_objects {
+                return Err("Pasting objects from another window or an older copy is not supported.".into());
+            }
+            if local_objects {
+                return self.run("edit.paste", json!({})).map(|_| ());
+            }
             let mut params = json!({});
             if let Some(text) = text {
                 params["text"] = json!(text);
@@ -133,8 +238,13 @@ impl SlideApp {
             let clipboard = ClipboardHandle::of(ctx);
             let system = clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty());
             let text = match system {
-                Some(text) if text != "\u{2060}" => text,
-                Some(_) => self.session.clipboard.plain.clone(),
+                Some(text) if is_objects_marker(&text) => {
+                    if self.objects_marker.as_deref() != Some(text.as_str()) {
+                        return Err("Pasting objects from another window or an older copy is not supported.".into());
+                    }
+                    self.session.clipboard.plain.clone()
+                }
+                Some(text) => text,
                 None if clipboard.formats().iter().all(|mime| mime.starts_with("text/plain")) => self.session.clipboard.plain.clone(),
                 None => String::new(),
             };

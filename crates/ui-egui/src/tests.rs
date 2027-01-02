@@ -1901,6 +1901,273 @@ fn interface_text_in_every_shipped_script_has_ink() {
     h.run_steps(1);
 }
 
+/// A foreign, legacy or retired marker cannot authorize this window's older object copy.
+#[test]
+fn foreign_objects_marker_never_pastes_the_older_local_clipboard() {
+    for cut in [false, true] {
+        let mut local = crate::test_harness::harness(Session::with_new(), Services::default());
+        local.run_steps(2);
+        local.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 80, 120, 80]})).unwrap();
+        let ctx = local.ctx.clone();
+        local.state_mut().publish_clipboard(&ctx, cut);
+        let clipboard = ClipboardHandle::of(&ctx);
+        let marker = clipboard.read_text().unwrap().unwrap();
+        let mut foreign = crate::test_harness::harness(Session::with_new(), Services::default());
+        foreign.state_mut().session.execute("shape.insert", &json!({"preset": "ellipse", "rect": [40, 40, 60, 60]})).unwrap();
+        let foreign_ctx = foreign.ctx.clone();
+        foreign.state_mut().publish_clipboard(&foreign_ctx, false);
+        let foreign_marker = ClipboardHandle::of(&foreign_ctx).read_text().unwrap().unwrap();
+        let before = local.state().session.doc().unwrap().doc.clone();
+        for text in [foreign_marker, "\u{2060}".to_string()] {
+            assert_eq!(clipboard.offer(&[ClipItem::Text(text.into())]).unwrap(), Written::Written);
+            local.state_mut().paste(&ctx, None);
+            assert_eq!(local.state().session.doc().unwrap().doc, before);
+        }
+        assert_eq!(clipboard.offer(&[ClipItem::Text(marker.clone().into())]).unwrap(), Written::Written);
+        local.state_mut().paste(&ctx, None);
+        assert_eq!(local.state().session.doc().unwrap().doc.slides[0].shapes.len(), before.slides[0].shapes.len() + 1);
+        local.state_mut().publish_clipboard(&ctx, false);
+        let before = local.state().session.doc().unwrap().doc.clone();
+        assert_eq!(clipboard.offer(&[ClipItem::Text(marker.into())]).unwrap(), Written::Written);
+        local.state_mut().paste(&ctx, None);
+        assert_eq!(local.state().session.doc().unwrap().doc, before, "retired identities do not select a newer copy");
+        assert_eq!(clipboard.offer(&[ClipItem::Text("external words".into())]).unwrap(), Written::Written);
+        local.state_mut().paste(&ctx, None);
+        assert!(
+            local.state().session.doc().unwrap().doc.slides[0].shapes.iter().any(|s| s.text.as_ref().is_some_and(|t| t.text() == "external words"))
+        );
+    }
+}
+
+#[test]
+fn caret_copy_keeps_the_previous_identity_and_html_offers_keep_the_marker() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [80, 80, 120, 80], "text": ""})).unwrap();
+    let ctx = h.ctx.clone();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&ctx);
+    let marker = clipboard.read_text().unwrap().unwrap();
+    assert!(!marker.is_empty());
+    assert!(clipboard.read(&["text/html"]).unwrap().is_some());
+    let title = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.run_steps(2);
+    for event in [egui::Event::Copy, egui::Event::Cut] {
+        h.event(event);
+        h.run_steps(2);
+        assert_eq!(clipboard.read_text().unwrap().as_deref(), Some(marker.as_str()));
+    }
+    let before = h.state().session.doc().unwrap().doc.clone();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides[0].shapes.len(), before.slides[0].shapes.len() + 1);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides[0].shapes[0], before.slides[0].shapes[0], "the marker never replaces edited text");
+    let pasted = h.state().session.doc().unwrap().doc.clone();
+    let pasted_selection = h.state().session.doc().unwrap().selection.clone();
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(h.state().session.doc().unwrap().doc, before, "object paste is one undoable command");
+    h.state_mut().session.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(h.state().session.doc().unwrap().doc, pasted);
+    assert_eq!(h.state().session.doc().unwrap().selection, pasted_selection);
+}
+
+#[test]
+fn focused_canvas_paste_keeps_empty_fallback_and_external_payloads_distinct() {
+    for (text, html, image) in [
+        ("", None, false),
+        (" \t ", None, false),
+        ("External words", None, false),
+        ("", Some("<p><b>External HTML</b></p>"), false),
+        ("", None, true),
+    ] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+        h.state_mut().run("edit.copy", json!({})).unwrap();
+        let title = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+        h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+        h.state_mut().session.type_text("Keep me").unwrap();
+        h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+        h.run_steps(2);
+        let mut items = vec![ClipItem::Text(text.into())];
+        if let Some(html) = html {
+            items.push(ClipItem::Html(html.into()));
+        }
+        let pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED));
+        if image {
+            items.push(ClipItem::Image(pixels.clone()));
+        }
+        assert_eq!(ClipboardHandle::of(&h.ctx).offer(&items).unwrap(), Written::Written);
+        let before = h.state().session.doc().unwrap().doc.clone();
+        h.event(if image { egui::Event::PasteImage(pixels) } else { egui::Event::Paste(text.into()) });
+        h.run_steps(2);
+        let document = &h.state().session.doc().unwrap().doc;
+        if image || (text.is_empty() && html.is_none()) {
+            assert_eq!(document.slides[0].shapes.len(), before.slides[0].shapes.len() + 1);
+            assert_eq!(document.slides[0].shapes[0], before.slides[0].shapes[0]);
+            if image {
+                assert!(matches!(document.slides[0].shapes.last().unwrap().kind, deckcraft_model::ShapeKind::Picture { .. }));
+            } else {
+                assert_eq!(document.slides[0].shapes.last().unwrap().text.as_ref().unwrap().text(), "Local shape");
+            }
+        } else {
+            assert_eq!(document.slides[0].shapes.len(), before.slides[0].shapes.len());
+            let body = document.slides[0].shape(title).unwrap().text.as_ref().unwrap();
+            assert_eq!(body.text(), if html.is_some() { "External HTML" } else { text });
+            if html.is_some() {
+                assert!(body.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).all(|run| run.props.bold == Some(true)));
+            }
+        }
+    }
+}
+
+#[test]
+fn focused_canvas_pastes_the_current_structured_copy_not_just_its_words() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let copied = h.state().session.clipboard.shapes[0].clone();
+    let title = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.doc().unwrap().doc.clone();
+    h.event(egui::Event::Paste("Local shape".into()));
+    h.run_steps(2);
+    let document = &h.state().session.doc().unwrap().doc;
+    assert_eq!(document.slides[0].shapes.len(), before.slides[0].shapes.len() + 1);
+    assert_eq!(document.slides[0].shapes[0], before.slides[0].shapes[0]);
+    let pasted = document.slides[0].shapes.last().unwrap();
+    assert_eq!(pasted.geom, copied.geom);
+    assert_eq!(pasted.text_box, copied.text_box);
+    assert_eq!(pasted.text, copied.text);
+}
+
+#[test]
+fn focused_canvas_rejects_foreign_and_retired_markers_without_replacing_the_selection() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().publish_clipboard(&ctx, false);
+    let retired = ClipboardHandle::of(&ctx).read_text().unwrap().unwrap();
+    h.state_mut().publish_clipboard(&ctx, false);
+    let title = h.state().session.doc().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.state_mut().session.type_text("Keep me").unwrap();
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.doc().unwrap().doc.clone();
+    let selection = h.state().session.doc().unwrap().selection.clone();
+    for marker in [retired, "\u{2060}".to_string(), "\u{2060}\u{2063}foreign".to_string()] {
+        h.event(egui::Event::Paste(marker));
+        h.run_steps(2);
+        assert_eq!(h.state().session.doc().unwrap().doc, before);
+        assert_eq!(h.state().session.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn empty_selection_copy_and_cut_preserve_the_system_clipboard() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    let copied = h.state().session.clipboard.shapes.clone();
+    h.state_mut().session.doc_mut().unwrap().selection.shapes.clear();
+    h.state_mut().session.doc_mut().unwrap().selection.slides.clear();
+    let ctx = h.ctx.clone();
+    let clipboard = ClipboardHandle::of(&ctx);
+    assert_eq!(clipboard.offer(&[ClipItem::Text("keep these words".into())]).unwrap(), Written::Written);
+    let before = h.state().session.doc().unwrap().doc.clone();
+    for command in ["edit.copy", "edit.cut"] {
+        let reply = h.state_mut().run(command, json!({})).unwrap();
+        assert_eq!(reply["copied"], false, "{command}");
+        h.state_mut().offer_clipboard(&ctx, &reply);
+        assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("keep these words"));
+        assert_eq!(h.state().session.doc().unwrap().doc, before);
+        assert_eq!(h.state().session.clipboard.shapes, copied);
+    }
+}
+
+#[test]
+fn empty_plain_clipboard_falls_back_but_nonempty_text_stays_external() {
+    for text in ["", " \t ", "External words"] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+        h.state_mut().run("edit.copy", json!({})).unwrap();
+        let original = h.state().session.clipboard.shapes[0].clone();
+        let before = h.state().session.doc().unwrap().current_slide().unwrap().shapes.len();
+        let ctx = h.ctx.clone();
+        let clipboard = ClipboardHandle::of(&ctx);
+        assert_eq!(clipboard.offer(&[ClipItem::Text(text.into())]).unwrap(), Written::Written);
+        h.state_mut().paste(&ctx, None);
+        let shapes = &h.state().session.doc().unwrap().current_slide().unwrap().shapes;
+        assert_eq!(shapes.len(), before + 1);
+        let pasted = shapes.last().unwrap();
+        if text.is_empty() {
+            assert_eq!(pasted.kind, original.kind);
+            assert_eq!(pasted.geom, original.geom);
+            assert_eq!(pasted.text_box, original.text_box);
+            assert_eq!(pasted.text, original.text);
+        } else {
+            assert_eq!(pasted.text.as_ref().unwrap().text(), text);
+            assert!(pasted.text_box);
+            assert_ne!(pasted.geom, original.geom);
+        }
+    }
+}
+
+#[test]
+fn html_only_clipboard_paste_uses_external_content_not_the_local_shape() {
+    for text in [None, Some("")] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [10, 10, 50, 50], "text": "Local shape"})).unwrap();
+        h.state_mut().run("edit.copy", json!({})).unwrap();
+        let before = h.state().session.doc().unwrap().current_slide().unwrap().shapes.len();
+        let ctx = h.ctx.clone();
+        let clipboard = ClipboardHandle::of(&ctx);
+        let mut items = vec![ClipItem::Html("<p><b>External HTML</b></p>".into())];
+        if let Some(text) = text {
+            items.push(ClipItem::Text(text.into()));
+        }
+        assert_eq!(clipboard.offer(&items).unwrap(), Written::Written);
+        h.state_mut().paste(&ctx, None);
+        let shapes = &h.state().session.doc().unwrap().current_slide().unwrap().shapes;
+        assert_eq!(shapes.len(), before + 1);
+        let body = shapes.last().unwrap().text.as_ref().unwrap();
+        assert_eq!(body.text(), "External HTML");
+        assert!(body.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.bold == Some(true)));
+    }
+}
+
+/// Match Formatting never inserts an invisible identity or falls back through a foreign one.
+#[test]
+fn paste_text_rejects_foreign_and_retired_object_identities() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [80, 80, 120, 80]})).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().publish_clipboard(&ctx, false);
+    let clipboard = ClipboardHandle::of(&ctx);
+    let retired = clipboard.read_text().unwrap().unwrap();
+    h.state_mut().publish_clipboard(&ctx, false);
+    let current = clipboard.read_text().unwrap().unwrap();
+    let before = h.state().session.doc().unwrap().doc.clone();
+    for marker in [current.clone(), retired, "\u{2060}".to_string(), "\u{2060}\u{2063}foreign".to_string()] {
+        if marker != current {
+            h.state_mut().session.clipboard.plain = "Stale local text must not paste".into();
+        }
+        assert_eq!(clipboard.offer(&[ClipItem::Text(marker.into())]).unwrap(), Written::Written);
+        h.state_mut().paste_text(&ctx);
+        assert_eq!(h.state().session.doc().unwrap().doc, before);
+    }
+}
+
 /// #2128: the ribbon reads the installed system clipboard, not the internal copy.
 #[test]
 fn ribbon_paste_pastes_the_system_clipboard_over_the_selection() {

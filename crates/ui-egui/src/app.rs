@@ -182,6 +182,7 @@ impl SlideApp {
             last_font_color: None,
             table_pen: json!({"width": 1.0}),
             session,
+            objects_marker: None,
             services: Services::default(),
             ui: saved.ui,
             squiggles,
@@ -378,6 +379,9 @@ impl SlideApp {
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;
+        }
+        if let Err(error) = self.capture_canvas_paste(ctx, raw) {
+            self.set_status(error);
         }
         if WindowHost::of(ctx).injected_idle() {
             self.drain_control(ctx);

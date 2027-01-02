@@ -8,6 +8,7 @@ use craft::text::ui::editor::{
 use craft::ui::canvas::CanvasSpace;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::{
+    commands::ClipContent,
     env::with_env,
     focus::{self, FocusRequest},
 };
@@ -87,11 +88,12 @@ struct EngineTextHost<'a> {
     offsets: TextOffsets,
     frame: Option<(TextLayout, Affine)>,
     error: Option<String>,
+    paste: Option<ClipContent>,
 }
 
 impl<'a> EngineTextHost<'a> {
     fn new(session: &'a mut Session, target: TextSel) -> Self {
-        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, error: None };
+        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, error: None, paste: None };
         host.refresh();
         host
     }
@@ -141,6 +143,11 @@ impl TextEditorHost for EngineTextHost<'_> {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        // The editor consumes the event, but only the app can validate an object identity or
+        // choose the internal/HTML/image fallback. Refuse its plain replacement until then.
+        if kind == EditKind::Pasted && self.paste.is_some() {
+            return None;
+        }
         let kind = match kind {
             EditKind::Typed => TextReplaceKind::Typed,
             EditKind::Pasted => TextReplaceKind::Pasted,
@@ -380,11 +387,21 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
     }))
 }
 
+fn shown_editor_id() -> egui::Id {
+    egui::Id::unique("slide-text-editor-shown")
+}
+
+/// Only the live canvas editor, never another field that happens to accept text.
+pub(crate) fn focused_editor(ctx: &egui::Context) -> Option<egui::Id> {
+    let (id, frame) = ctx.data(|data| data.get_temp::<(egui::Id, u64)>(shown_editor_id()))?;
+    (frame + 1 >= ctx.cumulative_frame_nr() && focus::focused_rec(ctx).is_some_and(|record| record.stop.id == id)).then_some(id)
+}
+
 /// Hosts the edited shape or cell while no dialog, palette, File view, opening overlay or other text field owns input.
 /// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it, including
 /// frames in which the canvas was not laid out at all (the File view replaces it).
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
-    let shown = egui::Id::unique("slide-text-editor-shown");
+    let shown = shown_editor_id();
     let frame = ui.ctx().cumulative_frame_nr();
     let hosted = ui.data(|data| data.get_temp::<(egui::Id, u64)>(shown)).filter(|(_, at)| at + 1 >= frame).map(|(id, _)| id);
     let blocked = crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() || app.opening.is_some();
@@ -404,7 +421,10 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
         app.set_status(error.to_string());
         return None;
     }
+    let paste = app.canvas_paste(ui.ctx(), id).filter(|_| ui.is_enabled());
+    let editor_target = (target.shape, target.cell);
     let mut host = EngineTextHost::new(&mut app.session, target);
+    host.paste = paste;
     let bounds = host.bounds(space)?;
     let mut selection = host.offsets.selection(&host.target);
     let mut editor = TextEditor::new(tl!("Text"), &mut host, Bind::bound(&mut selection)).id(id).click_runs(ClickRuns::Paragraphs);
@@ -421,8 +441,18 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
         host.select(selection);
     }
     let error = host.error.take();
+    let paste = host.paste.take();
     if let Some(error) = error {
         app.set_status(error);
+    }
+    if let Some(paste) = paste
+        && output.ended.is_none()
+        && focus::focused_rec(ui.ctx()).is_some_and(|record| record.stop.id == id)
+        && app.session.active().is_some_and(|state| {
+            state.uid == uid && state.selection.text.as_ref().is_some_and(|target| !target.notes && (target.shape, target.cell) == editor_target)
+        })
+    {
+        app.paste(ui.ctx(), Some(paste));
     }
     if let Some(ended) = output.ended {
         match app.session.finish_text_edit_session(ended == EditorEnd::Cancel) {
