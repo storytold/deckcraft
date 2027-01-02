@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use deckcraft_model::table::TableStyleDef;
 use deckcraft_model::text::{Action, Hyperlink, ListStyle, RunProps, Spacing, TextBody};
-use deckcraft_model::{LayoutId, Master, MasterId, MediaId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId, resolve};
+use deckcraft_model::{LayoutId, MarkedText, Master, MasterId, MediaId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId, resolve};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, has_doc, usize_param};
@@ -346,6 +346,19 @@ fn relink_text_links(
     }
 }
 
+/// Relink one kind of link (`of`) in text kept on a SmartArt node, counting a removed link once per
+/// range of adjacent runs that had it.
+fn relink_marks(marked: &mut MarkedText, map: &HashMap<SlideId, SlideId>, lost: &mut usize, of: fn(&mut RunProps) -> &mut Option<Hyperlink>) {
+    let mut prev = None;
+    for (_, props) in marked {
+        let removed = relink(of(props), map);
+        if removed.is_some() && removed != prev {
+            *lost += 1;
+        }
+        prev = removed;
+    }
+}
+
 /// Relink the links of a shared list style. They are not counted here but where text shows them.
 fn relink_styles(list: &mut ListStyle, map: &HashMap<SlideId, SlideId>) {
     for lv in list.levels.iter_mut().flatten() {
@@ -386,6 +399,13 @@ fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap
         let shared = ctx.filter(|_| !prompt).map(|c| shared_styles(c, sh)).unwrap_or_default();
         if let Some(t) = &mut sh.text {
             relink_text(t, &shared, prompt, map, lost);
+        }
+        // SmartArt links on text the layout doesn't show are kept on the nodes.
+        for n in sh.diagram.iter_mut().flat_map(|d| &mut d.nodes) {
+            for marked in [&mut n.kept_marks.text, &mut n.kept_marks.title] {
+                relink_marks(marked, map, lost, |r| &mut r.link);
+                relink_marks(marked, map, lost, |r| &mut r.hover);
+            }
         }
         if let ShapeKind::Table(t) = &mut sh.kind {
             for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
@@ -1700,6 +1720,69 @@ mod tests {
         let mut s = Session::with_new();
         let out = s.execute("slide.reuse", &json!({"data": data, "name": "src.deckcraft", "slides": [0]})).expect("reuse");
         assert_eq!(out.get("lostLinks"), Some(&json!(1)), "{out}");
+    }
+
+    /// A SmartArt link on a part the layout hides follows the copy too, and is removed and
+    /// counted when its slide stays behind.
+    #[test]
+    fn reused_slides_retarget_links_on_hidden_smartart_text() {
+        let mut src = Session::with_new();
+        src.execute("slide.new", &json!({"layout": "blank"})).expect("new");
+        let out = src.execute("insert.smartArt", &json!({"kind": "nameTitleOrgChart", "items": ["Ann", "Bo", "Cy", "Di"]})).expect("insert");
+        let graphic = out["id"].clone();
+        let gid = ShapeId(graphic.as_u64().and_then(|v| u32::try_from(v).ok()).expect("id"));
+        src.execute("smartArt.setNodes", &json!({"id": graphic, "index": 0, "title": "Lead"})).expect("title");
+        let target = src.doc().expect("doc").doc.slides.first().map(|s| s.id).expect("first slide");
+        src.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).expect("slide");
+            let g = deckcraft_model::find_shape_mut(shapes, gid).expect("graphic");
+            let ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+            for p in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs) {
+                if matches!(p.text().as_str(), "Lead" | "Di") {
+                    for r in &mut p.runs {
+                        r.props.link = Some(link_to(target));
+                        r.props.hover = Some(link_to(target));
+                    }
+                }
+            }
+            Ok(())
+        })
+        .expect("link");
+        // "gear" shows neither job titles nor a fourth node.
+        src.execute("smartArt.layout", &json!({"id": graphic, "kind": "gear"})).expect("hide");
+        let bytes = crate::cmd::file::save_bytes(&src.doc().expect("doc").doc, "deckcraft").expect("save");
+
+        for (slides, lost) in [(json!([0, 1]), 0), (json!([1]), 4)] {
+            let mut s = Session::with_new();
+            for _ in 0..3 {
+                s.execute("slide.new", &json!({})).expect("new");
+            }
+            let out = s
+                .execute("slide.reuse", &json!({"data": super::super::base64_encode(&bytes), "name": "src.deckcraft", "slides": slides}))
+                .expect("reuse");
+            let new: Vec<SlideId> = serde_json::from_value(out["ids"].clone()).expect("ids");
+            assert_eq!(out.get("lostLinks"), Some(&json!(lost)), "{out}");
+            let copy = new.first().copied().filter(|_| lost == 0);
+            assert_ne!(copy, Some(target));
+            let graphic_of = |s: &Session| {
+                let doc = &s.doc().expect("doc").doc;
+                new.last().and_then(|id| doc.slide(*id)).and_then(|sl| sl.shapes.iter().find(|sh| sh.diagram.is_some()).cloned()).expect("graphic")
+            };
+            let gid = graphic_of(&s).id.0;
+            s.execute("smartArt.layout", &json!({"id": gid, "kind": "nameTitleOrgChart"})).expect("show");
+            let shown = graphic_of(&s);
+            let links: Vec<_> = shown
+                .children()
+                .iter()
+                .filter_map(|c| c.text.as_ref())
+                .flat_map(|b| &b.paragraphs)
+                .filter(|p| matches!(p.text().as_str(), "Lead" | "Di"))
+                .flat_map(|p| &p.runs)
+                .flat_map(|r| [&r.props.link, &r.props.hover])
+                .map(|h| h.as_ref().map(|h| h.action.clone()))
+                .collect();
+            assert_eq!(links, vec![copy.map(|slide| Action::Slide { slide }); 4]);
+        }
     }
 
     /// The list that lets a dialog offer the slides of the other file; picking from it brings in

@@ -192,6 +192,9 @@ macro_rules! walkers {
                     if let Some(p) = &$($m)? n.picture {
                         f(p);
                     }
+                    for (_, r) in (&$($m)? n.kept_marks.text).into_iter().chain(&$($m)? n.kept_marks.title) {
+                        run(r, f);
+                    }
                 }
             }
         }
@@ -405,6 +408,18 @@ mod tests {
         let mut expected_slide: Vec<MediaId> = (9101..=9108).map(MediaId).collect();
         expected_slide.push(MediaId(9111));
         assert_eq!(got, expected_slide);
+    }
+
+    #[test]
+    fn sounds_of_hidden_smartart_links_are_references() {
+        let link: Hyperlink = serde_json::from_value(serde_json::json!({"action": {"kind": "nextSlide"}, "sound": 9103})).expect("link");
+        let props = deckcraft_model::text::RunProps { link: Some(link), ..Default::default() };
+        let kept_marks = deckcraft_model::NodeMarks { title: vec![("x".into(), props)], ..Default::default() };
+        let node = deckcraft_model::DiagramNode { kept_marks, ..Default::default() };
+        let diagram = deckcraft_model::Diagram { nodes: vec![node], ..Default::default() };
+        let mut shape = Shape { diagram: Some(diagram), ..Default::default() };
+        visit_mut::shape(&mut shape, &mut |id: &mut MediaId| id.0 += 1);
+        assert_eq!(shapes_media(std::slice::from_ref(&shape)), vec![MediaId(9104)]);
     }
 
     /// SmartArt and OLE objects keep their parts as media items (#209); those count as used.
