@@ -135,5 +135,5 @@ fn a_group_with_a_shadow_draws_all_its_text() {
     long.text = Some(TextBody::from_text(&"a b ".repeat(MAX_SHOWN / 7)));
     children.insert(0, long);
     let img = crate::render_slide(&p, 0, &crate::RenderOpts::default());
-    assert!(img.pixels.chunks_exact(4).any(|c| c[0] < 40 && c[1] < 40 && c[2] < 40), "the text is black over its red shadow");
+    assert!(img.pixels.as_chunks::<4>().0.iter().any(|c| c[0] < 40 && c[1] < 40 && c[2] < 40), "the text is black over its red shadow");
 }
