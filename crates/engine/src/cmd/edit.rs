@@ -217,6 +217,17 @@ fn copied_html(s: &Session) -> String {
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = copying_caret(s);
+    // What is copied is what goes, and a field goes whole.
+    let st = s.doc_mut()?;
+    let whole = st.selection.text.as_ref().and_then(|t| {
+        let (a, b) = t.ordered();
+        Some(deckcraft_model::edit::whole(super::text::body_of(st, t)?, a, b))
+    });
+    if let (Some(t), Some((a, b))) = (st.selection.text.as_mut(), whole)
+        && t.is_range()
+    {
+        (t.anchor, t.caret) = if t.anchor <= t.caret { (a, b) } else { (b, a) };
+    }
     let t = copy_inner(s, p)?;
     if caret {
         // Nothing is selected, so there is nothing to cut; `delete` would remove the next character.

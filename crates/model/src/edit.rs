@@ -67,6 +67,23 @@ fn around(p: &Paragraph, at: usize) -> (usize, usize) {
     (at, at)
 }
 
+/// Where text typed at `pos` goes: past the field, equation or break it falls inside, if any.
+pub fn typing_pos(body: &TextBody, pos: Pos) -> Pos {
+    let (pi, ch) = clamp(body, pos);
+    (pi, body.paragraphs.get(pi).map_or(ch, |p| around(p, ch).1))
+}
+
+/// What deleting between `a` and `b` takes, in order: with the whole of a field, equation or break
+/// that either falls inside. Nothing when they are the same.
+pub fn whole(body: &TextBody, a: Pos, b: Pos) -> (Pos, Pos) {
+    let (mut s, mut e) = order(clamp(body, a), clamp(body, b));
+    if s != e {
+        s.1 = body.paragraphs.get(s.0).map_or(s.1, |p| around(p, s.1).0);
+        e.1 = body.paragraphs.get(e.0).map_or(e.1, |p| around(p, e.1).1);
+    }
+    (s, e)
+}
+
 /// The explicit run properties in effect at `pos` (the run before the caret, or the end mark).
 pub fn props_at(body: &TextBody, pos: Pos) -> RunProps {
     let (pi, ch) = clamp(body, pos);
@@ -93,8 +110,7 @@ pub fn insert(body: &mut TextBody, pos: Pos, text: &str, props: Option<RunProps>
     if body.paragraphs.is_empty() {
         body.paragraphs.push(Paragraph::default());
     }
-    let (pi0, mut ch) = clamp(body, pos);
-    ch = body.paragraphs.get(pi0).map_or(ch, |p| around(p, ch).1);
+    let (pi0, mut ch) = typing_pos(body, pos);
     let props = props.unwrap_or_else(|| props_at(body, (pi0, ch)));
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     // Work on the paragraph being edited apart from the body, so each new paragraph is pushed to a
@@ -153,12 +169,10 @@ pub fn delete(body: &mut TextBody, a: Pos, b: Pos) -> Pos {
     if body.paragraphs.is_empty() {
         return (0, 0);
     }
-    let (mut s, mut e) = order(clamp(body, a), clamp(body, b));
+    let (s, e) = whole(body, a, b);
     if s == e {
         return s;
     }
-    s.1 = body.paragraphs.get(s.0).map_or(s.1, |p| around(p, s.1).0);
-    e.1 = body.paragraphs.get(e.0).map_or(e.1, |p| around(p, e.1).1);
     if s.0 == e.0 {
         if let Some(p) = body.paragraphs.get_mut(s.0) {
             let end_props = props_of_range(p, s.1);
@@ -281,8 +295,7 @@ pub fn slice(body: &TextBody, a: Pos, b: Pos) -> TextBody {
 
 /// Insert a formatted body at `pos` (paste): first paragraph merges into the current one.
 pub fn insert_body(body: &mut TextBody, pos: Pos, src: &TextBody) -> Pos {
-    let mut caret = clamp(body, pos);
-    caret.1 = body.paragraphs.get(caret.0).map_or(caret.1, |p| around(p, caret.1).1);
+    let mut caret = typing_pos(body, pos);
     // Plain text runs go straight in at the run index after the previous one and the paragraph is
     // normalized once, not rescanned and merged for every source run.
     let mut next: Option<usize> = None;
@@ -507,6 +520,18 @@ pub fn replace_text(body: &mut TextBody, text: &str) {
     }
     let a = pos_of_char(body, pre);
     let b = pos_of_char(body, old.len() - suf);
+    // A field or equation whose text changes in part is text from now on: it can't show the new one.
+    for (pi, at) in [a, b] {
+        let Some(p) = body.paragraphs.get_mut(pi) else { continue };
+        let (from, to) = around(p, at);
+        let mut pos = 0;
+        for r in &mut p.runs {
+            if from < to && pos == from && r.char_len() == to - from {
+                r.kind = RunKind::Text;
+            }
+            pos += r.char_len();
+        }
+    }
     let at = delete(body, a, b);
     let mid: String = new.get(pre..new.len() - suf).unwrap_or(&[]).iter().collect();
     if !mid.is_empty() {
@@ -645,6 +670,12 @@ mod tests {
         let mut b = field();
         assert_eq!(insert_body(&mut b, (0, 1), &TextBody::from_text("ab\nc")), (1, 1));
         assert_eq!(b.text(), "12ab\nc");
+        // All its text given anew, with a part changed: that text stays.
+        for text in ["13", "1", "1x2", "x2", "12x"] {
+            let mut b = field();
+            replace_text(&mut b, text);
+            assert_eq!(b.text(), text);
+        }
         // Backspace after it, Delete before it.
         for (from, to) in [((0, 1), (0, 2)), ((0, 0), (0, 1))] {
             let mut b = field();

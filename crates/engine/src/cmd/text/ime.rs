@@ -191,6 +191,7 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
             let (start, props) = edit_text(s, |body, t| {
                 let (a, b) = t.ordered();
                 let at = ed::delete(body, a, b);
+                let at = ed::typing_pos(body, at);
                 let props = if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) };
                 let c = ed::insert(body, at, &text, props.clone());
                 t.anchor = c;
@@ -383,6 +384,66 @@ mod ime_surrounding_tests {
         assert_eq!(text(&s, id), "é😀", "byte counts around the selection delete a and b too");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(text(&s, id), "aé😀b");
+    }
+
+    /// A slide number `12` followed by `x`, with the caret or selection given.
+    fn field_then_x(anchor: usize, caret: usize) -> (Session, u64) {
+        let mut s = Session::with_new();
+        let id = edit(&mut s);
+        s.execute("text.set", &json!({"id": id, "text": "x"})).unwrap();
+        select(&mut s, 0, 0);
+        crate::cmd::text::insert_field(&mut s, "slidenum", "12").unwrap();
+        assert_eq!(text(&s, id), "12x");
+        select(&mut s, anchor, caret);
+        (s, id)
+    }
+
+    fn caret(s: &Session) -> (usize, usize) {
+        s.doc().unwrap().selection.text.as_ref().unwrap().caret
+    }
+
+    /// A field goes whole when a part of it is asked for, and the caret and the count know.
+    #[test]
+    fn characters_of_a_field_take_it_whole() {
+        for (at, before, after, left, to, deleted) in [
+            (2, 1, 0, "x", 0, 2),
+            (3, 2, 0, "", 0, 3),
+            (0, 0, 1, "x", 0, 2),
+            (1, 1, 0, "x", 0, 2),
+            (1, 0, 1, "x", 0, 2),
+            (1, 1, 1, "x", 0, 2),
+            (1, 1, 2, "", 0, 3),
+        ] {
+            let (mut s, id) = field_then_x(at, at);
+            let r = s.delete_surrounding(before, after, false).unwrap();
+            assert_eq!((text(&s, id).as_str(), caret(&s), &r["deleted"]), (left, (0, to), &json!(deleted)), "{at} {before} {after}");
+        }
+    }
+
+    /// Text composed inside a field goes after it, and the field is still there as it changes.
+    #[test]
+    fn composing_inside_a_field_keeps_it() {
+        let (mut s, id) = field_then_x(1, 1);
+        for (preedit, want) in [("n", "12nx"), ("ni", "12nix"), ("に", "12にx")] {
+            s.execute("text.compose", &json!({"text": preedit})).unwrap();
+            assert_eq!(text(&s, id), want);
+        }
+        s.execute("text.commit", &json!({"text": "二"})).unwrap();
+        assert_eq!((text(&s, id).as_str(), caret(&s)), ("12二x", (0, 3)));
+    }
+
+    /// What is cut from a part of a field on is the field whole, and pasting brings it back.
+    #[test]
+    fn cutting_a_part_of_a_field_copies_it_whole() {
+        for (anchor, caret) in [(1, 3), (3, 1)] {
+            let (mut s, id) = field_then_x(anchor, caret);
+            assert_eq!(s.execute("edit.cut", &json!({})).unwrap()["text"], "12x");
+            assert_eq!(text(&s, id), "");
+            s.execute("edit.paste", &json!({})).unwrap();
+            let st = s.doc().unwrap();
+            let runs = &st.shape(deckcraft_model::ShapeId(u32::try_from(id).unwrap())).unwrap().text.as_ref().unwrap().paragraphs[0].runs;
+            assert!(matches!(runs[0].kind, deckcraft_model::text::RunKind::Field { .. }) && runs[0].text == "12", "{runs:?}");
+        }
     }
 
     /// A byte range removes only whole scalars fully contained in it. A count that ends inside
