@@ -872,7 +872,7 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
                 playback = Some(clip.clone());
                 // Preserve picture-fill formatting from the shape's own fill when present.
                 let (alpha, adjust, upright, mode) = match &shape.fill {
-                    Some(deckcraft_model::Fill::Picture(pf)) => (pf.alpha, pf.adjust, pf.upright, pf.mode),
+                    Some(deckcraft_model::Fill::Picture(pf)) => (pf.alpha, pf.adjust.clone(), pf.upright, pf.mode.clone()),
                     _ => (
                         None,
                         deckcraft_model::style::PictureAdjust {
