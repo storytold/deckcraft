@@ -849,9 +849,18 @@ fn push_tatweel(r: &mut GlyphRun, face: Option<&Arc<FontFace>>, cell: &Cell, fil
 
 /// Highlight, underline and strikethrough boxes of a cell.
 fn push_cell_decos(out: &mut TextLayout, cell: &Cell, st: &Style, line: &LineInfo, pos: &CellPos) {
+    // The line is added to `out.lines` once its runs and decorations are out, so it takes the next index.
+    let line_index = out.lines.len();
     let (cx, cx1) = (pos.cx, pos.cx1);
     if let Some(hl) = st.highlight {
-        out.decos.push(Deco { rect: Rect::new(cx, line.top, cx1, line.bottom), color: hl, behind: true, para: line.para, line: DecoLine::Solid });
+        out.decos.push(Deco {
+            rect: Rect::new(cx, line.top, cx1, line.bottom),
+            color: hl,
+            behind: true,
+            para: line.para,
+            line_index,
+            line: DecoLine::Solid,
+        });
     }
     if cell.ch.is_whitespace() && st.underline.is_none() {
         return;
@@ -866,6 +875,7 @@ fn push_cell_decos(out: &mut TextLayout, cell: &Cell, st: &Style, line: &LineInf
                 color: uc,
                 behind: false,
                 para: line.para,
+                line_index,
                 line: kind,
             });
         }
@@ -875,13 +885,21 @@ fn push_cell_decos(out: &mut TextLayout, cell: &Cell, st: &Style, line: &LineInf
         let k = st.size / st.face.upem.max(1.0);
         let t = (st.face.strikeout.1 * k).max(0.5);
         let sy = line.baseline - st.face.strikeout.0 * k;
-        out.decos.push(Deco { rect: Rect::new(cx, sy, cx1, sy + t), color: st.color, behind: false, para: line.para, line: DecoLine::Solid });
+        out.decos.push(Deco {
+            rect: Rect::new(cx, sy, cx1, sy + t),
+            color: st.color,
+            behind: false,
+            para: line.para,
+            line_index,
+            line: DecoLine::Solid,
+        });
         if sk == Strike::Double {
             out.decos.push(Deco {
                 rect: Rect::new(cx, sy - t * 2.0, cx1, sy - t),
                 color: st.color,
                 behind: false,
                 para: line.para,
+                line_index,
                 line: DecoLine::Solid,
             });
         }
@@ -896,6 +914,7 @@ fn merge_decos(v: Vec<Deco>) -> Vec<Deco> {
             last.color == d.color
                 && last.behind == d.behind
                 && last.line == d.line
+                && last.line_index == d.line_index
                 && (last.rect.y0 - d.rect.y0).abs() < 0.01
                 && (last.rect.y1 - d.rect.y1).abs() < 0.01
                 && (last.rect.x1 - d.rect.x0).abs() < 0.5
