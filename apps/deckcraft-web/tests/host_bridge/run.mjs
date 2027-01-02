@@ -6,7 +6,8 @@
 // deckcraft:dirty is reported as unsaved changes appear and go away.
 //
 // Requirements (the test SKIPS with exit 0 when one is missing, so CI without them stays green):
-// - wasm-bindgen 0.2.129 on PATH (`cargo install wasm-bindgen-cli --version 0.2.129 --locked`);
+// - wasm-bindgen 0.2.129 on PATH (`cargo install wasm-bindgen-cli --version 0.2.129 --locked`;
+//   DECKCRAFT_WASM_BINDGEN names its executable instead, and is resolved to an absolute path);
 // - a wasm build: `cargo build --target wasm32-unknown-unknown -p deckcraft-web --release`
 //   (DECKCRAFT_WASM overrides the path);
 // - Playwright: DECKCRAFT_PLAYWRIGHT names its package directory, else `playwright` must resolve,
@@ -16,9 +17,9 @@
 
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -32,9 +33,73 @@ const SKIP = (why) => {
   process.exit(0);
 };
 
+function isRegularFile(p) {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// An executable regular file: X_OK on POSIX; on Windows the PATHEXT check in findOnPath decides.
+function isExecutableFile(p) {
+  if (!isRegularFile(p)) return false;
+  if (process.platform === "win32") return true;
+  try {
+    accessSync(p, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Absolute path of the first executable called `name` on PATH, or null. Relative PATH entries
+// are ignored, so a binary in the working directory is never picked up. On Windows the names
+// carry each PATHEXT extension (wasm-bindgen.exe, wasm-bindgen.cmd, ...).
+function findOnPath(name) {
+  const exts = process.platform === "win32" ? ["", ...(process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";")] : [""];
+  for (const dir of (process.env.PATH || "").split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, name + ext);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+// The wasm-bindgen executable to run, resolved once to an absolute path, or null.
+// DECKCRAFT_WASM_BINDGEN, when set, is used instead of the PATH search.
+function bindgenExecutable() {
+  if (process.env.DECKCRAFT_WASM_BINDGEN) {
+    const given = resolve(process.env.DECKCRAFT_WASM_BINDGEN);
+    return isExecutableFile(given) ? given : null;
+  }
+  return findOnPath("wasm-bindgen");
+}
+
+// Runs wasm-bindgen with the given argument list. Windows batch shims (.cmd/.bat) cannot be
+// spawned directly, so they run through cmd.exe; their paths and arguments are quoted, and any
+// character that cmd would expand or end a quote on is refused rather than escaped.
+function runBindgen(args, options = {}) {
+  const exe = bindgenExecutable();
+  if (!exe) throw new Error("wasm-bindgen not found");
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(exe)) {
+    const line = [exe, ...args].map((a) => {
+      if (/["%!\r\n]/.test(a)) throw new Error("refusing a batch-shim argument with cmd metacharacters");
+      return `"${a}"`;
+    });
+    return execFileSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line.join(" ")}"`], {
+      ...options,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return execFileSync(exe, args, options);
+}
+
 function bindgenVersion() {
   try {
-    return execFileSync("wasm-bindgen", ["--version"], { encoding: "utf8" }).trim().split(/\s+/)[1];
+    return runBindgen(["--version"], { encoding: "utf8" }).trim().split(/\s+/)[1];
   } catch {
     return null;
   }
@@ -60,7 +125,7 @@ if (!playwright) SKIP("playwright is not installed (set DECKCRAFT_PLAYWRIGHT)");
 
 // JS glue for the wasm, next to the page that loads it.
 mkdirSync(outDir, { recursive: true });
-execFileSync("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", outDir, wasmPath], { stdio: "inherit" });
+runBindgen(["--target", "web", "--no-typescript", "--out-dir", outDir, wasmPath], { stdio: "inherit" });
 
 const PARENT_HTML = `<!doctype html>
 <meta charset="utf-8"><title>host parent</title>
@@ -87,6 +152,17 @@ const APP_HTML = `<!doctype html>
   init();
 </script>`;
 
+// The file under outDir that a /app/pkg/<rel> request names, or null. `rel` must be a non-empty,
+// relative, forward-slash path with no ".." segment; the resolved path must then sit strictly
+// inside outDir (the separator check stops a sibling such as "pkg-evil" matching by prefix).
+function servedFile(rel) {
+  if (typeof rel !== "string" || rel === "") return null;
+  if (/[\0\\]/.test(rel) || isAbsolute(rel) || /^[a-zA-Z]:/.test(rel)) return null;
+  if (rel.split("/").includes("..")) return null;
+  const file = resolve(outDir, rel);
+  return file.startsWith(outDir + sep) ? file : null;
+}
+
 const TYPES = { ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://x").pathname;
@@ -94,9 +170,14 @@ const server = createServer((req, res) => {
   if (path === "/parent.html") body = PARENT_HTML;
   else if (path === "/app/index.html") body = APP_HTML;
   else if (path.startsWith("/app/pkg/")) {
-    const rel = decodeURIComponent(path.slice("/app/pkg/".length));
-    const file = join(outDir, rel);
-    if (!rel.includes("..") && existsSync(file)) body = readFileSync(file);
+    let rel = null;
+    try {
+      rel = decodeURIComponent(path.slice("/app/pkg/".length));
+    } catch {
+      /* malformed percent-escape: not a file, so 404 below */
+    }
+    const file = servedFile(rel);
+    if (file && isRegularFile(file)) body = readFileSync(file);
   }
   if (body === null) {
     res.writeHead(404).end();
