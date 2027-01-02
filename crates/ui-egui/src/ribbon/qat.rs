@@ -132,7 +132,7 @@ fn known(id: &str) -> bool {
 }
 
 fn enabled(app: &SlideApp, id: &str) -> bool {
-    deckcraft_engine::find_command(id).map_or_else(|| crate::app::catalog::is_ui_command(id), |command| (command.enabled)(&app.session).is_ok())
+    deckcraft_engine::find_command(id).map_or_else(|| crate::app::catalog::is_ui_command(id), |command| command.check_enabled(&app.session).is_ok())
 }
 
 /// Commands that remain available in the Quick Access Toolbar while Backstage (the File view) is open.
@@ -145,7 +145,8 @@ pub fn is_enabled(app: &SlideApp, id: &str) -> bool {
     }
     match id {
         "app.home" => true,
-        "file.save" | "show.fromStart" | "review.spelling" | "app.find" => app.session.active().is_some(),
+        "file.save" => !app.session.read_only && app.session.active().is_some(),
+        "show.fromStart" | "review.spelling" | "app.find" => app.session.active().is_some(),
         id => enabled(app, id),
     }
 }

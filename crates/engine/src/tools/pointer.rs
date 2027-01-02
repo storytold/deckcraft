@@ -254,6 +254,11 @@ impl Session {
         self.tool.path_preview.clear();
         self.tool.path_closing = false;
         self.tool.ink_preview.clear();
+        // The host may have frozen the document after the last drag event. Keep those edits
+        // and their undo boundary, rather than restoring a snapshot behind the host's policy.
+        if self.read_only {
+            self.commit();
+        }
         if let Some(st) = self.active_mut()
             && let Some(i) = st.interaction.take()
         {

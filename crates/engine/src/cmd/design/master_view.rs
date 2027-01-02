@@ -176,7 +176,7 @@ pub(super) fn notes_view(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("toggle").and_then(Value::as_bool) == Some(true) && master_view_shown(s, MasterView::Notes) {
         return close_master(s, p);
     }
-    let created = s.doc()?.doc.notes_master.as_ref().is_none_or(|m| m.shapes.is_empty());
+    let created = s.doc()?.doc.notes_master.as_ref().is_none_or(|m| m.shapes.is_empty() && !s.read_only);
     if created {
         s.edit(|doc, _| {
             let mut m = doc.notes_master.as_deref().cloned().unwrap_or_else(|| deckcraft_model::Master {
