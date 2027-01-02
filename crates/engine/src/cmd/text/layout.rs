@@ -49,7 +49,8 @@ pub(crate) fn fit_text_box_in(s: &mut Session, id: ShapeId, selection: &Selectio
     }
     st.doc = Arc::new(d);
     st.revision += 1;
-    Ok(())
+    // A node of a SmartArt graphic whose box changed: the graphic's shared fit follows it.
+    crate::cmd::smartart::share_after_edit_in(s, id, &sel)
 }
 
 /// Store the shrink-on-overflow scale the layout computes for `id`, so a save keeps
@@ -62,6 +63,10 @@ fn fit_shrink_scale(s: &mut Session, id: ShapeId, selection: &Selection) -> Resu
     let Some(sh) = deckcraft_model::find_shape(crate::shapes_of(&st.doc, selection), id).cloned() else { return Ok(()) };
     let Some(body) = sh.text.clone() else { return Ok(()) };
     let Some(AutoFit::Shrink { font_scale, line_reduction }) = body.body.autofit else { return Ok(()) };
+    // A SmartArt graphic fits its nodes together, at one scale: no node takes one of its own.
+    if crate::cmd::smartart::in_graphic(crate::shapes_of(&st.doc, selection), id) {
+        return Ok(());
+    }
     if !(font_scale.is_none() || (font_scale == Some(1.0) && line_reduction == 0.0)) {
         return Ok(());
     }
