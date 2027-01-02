@@ -239,8 +239,9 @@ impl CanvasTool for ShowTool<'_> {
             self.out.keep = false;
         } else if self.show.blank.is_some() {
             self.show.blank = None;
-        } else if self.show.finish_transition(now) {
-            // The click only finishes the slide's transition (#2084).
+        } else if self.under.as_ref().is_none_or(|under| under.pick.is_none()) && self.show.finish_transition(now) {
+            // A background click only finishes the slide's transition (#2084); shape links and
+            // triggers act at once (#2655).
         } else {
             let none = Under::default();
             match self.show.click_slide(self.doc, self.under.as_ref().unwrap_or(&none), now) {
