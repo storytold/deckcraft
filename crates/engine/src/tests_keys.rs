@@ -452,12 +452,13 @@ fn bold_at(s: &mut Session, at: Pos) -> bool {
     s.execute("format.state", &json!({})).unwrap()["bold"] == true
 }
 
-/// Read the explicit bold flag at `at` without changing the selection, so a probe between a
-/// drag and an explicit apply leaves the dragged range as it was.
+/// Read the explicit bold flag of the character at `at` without changing the selection, so a
+/// probe between a drag and an explicit apply leaves the dragged range as it was. `props_at`
+/// reads the run before the caret, so the character at `at` is read at the caret just after it.
 fn bold_at_without_selecting(s: &Session, id: u32, at: Pos) -> bool {
     let st = s.doc().unwrap();
     let body = st.shape(deckcraft_model::ShapeId(id)).and_then(|sh| sh.text.as_ref()).expect("the edited text box has a body");
-    deckcraft_model::edit::props_at(body, at).bold == Some(true)
+    deckcraft_model::edit::props_at(body, (at.0, at.1 + 1)).bold == Some(true)
 }
 
 fn pointer(s: &mut Session, kind: crate::tools::PointerKind, x: f64, y: f64) {

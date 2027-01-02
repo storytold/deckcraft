@@ -343,7 +343,9 @@ impl CanvasTool for EngineTool<'_> {
         let session = &self.app.session;
         let icon = if self.blocked() || self.app.anim_preview_active() {
             CursorIcon::Default
-        } else if session.painter.is_some() || session.anim_painter.is_some() {
+        } else if (session.painter.is_some() && !session.painter_apply_failed) || session.anim_painter.is_some() {
+            // A pick retained after a failed apply is only for an explicit retry, so it must not
+            // offer the Copy cursor that promises a canvas click will paint.
             CursorIcon::Copy
         } else {
             match (&session.tool.kind, &session.tool.hover) {

@@ -184,6 +184,19 @@ fn format_painter_sets_the_cursor() {
     h.state_mut().session.painter = Some((Default::default(), false));
     h.run_steps(3);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy, "the format painter arms the Copy cursor");
+
+    // A pick retained only for an explicit retry after a failed apply does not paint on canvas
+    // clicks, so the cursor must not promise it does; a fresh pick offers the Copy cursor again.
+    h.state_mut().session.painter_apply_failed = true;
+    h.run_steps(3);
+    assert_ne!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Copy,
+        "a painter retained for an explicit retry does not offer the Copy cursor"
+    );
+    h.state_mut().session.painter_apply_failed = false;
+    h.run_steps(3);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy, "the eligible painter shows the Copy cursor again");
 }
 
 /// #830: the Animation Painter arms the same cursor.

@@ -72,12 +72,14 @@ pub struct CommandInfo {
 impl CommandSpec {
     /// Whether the command is documented to take shape targets (`id` or `ids`) and `p` supplies
     /// one. [`targets`] reads either key whichever one the params doc names, so a command that
-    /// declares one accepts both. `Session::execute` lets only these calls bypass a selection
-    /// eligibility check: a command that ignores extra keys (such as `format.columns`) must still
-    /// be refused with no selection.
+    /// declares one accepts both. An explicit JSON `null` supplies nothing, matching [`id_param`]
+    /// and [`ids_param`]. `Session::execute` lets only these calls bypass a selection eligibility
+    /// check: a command that ignores extra keys (such as `format.columns`) must still be refused
+    /// with no selection.
     pub fn takes_named_target(&self, p: &Value) -> bool {
         let keys = param_keys(self.params).unwrap_or_default();
-        (keys.contains(&"ids") || keys.contains(&"id")) && (p.get("ids").is_some() || p.get("id").is_some())
+        let supplied = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+        (keys.contains(&"ids") || keys.contains(&"id")) && (supplied("ids") || supplied("id"))
     }
 
     /// Holds because `Session::execute` skips the selection check when `id` or `ids` is given.

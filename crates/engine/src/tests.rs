@@ -162,6 +162,14 @@ fn named_target_exception_is_limited_to_commands_that_take_the_target() {
     assert!(matches!(targetless, crate::EngineError::Disabled(ref id, _) if id == "format.painterApply"), "{targetless:?}");
     assert!(s.painter.is_some() && !s.painter_apply_failed, "a targetless refusal leaves the pick eligible for the canvas");
 
+    // An explicit JSON null names no target either: it is refused like a targetless call and
+    // leaves the pick eligible for the canvas instead of retaining it for a retry only.
+    for params in [json!({"ids": null}), json!({"id": null})] {
+        let null_target = s.execute("format.painterApply", &params).unwrap_err();
+        assert!(matches!(null_target, crate::EngineError::Disabled(ref id, _) if id == "format.painterApply"), "{params}: {null_target:?}");
+        assert!(s.painter.is_some() && !s.painter_apply_failed, "{params}: a null target leaves the pick eligible for the canvas");
+    }
+
     let refused = s.execute("format.columns", &json!({"ids": [target]})).unwrap_err();
     assert!(matches!(refused, crate::EngineError::Disabled(ref id, _) if id == "format.columns"), "{refused:?}");
     assert!(s.ui_requests.is_empty(), "the refused command does not open the Columns dialog");
