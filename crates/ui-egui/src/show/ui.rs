@@ -288,13 +288,8 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
             }
             show.ended = false;
             // Resume the last visible slide, even when the show ended from a hidden tail.
-            let Some(target) = show.state.last_index(doc) else { continue };
-            out.actions.push(show.state.goto(doc, target));
-            if count > 1
-                && let Some(target) = show.state.visible_step_clamped(doc, target, false, count - 1)
-            {
-                out.actions.push(show.state.goto(doc, target));
-            }
+            out.actions.push(show.state.last(doc));
+            out.actions.push(show.state.turn(doc, false, count - 1));
             continue;
         }
         let forward = by > 0;
@@ -302,19 +297,12 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
         if forward && show.finish_transition(show.clock(now)) {
             continue;
         }
-        match show.state.visible_step_clamped(doc, show.state.slide, forward, count) {
-            Some(target) if target != show.state.slide => out.actions.push(show.state.goto(doc, target)),
-            Some(_) | None if forward => {
+        match show.state.turn(doc, forward, count) {
+            deckcraft_anim::ShowAction::None if forward => {
                 // A looping show wraps from its last visible slide to the first instead of ending.
-                if deckcraft_anim::looping(doc)
-                    && let Some(first) = show.state.first_index(doc)
-                {
-                    out.actions.push(show.state.goto(doc, first));
-                    if count > 1
-                        && let Some(target) = show.state.visible_step_clamped(doc, first, true, count - 1)
-                    {
-                        out.actions.push(show.state.goto(doc, target));
-                    }
+                if deckcraft_anim::looping(doc) && show.state.first_index(doc).is_some() {
+                    out.actions.push(show.state.first(doc));
+                    out.actions.push(show.state.turn(doc, true, count - 1));
                 } else {
                     // A notch that cannot move forward shows the end screen instead of being
                     // swallowed, as a trackpad flick past the last slide does.
@@ -322,7 +310,7 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
                     show.ended = true;
                 }
             }
-            _ => {}
+            action => out.actions.push(action),
         }
     }
 }
