@@ -30,6 +30,23 @@ pub(crate) enum FilePlace {
     Unspecified,
 }
 
+impl FilePlace {
+    /// Capture a stable document location instead of retaining mutable list indices.
+    pub(crate) fn capture(state: &deckcraft_engine::DocState) -> Self {
+        match state.selection.target {
+            Target::Slides => state.current_slide().map_or(Self::Unspecified, |slide| Self::Slide(slide.id)),
+            Target::Master { master } => state.doc.masters.get(master).map_or(Self::Unspecified, |master| Self::Master(master.id)),
+            Target::Layout { master, layout } => state
+                .doc
+                .masters
+                .get(master)
+                .and_then(|master| master.layouts.get(layout).map(|layout| Self::Layout { master: master.id, layout: layout.id }))
+                .unwrap_or(Self::Unspecified),
+            target @ (Target::Handout | Target::NotesMaster) => Self::NotesPage(target),
+        }
+    }
+}
+
 pub(crate) struct LocatedPlace {
     pub(crate) target: Target,
     pub(crate) slide: Option<usize>,
