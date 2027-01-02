@@ -222,6 +222,7 @@ impl CanvasTool for EngineTool<'_> {
         if self.blocked() {
             return ToolAction::Ignored;
         }
+        self.app.anim_pane.clear_selection();
         if self.app.anim_preview_active() {
             self.app.stop_anim_preview();
         }
@@ -290,6 +291,12 @@ impl CanvasTool for EngineTool<'_> {
         {
             self.end_twist();
             return crate::qat::run_index(self.app, slot);
+        }
+        if let ToolKey::Delete { forward, .. } = key
+            && claims.deletes
+            && self.app.delete_pane_effect(Some(if *forward { egui::Key::Delete } else { egui::Key::Backspace }))
+        {
+            return true;
         }
         let (name, mods) = match key {
             ToolKey::Submit => ("Enter", cx.mods),
