@@ -199,16 +199,19 @@ pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>
     (out, sure)
 }
 
-/// Read text typed into the diagram's shapes back into its nodes.
+/// Read text typed into the diagram's shapes back into its nodes. Nothing is read where the pairing
+/// of boxes and nodes is a guess: the text would rename another node.
 pub(super) fn sync_text(d: &mut Diagram, area: Xfrm, children: &[Shape]) {
     if d.imported {
         return;
     }
     let (owned, sure) = owners(d, area, children);
-    let before: Vec<String> = d.nodes.iter().map(|n| n.text.clone()).collect();
+    if !sure {
+        return;
+    }
     for Owned { shape, nodes, title } in owned {
         let Some(body) = children.get(shape).and_then(|c| c.text.as_ref()) else { continue };
-        if body.paragraphs.len() != nodes.len() || (title && !sure) {
+        if body.paragraphs.len() != nodes.len() {
             continue;
         }
         for (p, i) in body.paragraphs.iter().zip(nodes) {
@@ -216,13 +219,7 @@ pub(super) fn sync_text(d: &mut Diagram, area: Xfrm, children: &[Shape]) {
                 if title {
                     n.title = p.text();
                 } else {
-                    let text = p.text();
-                    // Where the pairing is a guess, another node's text in this box means the box
-                    // was mistaken for that node's, not that the user typed it here.
-                    if !sure && text != n.text && before.contains(&text) {
-                        continue;
-                    }
-                    n.text = text;
+                    n.text = p.text();
                 }
             }
         }

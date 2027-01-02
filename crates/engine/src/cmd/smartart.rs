@@ -674,35 +674,101 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn boxes_with_swapped_ids_do_not_trade_names_once_one_is_moved() -> Result<()> {
-        let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
-        let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
-        let (ann, cy) = (first(&s, "Ann")?, first(&s, "Cy")?);
-        // As in a file whose copy was numbered in stacking order: ids and places disagree.
+    /// Swap the ids of two boxes, as in a file whose copy was numbered in stacking order: ids
+    /// and places disagree.
+    fn swap_ids(s: &mut Session, gid: ShapeId, a: ShapeId, b: ShapeId) -> Result<()> {
         s.edit(|doc, sel| {
             let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
             let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
             let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
             for c in children {
-                if c.id == ann {
-                    c.id = cy;
-                } else if c.id == cy {
-                    c.id = ann;
+                if c.id == a {
+                    c.id = b;
+                } else if c.id == b {
+                    c.id = a;
                 }
             }
             Ok(())
-        })?;
-        let moved = first(&s, "Bo")?;
-        touch(&mut s, gid, moved, |c| {
+        })
+    }
+
+    /// Move a box down a little.
+    fn nudge(s: &mut Session, gid: ShapeId, id: ShapeId) -> Result<()> {
+        touch(s, gid, id, |c| {
             if let Some(x) = &mut c.xfrm {
                 x.y += 9.0
             }
-        })?;
-        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        })
+    }
+
+    /// Type `text` over the first run in a box.
+    fn retype(s: &mut Session, gid: ShapeId, id: ShapeId, text: &str) -> Result<()> {
+        touch(s, gid, id, |c| {
+            if let Some(r) = c.text.as_mut().and_then(|b| b.paragraphs.first_mut()).and_then(|p| p.runs.first_mut()) {
+                r.text = text.into();
+            }
+        })
+    }
+
+    /// One field of every node in the outline.
+    fn outline(s: &mut Session, gid: ShapeId, field: &str) -> Result<Vec<String>> {
         let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
-        let texts: Vec<&str> = nodes["nodes"].as_array().into_iter().flatten().filter_map(|n| n["text"].as_str()).collect();
-        assert_eq!(texts, ["Ann", "Bo", "Cy"]);
+        Ok(nodes["nodes"].as_array().into_iter().flatten().map(|n| n[field].as_str().unwrap_or_default().to_string()).collect())
+    }
+
+    #[test]
+    fn boxes_with_swapped_ids_do_not_trade_names_once_one_is_moved() -> Result<()> {
+        // With and without a name typed over on the slide: a new string is nobody's old text, so
+        // only the doubt about the pairing can keep it off another node.
+        for typed in [None, Some("Alice")] {
+            let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
+            let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+            let (ann, bo, cy) = (first(&s, "Ann")?, first(&s, "Bo")?, first(&s, "Cy")?);
+            swap_ids(&mut s, gid, ann, cy)?;
+            nudge(&mut s, gid, bo)?;
+            if let Some(text) = typed {
+                // The box reading "Ann" carries Cy's id now.
+                retype(&mut s, gid, cy, text)?;
+            }
+            s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+            assert_eq!(outline(&mut s, gid, "text")?, ["Ann", "Bo", "Cy"], "typed: {typed:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_title_typed_where_the_pairing_is_a_guess_renames_no_other_node() -> Result<()> {
+        let (mut s, gid) = graphic("nameTitleOrgChart", &["Root", "Ann", "Bo"])?;
+        for (i, title) in [(1, "Lead"), (2, "Ops")] {
+            s.execute("smartArt.demote", &json!({"id": gid.0, "index": i}))?;
+            s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": i, "title": title}))?;
+        }
+        let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+        let (lead, ops, root) = (first(&s, "Lead")?, first(&s, "Ops")?, first(&s, "Root")?);
+        swap_ids(&mut s, gid, lead, ops)?;
+        nudge(&mut s, gid, root)?;
+        // The box reading "Lead" carries the other one's id now.
+        retype(&mut s, gid, ops, "Chief")?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(outline(&mut s, gid, "title")?, ["", "Lead", "Ops"]);
+        assert_eq!(outline(&mut s, gid, "text")?, ["Root", "Ann", "Bo"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_typed_on_the_slide_is_taken_when_the_pairing_is_certain() -> Result<()> {
+        // Where the layout put them, and with another box moved but the stacking order kept.
+        for moved in [false, true] {
+            let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
+            let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+            let (ann, bo) = (first(&s, "Ann")?, first(&s, "Bo")?);
+            if moved {
+                nudge(&mut s, gid, bo)?;
+            }
+            retype(&mut s, gid, ann, "Alice")?;
+            s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+            assert_eq!(outline(&mut s, gid, "text")?, ["Alice", "Bo", "Cy"], "moved: {moved}");
+        }
         Ok(())
     }
 
