@@ -82,8 +82,58 @@ pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Runs `f` and puts the selection back as it was: regenerating a SmartArt graphic selects the
+/// graphic alone, which must not drop the other selected shapes or the text range from a format
+/// command that goes on to format them.
+fn keeping_selection<T>(s: &mut Session, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+    let (shapes, text, cells) = {
+        let st = s.doc()?;
+        (st.selection.shapes.clone(), st.selection.text.clone(), st.selection.cells)
+    };
+    let r = f(s);
+    if let Ok(st) = s.doc_mut() {
+        st.selection.shapes = shapes;
+        st.selection.text = text;
+        st.selection.cells = cells;
+    }
+    r
+}
+
+/// Home ▸ Font on a selection holding SmartArt graphics: `graphic` formats each graphic as a whole
+/// (all its nodes, kept across regeneration), then `rest` formats the other selected shapes. The
+/// selection is left as it was. `None` when no graphic is selected (or text is): format as usual.
+fn on_graphics(
+    s: &mut Session,
+    graphic: impl Fn(&mut Session, ShapeId) -> Result<()>,
+    rest: impl FnOnce(&mut Session) -> Result<Value>,
+) -> Option<Result<Value>> {
+    if s.doc().ok()?.selection.text.is_some() {
+        return None;
+    }
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    if graphics.is_empty() {
+        return None;
+    }
+    let selected = s.doc().ok()?.selection.shapes.len();
+    if let Err(e) = keeping_selection(s, |s| graphics.iter().try_for_each(|gid| graphic(s, *gid))) {
+        return Some(Err(e));
+    }
+    if graphics.len() == selected {
+        return Some(ok());
+    }
+    Some(keeping_selection(s, |s| {
+        s.doc_mut()?.selection.shapes.retain(|id| !graphics.contains(id));
+        rest(s)
+    }))
+}
+
 pub(super) fn size(s: &mut Session, p: &Value) -> Result<Value> {
     let v = f64_param(p, "size").ok_or_else(|| bad("format.size", "missing `size`"))?.clamp(1.0, 4000.0);
+    // A selected SmartArt graphic: one size for all its nodes (like smartArt.fontSize).
+    let graphic = |s: &mut Session, gid| crate::cmd::smartart::set_font_size(s, gid, Some(v), "format.size");
+    if let Some(r) = on_graphics(s, graphic, |s| format_run(s, &move |r| r.size = Some(v))) {
+        return r;
+    }
     format_run(s, &move |r| r.size = Some(v))
 }
 
@@ -105,6 +155,23 @@ fn step(cur: f64, up: bool) -> f64 {
 }
 
 fn grow_shrink(s: &mut Session, up: bool) -> Result<Value> {
+    // A selected SmartArt graphic steps all its nodes from the size they share, as format.size
+    // sets them; a run edit would be lost when the graphic is next regenerated. Where the shown
+    // sizes differ (a title over its bullets), Increase steps from the largest and Decrease from
+    // the smallest, so the one size every node gets never moves any text the other way.
+    let cmd = if up { "format.grow" } else { "format.shrink" };
+    let graphic = |s: &mut Session, gid| {
+        let (smallest, largest) = crate::cmd::smartart::shown_sizes(s, gid).unwrap_or((18.0, 18.0));
+        let to = step(if up { largest } else { smallest }, up);
+        crate::cmd::smartart::set_font_size(s, gid, Some(to), cmd)
+    };
+    if let Some(r) = on_graphics(s, graphic, |s| grow_shrink_runs(s, up)) {
+        return r;
+    }
+    grow_shrink_runs(s, up)
+}
+
+fn grow_shrink_runs(s: &mut Session, up: bool) -> Result<Value> {
     // Each run steps from its own size, like PowerPoint.
     let st = s.doc()?;
     let ctx_sizes = current_run(s).size.unwrap_or(18.0);
@@ -154,6 +221,13 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
             if only_charts {
                 return ok();
             }
+        }
+        // A selected SmartArt graphic: the colour of all its nodes' text.
+        let tc = c.clone();
+        let graphic = move |s: &mut Session, gid| crate::cmd::smartart::set_text_color(s, gid, tc.clone(), "format.color");
+        let fill = c.clone();
+        if let Some(r) = on_graphics(s, graphic, move |s| format_run(s, &move |r| r.fill = Some(Fill::solid(fill.clone())))) {
+            return r;
         }
     }
     format_run(s, &move |r| r.fill = Some(Fill::solid(c.clone())))
@@ -322,6 +396,21 @@ impl FontEdits {
             && self.spacing.is_none()
     }
 
+    /// The settings that are neither the size nor the colour: what a SmartArt graphic keeps as its text look.
+    fn look(&self) -> RunProps {
+        RunProps {
+            font: self.family.clone(),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline.clone(),
+            strike: self.strike,
+            baseline: self.baseline,
+            caps: self.caps,
+            spacing: self.spacing,
+            ..Default::default()
+        }
+    }
+
     fn write(&self, r: &mut RunProps) {
         if let Some(f) = &self.family {
             r.font = Some(f.clone());
@@ -479,8 +568,66 @@ fn color_command_value(c: &deckcraft_model::ColorRef) -> Value {
     }
 }
 
+/// The size the Font dialog opens with for graphic `gid`: the size its text shows (the smallest,
+/// where the nodes differ), to the dialog's two decimals.
+fn graphic_dialog_size(s: &Session, gid: ShapeId) -> Option<f64> {
+    crate::cmd::smartart::shown_size(s, gid).map(|z| (z * 100.0).round() / 100.0)
+}
+
+/// The size the Font dialog opens with when only SmartArt graphics are selected: the first one's.
+fn dialog_size_for_graphics(s: &Session) -> Option<f64> {
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    let only = s.doc().is_ok_and(|st| st.selection.text.is_none() && st.selection.shapes.len() == graphics.len());
+    graphics.first().filter(|_| only).and_then(|gid| graphic_dialog_size(s, *gid))
+}
+
+/// The size the Font dialog opens with for the selection: the graphics' when only SmartArt graphics
+/// are selected (a graphic has no text of its own), else the first selected run's.
+fn dialog_size(s: &Session, run: &RunProps) -> f64 {
+    dialog_size_for_graphics(s).or(run.size).unwrap_or(18.0)
+}
+
+/// The text look the Font dialog opens with when only SmartArt graphics are selected: the one set on the
+/// first graphic (a graphic has no text of its own to read it from).
+fn dialog_look_for_graphics(s: &Session) -> Option<RunProps> {
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    let st = s.doc().ok()?;
+    if st.selection.text.is_some() || st.selection.shapes.len() != graphics.len() {
+        return None;
+    }
+    st.shape(*graphics.first()?)?.diagram.as_ref()?.text_style.clone()
+}
+
+/// The settings of `look` that differ from `shown`, what the Font dialog opened with: the dialog sends every
+/// setting back, and one left as it was shown is not the user's.
+fn changed_look(look: RunProps, shown: &RunProps) -> RunProps {
+    let near = |a: Option<f64>, b: Option<f64>| matches!((a, b), (Some(a), Some(b)) if (a - b).abs() < 1e-6);
+    RunProps {
+        font: look.font.filter(|f| shown.font.as_ref() != Some(f)),
+        bold: look.bold.filter(|v| shown.bold != Some(*v)),
+        italic: look.italic.filter(|v| shown.italic != Some(*v)),
+        underline: look.underline.filter(|u| shown.underline.as_ref() != Some(u)),
+        strike: look.strike.filter(|v| shown.strike != Some(*v)),
+        baseline: look.baseline.filter(|v| !near(Some(*v), shown.baseline)),
+        caps: look.caps.filter(|v| shown.caps != Some(*v)),
+        spacing: look.spacing.filter(|v| !near(Some(*v), shown.spacing)),
+        ..Default::default()
+    }
+}
+
 fn font_dialog_params(s: &Session) -> Value {
-    let r = current_run(s);
+    let mut r = current_run(s);
+    r.size = Some(dialog_size(s, &r));
+    if let Some(look) = dialog_look_for_graphics(s) {
+        r.font = look.font.or(r.font);
+        r.bold = look.bold.or(r.bold);
+        r.italic = look.italic.or(r.italic);
+        r.underline = look.underline.or(r.underline);
+        r.strike = look.strike.or(r.strike);
+        r.baseline = look.baseline.or(r.baseline);
+        r.caps = look.caps.or(r.caps);
+        r.spacing = look.spacing.or(r.spacing);
+    }
     let family =
         s.doc().ok().and_then(|st| crate::cmd::text::ctx_for(&st.doc, &st.selection).map(|c| resolve::font_family(&c, &r))).unwrap_or_default();
     let baseline = r.baseline.unwrap_or(0.0);
@@ -515,9 +662,47 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
         s.ui_requests.push(crate::UiRequest::Dialog { id: "font".into(), params: font_dialog_params(s) });
         return ok();
     }
+    // A selected SmartArt graphic: every setting of the dialog is the diagram's, like format.size and format.color
+    // (size, colour) and the text look the layout applies (the rest), so it lasts across a regenerate.
+    // The dialog sends the size it opened with when the user leaves Size alone. That is no new
+    // size for any selected graphic, whatever it shows (the first graphic's size, or the first
+    // run's when other shapes are selected too), so an automatically sized graphic stays
+    // automatic. A size typed equal to the one the dialog opened with cannot be told from it.
+    let opened = dialog_size(s, &current_run(s));
+    let size = edits.size.map(|z| z.clamp(1.0, 4000.0)).filter(|z| (opened - z).abs() >= 0.01);
+    // The other settings come back as the dialog showed them too: only the ones the user changed are the
+    // graphic's, so a new colour does not also set every node to not bold and one fixed family.
+    let mut shown = font_dialog_params(s);
+    if let Some(o) = shown.as_object_mut() {
+        o.retain(|k, v| !matches!(k.as_str(), "color" | "size") && v.as_str() != Some(""));
+    }
+    let shown = font_edits(&shown).map(|e| e.look()).unwrap_or_default();
+    let (color, look) = (edits.color.clone(), changed_look(edits.look(), &shown));
+    let graphic = move |s: &mut Session, gid| {
+        if let Some(z) = size {
+            crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog")?;
+        }
+        if let Some(c) = color.clone() {
+            crate::cmd::smartart::set_text_color(s, gid, c, "format.fontDialog")?;
+        }
+        if look != RunProps::default() {
+            crate::cmd::smartart::set_text_props(s, gid, look.clone(), "format.fontDialog")?;
+        }
+        Ok(())
+    };
+    if let Some(r) = on_graphics(s, graphic, |s| format_run(s, &|r| edits.write(r))) {
+        return r;
+    }
     format_run(s, &|r| edits.write(r))
 }
 
 pub(super) fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
+    // A selected SmartArt graphic: all its text formatting goes (colour, size and the rest), as on text.
+    let graphic = |s: &mut Session, gid| crate::cmd::smartart::clear_text_look(s, gid, "format.clear");
+    if let Some(r) =
+        on_graphics(s, graphic, |s| format_run(s, &|r| *r = RunProps { lang: r.lang.clone(), link: r.link.clone(), ..Default::default() }))
+    {
+        return r;
+    }
     format_run(s, &|r| *r = RunProps { lang: r.lang.clone(), link: r.link.clone(), ..Default::default() })
 }
