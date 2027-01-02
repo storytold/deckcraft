@@ -138,6 +138,18 @@ pub(crate) fn run_effects(ctx: &Ctx, r: &RunProps, scale: f64) -> Option<RunEffe
     (shadow.is_some() || glow.is_some()).then_some(RunEffects { shadow, glow })
 }
 
+/// Whether `face` chosen for a cluster may be reused for a following neutral cluster (space,
+/// digit, punctuation). Faces from the run's own chain always may; a fallback chosen for a
+/// neutral symbol (such as "≈" missing from the run's font) must not carry onto text after it,
+/// and a fallback chosen for a non-neutral script only carries when its weight and slant match
+/// the run's primary face.
+pub(crate) fn can_carry_face(face: &Arc<FontFace>, chain: &[Arc<FontFace>], neutral: bool) -> bool {
+    if chain.iter().any(|c| Arc::ptr_eq(c, face)) {
+        return true;
+    }
+    !neutral && chain.first().is_none_or(|primary| (face.weight >= 550.0) == (primary.weight >= 550.0) && face.italic == primary.italic)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shape_cells(
     ctx: &Ctx,
@@ -178,7 +190,7 @@ fn shape_cells(
     // A face per grapheme cluster (never split between faces).
     let mut char_face = vec![0usize; n];
     let mut chains: HashMap<(usize, FontSlot, Option<ScriptTag>), Vec<Arc<FontFace>>> = HashMap::new();
-    let mut prev: Option<Arc<FontFace>> = None;
+    let mut prev: Option<(Arc<FontFace>, bool)> = None;
     for &(a, b) in &graphemes {
         let Some(cluster) = chars.get(a..b) else { continue };
         let si = char_style.get(a).copied().unwrap_or(0);
@@ -210,27 +222,29 @@ fn shape_cells(
             }
             None => cluster,
         };
-        let face = match (sym_face, prev.as_ref()) {
-            (Some(f), _) => f,
-            (None, Some(p))
+        let (face, carry) = match (sym_face, prev.as_ref()) {
+            (Some(f), _) => (f, false),
+            (None, Some((p, true)))
                 if neutral
                     && !p.is_color()
                     && !is_symbol_font(&p.family)
                     && deckcraft_fonts::covers_cluster(p, cluster)
                     && char_style.get(a.wrapping_sub(1)) == Some(&si) =>
             {
-                p.clone()
+                (p.clone(), true)
             }
             (None, _) => {
                 let chain = chains.entry((si, slot, sc)).or_insert_with(|| face_chain(ctx, st, slot, sc));
-                db.cascade(cluster, chain, st.style_name)
+                let face = db.cascade(cluster, chain, st.style_name);
+                let carry = can_carry_face(&face, chain, neutral);
+                (face, carry)
             }
         };
         let fi = face_index(faces, &face);
         for f in char_face.get_mut(a..b).into_iter().flatten() {
             *f = fi;
         }
-        prev = Some(face);
+        prev = Some((face, carry));
     }
     let mut cells: Vec<Cell> = (0..n)
         .map(|i| Cell {
