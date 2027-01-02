@@ -102,7 +102,7 @@ fn find_uses_wrapped_geometry_and_abstains_for_displayed_fields() {
     let mut body = TextBody::from_text("Juniper Juniper Juniper");
     body.body.wrap = Some(true);
     slide.shapes.push(Shape { id, xfrm: Some(Xfrm { w: 85.0, h: 180.0, ..Default::default() }), text: Some(body), ..Default::default() });
-    let mut target = deckcraft_engine::TextSel { shape: id, anchor: (0, 0), caret: (0, 23), cell: None, notes: false, line_end: None };
+    let mut target = deckcraft_engine::TextSel { shape: id, anchor: (0, 0), caret: (0, 23), ..Default::default() };
     let (layout, _) = super::find_frame(state, &target).unwrap();
     let rects = layout.selection_rects(Pos { para: 0, ch: 0 }, Pos { para: 0, ch: 23 });
     assert!(rects.len() > 1 && rects.last().unwrap().y0 > rects[0].y0);

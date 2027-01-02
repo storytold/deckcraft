@@ -1,3 +1,4 @@
+use super::editing::typing_props;
 use super::layout::fit_text_box;
 use super::{
     DocState, Hyperlink, Pos, Result, RunProps, SELECT_TEXT_OR_SHAPE, Session, ShapeId, ShapeKind, TextBody, TextSel, Value, bad, body_of, ed,
@@ -22,6 +23,21 @@ pub(crate) fn format_run_levels(
     let st = s.doc()?;
     if let Some(t) = st.selection.text.clone() {
         let (a, b) = format_range(st, &t);
+        // At a word boundary there is nothing to format: the change is for the text typed next. An
+        // empty paragraph keeps it in its end mark.
+        if a == b
+            && let Some(body) = body_of(st, &t).filter(|body| body.paragraphs.get(a.0).is_some_and(|p| !p.runs.is_empty()))
+        {
+            let mut props = typing_props(body, &t, a).unwrap_or_else(|| ed::props_at(body, a));
+            f(&mut props);
+            s.select(|_, sel| {
+                if let Some(now) = sel.text.as_mut() {
+                    now.line_end = t.line_end;
+                    now.typing = Some(Box::new(props));
+                }
+            })?;
+            return ok();
+        }
         // Only the levels of the paragraphs the selected range touches.
         let levels = if a == b { Vec::new() } else { master_levels(st, &t, t.ordered()) };
         edit_text(s, |body, _| {

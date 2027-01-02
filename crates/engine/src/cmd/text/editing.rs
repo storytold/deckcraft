@@ -41,7 +41,7 @@ pub(super) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.select(|_, sel| {
         sel.shapes = vec![id];
-        sel.text = Some(TextSel { shape: id, anchor: at, caret: at, cell, notes: false, line_end: None });
+        sel.text = Some(TextSel { shape: id, anchor: at, caret: at, cell, ..Default::default() });
         sel.cells = None;
     })?;
     Ok(json!({"id": id, "at": [at.0, at.1]}))
@@ -96,7 +96,7 @@ pub(super) fn replace_selection(s: &mut Session, text: &str, props: Option<RunPr
     edit_text(s, |body, t| {
         let (a, b) = t.ordered();
         let at = ed::delete(body, a, b);
-        let props = props.clone().or_else(|| if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) });
+        let props = props.clone().or_else(|| if a != b { Some(ed::props_at(body, at)) } else { typing_props(body, t, at) });
         let c = ed::insert(body, at, text, props);
         t.anchor = c;
         t.caret = c;
@@ -153,7 +153,7 @@ pub(super) fn promote_rtl_if_needed(para: &mut deckcraft_model::text::Paragraph,
 
 /// Typing right after a hyperlink doesn't extend it (as in PowerPoint): at the end of a linked
 /// run, the props to type with are the run's without the link. `None` elsewhere.
-pub(super) fn unlinked_at_link_end(body: &TextBody, at: Pos) -> Option<RunProps> {
+fn unlinked_at_link_end(body: &TextBody, at: Pos) -> Option<RunProps> {
     let mut props = ed::props_at(body, at);
     props.link.as_ref()?;
     let len = body.paragraphs.get(at.0).map_or(0, |p| p.text().chars().count());
@@ -163,6 +163,12 @@ pub(super) fn unlinked_at_link_end(body: &TextBody, at: Pos) -> Option<RunProps>
     }
     props.link = None;
     Some(props)
+}
+
+/// The props to type with at a bare caret when they aren't the ones of the text there: the
+/// formatting chosen for the text typed next, or a link's end.
+pub(super) fn typing_props(body: &TextBody, t: &TextSel, at: Pos) -> Option<RunProps> {
+    t.typing.as_deref().cloned().or_else(|| unlinked_at_link_end(body, at))
 }
 
 pub(crate) fn paste_body(s: &mut Session, src: &TextBody) -> Result<Value> {
@@ -190,7 +196,7 @@ pub(crate) fn insert_field(s: &mut Session, field: &str, text: &str) -> Result<V
     edit_text(s, move |body, t| {
         let (a, b) = t.ordered();
         let at = ed::delete(body, a, b);
-        let props = ed::props_at(body, at);
+        let props = if a == b { t.typing.as_deref().cloned() } else { None }.unwrap_or_else(|| ed::props_at(body, at));
         let src = TextBody {
             paragraphs: vec![deckcraft_model::text::Paragraph {
                 runs: vec![Run { text: text.clone(), props, kind: RunKind::Field { field: field.clone() } }],
