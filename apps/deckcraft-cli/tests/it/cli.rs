@@ -254,7 +254,9 @@ Acts on the selected text or shapes.
 Run it with: deckcraft-cli run --cmd 'format.size={…}'
 "
     );
-    assert!(stdout(&cli(&["describe", "edit.copy"])).contains("Answers with {text, html?}.\n\nRun it with: deckcraft-cli run --cmd edit.copy\n"));
+    let copy = stdout(&cli(&["describe", "edit.copy"]));
+    assert!(copy.contains("Answers with") && copy.contains("copied: false at a caret") && copy.contains("warning?"), "{copy}");
+    assert!(copy.ends_with("Run it with: deckcraft-cli run --cmd edit.copy\n"), "{copy}");
     let replacement = stdout(&cli(&["describe", "text.set"]));
     assert!(replacement.contains("Note: replaces the whole text, keeping the first run's formatting."), "{replacement}");
     assert!(replacement.contains("In outline mode, each line keeps its formatting and leading tabs set its level"), "{replacement}");

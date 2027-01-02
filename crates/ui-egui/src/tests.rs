@@ -865,6 +865,233 @@ fn copy_and_cut_commands_reach_the_system_clipboard() {
     assert!(harness.state().session.active().unwrap().doc.slides[0].shapes.iter().all(|s| s.id.0 != title), "and removes the shape");
 }
 
+/// The clipboard is the only shared state between these independent application sessions.
+/// Exercise real ribbon buttons and keyboard events, not a copy of their engine wiring.
+#[test]
+fn slide_clipboard_crosses_apps_from_ribbon_and_shortcuts() {
+    for keyboard in [false, true] {
+        for cut in [false, true] {
+            for title in ["Shared slide", ""] {
+                let mut source = crate::test_harness::harness(Session::with_new(), Services::default());
+                source.state_mut().session.execute("slide.new", &json!({"title": title})).unwrap();
+                {
+                    let state = source.state_mut().session.doc_mut().unwrap();
+                    let doc = Arc::make_mut(&mut state.doc);
+                    let slide = Arc::make_mut(doc.slides.last_mut().unwrap());
+                    slide.notes = deckcraft_model::text::TextBody::from_text("Copied slide notes");
+                    state.selection.slides = vec![slide.id];
+                    state.selection.shapes.clear();
+                    state.selection.text = None;
+                }
+                source.run_steps(2);
+                let before = source.state().session.doc().unwrap().doc.slides.len();
+                if keyboard {
+                    source.event(if cut { egui::Event::Cut } else { egui::Event::Copy });
+                } else {
+                    source.get_by_label(if cut { "Cut" } else { "Copy" }).click();
+                }
+                source.run_steps(2);
+                let clipboard = ClipboardHandle::of(&source.ctx);
+                let html = String::from_utf8(clipboard.read(&["text/html"]).unwrap().expect("rich clipboard offered").data).unwrap();
+                let text = clipboard.read_text().unwrap().unwrap();
+                assert!(html.contains("<!--deckcraft-slides:"), "slide payload, keyboard={keyboard}, cut={cut}");
+                assert_eq!(source.state().session.doc().unwrap().doc.slides.len(), before - usize::from(cut));
+                let mut destination = crate::test_harness::harness(Session::with_new(), Services::default());
+                assert_eq!(
+                    ClipboardHandle::of(&destination.ctx).offer(&[ClipItem::Html(html.into()), ClipItem::Text(text.into())]).unwrap(),
+                    Written::Written
+                );
+                destination.run_steps(2);
+                // The split button's icon requests Paste; the label opens its menu.
+                let paste = destination.get_by_role_and_label(egui::accesskit::Role::Button, "Paste").rect();
+                let at = egui::pos2(paste.center().x, paste.top() + paste.height() * 0.25);
+                destination.event(egui::Event::PointerMoved(at));
+                destination.run_steps(2);
+                for pressed in [true, false] {
+                    destination.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                destination.run_steps(2);
+                // The harness has no native window: deliver the platform response explicitly.
+                let text = ClipboardHandle::of(&destination.ctx).read_text().unwrap().unwrap();
+                destination.event(egui::Event::Paste(text));
+                destination.run_steps(2);
+                let doc = &destination.state().session.doc().unwrap().doc;
+                assert_eq!(doc.slides.len(), 2);
+                assert_eq!(doc.slides[1].title(), title);
+                assert_eq!(doc.slides[1].notes_text(), "Copied slide notes");
+            }
+        }
+    }
+}
+
+#[test]
+fn slide_copy_admission_fallback_reports_titles_only_in_the_window() {
+    let mut source = crate::test_harness::harness(Session::with_new(), Services::default());
+    source.run_steps(2);
+    source.state_mut().session.execute("slide.new", &json!({"title": "Readable title"})).unwrap();
+    {
+        let state = source.state_mut().session.doc_mut().unwrap();
+        let doc = Arc::make_mut(&mut state.doc);
+        let slide = Arc::make_mut(doc.slides.last_mut().unwrap());
+        slide.notes = deckcraft_model::text::TextBody::from_text(&"n".repeat(8 << 20));
+        state.selection.slides = vec![slide.id];
+        state.selection.shapes.clear();
+    }
+    let copied = source.state_mut().session.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+    let ctx = source.ctx.clone();
+    source.state_mut().offer_clipboard(&ctx, &copied);
+    assert!(source.state().status.as_ref().unwrap().0.contains("titles only"));
+    let clipboard = ClipboardHandle::of(&ctx);
+    let text = clipboard.read_text().unwrap().unwrap();
+    let html = String::from_utf8(clipboard.read(&["text/html"]).unwrap().unwrap().data).unwrap();
+    assert_eq!(text, "Readable title");
+    assert!(!html.contains("<!--deckcraft-slides:"));
+
+    let mut destination = crate::test_harness::harness(Session::with_new(), Services::default());
+    assert_eq!(
+        ClipboardHandle::of(&destination.ctx).offer(&[ClipItem::Html(html.into()), ClipItem::Text(text.clone().into())]).unwrap(),
+        Written::Written
+    );
+    let before = destination.state().session.doc().unwrap().doc.clone();
+    destination.event(egui::Event::Paste(text));
+    destination.run_steps(2);
+    assert_eq!(destination.state().session.doc().unwrap().doc, before, "foreign rich paste refuses without a partial title-only substitute");
+    assert!(destination.state().status.as_ref().unwrap().0.contains("nothing was pasted"));
+    assert!(destination.get_all_by_label_contains("nothing was pasted").next().is_some());
+    // The existing text-only action is an explicit, intentional alternative.
+    let ctx = destination.ctx.clone();
+    destination.state_mut().paste_text(&ctx);
+    destination.run_steps(2);
+    let doc = &destination.state().session.doc().unwrap().doc;
+    assert_eq!(doc.slides.len(), 1);
+    assert!(doc.slides[0].shapes.iter().any(|shape| shape.text.as_ref().is_some_and(|body| body.text() == "Readable title")));
+}
+
+#[test]
+fn refused_slide_payload_surfaces_an_error_without_pasting_the_local_copy() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().session.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+    assert_eq!(
+        ClipboardHandle::of(&h.ctx).offer(&[ClipItem::Html("<!--deckcraft-slides:1:AAAA-->".into()), ClipItem::Text("\u{2060}".into())]).unwrap(),
+        Written::Written
+    );
+    h.event(egui::Event::Paste("\u{2060}".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), 1);
+    assert!(h.state().status.as_ref().unwrap().0.contains("nothing was pasted"));
+    assert!(h.get_all_by_label_contains("nothing was pasted").next().is_some(), "the refusal is exposed in the rendered accessibility tree");
+}
+
+#[test]
+fn focused_text_refuses_full_and_unavailable_slide_offers_without_partial_titles() {
+    for limited in [false, true] {
+        for title_text in ["Shared slide", ""] {
+            for selected in [false, true] {
+                let mut source = Session::with_new();
+                source.execute("slide.new", &json!({"title": title_text})).unwrap();
+                if limited {
+                    let state = source.doc_mut().unwrap();
+                    let doc = Arc::make_mut(&mut state.doc);
+                    Arc::make_mut(doc.slides.last_mut().unwrap()).notes = deckcraft_model::text::TextBody::from_text(&"n".repeat(8 << 20));
+                }
+                let copied = source.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+                let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+                h.run_steps(2);
+                h.state_mut().session.execute("slide.new", &json!({"title": title_text})).unwrap();
+                h.state_mut().session.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+                let title = h.state().session.doc().unwrap().current_slide().unwrap().shapes[0].id;
+                h.state_mut()
+                    .session
+                    .execute("text.set", &json!({"id": title.0, "text": if selected { "Keep this selection" } else { "Keep this text" }}))
+                    .unwrap();
+                h.state_mut().session.execute("text.edit", &json!({"id": title.0, "end": true})).unwrap();
+                h.run_steps(2);
+                if selected {
+                    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+                    h.run_steps(1);
+                }
+                let focus = craft::ui::runtime::focus::focused_rec(&h.ctx).expect("the real document editor has focus");
+                assert!(
+                    focus.stop.text,
+                    "limited={limited}, title={title_text:?}, selected={selected}, focused={:?}, document_editor={}",
+                    focus.stop.id,
+                    focus.stop.keys.is_document_editor()
+                );
+                // Runtime focus is the component owner; egui focuses its editor part.
+                assert!(h.ctx.memory(|memory| memory.focused()).is_some());
+                assert_eq!(
+                    ClipboardHandle::of(&h.ctx)
+                        .offer(&[ClipItem::Html(copied["html"].as_str().unwrap().into()), ClipItem::Text(copied["text"].as_str().unwrap().into()),])
+                        .unwrap(),
+                    Written::Written
+                );
+                let before = h.state().session.doc().unwrap().doc.clone();
+                let undo = h.state().session.doc().unwrap().history.undo.len();
+                // Includes empty text at an empty caret: the real shared editor consumes it
+                // without calling replace(), while the adapter must still report refusal.
+                h.event(egui::Event::Paste(copied["text"].as_str().unwrap().into()));
+                h.run_steps(2);
+                assert_eq!(h.state().session.doc().unwrap().doc, before, "limited={limited}, title={title_text:?}, selected={selected}");
+                assert_eq!(h.state().session.doc().unwrap().history.undo.len(), undo);
+                assert!(h.state().status.as_ref().unwrap().0.contains("not pasted into text"));
+                assert!(h.get_all_by_label_contains("not pasted into text").next().is_some());
+                assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+                h.run_steps(2);
+                let state = h.state().session.doc().unwrap();
+                assert_eq!(state.doc.slides.len(), before.slides.len());
+                if title_text.is_empty() {
+                    assert_eq!(state.doc, before, "empty titles do not delete the selection");
+                } else {
+                    let expected = if selected { title_text.to_owned() } else { format!("Keep this text{title_text}") };
+                    assert_eq!(state.doc.slides[state.selection.slide].shape(title).unwrap().text.as_ref().unwrap().text(), expected);
+                }
+
+                assert_eq!(
+                    ClipboardHandle::of(&h.ctx)
+                        .offer(&[ClipItem::Html("<p>Ordinary external text</p>".into()), ClipItem::Text("Ordinary external text".into())])
+                        .unwrap(),
+                    Written::Written
+                );
+                h.event(egui::Event::Paste("Ordinary external text".into()));
+                h.run_steps(2);
+                let state = h.state().session.doc().unwrap();
+                let text = state.doc.slides[state.selection.slide].shape(title).unwrap().text.as_ref().unwrap().text();
+                assert!(text.contains("Ordinary external text"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn copy_publishes_without_a_painted_frame_and_pastes_on_platform_delivery() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(craft::ui::runtime::commands::fire(
+        &ctx,
+        craft::keymap::CommandRef::with_params("edit.copy", json!({"scope": "slides"})),
+        craft::ui::runtime::commands::FireSource::Menu,
+    ));
+    let mut raw = egui::RawInput::default();
+    h.state_mut().raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| h.state_mut().logic(ctx));
+    let clipboard = ClipboardHandle::of(&ctx);
+    let html = String::from_utf8(clipboard.read(&["text/html"]).unwrap().unwrap().data).unwrap();
+    assert!(html.contains("<!--deckcraft-slides:"), "copy publishes even when the window is not drawn");
+    let before = h.state().session.doc().unwrap().doc.slides.len();
+    assert!(craft::ui::runtime::commands::fire(&ctx, "edit.paste", craft::ui::runtime::commands::FireSource::Menu));
+    // Menu Paste requests platform input; it runs only when that input is delivered.
+    h.event(egui::Event::Paste(clipboard.read_text().unwrap().unwrap()));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides.len(), before + 1);
+}
+
 /// #182: Ctrl+C then Ctrl+V did nothing for objects without text (a rectangle), because
 /// egui-winit drops Ctrl+V when the system clipboard is empty; the context menu worked.
 #[test]

@@ -148,6 +148,48 @@ round trips introduce floating-point noise.
 | Image paste from the clipboard | yes | macOS pastes a picture when the paste carries no text (TIFF), and rich text copies and pastes as HTML (bold, italic, underline). Windows image paste stays open (#763) |
 | Font menu: every installed family with its faces | yes | families yes; only Regular/Bold/Italic faces (#69) |
 
+## Slide clipboard
+
+Where the installed host supports HTML clipboard content, slide Copy and Cut offer selected
+slides as a native package in HTML alongside their titles as plain text. Untitled slides use
+an invisible, nonempty text sentinel, normalized back to empty titles when pasted.
+Keyboard, ribbon, menu and context-menu commands publish the same formats. Paste reads the
+installed clipboard through the command pipeline, without a timed egui paste request or a
+painted-frame dependency. Automation can supply `edit.paste` with explicit `text` and `html`.
+
+The package contains the selected slides and their directly referenced media, including picture
+bullets, sounds and chart sidecars. The allowlist includes selected slide names, notes,
+comments (including authors, replies and shape anchors), accessibility text, animations,
+diagram definitions and chart resources. Add-in tags and opaque extensions on slides and
+shapes are excluded, as are media source links; embedded bytes remain. This is not a sanitizer
+for explicitly selected embedded content. Unrelated presentation
+properties, retained custom XML/sensitivity/custom-property parts, presentation tags, sections,
+custom shows, raw presentation extensions and notes/handout masters are not exported.
+Only neutral layout-id shells accompany the slides; paste retains its existing destination-layout
+and theme behavior, without importing source masters, embedded-font mappings or table-style
+definitions.
+
+Sender and receiver apply the same admission checks: at most 8 MiB of manifest, 32 MiB
+of media/chart payloads combined, 4,096 payload items and 4,096 physical ZIP entries
+(including envelope members and duplicate names), and 16 MiB of base64. Exact boundaries are
+accepted; larger copies are refused whole, never truncated. A sender that cannot admit a
+package keeps the complete in-window copy, publishes titles with an identity-bearing refusal
+marker, and reports that outcome in the window and the Copy/Cut command's `warning` answer.
+The copying window can still paste the full local slides. Other DeckCraft windows refuse
+ordinary Paste without changing the document, even when their older local copy has matching
+titles; Paste and Match Formatting intentionally pastes the titles instead. An actually focused
+document text editor also refuses structured slide offers without replacing the selection or
+creating an undo step; it uses the same engine policy as headless text-editing commands.
+Leaving text editing permits full-slide paste when a complete payload is available.
+A receiver also refuses a damaged,
+empty or over-budget package with an error and no paste; Paste and Match Formatting is the
+explicit titles-only alternative. Missing resources, including linked-only media and references
+absent from the manifest, are refused. Only media actually referenced by accepted slides is
+imported, even if a foreign archive contains additional media.
+Native file limits and linked-media recovery are unchanged. Rich slide transfer requires both
+clipboard HTML publication and reading in the installed host; text/PNG-only hosts cannot
+transfer the slide package.
+
 ## Keyboard shortcuts
 
 Every common PowerPoint for Mac shortcut is bound (checklist row done): new slide, duplicate,

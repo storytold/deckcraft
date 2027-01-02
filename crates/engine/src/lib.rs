@@ -507,6 +507,9 @@ pub struct Clipboard {
     pub source_theme: Option<SourceTheme>,
     /// How many times the shapes were pasted (each paste offsets further).
     pub pastes: u32,
+    /// Identity of the copied slides' full payload or titles-only offer on the system clipboard,
+    /// so a paste can distinguish this full local copy from another window's offer.
+    pub slides_payload: Option<u64>,
 }
 
 type TextEditTarget = (u64, usize, Target, ShapeId, Option<(usize, usize)>, bool);
