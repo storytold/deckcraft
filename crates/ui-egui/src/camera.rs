@@ -57,6 +57,9 @@ pub(crate) fn ancestor_reveal_quads(
         if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
             return None;
         }
+        // The ancestor's own animation transform applies before its clip, as the slide renderer
+        // composes it (`translate(offset) * affine * around`).
+        let affine = crate::media::animated_affine(affine, (w, h), &parent);
         let corner = |px: f64, py: f64| {
             let q = affine * Point::new(px * w, py * h);
             view.to_screen(kurbo::Point::new(q.x, q.y))
@@ -82,6 +85,10 @@ pub struct CameraHost {
     frame: Option<Arc<CameraFrame>>,
     /// The uploaded frame's sequence and its texture.
     texture: Option<(u64, TextureHandle)>,
+    /// Whether the latest frame is opaque (every pixel's alpha is 255): a live frame's dark
+    /// backing is then redundant, and painting it with the soft-edge mask would composite the
+    /// mask twice over the completed camera image.
+    frame_opaque: bool,
     /// Per-Cameo adjusted copies of the current frame, keyed by their correction settings.
     adjusted: Vec<(PictureAdjust, TextureHandle)>,
     /// The Cameo Preview toggle in the Camera Format tab.
@@ -113,6 +120,7 @@ impl Default for CameraHost {
             request: CameraRequest::default(),
             frame: None,
             texture: None,
+            frame_opaque: false,
             adjusted: vec![],
             preview: false,
             show_wants: false,
@@ -152,6 +160,12 @@ impl CameraHost {
         self.texture.as_ref().map(|(_, t)| t)
     }
 
+    /// Whether the current camera frame is opaque (all alpha bytes 255). A live frame over its
+    /// dark backing then needs only the camera mesh, so the soft-edge mask applies once.
+    pub fn frame_opaque(&self) -> bool {
+        self.texture.is_some() && self.frame_opaque
+    }
+
     /// The current frame with per-Cameo colour corrections applied, cached until the next frame.
     pub fn texture_for(&mut self, ctx: &egui::Context, adjust: &PictureAdjust) -> Option<TextureHandle> {
         if *adjust == PictureAdjust::default() {
@@ -178,13 +192,20 @@ impl CameraHost {
     /// A sentence for a tooltip or the status bar.
     pub fn status_text(&self) -> String {
         match &self.status {
-            CameraStatus::Off if !self.available() => "Camera capture is not available".into(),
-            CameraStatus::Off => "Camera preview is off".into(),
-            CameraStatus::Starting => "Opening the camera…".into(),
+            CameraStatus::Off if !self.available() => crate::tl!("Camera capture is not available").into(),
+            CameraStatus::Off => crate::tl!("Camera preview is off").into(),
+            CameraStatus::Starting => crate::tl!("Opening the camera…").into(),
             CameraStatus::Live(info) if info.fps_requested => {
-                format!("Live camera {}x{} (requested {:.0} fps)", info.width, info.height, info.fps)
+                let (width, height, fps) = (info.width.to_string(), info.height.to_string(), format!("{:.0}", info.fps));
+                crate::i18n::fmt(
+                    crate::tl!("Live camera {width}x{height} (requested {fps} fps)"),
+                    &[("width", &width), ("height", &height), ("fps", &fps)],
+                )
             }
-            CameraStatus::Live(info) => format!("Live camera {}x{} at {:.0} fps", info.width, info.height, info.fps),
+            CameraStatus::Live(info) => {
+                let (width, height, fps) = (info.width.to_string(), info.height.to_string(), format!("{:.0}", info.fps));
+                crate::i18n::fmt(crate::tl!("Live camera {width}x{height} at {fps} fps"), &[("width", &width), ("height", &height), ("fps", &fps)])
+            }
             CameraStatus::Failed(error) => error_text(error),
         }
     }
@@ -321,6 +342,7 @@ impl CameraHost {
             self.session = None;
             self.frame = None;
             self.texture = None;
+            self.frame_opaque = false;
             // A terminal end leaves the preview off, not stranded on: the toggle and its tooltip
             // stay honest, and the next click starts a fresh attempt from the off state.
             self.preview = false;
@@ -376,6 +398,7 @@ impl CameraHost {
     fn start(&mut self) {
         self.frame = None;
         self.texture = None;
+        self.frame_opaque = false;
         self.adjusted.clear();
         self.status = CameraStatus::Starting;
         let Some(source) = self.source.as_mut() else {
@@ -408,11 +431,13 @@ impl CameraHost {
         self.status = CameraStatus::Off;
         self.frame = None;
         self.texture = None;
+        self.frame_opaque = false;
         self.adjusted.clear();
     }
 
     fn upload(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
-        let Some(image) = color_image(frame) else { return };
+        let Some((image, opaque)) = color_image(frame) else { return };
+        self.frame_opaque = opaque;
         self.adjusted.clear();
         self.texture = Some(match self.texture.take() {
             Some((_, mut texture)) => {
@@ -431,8 +456,8 @@ fn error_text_for(error: &CameraError, in_show: bool) -> String {
         return error_text(error);
     }
     match error {
-        CameraError::NoDevice => "No camera was found for the Cameo in this show.".into(),
-        CameraError::Lost => "The camera was disconnected during the show.".into(),
+        CameraError::NoDevice => crate::tl!("No camera was found for the Cameo in this show.").into(),
+        CameraError::Lost => crate::tl!("The camera was disconnected during the show.").into(),
         _ => error_text(error),
     }
 }
@@ -440,28 +465,29 @@ fn error_text_for(error: &CameraError, in_show: bool) -> String {
 /// A sentence for an error, with the permission fix where the platform has one.
 pub fn error_text(error: &CameraError) -> String {
     match error {
-        CameraError::NoDevice => "No camera was found. Connect one and turn the preview on again.".into(),
-        CameraError::PermissionDenied => format!("Camera access is denied. {}", permission_hint()),
-        CameraError::InUse => "Another application is using the camera. Close it and try again.".into(),
-        CameraError::UnsupportedFormat => "The camera cannot produce the requested format.".into(),
-        CameraError::Lost => "The camera was disconnected. Reconnect it and turn the preview on again.".into(),
-        CameraError::Unsupported => "Camera capture is not available on this platform.".into(),
-        CameraError::Backend(message) => format!("The camera failed: {message}"),
+        CameraError::NoDevice => crate::tl!("No camera was found. Connect one and turn the preview on again.").into(),
+        CameraError::PermissionDenied => crate::i18n::fmt(crate::tl!("Camera access is denied. {hint}"), &[("hint", permission_hint())]),
+        CameraError::InUse => crate::tl!("Another application is using the camera. Close it and try again.").into(),
+        CameraError::UnsupportedFormat => crate::tl!("The camera cannot produce the requested format.").into(),
+        CameraError::Lost => crate::tl!("The camera was disconnected. Reconnect it and turn the preview on again.").into(),
+        CameraError::Unsupported => crate::tl!("Camera capture is not available on this platform.").into(),
+        CameraError::Backend(message) => crate::i18n::fmt(crate::tl!("The camera failed: {message}"), &[("message", message.as_str())]),
     }
 }
 
 fn permission_hint() -> &'static str {
     if cfg!(target_os = "windows") {
-        "In Settings > Privacy & security > Camera, let desktop apps use the camera."
+        crate::tl!("In Settings > Privacy & security > Camera, let desktop apps use the camera.")
     } else if cfg!(target_os = "macos") {
-        "In System Settings > Privacy & Security > Camera, allow DeckCraft."
+        crate::tl!("In System Settings > Privacy & Security > Camera, allow DeckCraft.")
     } else {
-        "Check that your user can open the camera device."
+        crate::tl!("Check that your user can open the camera device.")
     }
 }
 
-/// The frame as an RGBA texture image. `None` for a malformed or empty frame.
-fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
+/// The frame as an RGBA texture image, and whether every pixel is opaque. `None` for a malformed
+/// or empty frame.
+fn color_image(frame: &CameraFrame) -> Option<(ColorImage, bool)> {
     let width = frame.width as usize;
     let height = frame.height as usize;
     let count = width.checked_mul(height)?;
@@ -469,8 +495,17 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     if count == 0 || frame.rgba.len() < bytes {
         return None;
     }
-    let pixels = frame.rgba[..bytes].as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
-    Some(ColorImage::new([width, height], pixels))
+    let mut opaque = true;
+    let pixels = frame.rgba[..bytes]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| {
+            opaque &= c[3] == 255;
+            Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])
+        })
+        .collect();
+    Some((ColorImage::new([width, height], pixels), opaque))
 }
 
 /// Clip paint shapes to a convex screen-space quad, dropping meshes that clip away; other shape
@@ -574,7 +609,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
         };
         let Some(texture) = app.camera.texture_for(ctx, &adjust) else { continue };
         let geometry = live_cameo_geometry(&x, st.as_ref().unwrap_or(&ShapeState::default()));
-        let mut shapes = cameo_shapes(&texture, shape, x.local, opacity, clip, geometry, &to_screen);
+        let opaque = app.camera.frame_opaque();
+        let mut shapes = cameo_shapes(&texture, shape, x.local, opacity, clip, geometry, opaque, &to_screen);
         if let Some((tl, time)) = frame.as_ref() {
             let mut ancestors = Vec::new();
             group_ancestors(&slide.shapes, shape.id, Affine::IDENTITY, &mut ancestors);
@@ -585,6 +621,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
                     shapes.clear();
                     break;
                 }
+                let affine = crate::media::animated_affine(affine, (w, h), &parent);
                 let corner = |px: f64, py: f64| {
                     let q = affine * Point::new(px * w, py * h);
                     view.to_screen(kurbo::Point::new(q.x, q.y))
@@ -1053,7 +1090,8 @@ fn feather_mix(p: FeatherVertex, q: FeatherVertex, distance: &dyn Fn(Pos2) -> f3
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
-/// both meshes.
+/// both meshes. An opaque frame (`opaque`) already covers the backing, so only the textured mesh
+/// is painted and a soft-edge mask applies once to the completed camera image.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cameo_shapes(
     texture: &TextureHandle,
@@ -1062,6 +1100,7 @@ pub(crate) fn cameo_shapes(
     opacity: f64,
     clip: Option<[f64; 4]>,
     effective: (f64, f64, Affine),
+    opaque: bool,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Vec<egui::Shape> {
     let (gw, gh, back) = effective;
@@ -1097,9 +1136,9 @@ pub(crate) fn cameo_shapes(
     }
     // A dark backing over the same triangles, so a frame that arrives with transparency or not at
     // all still reads as a camera and never covers the slide outside the Camera Shape. Under a
-    // fade the opaque frame is painted once at the animation opacity, without double-darkening
-    // the background through a second translucent backing.
-    if opacity < 1.0 {
+    // fade, or when the frame itself is opaque, the camera image is one layer: painting the
+    // backing too would composite the soft-edge mask (and the fade's alpha) twice.
+    if opacity < 1.0 || opaque {
         return vec![egui::Shape::mesh(mesh)];
     }
     let mut backing = Mesh::default();
@@ -2602,5 +2641,30 @@ mod tests {
         }
         let at_origin = mesh.vertices.iter().any(|v| v.pos.x < 1.0 && v.pos.y < 1.0);
         assert!(!at_origin, "no vertex leaks to the origin: the transform applied once");
+    }
+
+    /// A soft-edged Cameo paints the mask once over the completed camera image: an opaque frame
+    /// needs only the textured mesh, while a frame with transparency keeps its dark backing.
+    #[test]
+    fn a_soft_edged_opaque_camera_frame_paints_one_layer() {
+        let fake = FakeCamera::default().sized(64, 48);
+        let ctx = egui::Context::default();
+        let mut host = started(&fake);
+        host.tick(&ctx);
+        let texture = host.texture().expect("the shared frame").clone();
+        assert!(host.frame_opaque(), "the capture frame is opaque");
+        let shape = Shape {
+            id: ShapeId(1),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Picture { fill: deckcraft_model::style::PictureFill::default() },
+            geom: deckcraft_model::Geom::preset("rect"),
+            effects: Some(deckcraft_model::Effects { soft_edge: Some(10.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let to_screen = |p: Point| pos2(p.x as f32, p.y as f32);
+        let opaque = cameo_shapes(&texture, &shape, (100.0, 100.0), 1.0, None, (100.0, 100.0, Affine::IDENTITY), true, &to_screen);
+        assert_eq!(opaque.len(), 1, "the opaque frame paints the camera mesh alone");
+        let translucent = cameo_shapes(&texture, &shape, (100.0, 100.0), 1.0, None, (100.0, 100.0, Affine::IDENTITY), false, &to_screen);
+        assert_eq!(translucent.len(), 2, "a frame with transparency keeps its dark backing");
     }
 }

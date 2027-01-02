@@ -368,6 +368,11 @@ pub(super) fn settle_capture(app: &mut SlideApp, show: &mut Show, rec: &mut Reco
     show.stash_laser(show.state.slide, true);
     show.end_take_timing(now);
     rec.pause_pending = false;
+    // A Pause and a Resume in the same frame leave capture running: the take is not settled yet,
+    // so the later Stop still stages the post-resume ink and the final capture duration.
+    if rec.status == RecordStatus::Recording {
+        rec.settled = false;
+    }
 }
 
 /// Record or Stop for the shell's button and shortcut. Starting a new take over a stopped,

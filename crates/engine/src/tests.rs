@@ -241,6 +241,19 @@ fn clipboard_copy_paste_shapes_and_slides() {
     assert!(s.doc().unwrap().doc.validate().is_empty());
 }
 
+/// The document-change probe runs a scratch copy of the session: it must carry the clipboard, so
+/// a paste that changes the real document probes true too.
+#[test]
+fn command_changes_document_sees_a_clipboard_paste() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let before = s.doc().unwrap().current_slide().unwrap().shapes.len();
+    assert!(s.command_changes_document("edit.paste", &json!({})), "the probe sees the copied shape on the clipboard");
+    s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes.len(), before + 1, "the real paste adds the shape");
+}
+
 /// A shape copied or cut from inside a group pastes where it was drawn: on another slide in the
 /// same place, on its own slide offset as any paste there is. Its box is mapped out through each
 /// group around it, however the groups were moved, stretched, turned or flipped. Before, the

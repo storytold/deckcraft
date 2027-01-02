@@ -27,7 +27,7 @@ because it mostly follows from hardware use.
 | 4K video in the show | smooth on hardware decode | unmeasured; likely CPU-bound |
 | Audio output | Core Audio / WASAPI | `cpal` (Core Audio, WASAPI, ALSA); browser Web Audio |
 | Microphone (record audio, narration) | yes | desktop only: Record Slide Show narration (cpal default input, one clip per slide). The standalone Record ▸ Audio helper is not wired to a UI action (standalone Record Audio remains open); default input only. The web build has no microphone, so both controls read unavailable there |
-| Camera (Cameo, record with camera) | yes | **preview yes**: live Cameo shapes show camera preview and the slide-show bubble captures through `cameras` (Media Foundation, AVFoundation, V4L2) behind a wasm-safe `CameraIn`, with device-loss, permission and busy states; the Record view bubble draws a placeholder and does not yet display camera frames; recording a camera track is still no |
+| Camera (Cameo, record with camera) | yes | **preview yes**: live frames appear in Cameo shapes on the canvas and in the slide show, captured through `cameras` (Media Foundation, AVFoundation, V4L2) behind a wasm-safe `CameraIn`, with device-loss, permission and busy states; the Record view bubble draws a placeholder and its camera control is disabled, not the live frames; recording a camera track is still no |
 | Screen recording | yes | no |
 
 ## Displays

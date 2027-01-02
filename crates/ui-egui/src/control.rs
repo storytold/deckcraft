@@ -1423,43 +1423,9 @@ fn collect_serializing_targets(
     }
     if id == "slide.new"
         && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
     {
-        let master = sims
-            .get(uid)
-            .and_then(|sim| sim.masters.get(sim.current).copied())
-            .or_else(|| {
-                app.session.documents().iter().find(|d| d.uid == *uid).and_then(|d| {
-                    let current = d.selection.slide;
-                    d.doc.slides.get(current).and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()))
-                })
-            })
-            .unwrap_or(0);
-        let layout_master = match params.get("layout") {
-            None | Some(Value::Null) => Some(master),
-            Some(layout) => app.session.documents().iter().find(|d| d.uid == *uid).and_then(|d| {
-                let id = deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master)?;
-                Some(d.doc.masters.iter().position(|m| m.layout(id).is_some()).unwrap_or(master))
-            }),
-        };
-        if let Some(slide_master) = layout_master
-            && let Some(sim) = sims.get_mut(uid)
-        {
-            let Some(next_id) = sim_alloc(sim) else { return };
-            let at = params
-                .get("at")
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-                .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
-                .min(sim.ids.len());
-            sim.ids.insert(at, next_id);
-            sim.shapes.insert(at, 0);
-            sim.masters.insert(at, slide_master);
-            sim.current = at;
-            sim.selected = vec![next_id];
-            sim.edit_doc();
-            let slide = deckcraft_model::Slide { id: deckcraft_model::SlideId(next_id), ..Default::default() };
-            Arc::make_mut(&mut sim.doc).slides.insert(at, Arc::new(slide));
-        }
+        simulate_slide_new(app, params, *uid, sim);
         return;
     }
     if id == "slide.delete"
@@ -1579,14 +1545,19 @@ fn collect_serializing_targets(
     if let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
-        mark_unmodeled_command(app, id, params, sim);
+        mark_unmodeled_command(app, id, params, sim, *uid);
     }
 }
 
 /// Mark an engine command the simulator does not model when it is undoable: `s.edit` replaces
 /// the presentation and the touched slide's `Arc`, so the undo stack sees a document change.
-fn mark_unmodeled_command(app: &SlideApp, id: &str, params: &Value, sim: &mut SlideSim) {
+fn mark_unmodeled_command(app: &SlideApp, id: &str, params: &Value, sim: &mut SlideSim, uid: u64) {
     if id == "edit.batch" || !deckcraft_engine::cmd::command_specs().iter().any(|spec| spec.id == id && spec.undoable) {
+        return;
+    }
+    // A slide paste changes the document's slide list: simulate the structural paste so export
+    // options validated after it (a PDF export naming a slide) see the pasted slides.
+    if id == "edit.paste" && simulate_pasted_slides(app, params, uid, sim) {
         return;
     }
     // A command the engine rejects leaves the document alone, so it must not add a history entry
@@ -1709,6 +1680,148 @@ fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
     sim.masters = kept_masters;
     sim.current = first.min(sim.ids.len().saturating_sub(1));
     sim.selected = sim.ids.get(sim.current).copied().into_iter().collect();
+}
+
+/// Model the engine's `slide.new`: the resolved layout is instantiated like
+/// `defaults::new_slide`, giving the slide and each of its non-footer placeholders a fresh id.
+fn simulate_slide_new(app: &SlideApp, params: &Value, uid: u64, sim: &mut SlideSim) {
+    let master = sim
+        .masters
+        .get(sim.current)
+        .copied()
+        .or_else(|| {
+            app.session.documents().iter().find(|d| d.uid == uid).and_then(|d| {
+                let current = d.selection.slide;
+                d.doc.slides.get(current).and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()))
+            })
+        })
+        .unwrap_or(0);
+    let Some(layout) = resolve_slide_new_layout(sim, params, master) else { return };
+    let layout_master = sim.doc.masters.iter().position(|m| m.layout(layout).is_some()).unwrap_or(master);
+    let layout_shapes: Vec<deckcraft_model::Shape> = sim.doc.layout(layout).map(|(_, l)| l.shapes.clone()).unwrap_or_default();
+    let Some(next_id) = sim_alloc(sim) else { return };
+    let mut shapes = Vec::new();
+    for ls in &layout_shapes {
+        let Some(ph) = ls.ph.clone() else { continue };
+        if ph.kind.is_footer_kind() {
+            continue;
+        }
+        let Some(sid) = sim_alloc(sim) else { return };
+        shapes.push(deckcraft_model::Shape {
+            id: deckcraft_model::ShapeId(sid),
+            name: ls.name.clone(),
+            xfrm: None,
+            kind: deckcraft_model::ShapeKind::Shape,
+            ph: Some(ph),
+            text: Some(deckcraft_model::TextBody::default()),
+            ..Default::default()
+        });
+    }
+    let shape_count = shapes.len();
+    let at = params
+        .get("at")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
+        .min(sim.ids.len());
+    sim.ids.insert(at, next_id);
+    sim.shapes.insert(at, shape_count);
+    sim.masters.insert(at, layout_master);
+    sim.current = at;
+    sim.selected = vec![next_id];
+    sim.edit_doc();
+    let slide = deckcraft_model::Slide { id: deckcraft_model::SlideId(next_id), layout, shapes, ..Default::default() };
+    Arc::make_mut(&mut sim.doc).slides.insert(at, Arc::new(slide));
+}
+
+/// The layout the engine's `slide.new` resolves: the requested one, or the current slide's
+/// layout (a title slide falls back to the title-and-content layout, like the engine).
+fn resolve_slide_new_layout(sim: &SlideSim, params: &Value, master: usize) -> Option<deckcraft_model::LayoutId> {
+    match params.get("layout") {
+        None | Some(Value::Null) => {
+            let cur = sim.doc.slides.get(sim.current).map(|s| s.layout);
+            let is_title = cur.and_then(|l| sim.doc.layout(l)).is_some_and(|(_, l)| l.kind == deckcraft_model::LayoutType::Title);
+            match cur {
+                Some(l) if !is_title => Some(l),
+                _ => Some(
+                    deckcraft_model::defaults::layout_of_kind(&sim.doc, deckcraft_model::LayoutType::TitleAndContent).or(cur).unwrap_or_default(),
+                ),
+            }
+        }
+        Some(layout) => deckcraft_engine::cmd::slide::find_layout(&sim.doc, layout, master),
+    }
+}
+
+/// Whether the command is a clipboard slide paste, applying the structural paste to the
+/// simulated document and selection so later export options see the pasted slides.
+fn simulate_pasted_slides(app: &SlideApp, params: &Value, uid: u64, sim: &mut SlideSim) -> bool {
+    if !params.get("text").and_then(Value::as_str).is_none_or(|t| t == app.session.clipboard.plain) {
+        return false;
+    }
+    if app.session.documents().iter().find(|d| d.uid == uid).is_some_and(|d| d.selection.text.is_some()) {
+        return false;
+    }
+    let slides = app.session.clipboard.slides.clone();
+    if slides.is_empty() {
+        return false;
+    }
+    simulate_slide_paste(sim, &slides);
+    true
+}
+
+/// Apply a clipboard slide paste to the simulated document and selection: the engine's
+/// `edit.paste` copies each clipboard slide after the current one, giving the slide and every
+/// shape in it fresh ids and moving the selection to the copies.
+fn simulate_slide_paste(sim: &mut SlideSim, slides: &[deckcraft_model::Slide]) {
+    let at = (sim.current + 1).min(sim.ids.len());
+    let mut new_ids = Vec::new();
+    for (k, copy) in slides.iter().enumerate() {
+        let Some(slide_id) = sim_alloc(sim) else { return };
+        let mut slide = copy.clone();
+        slide.id = deckcraft_model::SlideId(slide_id);
+        slide.instance = deckcraft_model::Slide::fresh_instance();
+        let mut shape_count = 0usize;
+        deckcraft_model::walk(&slide.shapes, &mut |_, _| shape_count += 1);
+        let mut ids = Vec::with_capacity(shape_count);
+        for _ in 0..shape_count {
+            let Some(id) = sim_alloc(sim) else { return };
+            ids.push(id);
+        }
+        let mut ids = ids.into_iter().map(deckcraft_model::ShapeId);
+        reassign_shape_ids(&mut slide.shapes, &mut ids, 0);
+        if sim.doc.layout(slide.layout).is_none() {
+            slide.layout = sim.doc.masters.first().and_then(|m| m.layouts.first()).map(|l| l.id).unwrap_or_default();
+        }
+        let master = sim.doc.masters.iter().position(|m| m.layout(slide.layout).is_some()).unwrap_or(0);
+        let index = (at + k).min(sim.doc.slides.len());
+        Arc::make_mut(&mut sim.doc).slides.insert(index, Arc::new(slide));
+        sim.ids.insert(index, slide_id);
+        sim.shapes.insert(index, shape_count);
+        sim.masters.insert(index, master);
+        new_ids.push(slide_id);
+    }
+    if new_ids.is_empty() {
+        return;
+    }
+    sim.current = (at + new_ids.len()).saturating_sub(1).min(sim.ids.len().saturating_sub(1));
+    sim.selected = new_ids;
+    sim.edit_doc();
+}
+
+/// Give every shape in `shapes` (groups included, depth-first like the engine's `reid`) the next
+/// id from `ids`.
+fn reassign_shape_ids(shapes: &mut [deckcraft_model::Shape], ids: &mut impl Iterator<Item = deckcraft_model::ShapeId>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    for shape in shapes {
+        if let Some(id) = ids.next() {
+            shape.id = id;
+        }
+        if let Some(children) = shape.children_mut() {
+            reassign_shape_ids(children, ids, depth + 1);
+        }
+    }
 }
 
 fn simulate_slide_duplicate(sim: &mut SlideSim, params: &Value) {
@@ -3369,5 +3482,45 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
         Ok(())
+    }
+
+    /// `slide.new` consumes the slide id and one shape id per non-footer placeholder of the
+    /// resolved layout, keeping the simulated allocator in step with `defaults::new_slide`.
+    #[test]
+    fn a_simulated_slide_new_consumes_the_layouts_placeholder_ids() {
+        let app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc_state = app.session.active().expect("deck");
+        let (uid, doc, start) = (doc_state.uid, doc_state.doc.clone(), doc_state.doc.next_id);
+        let mut sims: std::collections::HashMap<u64, SlideSim> = std::iter::once((uid, SlideSim::from_doc(&doc, &doc_state.selection))).collect();
+        let mut active = 0usize;
+        let mut out = Vec::new();
+        collect_serializing_targets(&app, "slide.new", &json!({}), &[uid], &mut sims, &mut active, &mut out, false);
+        let sim = sims.get(&uid).expect("simulation");
+        let placeholders = sim.shapes[1];
+        assert!(placeholders > 0, "the default content layout instantiates its placeholders");
+        assert_eq!(sim.ids[1], start + 1, "the slide takes the first id");
+        assert_eq!(sim.next_id, start + 1 + placeholders as u32, "every placeholder shape consumes an id");
+    }
+
+    /// A clipboard slide paste adds the copied slides to the simulated document, so an export
+    /// validated after it sees the pasted slide count.
+    #[test]
+    fn a_simulated_slide_paste_adds_the_copied_slides() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("edit.copy", &json!({"scope": "slides"})).expect("copy the slide");
+        let copied = app.session.clipboard.slides.len();
+        assert!(copied > 0, "the slide reached the clipboard");
+        let doc_state = app.session.active().expect("deck");
+        let uid = doc_state.uid;
+        let before = doc_state.doc.slides.len();
+        let mut sims: std::collections::HashMap<u64, SlideSim> =
+            std::iter::once((uid, SlideSim::from_doc(&doc_state.doc, &doc_state.selection))).collect();
+        let mut active = 0usize;
+        let mut out = Vec::new();
+        collect_serializing_targets(&app, "edit.paste", &json!({}), &[uid], &mut sims, &mut active, &mut out, true);
+        let sim = sims.get(&uid).expect("simulation");
+        assert_eq!(sim.ids.len(), before + copied, "the pasted slides entered the simulated slide list");
+        assert_eq!(sim.current, before, "the selection lands on the pasted slide");
+        assert_eq!(sim.selected.len(), copied, "the pasted slides are selected");
     }
 }

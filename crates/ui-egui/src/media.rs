@@ -8,7 +8,7 @@ use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, Text
 use deckcraft_engine::{MediaStatus, Session};
 use deckcraft_geom::{Affine, Point, Xfrm};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
-use deckcraft_model::style::PictureAdjust;
+use deckcraft_model::style::{PictureAdjust, PictureMode};
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind, SlideId};
 use egui::{Color32, CornerRadius, Pos2, Rect, pos2, vec2};
 
@@ -760,9 +760,12 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, 
 }
 
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
+/// The bounds are the poster's `crop_dest` fractions without a one-percent minimum: a narrow
+/// positive crop window (say left 0.5 and right 0.495) keeps its own width.
 fn crop_uv(crop: [f64; 4]) -> Rect {
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
-    Rect::from_min_max(pos2(l, t), pos2((1.0 - r).max(l + 0.01), (1.0 - b).max(t + 0.01)))
+    let (w, h) = ((1.0 - l - r).max(1e-6), (1.0 - t - b).max(1e-6));
+    Rect::from_min_max(pos2(l, t), pos2(l + w, t + h))
 }
 
 /// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
@@ -860,7 +863,9 @@ pub fn paint_clip_clipped(
 
 /// The screen-space mesh of a recorded Cameo's playing frame: the Camera Shape's filled geometry
 /// (including concave outlines and holes) mapped through the composed placement and the picture's
-/// crop, with the atlas region applied to the local UVs.
+/// crop, with the atlas region applied to the local UVs. The picture occupies the shape box inset
+/// by its `fill_rect` and cropped exactly as the poster renderer draws it (`paint::picture` +
+/// `crop_dest`), so playback covers the same region as the poster.
 fn recorded_clip_mesh(
     shape: &Shape,
     placement: CameoPlacement,
@@ -872,6 +877,13 @@ fn recorded_clip_mesh(
     let alpha = match &shape.kind {
         ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
         _ => 1.0,
+    };
+    let fill_rect = match &shape.kind {
+        ShapeKind::Picture { fill } => match &fill.mode {
+            PictureMode::Stretch { fill_rect } => *fill_rect,
+            PictureMode::Tile { .. } => [0.0; 4],
+        },
+        _ => [0.0; 4],
     };
     let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
     let (w, h) = (placement.size.0.max(1e-6), placement.size.1.max(1e-6));
@@ -888,37 +900,27 @@ fn recorded_clip_mesh(
     // The soft edge radius is in the shape's own points, so it scales with the shape's placement,
     // not with the effective size the outline was built at.
     let unit = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
-    let pad = crop.iter().any(|v| v.is_finite() && *v < 0.0);
-    if pad {
-        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, w, h), crop);
-        let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
-        let uv_at = |p: Point| {
-            let u = ((p.x - dest.x0) / dw) as f32;
-            let v = ((p.y - dest.y0) / dh) as f32;
-            pos2(region.min.x + u * region.width(), region.min.y + v * region.height())
-        };
-        let uv_geometry = |p: Point| uv_at(local * p);
-        let mesh = crate::camera::cameo_mesh_with(shape, gw, gh, tex, tint, &to_screen_geometry, &uv_geometry);
-        let quad = [
-            to_screen(Point::new(dest.x0, dest.y0)),
-            to_screen(Point::new(dest.x1, dest.y0)),
-            to_screen(Point::new(dest.x1, dest.y1)),
-            to_screen(Point::new(dest.x0, dest.y1)),
-        ];
-        let mesh = clip_mesh_to_quad(&mesh, quad);
-        let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry, unit);
-        return clip_reveal_mesh(mesh, w, h, reveal, &to_screen);
-    }
-    let crop = crop_uv(crop);
+    // The poster insets the shape box by `fill_rect` (`paint::picture`) and then crops the inner
+    // rectangle with `crop_dest` (which handles negative crops as padding). The texture maps
+    // across `dest` and the mesh is clipped to it, so the playing frame occupies the poster's box.
+    let [fl, ft, fr, fb] = fill_rect.map(|v| if v.is_finite() { v } else { 0.0 });
+    let inner = deckcraft_geom::Rect::new(fl * w, ft * h, w - fr * w, h - fb * h);
+    let dest = deckcraft_render::crop_dest(inner, crop);
+    let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
     let uv_at = |p: Point| {
-        let u = (p.x / w).clamp(0.0, 1.0) as f32;
-        let v = (p.y / h).clamp(0.0, 1.0) as f32;
-        let cu = crop.min.x + u * crop.width();
-        let cv = crop.min.y + v * crop.height();
-        pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
+        let u = ((p.x - dest.x0) / dw) as f32;
+        let v = ((p.y - dest.y0) / dh) as f32;
+        pos2(region.min.x + u * region.width(), region.min.y + v * region.height())
     };
     let uv_geometry = |p: Point| uv_at(local * p);
     let mesh = crate::camera::cameo_mesh_with(shape, gw, gh, tex, tint, &to_screen_geometry, &uv_geometry);
+    let quad = [
+        to_screen(Point::new(dest.x0, dest.y0)),
+        to_screen(Point::new(dest.x1, dest.y0)),
+        to_screen(Point::new(dest.x1, dest.y1)),
+        to_screen(Point::new(dest.x0, dest.y1)),
+    ];
+    let mesh = clip_mesh_to_quad(&mesh, quad);
     let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, gw, gh, &to_screen_geometry, unit);
     clip_reveal_mesh(mesh, w, h, reveal, &to_screen)
 }
@@ -1819,5 +1821,33 @@ mod tests {
         host.seek(1, &doc, extra, &clip, 0.0, Owner::Editor);
         assert!(host.videos.get(&(1, extra)).is_some_and(|v| v.feed.is_some()), "the seek got a decoder");
         assert_eq!(host.videos.values().filter(|v| v.feed.is_some()).count(), MAX_VIDEO_FEEDS);
+    }
+
+    /// A positive crop window narrower than one percent keeps its own width instead of being
+    /// expanded by the recorded-playback mapping.
+    #[test]
+    fn a_narrow_positive_crop_keeps_its_source_window() {
+        let crop = crop_uv([0.5, 0.0, 0.495, 0.0]);
+        assert!((crop.min.x - 0.5).abs() < 1e-6, "left starts at 0.5: {:?}", crop);
+        assert!((crop.max.x - 0.505).abs() < 1e-6, "right ends at 1 - 0.495: {:?}", crop);
+    }
+
+    /// A recorded Cameo's picture `fill_rect` insets its frame exactly where the poster draws it.
+    #[test]
+    fn a_recorded_cameos_fill_rect_matches_the_posters_inset() {
+        let shape = Shape {
+            id: ShapeId(81),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: ShapeKind::Picture { fill: PictureFill { mode: PictureMode::Stretch { fill_rect: [0.1, 0.0, 0.2, 0.0] }, ..Default::default() } },
+            geom: deckcraft_model::Geom::preset("rect"),
+            ..Default::default()
+        };
+        let placement = CameoPlacement { screen: Xfrm::new(0.0, 0.0, 100.0, 100.0).affine(), size: (100.0, 100.0), slide: None };
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let mesh = recorded_clip_mesh(&shape, placement, egui::TextureId::Managed(0), full, [0.0; 4], None);
+        let min_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+        let max_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - 10.0).abs() < 0.5, "the frame starts at the inset left edge: {min_x}");
+        assert!((max_x - 80.0).abs() < 0.5, "the frame ends at the inset right edge: {max_x}");
     }
 }

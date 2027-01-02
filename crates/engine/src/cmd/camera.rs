@@ -138,6 +138,13 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         Some(w) => Line::solid(ColorRef::rgb(Rgba::WHITE), w),
         None => Line::none(),
     });
+    if st.frame.is_some()
+        && let Some(style) = sh.style.as_mut()
+    {
+        // The preset's frame is solid: a theme line reference would inherit its dash (and other
+        // outline attributes) over the explicit white solid line.
+        style.line_ref.0 = 0;
+    }
     let fx = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
     sh.effects = Some(fx);
     true
@@ -1074,5 +1081,33 @@ mod tests {
         }
         assert_eq!(requests, 2, "the toggle and the stop both reached the host");
         assert!(!on, "the batch leaves the editor preview off");
+    }
+
+    /// A framed camera preset draws its own solid white outline: a dashed theme line inherited
+    /// through the Cameo's style reference must not dash the frame.
+    #[test]
+    fn a_framed_preset_ignores_a_dashed_theme_outline() {
+        use deckcraft_model::SchemeSlot;
+        use deckcraft_model::style::{Dash, Fill, ShapeStyle};
+        let mut s = Session::with_new();
+        s.execute("insert.cameo", &json!({})).expect("cameo");
+        // A Cameo imported from PowerPoint can keep a style whose theme line is dashed.
+        s.edit(|doc, _| {
+            let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+            master.theme.format.lines[1].dash = Some(Dash::Preset { name: "dash".into() });
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let shape = slide.shapes.iter_mut().find(|sh| sh.is_cameo()).expect("cameo");
+            shape.style = Some(ShapeStyle::accent(SchemeSlot::Accent1));
+            Ok(())
+        })
+        .expect("dashed theme line");
+        s.execute("camera.style", &json!({"style": "simpleFrameRectangle"})).expect("style");
+        let doc = s.doc().expect("doc");
+        let slide = &doc.doc.slides[0];
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide).expect("ctx");
+        let shape = slide.shapes.iter().find(|sh| sh.is_cameo()).expect("cameo");
+        let (line, _) = deckcraft_model::resolve::line(&ctx, shape);
+        assert!(line.dash.is_none(), "the preset's solid frame must not inherit the theme dash: {:?}", line.dash);
+        assert!(matches!(line.fill, Some(Fill::Solid { .. })), "the white frame stays");
     }
 }

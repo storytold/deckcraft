@@ -357,3 +357,38 @@ fn a_shell_snapshot() {
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }
+
+/// A Pause and a Resume in one frame leave capture running: the take is not settled, so the
+/// later Stop still stages the post-resume stroke and the final capture duration.
+#[test]
+fn a_pause_and_resume_in_one_frame_leaves_the_take_unsettled() {
+    let mut app = crate::test_harness::test_app(session_with(1), crate::Services::default());
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    let mut rec = RecordView::default();
+    rec.start(&mut show, 0.0);
+    rec.pause(&mut show, 0.0);
+    rec.resume(&mut show, 0.0);
+    settle_capture(&mut app, &mut show, &mut rec, &doc, 0.0);
+    assert!(!rec.settled, "capture resumed in the same frame: the take is not settled yet");
+    let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+    let pts = vec![egui::pos2(10.0 / w as f32, 10.0 / h as f32), egui::pos2(50.0 / w as f32, 50.0 / h as f32)];
+    show.ink_strokes.push(crate::show::InkStroke {
+        id: Some(1),
+        points: pts,
+        mode: crate::show::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: Some(0),
+        in_take: true,
+    });
+    rec.stop(&mut show, 2.0);
+    settle_capture(&mut app, &mut show, &mut rec, &doc, 2.0);
+    assert_eq!(show.recorded.len(), 1, "Stop stages the stroke drawn after the resume");
+    assert!(
+        show.timings.iter().any(|(slide, secs)| *slide == 0 && (*secs - 2.0).abs() < 1e-9),
+        "the final capture duration is kept: {:?}",
+        show.timings
+    );
+}

@@ -18,7 +18,7 @@ pub(super) enum FrameKey {
     /// A slide at a settled step and media state.
     Frame(Key),
     /// Shapes stacked above videos with decoded frames.
-    Overlay(Key, Vec<ShapeId>),
+    Overlay(Key, Vec<ShapeId>, Vec<ShapeId>),
     /// Background, master and layout graphics.
     Backdrop(BackKey),
     /// A presenter's first-frame preview.
@@ -106,7 +106,7 @@ struct WantedPreview {
 /// state, painted over the slide texture in stack order. `None` while the camera has no frame or
 /// the show's slide has no visible Cameo.
 pub(crate) struct CameraLayer {
-    pub cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle)>,
+    pub cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle, bool)>,
 }
 
 struct PaintFrame {
@@ -438,7 +438,11 @@ fn ancestor_reveals(shapes: &[deckcraft_model::Shape], id: ShapeId, anim: &impl 
     crate::camera::group_ancestors(shapes, id, deckcraft_geom::Affine::IDENTITY, &mut ancestors);
     let mut out = Vec::new();
     for (ancestor, affine, size) in ancestors {
-        let Some(clip) = anim(ancestor).clip else { continue };
+        let state = anim(ancestor);
+        // The ancestor's own animation transform (offset, scale, rotation about its box centre)
+        // applies before its clip reveal window, as the slide renderer composes it.
+        let affine = crate::media::animated_affine(affine, size, &state);
+        let Some(clip) = state.clip else { continue };
         let [l, t, r, b] = clip;
         if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
             out.clear();
@@ -709,7 +713,7 @@ pub(crate) fn prepare(
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the band.
     let has_camera = camera.texture().is_some();
-    let cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle)> = if full_screen || !has_camera {
+    let cameos: Vec<(ShapeId, crate::camera::LiveCameo, ShapeState, egui::TextureHandle, bool)> = if full_screen || !has_camera {
         vec![]
     } else {
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
@@ -727,15 +731,16 @@ pub(crate) fn prepare(
                     _ => deckcraft_model::style::PictureAdjust::default(),
                 };
                 let texture = camera.texture_for(ctx, &adjust)?;
-                Some((shape.id, x, state, texture))
+                let opaque = camera.frame_opaque();
+                Some((shape.id, x, state, texture, opaque))
             })
             .collect()
     };
     // A fading live camera frame paints its translucent picture over the slide: the Cameo's poster
     // (its picture fill) must not sit behind it or it shows through instead of the slide. Only a
     // Cameo that actually has a camera texture to paint is skipped; without one the poster stays.
-    let fill_skip: Vec<ShapeId> = cameos.iter().map(|(id, _, _, _)| *id).collect();
-    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _)| *id)).collect();
+    let fill_skip: Vec<ShapeId> = cameos.iter().map(|(id, _, _, _, _)| *id).collect();
+    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _, _)| *id)).collect();
     let mut paint: Vec<ShapeId> = Vec::new();
     if let Some(s) = doc.slides.get(slide) {
         for shape in &s.shapes {
@@ -893,9 +898,12 @@ pub(crate) fn prepare(
             overlays.push((target, None));
             continue;
         };
-        let overlay = FrameKey::Overlay(key.clone(), skip.clone());
+        // Shadow ownership is tracked for every band, cached or not: a cached band already
+        // contains the shadow it cast, so a later band must not cast that shadow again. The
+        // exclusions are part of the overlay identity because they change what it painted.
+        let shadow_groups = suppress_cast_shadows(&mut cast_shadows, doc, slide, &skip);
+        let overlay = FrameKey::Overlay(key.clone(), skip.clone(), shadow_groups.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let shadow_groups = suppress_cast_shadows(&mut cast_shadows, doc, slide, &skip);
             let image = render_overlay(
                 doc,
                 slide,
@@ -1134,7 +1142,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
         let layer_id;
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
-            let (id, x, st, texture) = &live.cameos[*i];
+            let (id, x, st, texture, opaque) = &live.cameos[*i];
             layer_id = *id;
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
             let centre = deckcraft_geom::Point::new(x.local.0 / 2.0, x.local.1 / 2.0);
@@ -1144,7 +1152,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             };
             let clipped = cx.painter.with_clip_rect(slide_rect);
             let effective = crate::camera::live_cameo_geometry(x, st);
-            let mut shapes = crate::camera::cameo_shapes(texture, shape, x.local, st.opacity, st.clip, effective, &to_screen);
+            let mut shapes = crate::camera::cameo_shapes(texture, shape, x.local, st.opacity, st.clip, effective, *opaque, &to_screen);
             let reveals = frame.reveals.iter().find(|(id, _)| *id == layer_id).map(|(_, reveals)| reveals.as_slice());
             clip_by_ancestors(&mut shapes, reveals, &view);
             clipped.extend(shapes);
@@ -1241,6 +1249,30 @@ mod reveal_tests {
         assert_eq!(reveals[0].size, (200.0, 100.0));
         let p = reveals[0].affine * deckcraft_geom::Point::new(0.25 * 200.0, 0.0);
         assert!((p.x - 150.0).abs() < 1e-9 && (p.y - 50.0).abs() < 1e-9, "the clip corner lands where the group draws it: {p:?}");
+    }
+
+    /// The ancestor's own animation transform (offset here) moves its reveal window before the
+    /// clip is mapped into slide space, matching the slide renderer.
+    #[test]
+    fn an_ancestors_animation_transform_moves_its_reveal_window() {
+        let child = deckcraft_model::Shape { id: ShapeId(2), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() };
+        let group = deckcraft_model::Shape {
+            id: ShapeId(1),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 50.0, 200.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 200.0, 100.0) },
+            ..Default::default()
+        };
+        let state = |id: ShapeId| {
+            if id == ShapeId(1) {
+                ShapeState { clip: Some([0.25, 0.0, 0.75, 1.0]), offset: deckcraft_geom::Vec2::new(-30.0, 0.0), ..Default::default() }
+            } else {
+                ShapeState::default()
+            }
+        };
+        let reveals = ancestor_reveals(&[group], ShapeId(2), &state);
+        let p = reveals[0].affine * deckcraft_geom::Point::new(0.25 * 200.0, 0.0);
+        assert!((p.x - 120.0).abs() < 1e-9, "the reveal window moves with the group's offset: {p:?}");
+        assert!((p.y - 50.0).abs() < 1e-9, "the vertical placement is unchanged: {p:?}");
     }
 
     /// An invalid ancestor reveal window hides the shape completely.

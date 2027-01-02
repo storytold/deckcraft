@@ -172,6 +172,25 @@ fn collect_above(
     found
 }
 
+/// Insert into `out` every ancestor group of any shape id in `targets`, walking `shapes` once.
+fn collect_ancestors_of(
+    shapes: &[deckcraft_model::Shape],
+    targets: &std::collections::HashSet<ShapeId>,
+    stack: &mut Vec<ShapeId>,
+    out: &mut std::collections::HashSet<ShapeId>,
+) {
+    for s in shapes {
+        if targets.contains(&s.id) {
+            out.extend(stack.iter().copied());
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+            stack.push(s.id);
+            collect_ancestors_of(children, targets, stack, out);
+            stack.pop();
+        }
+    }
+}
+
 fn collect_ancestors(shapes: &[deckcraft_model::Shape], target: ShapeId, out: &mut std::collections::HashSet<ShapeId>) -> bool {
     for s in shapes {
         if s.id == target {
@@ -264,9 +283,7 @@ pub(crate) fn band_skip(
     }
     let mut keep = above.clone();
     let mut ancestors = std::collections::HashSet::new();
-    for id in &above {
-        collect_ancestors(&slide.shapes, *id, &mut ancestors);
-    }
+    collect_ancestors_of(&slide.shapes, &above, &mut Vec::new(), &mut ancestors);
     keep.extend(ancestors);
     let mut skip = Vec::new();
     deckcraft_model::walk(&slide.shapes, &mut |sh, _| {

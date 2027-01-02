@@ -56,7 +56,7 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
     match id {
         "file.saveAs" | "file.saveTemplate" => match params.get("path").and_then(Value::as_str) {
             Some(path) => {
-                if !writable_destination(path) {
+                if !writable_destination(path, params.get("format").and_then(Value::as_str)) {
                     // The save cannot write there, so it establishes no destination: the batch
                     // is refused before the take settles, keeping the recording staged.
                     return true;
@@ -68,7 +68,7 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
         },
         "file.save" => match params.get("path").and_then(Value::as_str) {
             Some(path) => {
-                if !writable_destination(path) {
+                if !writable_destination(path, params.get("format").and_then(Value::as_str)) {
                     return true;
                 }
                 *destination = Some(path.to_owned());
@@ -87,10 +87,11 @@ fn scan_needs_destination(id: &str, params: &Value, destination: &mut Option<Str
     }
 }
 
-/// Whether the engine can write a presentation to `path`: an unsupported extension fails the
-/// save, so such a path establishes no destination.
-fn writable_destination(path: &str) -> bool {
-    deckcraft_engine::cmd::file::writable_format_for_path(path).is_some()
+/// Whether the engine can write a presentation to `path` in `format`: an unsupported extension,
+/// a single-image target or a mismatched explicit format fails the save (`check_save_target`), so
+/// such a path establishes no destination.
+fn writable_destination(path: &str, format: Option<&str>) -> bool {
+    deckcraft_engine::cmd::file::check_save_target(path, format).is_ok()
 }
 
 fn settles_take(id: &str, params: &Value) -> bool {
@@ -113,6 +114,9 @@ impl SlideApp {
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         if !is_ui_command(id) {
+            if settles_take(id, &params) {
+                crate::show::record::flush_record_notes(self);
+            }
             crate::panels::flush_alt_text(self);
         }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
@@ -663,5 +667,24 @@ impl SlideApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_target_must_be_a_presentation_the_engine_can_write() {
+        let mut destination = None;
+        assert!(
+            scan_needs_destination("file.saveAs", &json!({"path": "take.png"}), &mut destination),
+            "the engine rejects a PNG presentation save, so it must settle no take"
+        );
+        assert!(
+            scan_needs_destination("file.saveAs", &json!({"path": "case.pptx", "format": "deckcraft"}), &mut destination),
+            "a mismatched explicit format cannot write the file either"
+        );
+        assert!(!scan_needs_destination("file.saveAs", &json!({"path": "case.pptx"}), &mut destination));
     }
 }

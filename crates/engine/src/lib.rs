@@ -951,6 +951,7 @@ impl Session {
     pub fn command_changes_document(&self, id: &str, params: &Value) -> bool {
         let Some(state) = self.active() else { return false };
         let mut scratch = Session::new();
+        scratch.clipboard = self.clipboard.clone();
         scratch.docs.push(state.clone());
         scratch.active = Some(0);
         let before = Arc::as_ptr(&scratch.docs[0].doc) as usize;
