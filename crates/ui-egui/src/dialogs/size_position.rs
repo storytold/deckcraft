@@ -25,7 +25,8 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let selection = selection_xfrm(app);
     // The ids the launcher named travel with the fields: the commit runs after the dialog
     // closed and must reach the same shapes the dialog showed.
-    let ids: Vec<u32> = params["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect()).unwrap_or_default();
+    let ids: Vec<u32> =
+        params["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect()).unwrap_or_default();
     let number = |key: &str, fallback| params[key].as_f64().filter(|value| value.is_finite()).unwrap_or(fallback);
     let x = number("x", selection.map_or(0.0, |x| x.x));
     let y = number("y", selection.map_or(0.0, |x| x.y));

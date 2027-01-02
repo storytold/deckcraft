@@ -243,8 +243,7 @@ impl CanvasTool for ShowTool<'_> {
             // in normalized slide coordinates with its entry-relative time. Capture is decided per
             // point (stroke_captured), so a stroke released after Pause still keeps its captured
             // prefix.
-            if let Some(stroke) = self.show.strokes.last()
-            {
+            if let Some(stroke) = self.show.strokes.last() {
                 let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
                 if w > 0.0 && h > 0.0 {
                     // Only the points drawn while the take was capturing belong to it: a point
