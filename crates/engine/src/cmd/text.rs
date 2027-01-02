@@ -439,4 +439,29 @@ mod font_script_tests {
         let run = xml.find("你好世界").and_then(|at| xml[..at].rfind("<a:r>").map(|start| &xml[start..at])).unwrap_or_default();
         assert!(run.contains(r#"<a:ea typeface="Noto Sans CJK SC"/>"#), "the CJK run has no a:ea: {run}");
     }
+
+    #[test]
+    fn format_font_dialog_sets_script_typefaces_without_breaking_latin_only_calls() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 50], "text": "สวัสดี"})).unwrap();
+        s.execute("text.exit", &json!({})).unwrap();
+
+        // Optional script typefaces apply via format.fontDialog, trimming whitespace.
+        s.execute("format.fontDialog", &json!({"family": "Lato", "eastAsia": " Noto Sans CJK SC ", "complexScript": " Noto Sans Thai "})).unwrap();
+        assert_eq!(typefaces(&mut s), vec![(Some("Lato".into()), Some("Noto Sans CJK SC".into()), Some("Noto Sans Thai".into()))]);
+
+        // Unrelated edits (or explicit nulls / Latin-only family changes) preserve existing script typefaces (#786).
+        s.execute("format.fontDialog", &json!({"bold": true, "eastAsia": null, "complexScript": null})).unwrap();
+        s.execute("format.fontDialog", &json!({"family": "Comic Neue"})).unwrap();
+        assert_eq!(typefaces(&mut s), vec![(Some("Comic Neue".into()), Some("Noto Sans CJK SC".into()), Some("Noto Sans Thai".into()))]);
+
+        // Invalid script values are rejected without altering the run.
+        for bad_params in
+            [json!({"complexScript": ""}), json!({"eastAsia": "   "}), json!({"complexScript": "x".repeat(201)}), json!({"complexScript": 42})]
+        {
+            assert!(s.execute("format.fontDialog", &bad_params).is_err(), "{bad_params} should be rejected");
+        }
+        assert_eq!(typefaces(&mut s), vec![(Some("Comic Neue".into()), Some("Noto Sans CJK SC".into()), Some("Noto Sans Thai".into()))]);
+    }
 }

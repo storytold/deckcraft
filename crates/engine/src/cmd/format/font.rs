@@ -51,16 +51,20 @@ pub(super) fn subscript(s: &mut Session, p: &Value) -> Result<Value> {
 /// out keeps that typeface. Present but not a string is refused: `str_param` answers `None` to
 /// both, so `{"family": "Lato", "eastAsia": 42}` used to set the Latin typeface, leave the East
 /// Asian one alone and report success -- the one thing the caller asked for silently not done.
-fn typeface_param(p: &Value, key: &str) -> Result<Option<String>> {
+fn typeface_param_for(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
     let v = match p.get(key) {
         None | Some(Value::Null) => return Ok(None),
-        Some(v) => v.as_str().ok_or_else(|| bad("format.font", format!("`{key}` is not a typeface name: {v}")))?,
+        Some(v) => v.as_str().ok_or_else(|| bad(cmd, format!("`{key}` is not a typeface name: {v}")))?,
     };
     let t = v.trim();
     if t.is_empty() || t.chars().count() > 200 {
-        return Err(bad("format.font", format!("`{key}` must be 1-200 characters")));
+        return Err(bad(cmd, format!("`{key}` must be 1-200 characters")));
     }
     Ok(Some(t.to_string()))
+}
+
+fn typeface_param(p: &Value, key: &str) -> Result<Option<String>> {
+    typeface_param_for("format.font", p, key)
 }
 
 pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
@@ -297,6 +301,8 @@ pub(super) fn spacing(s: &mut Session, p: &Value) -> Result<Value> {
 /// Character formatting applied together, so the Font dialog is one undo step.
 struct FontEdits {
     family: Option<String>,
+    east_asia: Option<String>,
+    complex_script: Option<String>,
     size: Option<f64>,
     bold: Option<bool>,
     italic: Option<bool>,
@@ -311,6 +317,8 @@ struct FontEdits {
 impl FontEdits {
     fn is_empty(&self) -> bool {
         self.family.is_none()
+            && self.east_asia.is_none()
+            && self.complex_script.is_none()
             && self.size.is_none()
             && self.bold.is_none()
             && self.italic.is_none()
@@ -325,6 +333,12 @@ impl FontEdits {
     fn write(&self, r: &mut RunProps) {
         if let Some(f) = &self.family {
             r.font = Some(f.clone());
+        }
+        if let Some(ea) = &self.east_asia {
+            r.font_ea = Some(ea.clone());
+        }
+        if let Some(cs) = &self.complex_script {
+            r.font_cs = Some(cs.clone());
         }
         if let Some(v) = self.size {
             r.size = Some(v);
@@ -383,6 +397,8 @@ fn font_edits(p: &Value) -> Result<FontEdits> {
             Some(t.to_string())
         }
     };
+    let east_asia = typeface_param_for("format.fontDialog", p, "eastAsia")?;
+    let complex_script = typeface_param_for("format.fontDialog", p, "complexScript")?;
     let size = match p.get("size") {
         None => None,
         Some(v) => {
@@ -436,7 +452,20 @@ fn font_edits(p: &Value) -> Result<FontEdits> {
             Some(n.clamp(-100.0, 400.0))
         }
     };
-    Ok(FontEdits { family, size, bold: font_bool(p, "bold")?, italic: font_bool(p, "italic")?, underline, color, strike, baseline, caps, spacing })
+    Ok(FontEdits {
+        family,
+        east_asia,
+        complex_script,
+        size,
+        bold: font_bool(p, "bold")?,
+        italic: font_bool(p, "italic")?,
+        underline,
+        color,
+        strike,
+        baseline,
+        caps,
+        spacing,
+    })
 }
 
 /// A colour as a `format.fontDialog` / `format.color` parameter, including transforms.
