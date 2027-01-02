@@ -62,6 +62,10 @@ pub struct Theme {
     pub colors: ColorScheme,
     pub fonts: FontScheme,
     pub format: FormatScheme,
+    /// The colour slots the file wrote as system colours (`window`, `windowText`), written back as
+    /// such while the slot keeps its colour.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sys_colors: Vec<craft_drawingml::theme::SysColor>,
     /// Raw theme XML extras kept for round-trip (object defaults, extra colour lists).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_extra: Option<String>,
@@ -74,6 +78,7 @@ impl Default for Theme {
             colors: ColorScheme::new("DeckCraft", [Rgba::BLACK; 12]),
             fonts: FontScheme::default(),
             format: FormatScheme::default(),
+            sys_colors: vec![],
             raw_extra: None,
         })
     }
@@ -188,6 +193,7 @@ pub fn builtin_themes() -> Vec<Theme> {
             minor: FontSet { latin: minor.into(), ..Default::default() },
         },
         format: default_format(),
+        sys_colors: vec![],
         raw_extra: None,
     };
     vec![

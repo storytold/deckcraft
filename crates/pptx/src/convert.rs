@@ -1542,7 +1542,7 @@ pub(crate) fn theme_to_craft(t: &dm_theme::Theme) -> cd_theme::Theme {
             effects: t.format.effects.iter().map(effects_to).collect(),
             bg_fills: t.format.bg_fills.iter().map(fill_to).collect(),
         },
-        sys_colors: vec![],
+        sys_colors: t.sys_colors.clone(),
         raw_extra: t.raw_extra.clone(),
     }
 }
@@ -1559,6 +1559,7 @@ pub(crate) fn theme_from_craft(t: cd_theme::Theme) -> dm_theme::Theme {
             effects: t.format.effects.into_iter().map(effects_from).collect(),
             bg_fills: t.format.bg_fills.into_iter().map(fill_from).collect(),
         },
+        sys_colors: t.sys_colors,
         raw_extra: t.raw_extra,
     }
 }

@@ -89,3 +89,41 @@ fn custom_xml_label_and_custom_properties_survive_save() {
     let again = deckcraft_pptx::import(&saved).expect("reimport");
     assert_eq!(again.kept_parts, p.kept_parts);
 }
+
+/// A theme that says "the window colour" keeps saying it, instead of freezing today's colour.
+#[test]
+fn a_theme_keeps_its_system_colours_until_the_slot_changes() {
+    let theme = |bytes: &[u8]| {
+        let mut z = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+        let mut s = String::new();
+        z.by_name("ppt/theme/theme1.xml").expect("theme").read_to_string(&mut s).expect("utf8");
+        s
+    };
+    let slot = |xml: &str, n: &str| {
+        let (a, b) = (format!("<a:{n}>"), format!("</a:{n}>"));
+        xml.split_once(&a).and_then(|(_, r)| r.split_once(&b)).map(|(v, _)| v.to_string()).expect("slot")
+    };
+    let bytes = deck();
+    let dk1 = slot(&theme(&bytes), "dk1");
+    let sys = r#"<a:sysClr val="windowText" lastClr="000000"/>"#;
+    let mut src = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).expect("entry");
+        let name = f.name().to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).expect("read");
+        if name == "ppt/theme/theme1.xml" {
+            data = String::from_utf8(data).expect("utf8").replacen(&format!("<a:dk1>{dk1}"), &format!("<a:dk1>{sys}"), 1).into_bytes();
+        }
+        out.start_file(name, SimpleFileOptions::default()).expect("start");
+        out.write_all(&data).expect("write");
+    }
+    let mut p = deckcraft_pptx::import(&out.finish().expect("finish").into_inner()).expect("import");
+    assert_eq!(slot(&theme(&deckcraft_pptx::export(&p).expect("export")), "dk1"), sys);
+    for m in &mut p.masters {
+        let m = std::sync::Arc::make_mut(m);
+        m.theme.colors.set(deckcraft_color::SchemeSlot::Dk1, deckcraft_color::Rgba::rgb(0x11, 0x22, 0x33));
+    }
+    assert_eq!(slot(&theme(&deckcraft_pptx::export(&p).expect("export")), "dk1"), r#"<a:srgbClr val="112233"/>"#);
+}
