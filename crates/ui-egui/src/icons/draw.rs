@@ -1292,6 +1292,12 @@ fn draw_chrome_and_status(p: &Pen, icon: Icon) -> bool {
             p.sparkle((10.5, 13.0), 9.0, PU);
             p.sparkle((19.0, 5.0), 3.8, Y);
         }
+        // Our own mark for the AI Assistant: two four-pointed sparks, the large one in the accent
+        // blue, the small one in purple, apart from Sparkle's purple and gold.
+        I::Assistant => {
+            p.sparkle((9.5, 14.0), 8.5, B);
+            p.sparkle((18.5, 5.5), 4.0, PU);
+        }
         I::Palette => {
             let mut pts = arc_pts((12.0, 12.0), 9.8, 9.5, 70.0, 380.0);
             pts.extend(cubic_pts((21.2, 15.25), (19.0, 15.0), (14.5, 14.0), (15.5, 21.0), 10));

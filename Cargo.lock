@@ -2705,6 +2705,7 @@ dependencies = [
  "sys-locale",
  "toml",
  "ttf-parser",
+ "ureq",
  "web-time",
 ]
 
