@@ -168,13 +168,23 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
     // Field runs carry their saved text (`‹#›`); the layout drew their values, so the body that
     // goes with it (character offsets, text layer) must hold the same values.
     let mut placed = body.clone();
-    for (pi, para) in body.paragraphs.iter().enumerate() {
+    // What is past the limit of what is drawn goes with nothing.
+    let mut letters = 0;
+    'body: for (pi, para) in body.paragraphs.iter().enumerate() {
         for (ri, run) in para.runs.iter().enumerate() {
-            let RunKind::Field { field } = &run.kind else { continue };
+            if letters > resolve::MAX_SHOWN {
+                break 'body;
+            }
+            letters += 1;
+            let RunKind::Field { field } = &run.kind else {
+                letters += run.char_len();
+                continue;
+            };
             let lang = resolve::run(rctx, s, para, &run.props).lang;
             if let Some(v) = fields.field_in(field, lang.as_deref())
                 && let Some(out_run) = placed.paragraphs.get_mut(pi).and_then(|p| p.runs.get_mut(ri))
             {
+                letters += v.chars().count();
                 out_run.text = v;
                 out_run.kind = RunKind::Text;
             }

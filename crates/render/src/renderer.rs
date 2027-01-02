@@ -478,9 +478,11 @@ impl Renderer {
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sh.blur / 3.0 * k)));
                         self.in_shadow_pass = true;
-                        for ch in children {
-                            self.shape(ctx, f, rctx, ch, shift * gm, depth + 1);
-                        }
+                        rctx.in_shadow(|| {
+                            for ch in children {
+                                self.shape(ctx, f, rctx, ch, shift * gm, depth + 1);
+                            }
+                        });
                         self.in_shadow_pass = false;
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);

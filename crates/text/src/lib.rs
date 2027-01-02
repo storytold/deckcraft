@@ -31,7 +31,7 @@ use deckcraft_fonts::{FontDb, FontFace, FontSlot, ScriptTag, ShapeParams};
 use deckcraft_geom::{Point, Rect};
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::text::{
-    Align, Anchor, AutoFit, BodyProps, Bullet, Caps, ParaProps, Paragraph, RunKind, RunProps, Spacing, Strike, TextBody, TextDir,
+    Align, Anchor, AutoFit, BodyProps, Bullet, Caps, ParaProps, Paragraph, Run, RunKind, RunProps, Spacing, Strike, TextBody, TextDir,
 };
 use deckcraft_model::{Fill, Shape};
 use unicode_segmentation::UnicodeSegmentation;

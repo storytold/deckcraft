@@ -72,3 +72,68 @@ fn a_slide_with_text_without_end_shows_some_of_it() {
     let shown: usize = place_slide(&p, 0).texts.iter().filter_map(|t| t.layout.lines.last()).map(|l| l.end).sum();
     assert!((MAX_SHOWN / 2..=MAX_SHOWN).contains(&shown), "{shown}");
 }
+
+/// Measuring the rows of a table doesn't take the room its text needs to be drawn.
+#[test]
+fn a_long_table_shows_all_its_text() {
+    use deckcraft_model::resolve::MAX_SHOWN;
+    use deckcraft_model::{Cell, Table, table::Row};
+    let text = "a b ".repeat(MAX_SHOWN / 16);
+    let cell = || Cell { text: TextBody::from_text(&text), ..Default::default() };
+    let table = Table { cols: vec![300.0; 3], rows: vec![Row { height: 20.0, cells: vec![cell(), cell(), cell()] }], ..Default::default() };
+    let mut p = deck(None);
+    let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+    slide.shapes[0].text = None;
+    slide.shapes[0].kind = ShapeKind::Table(table);
+    let shown: Vec<usize> = place_slide(&p, 0).texts.iter().filter_map(|t| t.layout.lines.last()).map(|l| l.end).collect();
+    assert_eq!(shown, [text.len(); 3]);
+}
+
+/// The shadow of a group draws its text once more, which doesn't take the room of the group itself.
+#[test]
+fn the_shadow_of_a_group_leaves_its_text() {
+    use deckcraft_model::resolve::{Ctx, MAX_SHOWN};
+    let p = deck(None);
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap().to_show();
+    let spend = |n: usize| ctx.text_room.left.set(ctx.text_room.left.get().saturating_sub(n));
+    ctx.in_shadow(|| spend(MAX_SHOWN / 2));
+    assert_eq!(ctx.text_room.left.get(), MAX_SHOWN);
+    spend(10);
+    // All the shadows of a slide share theirs.
+    ctx.in_shadow(|| assert_eq!(ctx.text_room.left.get(), MAX_SHOWN / 2));
+    // And measuring is paid for once, whatever is measured.
+    let measured: usize = (0..9).map(|_| ctx.measuring(|| ctx.text_room.left.replace(0))).sum();
+    assert_eq!((measured, ctx.text_room.left.get()), (2 * MAX_SHOWN, MAX_SHOWN - 10));
+}
+
+/// The same, drawn: what comes after a long text in a group with a shadow is still there.
+#[test]
+fn a_group_with_a_shadow_draws_all_its_text() {
+    use deckcraft_model::resolve::MAX_SHOWN;
+    use deckcraft_model::style::Shadow;
+    let mut p = deck(Some(1.0));
+    let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
+    let red = ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0));
+    let shadow = Shadow {
+        color: red,
+        blur: 0.0,
+        dist: 0.0,
+        dir: 0.0,
+        inner: false,
+        sx: 1.0,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: String::new(),
+        rotate_with_shape: true,
+    };
+    slide.shapes[0].effects = Some(deckcraft_model::Effects { outer_shadow: Some(shadow), ..Default::default() });
+    let ShapeKind::Group { children, .. } = &mut slide.shapes[0].kind else { panic!("no group") };
+    let mut long = children[0].clone();
+    long.id = ShapeId(702);
+    long.xfrm = Some(Xfrm::new(0.0, 5000.0, 4000.0, 100.0));
+    long.text = Some(TextBody::from_text(&"a b ".repeat(MAX_SHOWN / 7)));
+    children.insert(0, long);
+    let img = crate::render_slide(&p, 0, &crate::RenderOpts::default());
+    assert!(img.pixels.chunks_exact(4).any(|c| c[0] < 40 && c[1] < 40 && c[2] < 40), "the text is black over its red shadow");
+}

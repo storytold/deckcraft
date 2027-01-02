@@ -27,7 +27,24 @@ pub struct Ctx<'a> {
     /// The colour map in force: the slide's override, else its layout's, else the master's.
     pub color_map: Vec<(String, String)>,
     /// How many more letters are set as text, see [`Ctx::to_show`].
-    pub text_room: Cell<usize>,
+    pub text_room: TextRoom,
+}
+
+/// How many more letters are set as text with a [`Ctx`].
+pub struct TextRoom {
+    /// In what is being drawn.
+    pub left: Cell<usize>,
+    /// In the shadows of groups, which draw their text once more, see [`Ctx::in_shadow`].
+    shadow: Cell<usize>,
+    /// To find the size of something before drawing it, see [`Ctx::measuring`].
+    measure: Cell<usize>,
+}
+
+impl Default for TextRoom {
+    fn default() -> Self {
+        let no_limit = || Cell::new(usize::MAX);
+        TextRoom { left: no_limit(), shadow: no_limit(), measure: no_limit() }
+    }
 }
 
 /// Most letters of text drawn on a slide, and on its layout and its master, each. Setting them takes
@@ -38,13 +55,34 @@ impl<'a> Ctx<'a> {
     /// The same, for drawing a slide or finding where things are on it: the text past [`MAX_SHOWN`]
     /// letters is left out of what is seen, never out of the slide.
     pub fn to_show(self) -> Ctx<'a> {
-        self.text_room.set(MAX_SHOWN);
+        self.text_room.left.set(MAX_SHOWN);
+        self.text_room.shadow.set(MAX_SHOWN);
+        // What is drawn and its shadows are each measured once.
+        self.text_room.measure.set(2 * MAX_SHOWN);
         self
+    }
+    /// Run `f`, which draws shadows: the text in all of them has a limit of its own.
+    pub fn in_shadow<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.text_room.left.swap(&self.text_room.shadow);
+        let out = f();
+        self.text_room.left.swap(&self.text_room.shadow);
+        out
+    }
+    /// Run `f`, which sets text only to measure it: it gets the room there is to draw it, and leaves
+    /// that room as it was.
+    pub fn measuring<T>(&self, f: impl FnOnce() -> T) -> T {
+        let (left, measure) = (self.text_room.left.get(), self.text_room.measure.get());
+        let room = left.min(measure);
+        self.text_room.left.set(room);
+        let out = f();
+        self.text_room.measure.set(measure.saturating_sub(room.saturating_sub(self.text_room.left.get())));
+        self.text_room.left.set(left);
+        out
     }
     pub fn for_slide(pres: &'a Presentation, slide: &Slide) -> Option<Ctx<'a>> {
         let (master, layout) = pres.master_for(slide)?;
         let map = slide.color_map.as_ref().or(layout.and_then(|l| l.color_map.as_ref())).unwrap_or(&master.color_map).clone();
-        Some(Ctx { pres, master, layout, owner: Owner::Slide, scheme: master.scheme_with(&map), color_map: map, text_room: Cell::new(usize::MAX) })
+        Some(Ctx { pres, master, layout, owner: Owner::Slide, scheme: master.scheme_with(&map), color_map: map, text_room: TextRoom::default() })
     }
     pub fn for_layout(pres: &'a Presentation, master: &'a Master, layout: &'a Layout) -> Ctx<'a> {
         let map = layout.color_map.as_ref().unwrap_or(&master.color_map).clone();
@@ -55,7 +93,7 @@ impl<'a> Ctx<'a> {
             owner: Owner::Layout,
             scheme: master.scheme_with(&map),
             color_map: map,
-            text_room: Cell::new(usize::MAX),
+            text_room: TextRoom::default(),
         }
     }
     pub fn for_master(pres: &'a Presentation, master: &'a Master) -> Ctx<'a> {
@@ -66,7 +104,7 @@ impl<'a> Ctx<'a> {
             owner: Owner::Master,
             scheme: master.scheme(),
             color_map: master.color_map.clone(),
-            text_room: Cell::new(usize::MAX),
+            text_room: TextRoom::default(),
         }
     }
     pub fn color(&self, c: &ColorRef, ph: Option<Rgba>) -> Rgba {

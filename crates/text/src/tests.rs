@@ -2253,3 +2253,39 @@ fn only_so_much_text_is_set_to_be_shown() {
     assert!(shown[3] > whole / 2 && shown[3] < whole, "{shown:?}");
     assert_eq!(shown[4..], [0; 2]);
 }
+
+/// A field takes the room of what it shows, not of the text saved with it.
+#[test]
+fn long_fields_are_cut_where_the_room_ends() {
+    use deckcraft_model::resolve::MAX_SHOWN;
+    use deckcraft_model::text::RunKind;
+    struct Long;
+    impl crate::Fields for Long {
+        fn field(&self, _: &str) -> Option<String> {
+            Some("a b ".repeat(MAX_SHOWN / 32))
+        }
+    }
+    let (p, mut sh) = setup("x", 600.0, 300.0);
+    let body = sh.text.as_mut().unwrap();
+    let mut run = body.paragraphs[0].runs[0].clone();
+    run.kind = RunKind::Field { field: "footer".into() };
+    body.paragraphs[0].runs = vec![run; 1000];
+    let opts = Opts { rect: Rect::new(0.0, 0.0, 600.0, 300.0), fields: &Long, prompt_color: None, no_shrink: true };
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap().to_show();
+    let shown = layout(&ctx, &sh, sh.text.as_ref().unwrap(), &opts).lines.last().map_or(0, |l| l.end);
+    assert!((MAX_SHOWN - 100..=MAX_SHOWN).contains(&shown), "{shown}");
+}
+
+/// Text that overflows at any size takes the room of the two times it was set, not of a search.
+#[test]
+fn text_that_never_fits_leaves_room_for_the_next() {
+    use deckcraft_model::resolve::MAX_SHOWN;
+    let (p, mut sh) = setup(&"a b ".repeat(MAX_SHOWN / 40), 100.0, 20.0);
+    sh.text.as_mut().unwrap().body.autofit = Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+    let body = sh.text.as_ref().unwrap();
+    let opts = Opts { rect: Rect::new(0.0, 0.0, 100.0, 20.0), fields: &NoFields, prompt_color: None, no_shrink: false };
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap().to_show();
+    for _ in 0..3 {
+        assert_eq!(layout(&ctx, &sh, body, &opts).lines.last().map_or(0, |l| l.end), body.char_len());
+    }
+}

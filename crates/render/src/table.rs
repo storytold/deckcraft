@@ -311,6 +311,11 @@ pub fn row_heights(rctx: &Ctx, t: &Table, fields: &dyn Fields) -> Vec<f64> {
 
 /// [`row_heights`] with the table's style already resolved, for a caller that needs it too.
 fn row_heights_with_def(rctx: &Ctx, style_def: Option<&TableStyleDef>, t: &Table, fields: &dyn Fields) -> Vec<f64> {
+    // The text of the cells is set again to draw it.
+    rctx.measuring(|| measured_row_heights(rctx, style_def, t, fields))
+}
+
+fn measured_row_heights(rctx: &Ctx, style_def: Option<&TableStyleDef>, t: &Table, fields: &dyn Fields) -> Vec<f64> {
     let xs = edges(&t.cols);
     let mut out = Vec::with_capacity(t.rows.len());
     for (ri, row) in t.rows.iter().enumerate() {
