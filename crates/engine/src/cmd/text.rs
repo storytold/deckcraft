@@ -191,7 +191,7 @@ pub(crate) fn replace_text_range(
                     _ => "text.insert",
                 };
                 let label = super::find_command(command).ok_or_else(|| bad("text.replaceRange", "the edit command is not registered"))?.label;
-                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind });
+                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind, ungrouped: None });
             }
         }
     }

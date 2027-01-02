@@ -148,6 +148,8 @@ round trips introduce floating-point noise.
 | Image paste from the clipboard | yes | macOS pastes a picture when the paste carries no text (TIFF), and rich text copies and pastes as HTML (bold, italic, underline). Windows image paste stays open (#763) |
 | Font menu: every installed family with its faces | yes | families yes; only Regular/Bold/Italic faces (#69) |
 
+Regroup restores surviving members of a genuine earlier Ungroup, retaining their later edits and nested group structure. An unrelated current selection is not grouped; unavailable or expired provenance is refused. Restoration is also refused if any restored group would have fewer than two members, or if surviving members are no longer siblings in their original parent. Each wrapper occupies its frontmost surviving member's stacking position, like Group; interleaved former sets become contiguous within their restored wrappers. The restoration is one Undo/Redo step (#3189).
+
 ## Keyboard shortcuts
 
 Every common PowerPoint for Mac shortcut is bound (checklist row done): new slide, duplicate,
@@ -214,6 +216,7 @@ consistency is open (#73, #56).
 |---|---|---|
 | 2026-12-26 | minor | `v0.21.0` refresh: collapsed stacked headers, noted `craft-ui` port (#2449) and separate macOS Preferences window (#2442), updated dialog count (41 keys / 40 distinct; removed non-existent `Notes Pages`), updated PowerPoint `16.118` tab/pattern counts clean-room, replaced `#1414`→`#763`, aligned `Diagram`/`Decorative Text` naming |
 | 2026-12-22 | trivial | A retired Replace Font form refuses acceptance visibly instead of editing another presentation (#3185); same-owner repeats still work; scores unchanged |
+| 2026-12-22 | trivial | Regroup restores genuine Ungroup member sets, retaining later edits and original nesting, with atomic refusal of invalid restorations (#3189); scores unchanged |
 | 2026-11-30 | trivial | Nonblocking file pickers (#2120 / #2040): async-only host support, cancellation without retries and cross-document Reuse Slides view/selection restoration; existing blocking-picker scope documented; scores unchanged |
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
