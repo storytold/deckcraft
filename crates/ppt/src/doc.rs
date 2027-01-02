@@ -60,6 +60,8 @@ pub mod rt {
     pub const SPGR_CONTAINER: u16 = 0xF003;
     pub const SP_CONTAINER: u16 = 0xF004;
     pub const FBSE: u16 = 0xF007;
+    pub const SOLVER: u16 = 0xF005;
+    pub const CONNECTOR_RULE: u16 = 0xF012;
     pub const FSPGR: u16 = 0xF009;
     pub const FSP: u16 = 0xF00A;
     pub const FOPT: u16 = 0xF00B;
