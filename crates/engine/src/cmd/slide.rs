@@ -221,6 +221,12 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);
             super::edit::remap_comments(&mut copy.comments, &map);
+            let media = crate::media_refs::duplicate_owned("slide.duplicate", doc, &crate::media_refs::slide_media(&copy))?;
+            crate::media_refs::visit_mut::slide(&mut copy, &mut |id| {
+                if let Some(new) = media.get(id) {
+                    *id = *new;
+                }
+            });
             if joins { &mut joining } else { &mut loose }.push(copy);
         }
         let near = before.map_or(0, |i| i + 1);

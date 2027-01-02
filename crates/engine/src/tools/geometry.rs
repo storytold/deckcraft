@@ -109,6 +109,12 @@ impl Session {
             let boxes: Vec<Xfrm> = copies.iter().map(|c| xfrm_of(doc, sel, c)).collect();
             cmd::edit::detach_on_slide(doc, sel, &mut copies);
             cmd::edit::reid("edit.duplicate", doc, &mut copies)?;
+            let media = crate::media_refs::duplicate_owned("edit.duplicate", doc, &crate::media_refs::shapes_media(&copies))?;
+            crate::media_refs::visit_mut::shapes(&mut copies, &mut |id| {
+                if let Some(new) = media.get(id) {
+                    *id = *new;
+                }
+            });
             for (c, b) in copies.iter_mut().zip(boxes) {
                 c.xfrm = Some(b);
                 c.ph = None;
