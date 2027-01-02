@@ -16,6 +16,8 @@ $FF $TONE44 -c:a alac $META tone-alac.m4a
 $FF $TONE44 -c:a flac $META tone.flac
 $FF $TONE44 -c:a vorbis -strict -2 -ac 2 $META tone.ogg
 $FF $TONE -c:a libopus -b:a 32k $META tone.opus
+# Two audio tracks: AAC first, Opus second, so the probe must follow playback's Opus choice.
+$FF $TONE44 $TONE -map 0:a -map 1:a -c:a:0 aac -ac:a:0 2 -b:a:0 64k -c:a:1 libopus -ac:a:1 1 -b:a:1 32k $META multi-audio.mkv
 $FF $TONE44 -c:a wmav2 -b:a 64k $META tone.wma
 # Video: 64x48 (AV1: 64x64), 10 fps, 6 frames of our own moving colour gradient (raw RGB from
 # python3 below), so every pixel is contributor-original.

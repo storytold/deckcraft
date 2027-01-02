@@ -339,6 +339,20 @@ fn vp9_webm_with_opus_audio() {
     assert!((frequency(&p) - 440.0).abs() < 15.0);
 }
 
+/// A Matroska file with AAC first and Opus second: the probe follows the Opus track playback uses,
+/// so the PCM cap is calculated from 48 kHz mono, not the earlier AAC track.
+#[test]
+fn mkv_probes_the_opus_track_playback_uses() {
+    let b = fixture("multi-audio.mkv");
+    let info = probe(&b).expect("probe");
+    let a = info.audio.expect("audio");
+    assert_eq!((a.codec.as_str(), a.sample_rate, a.channels, a.decodable), ("Opus", 48_000, 1, true));
+    assert!((info.duration_ms as i64 - 500).abs() <= 80, "{} ms", info.duration_ms);
+    let p = audio::decode(&b).expect("the first Opus track");
+    assert_eq!((p.rate, p.channels), (48_000, 1));
+    assert!((frequency(&p) - 440.0).abs() < 20.0);
+}
+
 #[test]
 fn av1_mkv() {
     check_video("clip-av1.mkv", 64, 64, 6, "AV1");
