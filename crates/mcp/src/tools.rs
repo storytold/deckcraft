@@ -225,6 +225,29 @@ pub fn tool_definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "format_shape",
+            "Format shape",
+            "Apply formatting to one or more shapes in one call: bold, italic, underline, font, size, text colour, highlight, text alignment, fill colour and outline. Give `ids` (or `id`) to target shapes; without them the current selection is used.",
+            obj(
+                json!({
+                    "ids": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Shape ids to format (defaults to the current selection)"},
+                    "id": int("A single shape id (alternative to ids)"),
+                    "bold": boolean("Bold on/off"),
+                    "italic": boolean("Italic on/off"),
+                    "underline": boolean("Underline on/off"),
+                    "font": string("Font family"),
+                    "size": num("Font size in points"),
+                    "color": string("Text colour (#RRGGBB)"),
+                    "highlight": string("Text highlight colour (#RRGGBB)"),
+                    "align": string("left|center|right|justify"),
+                    "fill": string("Fill colour (#RRGGBB) or `none`"),
+                    "line": string("Outline colour (#RRGGBB) or `none`")
+                }),
+                &[],
+            ),
+            false,
+        ),
+        tool(
             "insert_picture",
             "Insert picture",
             "Insert a picture from a file path or base64 data, optionally at a box.",
@@ -464,6 +487,106 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
             ToolResult::json(&v)
         }
         "set_text" => wrap(exec(b, "text.set", a)),
+        "format_shape" => {
+            // Reject fields present with the wrong JSON type (otherwise silently dropped).
+            for k in ["bold", "italic", "underline"] {
+                if a.get(k).is_some() && a.get(k).and_then(Value::as_bool).is_none() {
+                    return ToolResult::error(format!("format_shape: `{k}` must be a boolean"));
+                }
+            }
+            if a.get("size").is_some() && a.get("size").and_then(Value::as_f64).is_none() {
+                return ToolResult::error("format_shape: `size` must be a number");
+            }
+            for k in ["font", "color", "highlight", "align", "fill", "line"] {
+                if a.get(k).is_some() && a.get(k).and_then(Value::as_str).is_none() {
+                    return ToolResult::error(format!("format_shape: `{k}` must be a string"));
+                }
+            }
+            // Validate alignment and colours before any mutation.
+            if let Some(al) = a.get("align").and_then(Value::as_str)
+                && !["left", "center", "right", "justify", "justifyLow", "distributed"].contains(&al)
+            {
+                return ToolResult::error(format!("format_shape: unsupported alignment `{al}`"));
+            }
+            for k in ["color", "highlight", "fill", "line"] {
+                if let Some(c) = a.get(k).and_then(Value::as_str) {
+                    let hex = c.strip_prefix('#').unwrap_or(c);
+                    let is_hex = hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit());
+                    let is_named = c == "none" || c.starts_with("accent");
+                    if !is_hex && !is_named {
+                        return ToolResult::error(format!("format_shape: invalid colour `{c}` for `{k}`"));
+                    }
+                }
+            }
+
+            let ids = a.get("ids").cloned().or_else(|| a.get("id").map(|id| json!([id])));
+            if let Some(ids) = ids.as_ref() {
+                match exec(b, "edit.select", json!({"ids": ids})) {
+                    Ok(v) => {
+                        let selected: Vec<u64> = v
+                            .get("selected")
+                            .and_then(Value::as_array)
+                            .map(|s| s.iter().filter_map(|x| x.as_u64()).collect())
+                            .unwrap_or_default();
+                        let requested: Vec<u64> = ids
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                            .unwrap_or_default();
+                        let unresolved: Vec<u64> = requested.into_iter().filter(|r| !selected.contains(r)).collect();
+                        if !unresolved.is_empty() {
+                            return ToolResult::error(format!("format_shape: shapes not found: {unresolved:?}"));
+                        }
+                    }
+                    Err(e) => return ToolResult::error(e),
+                }
+            }
+            let mut applied: Vec<String> = Vec::new();
+            let mut first_err: Option<String> = None;
+            let mut run = |label: &str, r: Result<Value, String>| match r {
+                Ok(_) => applied.push(label.to_string()),
+                Err(e) => { first_err.get_or_insert(e); }
+            };
+            if let Some(v) = a.get("bold").and_then(Value::as_bool) {
+                run("bold", exec(b, "format.bold", json!({"on": v})));
+            }
+            if let Some(v) = a.get("italic").and_then(Value::as_bool) {
+                run("italic", exec(b, "format.italic", json!({"on": v})));
+            }
+            if let Some(v) = a.get("underline").and_then(Value::as_bool) {
+                run("underline", exec(b, "format.underline", json!({"on": v})));
+            }
+            if let Some(fam) = a.get("font").and_then(Value::as_str) {
+                run("font", exec(b, "format.font", json!({"family": fam})));
+            }
+            if let Some(sz) = f(&a, "size") {
+                run("size", exec(b, "format.size", json!({"size": sz})));
+            }
+            if let Some(c) = a.get("color").and_then(Value::as_str) {
+                run("color", exec(b, "format.color", json!({"color": c})));
+            }
+            if let Some(c) = a.get("highlight").and_then(Value::as_str) {
+                run("highlight", exec(b, "format.highlight", json!({"color": c})));
+            }
+            if let Some(al) = a.get("align").and_then(Value::as_str) {
+                run("align", exec(b, "format.align", json!({"align": al})));
+            }
+            if let Some(c) = a.get("fill").and_then(Value::as_str) {
+                let p = if c == "none" { json!({"none": true}) } else { json!({"color": c}) };
+                run("fill", exec(b, "shape.fill", p));
+            }
+            if let Some(c) = a.get("line").and_then(Value::as_str) {
+                let p = if c == "none" { json!({"none": true}) } else { json!({"color": c}) };
+                run("line", exec(b, "shape.line", p));
+            }
+            match first_err {
+                Some(e) => ToolResult::error(format!(
+                    "format_shape failed: {e} (applied: {})",
+                    if applied.is_empty() { "none".to_string() } else { applied.join(", ") }
+                )),
+                None if applied.is_empty() => ToolResult::error("format_shape: no formatting fields provided"),
+                None => ToolResult::text(format!("Applied: {}", applied.join(", "))),
+            }
+        }
         "insert_picture" => {
             let mut p = a.clone();
             if let (Some(x), Some(y), Some(w), Some(h)) = (f(&a, "x"), f(&a, "y"), f(&a, "w"), f(&a, "h")) {
