@@ -83,6 +83,25 @@ fn filtered_fallback_loads_an_eligible_system_face_and_does_not_cache_policy_mis
     assert!(accepted.covers('A'));
 }
 
+/// It says it has every character, and draws a box for each.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_last_resort_font_of_the_system_is_not_a_fallback() {
+    let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+    let (old, new) = (utf16("DeckCraft Legacy"), utf16(".LastResort Font"));
+    let mut font = include_bytes!("../tests/fixtures/legacy-regular.ttf").to_vec();
+    while let Some(at) = font.windows(old.len()).position(|name| name == old) {
+        font[at..at + old.len()].copy_from_slice(&new);
+    }
+    let dir = std::env::temp_dir().join(format!("deckcraft-last-resort-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("LastResort.ttf"), font).unwrap();
+    let db = FontDb::with_font_dirs(vec![dir.clone()]);
+    assert!(db.families().iter().any(|f| f == ".LastResort Font"));
+    assert!(db.fallback_for_filtered('A', u32::MAX, |f| f.family == ".LastResort Font").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn concurrent_lookups_all_find_an_installed_family() {
     // Threads resolving an installed family nobody had loaded yet used to fall back to

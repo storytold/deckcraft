@@ -450,6 +450,10 @@ fn draw_glyph_with(
         return;
     }
     let k = run.size / run.face.upem.max(1.0);
+    #[cfg(not(target_arch = "wasm32"))]
+    if alpha > 0.0 && run.face.is_color() && crate::emoji::paint(ctx, &run.face, gid, (at, run.size), (alpha, desaturation)) {
+        return;
+    }
     // Colour glyphs (emoji) paint their own colours; an outline (text outline effect) still
     // strokes the plain glyph below.
     if alpha > 0.0
