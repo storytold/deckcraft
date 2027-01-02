@@ -26,6 +26,7 @@ fn master_checks(app: &SlideApp) -> (bool, bool, bool) {
 pub(crate) fn slide_master(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let (preserve, title, footers) = master_checks(app);
     row.group(RibbonGroup::new("master.layouts", "Edit Master", Icon::NewSlide.id().into()), |ui| {
+        Button::command("master.duplicate").icon(Icon::Copy.id()).label(tl!("Duplicate Slide Master")).arrangement(Arrangement::Stacked).show(ui);
         Button::command("master.insertLayout").icon(Icon::NewSlide.id()).label(tl!("Insert Layout")).arrangement(Arrangement::Stacked).show(ui);
         Button::command("master.deleteLayout").icon(Icon::DeleteSlide.id()).label(tl!("Delete")).arrangement(Arrangement::Stacked).show(ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "renameLayout"})))
