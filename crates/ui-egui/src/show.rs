@@ -375,6 +375,13 @@ impl Show {
             return false;
         }
         let now = self.clock(now);
+        // A drawn transition that has run its time is over. Left set, it would hold the After
+        // timing and the next slide's prefetch for good on a visible show (#2578). Its time runs
+        // from its render clock, which starts on the frame after the first one (#1385), so a
+        // transition not drawn yet stays.
+        if self.trans.as_ref().is_some_and(|trans| trans.clock.is_some_and(|clock| now - clock >= trans.dur.max(0.01))) {
+            self.trans = None;
+        }
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
         if playing {
