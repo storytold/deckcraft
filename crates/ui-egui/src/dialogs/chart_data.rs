@@ -143,8 +143,8 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
     });
     let Some((chart, id)) = selected else {
         return HostedParamDialog::new(ctx, "chartData", DialogFields::new(), |fields| {
-            let note = Param::read_only_text("note", "", Word::plain(tl!("Select a chart first."))).full_width();
-            ParamDialog::new("chartData", Word::plain(tl!("Chart Data")), vec![note])
+            let note = Param::read_only_text("note", "", tl!("Select a chart first.")).full_width();
+            ParamDialog::new("chartData", tl!("Chart Data"), vec![note])
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
@@ -192,11 +192,11 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                     editor.stage_draft(lead_before, &out, &model.cells, fields);
                 }
                 Row::new().show(ui, |ui, _| {
-                    if clicked(&Button::new(Word::plain(tl!("+ Row"))).show(ui)) {
+                    if clicked(&Button::new(tl!("+ Row")).show(ui)) {
                         model.cells.push(vec![String::new(); model.columns.count() as usize]);
                         changed = true;
                     }
-                    if clicked(&Button::new(Word::plain(tl!("+ Series"))).show(ui)) {
+                    if clicked(&Button::new(tl!("+ Series")).show(ui)) {
                         changed |= !model.cells.is_empty();
                         for row in &mut model.cells {
                             row.push(String::new());
@@ -218,13 +218,10 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
     HostedParamDialog::new(ctx, "chartData", fields, move |fields| {
         let rows = vec![
             Param::new("id", "", ParamKind::int(None, None, i64::from(id.0))).shown(false),
-            Param::read_only_text("hint", "", Word::plain(tl!("Edit the data: first row = series names, first column = categories."))).full_width(),
+            Param::read_only_text("hint", "", tl!("Edit the data: first row = series names, first column = categories.")).full_width(),
             grid.clone(),
         ];
-        ParamDialog::new("chartData", Word::plain(tl!("Chart Data")), rows)
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Document)
-            .caption_column(true)
+        ParamDialog::new("chartData", tl!("Chart Data"), rows).values(Bind::bound(fields)).layout(ParamLayout::Document).caption_column(true)
     })
 }
 

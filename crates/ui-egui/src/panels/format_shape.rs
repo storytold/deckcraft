@@ -67,10 +67,10 @@ fn format_tabs(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         ("text", Icon::TextBox, "Text Options"),
     ]
     .into_iter()
-    .map(|(tab, icon, label)| Entry::new(tab.to_owned(), Word::plain(tl!(label))).icon(IconSpec::svg(icon.id())))
+    .map(|(tab, icon, label)| Entry::new(tab.to_owned(), tl!(label)).icon(IconSpec::svg(icon.id())))
     .collect();
     if matches!(sh.kind, ShapeKind::Picture { .. }) {
-        entries.push(Entry::new("picture".to_owned(), Word::plain(tl!("Picture"))).icon(IconSpec::svg(Icon::Picture.id())));
+        entries.push(Entry::new("picture".to_owned(), tl!("Picture")).icon(IconSpec::svg(Icon::Picture.id())));
     }
     Segmented::new(Word::plain("Format options"), Bind::bound(&mut app.ui.format_tab), &entries).show(ui);
 }
@@ -218,7 +218,7 @@ static DASH_ICONS: [DashSample; 5] = [DashSample(0), DashSample(1), DashSample(2
 
 /// The Dash row: one line sample per preset, in one row; returns the picked preset when it differs from `current`.
 fn dash_samples(ui: &mut Ui, current: &str) -> Option<String> {
-    let mut field = Field::new(Word::plain(tl!("Dash"))).layout(FieldLayout::Beside).id_salt("Dash").show(ui, |ui, _| {
+    let mut field = Field::new(tl!("Dash")).layout(FieldLayout::Beside).id_salt("Dash").show(ui, |ui, _| {
         let mut row = Row::new().show(ui, |ui, _| {
             let mut picked = None;
             for (sample, (name, preset, _)) in DASH_ICONS.iter().zip(DASHES) {
@@ -245,14 +245,14 @@ fn radios(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static st
 }
 
 fn checkbox(ui: &mut Ui, label: &'static str, value: bool) -> Option<bool> {
-    Checkbox::new(Bind::given(value)).label(Word::plain(label)).show(ui).events.committed().copied()
+    Checkbox::new(Bind::given(value)).label(label).show(ui).events.committed().copied()
 }
 
 /// Renders the shape-format pane's fill, effects, size, text and picture controls.
 pub(super) fn format_shape(app: &mut SlideApp, ui: &mut Ui) {
     let Some(st) = app.session.active() else { return };
     let Some(sh) = st.selected_shapes().first().map(|s| (*s).clone()) else {
-        Text::new(Word::plain(tl!("Select a shape to format it."))).shade(Shade::Muted).show(ui);
+        Text::new(tl!("Select a shape to format it.")).shade(Shade::Muted).show(ui);
         return;
     };
     let uid = st.uid;
@@ -265,8 +265,8 @@ pub(super) fn format_shape(app: &mut SlideApp, ui: &mut Ui) {
             "text" => text_tab(app, ui, &sh),
             "picture" => picture_tab(app, ui, &sh),
             _ => {
-                Section::fixed(Word::plain(tl!("Fill"))).id_salt("shape-fill").show(ui, |ui, _| fill_options(app, ui, &sh));
-                Section::fixed(Word::plain(tl!("Line"))).id_salt("shape-line").show(ui, |ui, _| line_options(app, ui, &sh));
+                Section::fixed(tl!("Fill")).id_salt("shape-fill").show(ui, |ui, _| fill_options(app, ui, &sh));
+                Section::fixed(tl!("Line")).id_salt("shape-line").show(ui, |ui, _| line_options(app, ui, &sh));
             }
         }
     });
@@ -440,9 +440,7 @@ fn pick_fill_picture(app: &mut SlideApp) {
 
 fn picture_fill_options(app: &mut SlideApp, ui: &mut Ui, picture: &deckcraft_model::style::PictureFill) {
     use deckcraft_model::style::PictureMode;
-    let mut source = Field::new(Word::plain(tl!("Picture source")))
-        .layout(FieldLayout::Beside)
-        .show(ui, |ui, _| Button::new(Word::plain(tl!("Insert…"))).show(ui));
+    let mut source = Field::new(tl!("Picture source")).layout(FieldLayout::Beside).show(ui, |ui, _| Button::new(tl!("Insert…")).show(ui));
     if source.settle(|_, output| output.clicked()).unwrap_or(false) {
         pick_fill_picture(app);
     }
@@ -497,7 +495,7 @@ fn picture_fill_options(app: &mut SlideApp, ui: &mut Ui, picture: &deckcraft_mod
 
 fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     use deckcraft_model::text::{Anchor, AutoFit};
-    Section::fixed(Word::plain(tl!("Text Fill"))).id_salt("text-fill").show(ui, |ui, _| {
+    Section::fixed(tl!("Text Fill")).id_salt("text-fill").show(ui, |ui, _| {
         color_row(app, ui, &format!("shape:{}:text-fill", sh.id.0), "Color", None, |app, pick| {
             if let Some(color) = pick {
                 run(app, "format.color", json!({"color": cref_param(&color)}));
@@ -506,7 +504,7 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         text_transparency_slider(app, ui, sh);
     });
     let body = sh.text.as_ref().map(|text| text.body.clone()).unwrap_or_default();
-    Section::fixed(Word::plain(tl!("Text Box"))).id_salt("text-box").show(ui, |ui, _| {
+    Section::fixed(tl!("Text Box")).id_salt("text-box").show(ui, |ui, _| {
         let anchor = match body.anchor.unwrap_or(Anchor::Top) {
             Anchor::Top => "top",
             Anchor::Middle => "middle",
@@ -533,7 +531,7 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         if let Some(wrap) = checkbox(ui, tl!("Wrap text in shape"), body.wrap.unwrap_or(true)) {
             run(app, "format.wrap", json!({"on": wrap}));
         }
-        Section::fixed(Word::plain(tl!("Margins (pt)"))).show(ui, |ui, _| {
+        Section::fixed(tl!("Margins (pt)")).show(ui, |ui, _| {
             for (label, key, value) in [
                 ("Left", "left", body.inset_l.unwrap_or(7.2)),
                 ("Right", "right", body.inset_r.unwrap_or(7.2)),
@@ -545,7 +543,7 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
                 }
             }
         });
-        let mut columns = Field::new(Word::plain(tl!("Columns"))).layout(FieldLayout::Beside).show(ui, |ui, _| {
+        let mut columns = Field::new(tl!("Columns")).layout(FieldLayout::Beside).show(ui, |ui, _| {
             let mut row = Row::new().wrap(true).show(ui, |ui, _| {
                 let mut picked = None;
                 for count in 1..=3 {
@@ -553,7 +551,7 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
                         picked = Some(count);
                     }
                 }
-                (picked, Button::new(Word::plain(tl!("Columns…"))).show(ui).clicked())
+                (picked, Button::new(tl!("Columns…")).show(ui).clicked())
             });
             row.settle(|_, output| *output)
         });
@@ -591,7 +589,7 @@ fn picture_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     for params in adjusts {
         run(app, "picture.adjust", params);
     }
-    if Button::new(Word::plain(tl!("Reset Picture"))).show(ui).clicked() {
+    if Button::new(tl!("Reset Picture")).show(ui).clicked() {
         run(app, "picture.reset", json!({}));
     }
 }

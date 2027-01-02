@@ -205,6 +205,14 @@ pub fn tr(lang: Lang, s: &str) -> &str {
     lang.i18n().t(lang.lang, s)
 }
 
+/// A pre-translated label kept as `Label::Word` so `ParamRows::plain` preserves its trailing colon
+/// (needed for `Section::fixed` and `FieldLayout::Above` headings as well as control names that
+/// include the colon), under a reserved `@` context no catalog may define so the host never looks
+/// it up a second time (#3246).
+pub(crate) fn kept_colon(text: &'static str) -> craft_i18n::Word {
+    craft_i18n::Word::in_context("@literal", text)
+}
+
 /// `s` in the current language as worded for `context`, falling back to the plain translation and
 /// then to English.
 pub fn tc<'a>(context: &str, s: &'a str) -> &'a str {
