@@ -224,3 +224,233 @@ fn preview_rejects_a_from_that_is_not_an_effect_index() {
     }
     assert_eq!(h.state_mut().run("animation.preview", json!({"from": 1})).unwrap()["from"], 1.0);
 }
+
+/// A shape with a keyframes effect that moves it 300 pt right over 2 s, selected.
+fn keyed_harness() -> Harness<'static, SlideApp> {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 80, 150, 100]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "keyframes"})).unwrap();
+    s.execute("animation.keyframe", &json!({"at": 2000, "x": 300})).unwrap();
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |_| {},
+    );
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn scrubbing_the_keyframe_playhead_shows_the_shape_where_it_is_then() {
+    let mut h = keyed_harness();
+    assert!(!h.state().anim_preview_active(), "the slide shows at rest until the playhead moves");
+    let ruler = h.get_by_label("Playhead").rect();
+    drag(&mut h, ruler.left_center() + egui::vec2(2.0, 0.0), ruler.center());
+    let (_, at, _) = h.state().anim_preview_report().expect("the canvas holds the slide at the playhead");
+    assert!(at > 0.0, "held part of the way through the effect: {at}");
+    let (tl, t) = h.state().anim_preview_draw().unwrap();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    let x = crate::canvas::preview::shape_state_at(&tl, id, t).offset.x;
+    assert!(x > 0.0 && x < 300.0, "the shape is on its way: {x}");
+}
+
+#[test]
+fn the_keyframe_diamond_adds_a_keyframe_at_the_playhead() {
+    let mut h = keyed_harness();
+    let keys = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().current_slide().unwrap().animations[0].keyframes.len();
+    let before = keys(&h);
+    let ruler = h.get_by_label("Playhead").rect();
+    drag(&mut h, ruler.left_center() + egui::vec2(2.0, 0.0), ruler.center());
+    h.get_by_label("Add/Remove Keyframe").click();
+    h.run_steps(3);
+    assert_eq!(keys(&h), before + 1);
+}
+
+#[test]
+fn a_value_changed_at_the_playhead_shows_on_the_canvas_at_once() {
+    let mut h = keyed_harness();
+    let ruler = h.get_by_label("Playhead").rect();
+    drag(&mut h, ruler.left_center() + egui::vec2(2.0, 0.0), ruler.center());
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Rotation").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Rotation").type_text("90");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let (tl, t) = h.state().anim_preview_draw().expect("the canvas still holds the playhead");
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    assert!(crate::canvas::preview::shape_state_at(&tl, id, t).rotate > 0.0, "the held frame shows the new rotation");
+}
+
+/// Right-clicks the last keyframe on the lane.
+fn right_click_last_key(h: &mut Harness<'_, SlideApp>) {
+    let key = h.query_all_by_role(egui::accesskit::Role::ListBoxOption).map(|n| n.rect()).next_back().expect("a keyframe on the lane");
+    h.hover_at(key.center());
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: key.center(), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn the_keyframe_menu_adds_an_effect_that_plays_at_the_keyframe() {
+    let mut h = keyed_harness();
+    right_click_last_key(&mut h);
+    for row in ["Add Effect Here", "On This Shape", "Pulse"] {
+        h.get_by_label(row).click();
+        h.run_steps(4);
+    }
+    let a = &h.state().session.active().unwrap().current_slide().unwrap().animations[0];
+    let last = a.keyframes.last().unwrap();
+    assert!(last.actions.iter().any(|x| x.effect == "pulse" && x.shape.is_none()), "{:?}", last.actions);
+}
+
+#[test]
+fn the_keyframe_menu_changes_only_the_effect_its_timeline_shows() {
+    let mut h = keyed_harness();
+    h.state_mut().run("animation.add", json!({"effect": "keyframes"})).unwrap();
+    h.run_steps(3);
+    let before = h.state().session.active().unwrap().current_slide().unwrap().animations[1].clone();
+    right_click_last_key(&mut h);
+    for row in ["To Next Keyframe", "Hold"] {
+        h.get_by_label(row).click();
+        h.run_steps(4);
+    }
+    let anims = h.state().session.active().unwrap().current_slide().unwrap().animations.clone();
+    assert!(anims[0].keyframes.iter().any(|k| k.ease == deckcraft_model::anim::KeyEase::Hold), "the shown effect changed");
+    assert_eq!(anims[1], before, "the other keyframes effect of the shape did not");
+}
+
+#[test]
+fn keys_retimed_elsewhere_drop_the_timeline_selection_so_delete_spares_them() {
+    let mut h = keyed_harness();
+    h.state_mut().run("animation.keyframe", json!({"index": 0, "at": 1000, "x": 100})).unwrap();
+    h.run_steps(3);
+    let keys = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().current_slide().unwrap().animations[0].keyframes.len();
+    let last = h.query_all_by_role(egui::accesskit::Role::ListBoxOption).map(|n| n.rect()).next_back().expect("a keyframe on the lane");
+    h.hover_at(last.center());
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: last.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    // Doubling puts the key that was at 1 s where the selected one was.
+    h.state_mut().run("animation.timing", json!({"index": 0, "duration": 4000})).unwrap();
+    h.run_steps(3);
+    let before = keys(&h);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(4);
+    assert_eq!(keys(&h), before, "no key was removed in place of the one selected before");
+}
+
+fn last_key(h: &Harness<'_, SlideApp>) -> deckcraft_model::anim::Keyframe {
+    h.state().session.active().unwrap().current_slide().unwrap().animations[0].keyframes.last().cloned().unwrap()
+}
+
+#[test]
+fn dragging_a_keyframe_mark_on_the_slide_moves_the_shape_at_that_keyframe() {
+    let mut h = keyed_harness();
+    let before = last_key(&h);
+    let mark = h.get_by_label("Keyframe at 2.00 s (effect 1)").rect().center();
+    drag(&mut h, mark, mark + egui::vec2(-40.0, 30.0));
+    let after = last_key(&h);
+    assert!(after.x < before.x && after.y > before.y, "the key followed the drag left and down: {before:?} → {after:?}");
+}
+
+#[test]
+fn arrow_keys_nudge_a_focused_keyframe_mark_and_leave_the_shape_alone() {
+    let mut h = keyed_harness();
+    let shape_before = h.state().session.active().unwrap().current_slide().unwrap().shapes.clone();
+    let before = last_key(&h);
+    h.get_by_label("Keyframe at 2.00 s (effect 1)").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    h.run_steps(3);
+    let after = last_key(&h);
+    assert!(after.y < before.y && after.x > before.x, "up then right: {before:?} → {after:?}");
+    assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes, shape_before, "the shape itself stayed put");
+}
+
+/// Left-clicks the keyframe whose lane mark is `n`th from the left.
+fn click_key(h: &mut Harness<'_, SlideApp>, n: usize) {
+    let key = h.query_all_by_role(egui::accesskit::Role::ListBoxOption).map(|n| n.rect()).nth(n).expect("a keyframe on the lane");
+    h.hover_at(key.center());
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: key.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// Where the canvas shows `id` now: its state in the held preview, if any.
+fn shown(h: &Harness<'_, SlideApp>, id: deckcraft_model::ShapeId) -> Option<deckcraft_render::ShapeState> {
+    h.state().anim_preview_draw().map(|(tl, t)| crate::canvas::preview::shape_state_at(&tl, id, t))
+}
+
+#[test]
+fn clicking_a_keyframe_on_the_lane_shows_the_shape_where_that_keyframe_puts_it() {
+    let mut h = keyed_harness();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    click_key(&mut h, 1);
+    let at = shown(&h, id).expect("the canvas holds the slide at the keyframe");
+    assert!(at.offset.x > 250.0, "the shape stands where the keyframe at 2 s puts it: {}", at.offset.x);
+}
+
+#[test]
+fn standing_on_a_keyframe_shows_the_effect_it_starts_on_another_shape() {
+    let mut h = keyed_harness();
+    let other = h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [400, 80, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    h.state_mut().run("edit.select", json!({"ids": [first.0]})).unwrap();
+    h.state_mut().run("animation.keyframe", json!({"index": 0, "at": 1000, "x": 150})).unwrap();
+    h.state_mut().run("animation.keyframeAction", json!({"index": 0, "at": 1000, "effect": "appear", "shape": other})).unwrap();
+    h.run_steps(3);
+    let other = deckcraft_model::ShapeId(u32::try_from(other).unwrap());
+    click_key(&mut h, 0);
+    assert!(shown(&h, other).is_some_and(|s| !s.visible), "before its keyframe the other shape is not in yet");
+    click_key(&mut h, 1);
+    assert!(shown(&h, other).is_some_and(|s| s.visible), "on its keyframe the other shape has come in");
+}
+
+#[test]
+fn moving_a_mark_on_the_slide_keeps_showing_the_playhead_and_leaves_the_shape_in_place() {
+    let mut h = keyed_harness();
+    let shapes = h.state().session.active().unwrap().current_slide().unwrap().shapes.clone();
+    click_key(&mut h, 1);
+    let mark = h.get_by_label("Keyframe at 2.00 s (effect 1)").rect().center();
+    drag(&mut h, mark, mark + egui::vec2(0.0, 40.0));
+    assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes, shapes, "the shape itself did not move");
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    let at = shown(&h, id).expect("the canvas still holds the playhead");
+    assert!(at.offset.y > 10.0, "and shows the moved keyframe: {}", at.offset.y);
+}
+
+#[test]
+fn clicking_a_mark_of_a_later_keyframes_effect_shows_that_effect_at_its_own_time() {
+    let mut h = keyed_harness();
+    h.state_mut().run("animation.add", json!({"effect": "keyframes", "start": "afterPrevious"})).unwrap();
+    h.state_mut().run("animation.keyframe", json!({"index": 1, "at": 2000, "y": 200})).unwrap();
+    h.run_steps(3);
+    let mark = h.get_by_label("Keyframe at 2.00 s (effect 2)").rect().center();
+    h.hover_at(mark);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: mark, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    let (_, at, _) = h.state().anim_preview_report().expect("the canvas holds the slide at the keyframe");
+    assert!(at > 3.5, "the second effect's 2 s keyframe comes after the first effect: {at}");
+}

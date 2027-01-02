@@ -27,6 +27,9 @@ pub(crate) struct EffectSpec {
     /// A shape other than a text box with a solid fill of its own, which Desaturate grays even
     /// when it shows text. A text box keeps its fill.
     pub grays_own_fill: bool,
+    /// Keyframes of a `keyframes` effect, and the effect's length in milliseconds.
+    pub keys: Vec<deckcraft_model::anim::Keyframe>,
+    pub span_ms: f64,
     /// Shape box in points (sanitized).
     pub xf: Xfrm,
     pub slide_w: f64,
@@ -320,6 +323,10 @@ impl EffectSpec {
     }
 
     fn motion(&self, p: f64) -> AnimState {
+        if self.effect == deckcraft_model::anim::KEYFRAMES_EFFECT && !self.keys.is_empty() {
+            // Each keyframe carries its own easing; the effect's progress is plain time.
+            return crate::keyframe_state(&self.keys, p * self.span_ms);
+        }
         let e = self.eased(p);
         let (fx, fy) = match &self.path {
             Some(mp) => mp.at(e),

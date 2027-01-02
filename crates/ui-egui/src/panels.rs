@@ -51,6 +51,7 @@ craft::ui::words! {
         slides: plain = "Slides";
         outline: plain = "Outline";
         notes: plain = "Notes";
+        timeline: plain = "Timeline";
         editor: plain = "Editor";
     }
 }
@@ -64,6 +65,8 @@ pub(crate) enum Pane {
     Outline,
     /// Speaker notes below the canvas.
     Notes,
+    /// The keyframe timeline of the effect `keyframes::shown` picks, right under the canvas.
+    Timeline,
     /// The task identified by the saved `view.pane` parameter.
     Task(String),
 }
@@ -80,6 +83,7 @@ impl Content<'_, '_> {
             Pane::Thumbs => &words.slides,
             Pane::Outline => &words.outline,
             Pane::Notes => &words.notes,
+            Pane::Timeline => &words.timeline,
             Pane::Task(id) => match id.as_str() {
                 "format" => &words.format,
                 "background" => &words.background,
@@ -103,6 +107,7 @@ impl Content<'_, '_> {
                 PaneRequest::Close(Pane::Task(_)) => run(&mut app, "view.pane", json!({"pane": null})),
                 PaneRequest::Resize(Pane::Thumbs, size) => app.ui.thumbs_width = size,
                 PaneRequest::Resize(Pane::Notes, size) => app.ui.notes_height = size,
+                PaneRequest::Resize(Pane::Timeline, size) => app.anim_pane.keys.height = Some(size),
                 PaneRequest::Resize(Pane::Task(_), size) => app.ui.pane_width = size,
                 _ => {}
             }
@@ -117,6 +122,7 @@ impl PaneContent<Pane> for Content<'_, '_> {
             Pane::Outline => (PaneEdge::Start, 360.0, 240.0, 520.0),
             // Two lines of notes: the notes pane opens at its least height, as 0.19's did.
             Pane::Notes => (PaneEdge::Bottom, 160.0, 78.0, 400.0),
+            Pane::Timeline => (PaneEdge::Bottom, keyframes::HEIGHT, 150.0, 520.0),
             Pane::Task(_) => (PaneEdge::End, 300.0, 240.0, 520.0),
         };
         let mut spec = PaneSpec::new(self.title(pane), PaneState::docked(edge, size), vec2(size, size));
@@ -128,7 +134,7 @@ impl PaneContent<Pane> for Content<'_, '_> {
         if matches!(pane, Pane::Task(_)) {
             spec.edges = PaneEdges::SIDES;
         }
-        spec.limits = if matches!(pane, Pane::Notes) {
+        spec.limits = if matches!(pane, Pane::Notes | Pane::Timeline) {
             SizeLimits { min: vec2(0.0, min), max: Some(vec2(SizeLimits::BOUND, max)) }
         } else {
             SizeLimits { min: vec2(min, 0.0), max: Some(vec2(max, SizeLimits::BOUND)) }
@@ -142,6 +148,7 @@ impl PaneContent<Pane> for Content<'_, '_> {
             Pane::Thumbs => PaneState::docked(PaneEdge::Start, app.ui.thumbs_width),
             Pane::Outline => PaneState::docked(PaneEdge::Start, 360.0),
             Pane::Notes => PaneState::docked(PaneEdge::Bottom, app.ui.notes_height),
+            Pane::Timeline => PaneState::docked(PaneEdge::Bottom, app.anim_pane.keys.height.unwrap_or(keyframes::HEIGHT)),
             Pane::Task(_) => PaneState::docked(PaneEdge::End, app.ui.pane_width),
         })
     }
@@ -153,6 +160,11 @@ impl PaneContent<Pane> for Content<'_, '_> {
             Pane::Outline => crate::sorter::outline_body(&mut app, ui, cx),
             // PLAN: plan error: notes::pane_body remains a panels-w7 stub despite its pn.A2 id.
             Pane::Notes => notes::pane_body(&mut app, ui, cx),
+            Pane::Timeline => {
+                if let Some(i) = keyframes::shown(&app) {
+                    keyframes::keyframes(&mut app, ui, i);
+                }
+            }
             Pane::Task(id) => match id.as_str() {
                 "format" => format_shape(&mut app, ui),
                 "background" => background(&mut app, ui),
@@ -186,12 +198,23 @@ pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
     } else {
         Vec::new()
     };
+    // The keyframe timeline sits right under the canvas while a keyframes effect is picked or selected.
+    let timeline = if keyframes::shown(app).is_some() {
+        vec![Pane::Timeline]
+    } else {
+        keyframes::release(app);
+        Vec::new()
+    };
     let shared = RefCell::new(app);
     let mut content = Content { app: &shared, words: &words };
     let out = PaneArea::new(words.editor.clone(), &outer, &mut content).policy(SidePolicy::OneSlot).show(ui, |ui, _| {
         let mut notes = Content { app: &shared, words: &words };
         let out = PaneArea::new(words.notes.clone(), &inner, &mut notes).policy(SidePolicy::OneSlot).show(ui, |ui, _| {
-            crate::canvas::show(&mut shared.borrow_mut(), ui);
+            let mut keys = Content { app: &shared, words: &words };
+            let out = PaneArea::new(words.timeline.clone(), &timeline, &mut keys).policy(SidePolicy::OneSlot).show(ui, |ui, _| {
+                crate::canvas::show(&mut shared.borrow_mut(), ui);
+            });
+            keys.apply(out.requests);
         });
         notes.apply(out.requests);
     });
@@ -204,6 +227,7 @@ fn run(app: &mut SlideApp, id: &str, p: Value) {
 
 pub mod animtimeline;
 pub mod fillui;
+pub mod keyframes;
 pub mod notes;
 pub mod selpane;
 pub mod thumbs;

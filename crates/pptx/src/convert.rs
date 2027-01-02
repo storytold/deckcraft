@@ -1649,11 +1649,24 @@ fn text_build_from(b: cp_anim::TextBuild) -> dm_anim::TextBuild {
     }
 }
 
+/// An animation as file effects: a keyframes effect is followed by the effects its keyframes play,
+/// as With Previous effects delayed to their keyframes.
+fn animations_to(a: &dm_anim::Animation) -> Vec<cp_anim::Animation> {
+    let mut out = vec![animation_to(a)];
+    if a.effect == dm_anim::KEYFRAMES_EFFECT {
+        for key in &a.keyframes {
+            out.extend(key.actions.iter().filter_map(|act| dm_anim::key_action_animation(a, key, act)).map(|e| animation_to(&e)));
+        }
+    }
+    out
+}
+
 fn animation_to(a: &dm_anim::Animation) -> cp_anim::Animation {
     cp_anim::Animation {
         shape: shape_id_to(a.shape),
         class: anim_class_to(a.class),
-        effect: a.effect.clone(),
+        // Files have no keyframes: a keyframed effect is written as its custom motion path.
+        effect: if a.effect == dm_anim::KEYFRAMES_EFFECT { "customPath".into() } else { a.effect.clone() },
         option: a.option.clone(),
         start: anim_start_to(a.start),
         duration_ms: a.duration_ms,
@@ -1702,6 +1715,7 @@ fn animation_from(a: cp_anim::Animation) -> dm_anim::Animation {
         smooth_end: a.smooth_end,
         bounce_end: a.bounce_end,
         auto_reverse: a.auto_reverse,
+        keyframes: Vec::new(),
     }
 }
 
@@ -2047,7 +2061,7 @@ fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
         hidden: s.hidden,
         show_master_shapes: s.show_master_shapes,
         transition: s.transition.as_ref().map(transition_to),
-        animations: s.animations.iter().map(animation_to).collect(),
+        animations: s.animations.iter().flat_map(animations_to).collect(),
         notes: text_body_to(&s.notes),
         has_notes_slide: s.has_notes_slide,
         comments: s.comments.iter().map(comment_to).collect(),
