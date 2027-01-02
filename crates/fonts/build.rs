@@ -5,7 +5,8 @@
 //! `fonts/simplified-chinese-manifest.txt`; it is optional for ordinary local builds but a required
 //! native input (`CRAFT_FONTS_REQUIRED`) fails without it. Unset, `CRAFT_FONTS` is empty. Web
 //! (wasm32) builds embed only Inter Regular/Bold (or a supported Variable face) and BIZ UDPGothic
-//! Regular, to stay within the web size budget; native builds also carry BIZ UDPGothic Bold.
+//! Regular, plus NanumGothic Regular when building with the Korean DeckCraft catalog.
+//! Native builds also carry BIZ UDPGothic Bold.
 //! Required builds verify the faces they promise survive exclusion (and, on wasm, the web filter),
 //! so a pin without the Latin manifest or the native bold face fails instead of silently dropping
 //! them. It only reads the local checkout: no network.
@@ -47,6 +48,7 @@ impl FontInput {
 /// failures as warnings unless required, and always fail when the generated file cannot be written.
 fn main() {
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
     let mut src = String::from("pub static CRAFT_FONTS: &[CraftFont] = &[\n");
     let dir = std::env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from);
@@ -134,6 +136,20 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Font
     Ok(input)
 }
 
+/// Web builds have no installed fonts. Keep the existing web size for builds without
+/// Korean, and watch the locale directory so adding the app catalog reruns the build.
+fn korean_catalog(dir: Option<&std::path::Path>) -> bool {
+    let Some(dir) = dir else { return false };
+    let locale = dir.join("locales/ko");
+    println!("cargo::rerun-if-changed={}", locale.display());
+    locale.join("deckcraft.tsv").is_file()
+}
+
+fn web_face(family: &str, style: &str, korean: bool) -> bool {
+    matches!((family, style), ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable"))
+        || (korean && family == "NanumGothic" && style == "Regular")
+}
+
 /// Parse one manifest, reject malformed rows, exclude banned families, apply the wasm filter,
 /// canonicalise assets, and emit initialisers.
 fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Result<FontInput, String> {
@@ -141,6 +157,7 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Re
     let text = std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut input = FontInput::default();
+    let korean = wasm && korean_catalog(std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()).as_deref().map(std::path::Path::new));
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let f: Vec<&str> = line.split(" | ").map(str::trim).collect();
         let [family, style, file, scripts, ..] = f.as_slice() else {
@@ -150,7 +167,7 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Re
         if is_excluded_family(family) {
             continue;
         }
-        if wasm && !matches!((*family, *style), ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable")) {
+        if wasm && !web_face(family, style, korean) {
             continue;
         }
         let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
@@ -540,5 +557,22 @@ mod tests {
             let variable_catalog = input_fonts(Some(&fixture.0), wasm, true).unwrap();
             assert!(variable_catalog.contains("Inter") && variable_catalog.contains("BIZ UDPGothic"));
         }
+    }
+
+    #[test]
+    fn korean_web_face_follows_the_deckcraft_catalog() {
+        let fixture = InputFixture::new();
+        let ko = fixture.0.join("locales/ko");
+        std::fs::create_dir_all(&ko).unwrap();
+        std::fs::write(ko.join("common.tsv"), "").unwrap();
+        assert!(!korean_catalog(None));
+        assert!(!korean_catalog(Some(&fixture.0)));
+        assert!(!web_face("NanumGothic", "Regular", false));
+        std::fs::write(ko.join("deckcraft.tsv"), "\tNew Slide\t새 슬라이드\n").unwrap();
+        assert!(korean_catalog(Some(&fixture.0)));
+        assert!(web_face("NanumGothic", "Regular", true));
+        assert!(!web_face("NanumGothic", "Bold", true));
+        assert!(!web_face("BIZ UDPGothic", "Bold", true));
+        assert!(!web_face("LXGW WenKai Lite", "Regular", true));
     }
 }

@@ -23,7 +23,7 @@
 //!
 //! # Adding a language
 //! 1. craft-i18n gets `locales/<code>/deckcraft.tsv` (its `common.tsv` already names the language).
-//! 2. Add its code to [`LANGUAGES`].
+//! 2. Add its code to [`LANGUAGES`] and make sure the interface can draw its script.
 //!
 //! The Preferences dropdown, `app.language` and the system-language match pick it up from there.
 //! Until then a catalog craft-i18n already has is embedded but not offered: the interface
@@ -44,10 +44,11 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-/// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
+/// The embedded catalogs for the languages this build can draw. Built on first use;
 /// a locale is parsed on its first lookup.
 static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
-    let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
+    let offered: Vec<_> = LANGUAGES.iter().copied().filter(|&code| code != "ko" || has_hangul()).collect();
+    let (i18n, problems) = I18n::new(CRAFT_I18N, &offered);
     problems.iter().for_each(|p| log::warn!("interface catalogs: {p}"));
     Arc::new(i18n)
 });
@@ -72,7 +73,23 @@ pub const AUTO: &str = "auto";
 /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it. French (`fr`) likewise for France, Canada,
 /// Belgium and Switzerland: `fr-FR`, `fr-CA`, `fr_BE.UTF-8` …. Spanish (`es`) is one catalog for
 /// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` ….
-pub static LANGUAGES: [&str; 4] = ["en", "de", "fr", "es"];
+/// Korean (`ko-KR`, `ko_KR.UTF-8`) also needs its interface face, including in the browser.
+pub static LANGUAGES: [&str; 5] = ["en", "de", "fr", "es", "ko"];
+
+/// A local build can have the catalogs but no craft-fonts. Only offer Korean if the face
+/// installed by the interface actually has Hangul, so the language picker stays readable.
+fn has_hangul() -> bool {
+    use skrifa::MetadataProvider as _;
+    deckcraft_fonts::CRAFT_FONTS.iter().any(|face| {
+        face.family == "NanumGothic"
+            && face.style == "Regular"
+            && face.scripts.contains(&"Kore")
+            && skrifa::FontRef::new(face.bytes).is_ok_and(|font| {
+                let cmap = font.charmap();
+                "가한국어힣".chars().all(|c| cmap.map(c).is_some())
+            })
+    })
+}
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
