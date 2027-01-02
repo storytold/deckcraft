@@ -56,12 +56,12 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
             if key != "parts" {
                 return x.len() == y.len() && x.iter().zip(y).skip(from).all(|(x, y)| same(x, y, ""));
             }
+            // Without the preview when only one of the two has it.
+            let added = x.iter().any(preview) != y.iter().any(preview);
             let files = |v: &'_ [Value]| -> Vec<Value> {
-                {
-                    let mut v: Vec<_> = v.iter().filter(|p| !preview(p)).cloned().collect();
-                    v.sort_by_key(|p| p.get(1).and_then(Value::as_str).map(str::to_string));
-                    v
-                }
+                let mut v: Vec<_> = v.iter().filter(|p| !(added && preview(p))).cloned().collect();
+                v.sort_by_key(|p| p.get(1).and_then(Value::as_str).map(str::to_string));
+                v
             };
             let (x, y) = (files(x), files(y));
             x.len() == y.len() && x.iter().zip(&y).all(|(x, y)| same(x, y, "part"))
@@ -75,7 +75,11 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
                 ("raw" | "xml", Some(Value::String(a)), Some(Value::String(b))) => {
                     // Reading XML makes every line end one line feed.
                     let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
-                    a == b && links(x) == links(y) || markup(&lines(a), &links(x)).eq(markup(&lines(b), &links(y)))
+                    let (x, y, a2, b2) = (links(x), links(y), lines(a), lines(b));
+                    let (c, d) = (markup(&a2, &x, true), markup(&b2, &y, true));
+                    // A save gives an object the picture it is shown with when it has none. When both
+                    // have one, a change to it is an edit.
+                    a == b && x == y || c == d || has_picture(&c) != has_picture(&d) && markup(&a2, &x, false) == markup(&b2, &y, false)
                 }
                 (k, a, b) => same(a.unwrap_or(&Value::Null), b.unwrap_or(&Value::Null), k),
             })
@@ -108,7 +112,7 @@ fn kept(a: Option<&Value>, b: Option<&Value>) -> bool {
 
 /// What each relationship id in the XML of a chart or object stands for: where a link out of the file
 /// goes, the media item of a part, or the place of a chart's relationship among them, which
-/// [`kept`] compares in order. Not the picture it is shown with, which only one of the two may have.
+/// [`kept`] compares in order.
 fn links(o: &Map<String, Value>) -> HashMap<&str, Cow<'_, str>> {
     fn list(v: Option<&Value>) -> &[Value] {
         v.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
@@ -118,14 +122,19 @@ fn links(o: &Map<String, Value>) -> HashMap<&str, Cow<'_, str>> {
         let to = r.get("target").and_then(Value::as_str).filter(|_| out).map_or_else(|| i.to_string().into(), Cow::Borrowed);
         Some((r.get("id")?.as_str()?, to))
     });
-    let parts = list(o.get("parts")).iter().filter(|p| !preview(p)).filter_map(|p| Some((p.get(0)?.as_str()?, p.get(2)?.to_string().into())));
+    let parts = list(o.get("parts")).iter().filter_map(|p| Some((p.get(0)?.as_str()?, p.get(2)?.to_string().into())));
     rels.chain(parts).collect()
 }
 
-/// The tags, attributes and texts of an XML part, without its declaration, the picture it is shown
-/// with, the ids that only hold within a file and the white space that only sets it out. A
-/// relationship id is what it stands for in `links`.
-fn markup<'a>(xml: &'a str, links: &HashMap<&str, Cow<'a, str>>) -> impl Iterator<Item = Cow<'a, str>> {
+/// Whether the `markup` of an object has the picture it is shown with.
+fn has_picture(markup: &[Cow<'_, str>]) -> bool {
+    markup.iter().any(|t| t == "p:pic")
+}
+
+/// The tags, attributes and texts of an XML part, without its declaration, the ids that only hold
+/// within a file and the white space that only sets it out. The picture it is shown with is there
+/// only if `pictures` says so. A relationship id is what it stands for in `links`.
+fn markup<'a>(xml: &'a str, links: &HashMap<&str, Cow<'a, str>>, pictures: bool) -> Vec<Cow<'a, str>> {
     let mut rest = xml.trim_start_matches('\u{feff}');
     let mut out = vec![];
     let mut picture = false;
@@ -154,9 +163,8 @@ fn markup<'a>(xml: &'a str, links: &HashMap<&str, Cow<'a, str>>) -> impl Iterato
         let mut parts = attributes(inside.trim_end_matches('/'));
         let name = parts.next().unwrap_or_default();
         match name {
-            "p:pic" if !closed => picture = true,
-            "/p:pic" => picture = false,
-            "p:pic" => {}
+            "p:pic" if !pictures => picture = !closed,
+            "/p:pic" if !pictures => picture = false,
             _ if picture => {}
             _ => {
                 out.push(name.into());
@@ -181,7 +189,7 @@ fn markup<'a>(xml: &'a str, links: &HashMap<&str, Cow<'a, str>>) -> impl Iterato
             }
         }
     }
-    out.into_iter()
+    out
 }
 
 /// Where the markup that `s` starts with ends: a `>` inside a quoted value, a comment or a CDATA
@@ -260,6 +268,10 @@ mod tests {
         let picture = "<p:pic><p:nvPicPr/><a:blip r:embed=\"rId4\"/></p:pic>";
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let (object, image) = (format!("{rel}/oleObject"), format!("{rel}/image"));
+        let shown = |id: &str, pic: &str| {
+            let xml = format!("<p:oleObj r:id=\"{id}\"><p:pic><a:blip r:embed=\"{pic}\"/></p:pic></p:oleObj>");
+            json!({"xml": xml, "parts": [[id, object, 7], [pic, image, 8]]})
+        };
         let linked = |a: &str, b: &str| {
             let rel = |id: &str, to: &str| json!({"id": id, "target": format!("https://example.com/{to}"), "external": true});
             json!({"raw": format!("<a:hlinkClick r:id=\"{a}\"/><a:hlinkClick r:id=\"{b}\"/>"), "kept": {"rels": [rel(a, "a"), rel(b, "b")]}})
@@ -270,6 +282,7 @@ mod tests {
             (json!({"w": 320.0, "h": 240.0, "d": "M 0 240 L 160 0 Z"}), json!({"w": 100000.0, "h": 75000.0, "d": "M 0 75000 L 50000 0 Z"})),
             (ole(" spid=\"_x0000_s92162\"", "rId4", ""), ole("", "rId3", picture)),
             (json!({"parts": [["rId4", object, 7]]}), json!({"parts": [["rId3", object, 7], ["rId4", image, 8]]})),
+            (shown("rId4", "rId5"), shown("rId2", "rId9")),
             (json!({"raw": "<?xml version=\"1.0\"?>\r\n<c:chart/>"}), json!({"raw": "<?xml version=\"1.0\"?>\n<c:chart/>"})),
             (json!({"xml": "<a:p>\n  <a:r  b=\"1\"></a:r>\n</a:p>"}), json!({"xml": "<a:p><a:r b=\"1\"/></a:p>"})),
             (json!({"raw": "<c:v>Dec\r\n2016</c:v><c:v>\r\n</c:v>"}), json!({"raw": "<c:v>Dec\n2016</c:v><c:v>\n</c:v>"})),
@@ -297,7 +310,17 @@ mod tests {
         };
         let object =
             |a: &str, b: &str| json!({"xml": format!("<x r:a=\"{a}\" r:b=\"{b}\"/>"), "parts": [["rId1", "x/data", 7], ["rId2", "x/data", 8]]});
+        // An object with the picture it is shown with, before and after an edit to that picture.
+        let shown = |crop: &str, width: u32, image: u32| {
+            let pic = format!("<p:pic><p:blipFill><a:blip r:embed=\"rId5\"/>{crop}</p:blipFill><p:spPr><a:ext cx=\"{width}\"/></p:spPr></p:pic>");
+            json!({"xml": format!("<p:oleObj r:id=\"rId4\">{pic}</p:oleObj>"), "parts": [["rId4", "x/oleObject", 7], ["rId5", "x/image", image]]})
+        };
+        assert!(same(&shown("", 9, 8), &shown("", 9, 8), ""));
         for (a, b) in [
+            (shown("", 9, 8), shown("<a:srcRect l=\"10000\"/>", 9, 8)),
+            (shown("<a:srcRect l=\"10000\"/>", 9, 8), shown("<a:srcRect l=\"20000\"/>", 9, 8)),
+            (shown("", 9, 8), shown("", 10, 8)),
+            (shown("", 9, 8), shown("", 9, 6)),
             (chart("rId1", "rId2", true), chart("rId2", "rId1", true)),
             (chart("rId1", "rId2", false), chart("rId2", "rId1", false)),
             (object("rId1", "rId2"), object("rId2", "rId1")),
