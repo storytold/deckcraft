@@ -16,7 +16,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     let text = app.session.active().map(|doc| doc.title().to_string()).unwrap_or_else(|| "DeckCraft".into());
     let dirty = app.session.active().is_some_and(|doc| doc.is_dirty());
     let title = if dirty { Title::unsaved(text).mark(UnsavedMark::Edited) } else { Title::new(text) };
-    let dark = app.ui.brightness == crate::state::Brightness::Dark;
+    let dark = app.shown_brightness == crate::state::Brightness::Dark;
     let mut switch_appearance = false;
     // The bar under the OS frame still carries the document's title, centred.
     TitleBar::new().title_when_native().show_titled(

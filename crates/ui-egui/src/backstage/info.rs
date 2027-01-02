@@ -244,10 +244,10 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         });
         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
             Text::new(tl!("Appearance")).role(TypeRole::Heading).show(ui);
-            let dark = app.ui.brightness == crate::state::Brightness::Dark;
-            let entries = [Entry::new(false, tl!("Light")), Entry::new(true, tl!("Dark"))];
-            if let Some(on) = Select::new(tl!("Appearance"), Bind::given(dark), &entries).show(ui).value() {
-                let _ = app.run("view.dark", json!({"on": on}));
+            let entries = [Entry::new("system", tl!("Use system setting")), Entry::new("light", tl!("Light")), Entry::new("dark", tl!("Dark"))];
+            let shown = crate::state::theme_id(app.ui.brightness);
+            if let Some(value) = Select::new(tl!("Appearance"), Bind::given(shown), &entries).show(ui).value() {
+                let _ = app.run("view.theme", json!({"value": value}));
             }
         });
     });

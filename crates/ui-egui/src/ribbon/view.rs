@@ -86,7 +86,7 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("appearance", "Appearance", Icon::Palette.id().into()), |ui| {
         ToggleButton::command("view.grayscale").icon(Icon::Grayscale.id()).arrangement(Arrangement::Stacked).show(ui);
-        let dark = app.ui.brightness == state::Brightness::Dark;
+        let dark = app.shown_brightness == state::Brightness::Dark;
         ToggleButton::new(crate::i18n::t_flat("Dark Mode"), Bind::given(dark))
             .command("view.dark")
             .icon(Icon::Palette.id())
