@@ -2630,3 +2630,283 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(show.queue_clock_actions(&doc, &media, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
+
+/// #3283: F1, Shift+/ (`?`), text-only `?`, and a combined key+text `?` press each toggle the
+/// help overlay cleanly without double-toggling.
+#[test]
+fn f1_and_question_mark_toggle_help_overlay() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = show_of_three();
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+    assert!(h.query_all_by_label("Keyboard shortcuts").next().is_none());
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+    assert!(h.query_all_by_label("Keyboard shortcuts").next().is_some());
+    assert!(h.query_all_by_label("Next slide or step").next().is_some());
+    assert!(h.query_all_by_label("Black screen").next().is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Close").is_some());
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+    assert!(h.query_all_by_label("Keyboard shortcuts").next().is_none());
+
+    press_question_mark(&mut h, false);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    press_question_mark(&mut h, false);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+
+    h.event(egui::Event::Text("?".into()));
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.event(egui::Event::Text("?".into()));
+    h.run_steps(2);
+    assert!(!h.state().show.as_ref().unwrap().help_open);
+
+    // Real US keyboards emit Shift+? (Questionmark) and Event::Text("?") in the same frame; only toggle once.
+    press_question_mark(&mut h, true);
+    assert!(h.state().show.as_ref().unwrap().help_open, "key and text in one frame toggle once");
+}
+
+fn press_question_mark(h: &mut egui_kittest::Harness<'_, SlideApp>, with_text: bool) {
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Questionmark,
+        physical_key: Some(egui::Key::Slash),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    if with_text {
+        h.input_mut().events.push(egui::Event::Text("?".into()));
+    }
+    h.step();
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Questionmark,
+        physical_key: Some(egui::Key::Slash),
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.step();
+}
+
+/// #3283: Escape closes the help overlay without ending the show; a second Escape ends it.
+#[test]
+fn escape_closes_help_overlay_without_ending_show() {
+    let mut h = show_of_three();
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("Escape closes the overlay, not the show");
+    assert!(!show.help_open);
+    assert_eq!(show.state.slide, 0);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().show.is_none(), "Escape with the overlay closed still ends the show");
+}
+
+/// #3283: clicking inside the help card absorbs the click; clicking outside or Close dismisses
+/// the overlay without ending the show or advancing the slide.
+#[test]
+fn clicking_outside_or_close_dismisses_help_overlay() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = show_of_three();
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    let inside = pos2(500.0, 350.0);
+    h.hover_at(inside);
+    h.run_steps(1);
+    click_at(&mut h, inside);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open, "clicking inside the card keeps the overlay open");
+    assert_eq!(show.state.slide, 0, "clicking inside the card must not advance the slide");
+
+    let outside = pos2(20.0, 20.0);
+    h.hover_at(outside);
+    h.run_steps(1);
+    click_at(&mut h, outside);
+    let show = h.state().show.as_ref().expect("clicking outside must not end the show");
+    assert!(!show.help_open, "clicking outside closes the overlay");
+    assert_eq!(show.state.slide, 0, "clicking outside must not advance the slide");
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("Close must not end the show");
+    assert!(!show.help_open);
+    assert_eq!(show.state.slide, 0);
+}
+
+/// #3283: help works over the slide grid, blocks navigation while open, and Escape peels off
+/// help before closing the grid.
+#[test]
+fn help_overlay_blocks_navigation_and_works_over_grid() {
+    let mut h = show_of_three();
+    h.key_press(egui::Key::G);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().grid);
+
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.grid && show.help_open);
+
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.state.slide, 0);
+    assert!(show.grid && show.help_open);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("Escape closes help before grid");
+    assert!(!show.help_open);
+    assert!(show.grid);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("second Escape closes grid before ending");
+    assert!(!show.grid);
+}
+
+/// #3283: audience help closes on Cancel before clearing typed digits or exiting, and ignores
+/// navigation, blanking and digit commands while open.
+#[test]
+fn help_overlay_command_precedence() {
+    let h = show_of_three();
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let view = h.state().show.as_ref().unwrap().view;
+    let pixels_per_point = h.ctx.pixels_per_point();
+    let scheme = craft::ui::runtime::env::Env::of_root(&h.ctx)
+        .view()
+        .get::<craft::behavior::ZoomScheme>()
+        .with_hundred(view.zoom * f64::from(pixels_per_point));
+    let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point, scheme: &scheme };
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.goto = "2".into();
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Audience, &zoom));
+    assert!(show.help_open);
+    for window in [ShowWindow::Audience, ShowWindow::Presenter] {
+        for blocked in [ShowCommands::Next, ShowCommands::Previous, ShowCommands::Black, ShowCommands::White, ShowCommands::Digit3] {
+            assert!(run_command(&mut show, &doc, 0.0, blocked, window, &zoom));
+            assert_eq!(show.state.slide, 0);
+            assert!(show.blank.is_none());
+            assert_eq!(show.goto, "2");
+            assert!(show.help_open);
+        }
+    }
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Cancel, ShowWindow::Audience, &zoom));
+    assert!(!show.help_open);
+    assert_eq!(show.goto, "2", "Cancel closes help before clearing typed digits");
+
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Presenter, &zoom));
+    assert!(show.help_open, "Help from Presenter toggles the overlay");
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Cancel, ShowWindow::Presenter, &zoom));
+    assert!(!show.help_open, "Cancel from Presenter closes help before ending the show");
+    assert_eq!(show.goto, "2");
+
+    assert!(run_command(&mut show, &doc, 0.0, ShowCommands::Help, ShowWindow::Presenter, &zoom));
+    assert!(show.help_open);
+    assert!(!run_command(&mut show, &doc, 0.0, ShowCommands::End, ShowWindow::Presenter, &zoom), "End stays available while help is open");
+}
+
+/// #3283: wheel notches, trackpad scrolls, and Ctrl/Cmd+wheel zoom do not turn or zoom the
+/// slide behind the open help overlay.
+#[test]
+fn help_overlay_blocks_wheel_and_ctrl_wheel() {
+    let mut h = show_of_three();
+    let fit = h.state().show.as_ref().unwrap().view.zoom;
+    let centre = pos2(500.0, 350.0);
+    h.key_press(egui::Key::F1);
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().help_open);
+
+    show_wheel(&mut h, centre, -1.0, egui::Modifiers::NONE);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open);
+    assert_eq!(show.state.slide, 0, "line wheel must not advance behind help");
+
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open);
+    assert_eq!(show.state.slide, 0, "trackpad scroll must not advance behind help");
+
+    show_wheel(&mut h, centre, 2.0, egui::Modifiers::CTRL);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.help_open);
+    assert!(!show.zoomed, "Ctrl+wheel must not zoom behind help");
+    assert!((show.view.zoom - fit).abs() < 1e-6);
+}
+
+/// #3283: opening help holds transition preview exit and preserves remaining After timing.
+#[test]
+fn help_overlay_pauses_after_timing_and_preview_exit() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.timing", &json!({"index": 0, "after": 5000, "onClick": false})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let media = crate::media::MediaHost::new(None);
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.slide_start = 10.0;
+    show.step_end = 10.0;
+    show.set_help_open(true, 13.0);
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, &media, 20.0, &mut actions));
+    assert!(actions.is_empty());
+    assert_eq!(show.next_wake(&doc, &media, 20.0), None);
+    show.set_help_open(false, 23.0);
+    assert!(show.queue_clock_actions(&doc, &media, 24.5, &mut actions));
+    assert!(actions.is_empty(), "remaining 2 s are preserved after closing help");
+    assert_eq!(show.next_wake(&doc, &media, 24.5), Some(25.0));
+    assert!(show.queue_clock_actions(&doc, &media, 25.5, &mut actions));
+    assert!(!actions.is_empty(), "After timing fires once the remaining time elapses");
+
+    let mut preview = Show::new(&doc, 0, false, false);
+    preview.preview_only = true;
+    preview.autoplay = true;
+    preview.slide_start = 10.0;
+    preview.step_end = 10.0;
+    preview.set_help_open(true, 10.4);
+    let mut actions = Vec::new();
+    assert!(preview.queue_clock_actions(&doc, &media, 20.0, &mut actions), "preview stays open while help is shown");
+    assert_eq!(preview.next_wake(&doc, &media, 20.0), None, "no preview exit wake while help is shown");
+    preview.set_help_open(false, 20.0);
+    assert!(preview.queue_clock_actions(&doc, &media, 20.2, &mut actions), "remaining preview delay is preserved");
+    assert!(!preview.queue_clock_actions(&doc, &media, 20.5, &mut actions), "preview closes once the remaining delay elapses");
+
+    // An origin created while help is open (e.g. a step finishing at 15 s during a 10–20 s help pause)
+    // must only shift by the interval after that origin (5 s), not the full pause (10 s).
+    let mut mid = Show::new(&doc, 0, false, false);
+    mid.slide_start = 5.0;
+    mid.step_end = 5.0;
+    mid.set_help_open(true, 10.0);
+    mid.step_end = 15.0;
+    mid.set_help_open(false, 20.0);
+    assert_eq!(mid.slide_start, 15.0, "origin before help opened shifts by full 10 s pause");
+    assert_eq!(mid.step_end, 20.0, "origin created at 15 s shifts only by the 5 s after 15 s");
+    assert_eq!(mid.next_wake(&doc, &media, 20.0), Some(25.0), "5 s After delay fires at 25 s, not 30 s");
+}

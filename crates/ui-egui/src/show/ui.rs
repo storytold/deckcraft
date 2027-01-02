@@ -3,7 +3,7 @@ use super::frames::{self, ShowFrameOptions};
 use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
-use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
+use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid, help};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
@@ -85,8 +85,19 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let mut out = Out { keep: true, actions: vec![] };
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
-    let media_wake =
-        if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
+    // Non-US layouts and text-only input may send `?` as Event::Text without a matched chord.
+    // Run it before `canvas_pass` / `grid_pass` so a due After timer does not advance first,
+    // and avoid consuming `?` while the Command Palette is open.
+    let help_toggled_by_text = !app.palette_open && take_question_text(&ctx);
+    if help_toggled_by_text {
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Help, ShowWindow::Audience, &pass.zoom);
+    }
+    let mut skip_help_chord = help_toggled_by_text;
+    let media_wake = if show.grid {
+        grid_pass(app, ui, bcx, &mut show, &pass, &mut skip_help_chord, &mut out)
+    } else {
+        canvas_pass(app, ui, bcx, &mut show, &pass, &mut skip_help_chord, &mut out)
+    };
     if out.keep && show.presenter && !show.reading {
         out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
     }
@@ -97,6 +108,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+    }
+    if out.keep && show.help_open {
+        help::show(ui, &mut show, pass.room, pass.now);
     }
     let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -110,7 +124,15 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     finish(app, show, now, out.keep);
 }
 
-fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
+fn grid_pass(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    skip_help_chord: &mut bool,
+    out: &mut Out,
+) -> Option<f64> {
     let ctx = ui.ctx().clone();
     publish(bcx, show);
     bars::show(ui, show, p.doc, p.room, p.now);
@@ -123,19 +145,29 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         p.doc.slides.len(),
         super::zoom::slide_aspect(p.doc),
     );
-    if let Some(index) = picked {
+    if !show.help_open
+        && let Some(index) = picked
+    {
         show.grid = false;
         show.blank = None;
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, show, p.doc, p.now, &p.zoom, skip_help_chord, out);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
     let room = bars::slide_room(p.room, show.reading);
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
 }
 
-fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
+fn canvas_pass(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    skip_help_chord: &mut bool,
+    out: &mut Out,
+) -> Option<f64> {
     let ctx = ui.ctx().clone();
     // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
     let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
@@ -149,9 +181,27 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
         bars::show(ui, show, p.doc, p.room, p.now);
     }
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
-    // gestures keep the canvas's own page turn.
-    show.wheel_taken = false;
-    if !show.pen && !show.zoomed {
+    // gestures keep the canvas's own page turn. While help is open, hold `wheel_taken` and
+    // temporarily remove `MouseWheel` events from `input.events` for the canvas pass, restoring
+    // them afterward so the help card's own scroll area still receives wheel input. Because
+    // `Canvas` reads Ctrl/Cmd+wheel and pinch zoom from `input.raw.events` via the runtime wheel
+    // service before the body runs, the body below also keeps `show.view`, `show.zoomed`, and
+    // `show.zoom_arm` unchanged and claims the canvas wheel share while help is open.
+    show.wheel_taken = show.help_open;
+    let mut held_wheel = Vec::new();
+    if show.help_open {
+        ctx.input_mut(|input| {
+            let mut keep = Vec::with_capacity(input.events.len());
+            for event in input.events.drain(..) {
+                if matches!(event, egui::Event::MouseWheel { .. }) {
+                    held_wheel.push(event);
+                } else {
+                    keep.push(event);
+                }
+            }
+            input.events = keep;
+        });
+    } else if !show.pen && !show.zoomed {
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
@@ -177,18 +227,25 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     let pages: &[PageFrame] = if show.ended { &[] } else { &page };
                     Pasteboard::new(Word::plain("Slide show pasteboard"), pages).border(PageBorder::None).show_at(ui, body.rect);
                     let given = show.view.zoom;
-                    show.view = pass.view.unwrap_or_else(|| space.target());
-                    // The canvas zooms only with Ctrl or Cmd + wheel here; that zoom takes over an armed zoom click.
-                    if show.view.zoom != given {
-                        show.zoom_arm = false;
+                    if show.help_open {
+                        // `Canvas` reads Ctrl/Cmd+wheel and pinch zoom from `input.raw.events`
+                        // before the body runs, so ignore `pass.view` while help is open.
+                        let _ = space.claim_wheel(&ctx, egui::Vec2::ZERO);
+                        space.set_view(show.view);
+                    } else {
+                        show.view = pass.view.unwrap_or_else(|| space.target());
+                        // The canvas zooms only with Ctrl or Cmd + wheel here; that zoom takes over an armed zoom click.
+                        if show.view.zoom != given {
+                            show.zoom_arm = false;
+                        }
+                        show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     }
-                    show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     publish(bcx, show);
                     if !show.reading {
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, show, p.doc, p.now, &p.zoom, skip_help_chord, out);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
@@ -228,6 +285,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                 });
         },
     );
+    if !held_wheel.is_empty() {
+        ctx.input_mut(|input| input.events.extend(held_wheel));
+    }
     media_wake
 }
 
@@ -377,7 +437,11 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid && !show.help_open).run(
+            ui,
+            pass,
+            &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out },
+        )
     });
     if let Some(view) = reply.view {
         show.view = view;
@@ -395,6 +459,7 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
         (ShowCommands::Black, show.blank == Some(Blank::Black)),
         (ShowCommands::White, show.blank == Some(Blank::White)),
         (ShowCommands::Grid, show.grid),
+        (ShowCommands::Help, show.help_open),
     ] {
         bcx.publish(command, CommandState::new().checked(checked));
     }
@@ -402,11 +467,41 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    skip_help_chord: &mut bool,
+    out: &mut Out,
+) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
+        if command == ShowCommands::Help && *skip_help_chord {
+            *skip_help_chord = false;
+            continue;
+        }
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
     }
+}
+
+fn take_question_text(ctx: &egui::Context) -> bool {
+    if ctx.will_discard() {
+        return false;
+    }
+    let mut found = false;
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            if matches!(event, egui::Event::Text(text) if text == "?") {
+                found = true;
+                false
+            } else {
+                true
+            }
+        });
+    });
+    found
 }
 
 fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid: u64, ctx: &egui::Context, now: f64, room: Rect) -> Option<f64> {

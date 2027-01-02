@@ -68,6 +68,10 @@ pub struct Show {
     blank: Option<Blank>,
     /// See All Slides covers the show until a slide is chosen.
     pub grid: bool,
+    /// Keyboard shortcut help overlay covers the audience show until dismissed.
+    pub help_open: bool,
+    /// Show-clock time when the help overlay opened, so idle and preview timers pause with it.
+    help_since: Option<f64>,
     /// The Presenter View's own See All Slides: the grid replaces the slide and notes in that window only; the audience keeps the slide.
     pub presenter_grid: bool,
     /// The next click on the slide zooms in there.
@@ -231,6 +235,8 @@ impl Show {
             remote_opened: false,
             blank: None,
             grid: false,
+            help_open: false,
+            help_since: None,
             presenter_grid: false,
             zoom_arm: false,
             pen: false,
@@ -398,7 +404,7 @@ impl Show {
                 if !self.audio_holds_departure(doc, media, n_steps) {
                     actions.push(self.state.next(doc));
                 }
-            } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
+            } else if !holding && self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
             }
         }
@@ -705,9 +711,9 @@ impl Show {
                 {
                     consider(deadline);
                 }
-            }
-            if self.preview_only && self.autoplay && self.state.step >= timeline.steps() {
-                consider(idle_from + PREVIEW_DELAY);
+                if self.preview_only && self.autoplay && self.state.step >= timeline.steps() {
+                    consider(idle_from + PREVIEW_DELAY);
+                }
             }
         }
         if !self.goto.is_empty() {
@@ -732,8 +738,25 @@ impl Show {
         wake
     }
 
+    /// Open or close the help overlay while pausing the slide's idle and preview timers.
+    pub(crate) fn set_help_open(&mut self, open: bool, now: f64) {
+        let now = self.clock(now);
+        if open == self.help_open {
+            return;
+        }
+        self.help_open = open;
+        if open {
+            self.help_since = Some(now);
+        } else if let Some(since) = self.help_since.take() {
+            // Shift each origin only by the portion of the pause that elapsed after that origin.
+            let paused_after = |origin: f64| (now - since.max(origin)).max(0.0);
+            self.slide_start += paused_after(self.slide_start);
+            self.step_end += paused_after(self.step_end);
+        }
+    }
+
     fn clock_navigation_held(&self) -> bool {
-        self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
+        self.help_open || self.grid || self.presenter_grid || self.zoomed || self.zoom_arm
     }
 
     fn audio_holds_departure(&self, doc: &Presentation, media: &MediaHost, steps: usize) -> bool {
@@ -785,6 +808,7 @@ pub(crate) mod bars;
 pub(crate) mod commands;
 pub(crate) mod frames;
 pub(crate) mod grid;
+pub(crate) mod help;
 pub(crate) mod tool;
 
 /// The show command scope shared with the browser presenter shell.

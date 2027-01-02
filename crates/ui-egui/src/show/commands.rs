@@ -63,6 +63,9 @@ pub(crate) enum ShowCommands {
     /// Open or close this window's slide grid.
     #[command(label = "All slides", default = "G")]
     Grid,
+    /// Show or hide the keyboard shortcut help overlay.
+    #[command(label = "Keyboard shortcuts", default = "F1", default = "?")]
+    Help,
     /// Arm a zoom click or return to the whole slide.
     #[command(label = "Zoom", default = "Z")]
     Zoom,
@@ -119,7 +122,7 @@ impl ShowCommands {
     pub(crate) fn works_over_grid(self, window: ShowWindow) -> bool {
         use ShowCommands::*;
         match self {
-            Grid | Cancel | Back | Timer | TimerReset | End => true,
+            Grid | Cancel | Back | Help | Timer | TimerReset | End => true,
             Black | White => window == ShowWindow::Presenter,
             _ => false,
         }
@@ -138,7 +141,7 @@ pub(crate) fn run_command(
     use ShowCommands::*;
     let presenter = window == ShowWindow::Presenter;
     let grid = if presenter { show.presenter_grid } else { show.grid };
-    if grid && !command.works_over_grid(window) {
+    if help_blocks(show, command) || (grid && !command.works_over_grid(window)) {
         return true;
     }
     let digit = match command {
@@ -187,8 +190,7 @@ pub(crate) fn run_command(
             Some(show.state.prev(doc))
         }
         Cancel | Back => {
-            let cleared = command == Cancel && show.clear_goto();
-            if !cleared && !show.back_out(presenter, zoom) {
+            if !cancel_mode(show, presenter, command == Cancel, now, zoom) {
                 keep = false;
             }
             None
@@ -227,6 +229,10 @@ pub(crate) fn run_command(
             }
             None
         }
+        Help => {
+            show.set_help_open(!show.help_open, now);
+            None
+        }
         Zoom => {
             show.zoom_key(zoom);
             None
@@ -253,6 +259,18 @@ pub(crate) fn run_command(
         keep &= show.apply(action, doc, now);
     }
     keep
+}
+
+fn help_blocks(show: &Show, command: ShowCommands) -> bool {
+    show.help_open && !matches!(command, ShowCommands::Help | ShowCommands::Cancel | ShowCommands::Back | ShowCommands::End)
+}
+
+fn cancel_mode(show: &mut Show, presenter: bool, clear_typed: bool, now: f64, zoom: &ShowZoomInputs<'_>) -> bool {
+    if show.help_open {
+        show.set_help_open(false, now);
+        return true;
+    }
+    (clear_typed && show.clear_goto()) || show.back_out(presenter, zoom)
 }
 
 /// Add one digit through the show's bounded slide-number buffer.
