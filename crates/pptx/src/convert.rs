@@ -1354,6 +1354,23 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         for (dst, src) in out.series.iter_mut().zip(&parsed.series) {
             dst.refs = src.refs.clone();
         }
+        // The model has no category-axis setting, so the reader's flags are kept as read; a
+        // rebuilt chart would otherwise show a deleted category axis again.
+        out.cat_deleted = parsed.cat_deleted;
+        out.cat_hidden = parsed.cat_hidden;
+        // The model's `y_hidden` is the value axis' visibility. Un-hiding the axis clears its deletion.
+        out.y_deleted = parsed.y_deleted && out.y_hidden;
+        // A deleted legend entry has no text of its own, so the model reads it back as an entry with
+        // no overrides. Restore the deletion only for such an entry: a deleted entry cannot carry one.
+        for entry in &mut out.legend_entries {
+            if entry.size.is_none()
+                && entry.bold.is_none()
+                && entry.color.is_none()
+                && parsed.legend_entries.iter().any(|p| p.deleted && p.idx == entry.idx)
+            {
+                entry.deleted = true;
+            }
+        }
         // The adapter understands series-level label deletion, but the shared reader does
         // not. Compare using the same interpretation as import before letting its writer
         // discard the original chart and its workbook/style/colour relationships.
