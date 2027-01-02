@@ -65,8 +65,14 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((m.id, now + f64::from(delay) / 1000.0, doc.slides[i].id, m.clip.media, now)),
                 _ => {
-                    app.media.play(doc_uid, doc, m.id, &m.clip, None, crate::media::Owner::Show);
-                    app.media.mark_voice_slide_in(doc_uid, m.id, doc.slides[i].id);
+                    // A recording pause holds automatic starts, including zero-delay clips, so
+                    // they wait for Resume like delayed clips.
+                    if show.record_paused_at.is_some() {
+                        show.pending_media.push((m.id, now, doc.slides[i].id, m.clip.media, now));
+                    } else {
+                        app.media.play(doc_uid, doc, m.id, &m.clip, None, crate::media::Owner::Show);
+                        app.media.mark_voice_slide_in(doc_uid, m.id, doc.slides[i].id);
+                    }
                 }
             }
         }

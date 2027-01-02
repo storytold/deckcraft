@@ -113,6 +113,15 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         rec.notes_edit.reset_in(uid, slide_id, slide_instance, &notes);
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
+        // Clear the shared editor's undo history so a slide change cannot restore
+        // another slide's text via Ctrl+Z.
+        let eid = edit::editor_id();
+        ui.ctx().memory_mut(|m| {
+            if let Some(mut state) = egui::TextEditState::load(m, eid) {
+                state.clear_undoer();
+                state.store(m, eid);
+            }
+        });
     }
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept
