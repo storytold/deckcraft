@@ -1006,6 +1006,29 @@ fn an_installed_symbol_font_draws_its_own_bullet() {
 }
 
 #[test]
+fn an_installed_symbol_font_draws_its_own_bullet_before_a_fallback() {
+    // A controlled symbol font (crates/text/tests/fixtures): family "Wingdings Test", one glyph
+    // at U+F0EA and nothing at the U+2605 look-alike, so a pre-swap would move the face away
+    // before the symbol check.
+    deckcraft_fonts::FontDb::global().add_font(include_bytes!("../tests/fixtures/wingdings-test.ttf").to_vec());
+    let db = FontDb::global();
+    let own = db.face("Wingdings Test", "Regular");
+    assert!(!own.covers('\u{2605}'), "the fixture must not cover the look-alike");
+    let glyph = deckcraft_fonts::first_glyph(&own, &['\u{f0ea}']);
+    assert_ne!(glyph, 0, "the fixture has its own glyph for 0xEA");
+    for c in ["\u{ea}", "\u{f0ea}"] {
+        let (p, mut sh) = setup("One", 600.0, 300.0);
+        let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+        para.props.bullet = Some(Bullet::Char { char: c.into() });
+        para.props.bullet_font = Some("Wingdings Test".into());
+        let l = lay(&p, &sh, 600.0, 300.0);
+        let bullet = l.runs.iter().find(|r| r.chars == (0, 0)).expect("bullet run");
+        assert_eq!(bullet.face.family, own.family, "{c}: the symbol font stays the bullet's face");
+        assert_eq!(bullet.glyphs[0].0, glyph, "{c}: the symbol font's own glyph, not the look-alike");
+    }
+}
+
+#[test]
 fn symbol_font_char_keeps_covered_non_symbol_bullets() {
     // `Bullet::Char.char` is unrestricted text; the PPTX reader stores `buChar` directly. A bullet
     // such as U+2022 • must draw its own covered glyph, never a low-byte remap (0x22 → FOR ALL)
