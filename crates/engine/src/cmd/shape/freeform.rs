@@ -143,6 +143,12 @@ pub(super) fn connect(s: &mut Session, p: &Value) -> Result<Value> {
         if !sh.is_line() {
             return Err(bad("shape.connect", "`id` is not a line or connector"));
         }
+        if !matches!(sh.kind, deckcraft_model::ShapeKind::Connector { .. }) && sh.text.as_ref().is_some_and(|t| !t.is_empty()) {
+            return Err(bad(
+                "shape.connect",
+                "the line has text, which a connector can't keep; take it off first, or leave `id` out for a new connector",
+            ));
+        }
         sh.xfrm = Some(crate::tools::line_xfrm(p0, p1, 0.0));
         sh.kind = deckcraft_model::ShapeKind::Connector { start: Some((from, ia as u32)), end: Some((to, ib as u32)) };
         Ok(())

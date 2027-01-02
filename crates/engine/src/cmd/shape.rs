@@ -25,7 +25,7 @@ use appearance::{adjust, change, effects, fill, line, picture_props, quick_style
 pub use freeform::freeform_path;
 use freeform::{connect, freeform, ink_to_shape, sites};
 use picture::{crop, media_options, picture_adjust, picture_change, picture_reset};
-pub(crate) use size::{NO_TURN, holds_table_or_chart};
+pub(crate) use size::{NO_TURN, holds_frame, in_frame};
 use size::{clamp_pos, clamp_side, flip, rotate, size_position};
 
 pub fn specs() -> Vec<CommandSpec> {

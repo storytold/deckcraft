@@ -571,7 +571,32 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
     }
     slide.shapes = out;
     slide.layout = layout;
+    frame_objects(doc, index);
     Ok(())
+}
+
+/// Give the slide's tables, charts and other objects in a frame the box they are drawn in, when it
+/// comes from the layout: a .pptx file needs it written with them.
+fn frame_objects(doc: &mut Presentation, index: usize) {
+    let boxes: Vec<_> = doc
+        .slides
+        .get(index)
+        .and_then(|sl| {
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, sl)?;
+            let loose = sl.shapes.iter().filter(|o| o.xfrm.is_none() && super::shape::in_frame(o));
+            Some(loose.map(|o| (o.id, deckcraft_model::resolve::xfrm(&ctx, o))).collect())
+        })
+        .unwrap_or_default();
+    if boxes.is_empty() {
+        return;
+    }
+    if let Some(sl) = doc.slides.get_mut(index) {
+        for sh in &mut Arc::make_mut(sl).shapes {
+            if let Some((_, x)) = boxes.iter().find(|(id, _)| *id == sh.id) {
+                sh.xfrm = Some(*x);
+            }
+        }
+    }
 }
 
 fn set_layout(s: &mut Session, p: &Value) -> Result<Value> {
@@ -624,6 +649,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+        frame_objects(doc, i);
         sel.shapes.clear();
         Ok(())
     })?;
@@ -1449,6 +1475,31 @@ mod tests {
         let texts = texts_by_kind(&s);
         assert!(texts.contains(&(deckcraft_model::PhType::Body, "One\nTwo".into())), "{texts:?}");
         assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
+    }
+
+    /// A table in a placeholder takes the box of the layout it goes to, and has it written: a file
+    /// without it shows the table with no size.
+    #[test]
+    fn a_table_in_a_placeholder_always_has_its_own_box() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent"})).expect("new slide");
+        s.execute("insert.table", &json!({"rows": 2, "cols": 2})).expect("table");
+        let i = s.doc().expect("doc").selection.slide;
+        let body = deckcraft_model::Placeholder { kind: deckcraft_model::PhType::Obj, idx: 1, ..Default::default() };
+        let st = s.doc_mut().expect("doc");
+        let slide = std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut st.doc).slides[i]);
+        slide.shapes.retain(|x| matches!(x.kind, deckcraft_model::ShapeKind::Table(_)));
+        slide.shapes[0].ph = Some(body);
+        let boxed = |s: &Session| {
+            let sl = &s.doc().expect("doc").doc.slides[i];
+            sl.shapes.iter().find(|x| matches!(x.kind, deckcraft_model::ShapeKind::Table(_))).expect("table").xfrm.expect("a box")
+        };
+        s.execute("slide.layout", &json!({"layout": "twoContent"})).expect("layout");
+        let half = boxed(&s);
+        s.execute("slide.layout", &json!({"layout": "titleAndContent"})).expect("layout");
+        assert!(half.w > 0.0 && boxed(&s).w > half.w);
+        s.execute("slide.reset", &json!({})).expect("reset");
+        assert!(boxed(&s).w > half.w);
     }
 
     #[test]

@@ -279,6 +279,10 @@ fn body_mut<'a>(doc: &'a mut Presentation, sel: &Selection, t: &TextSel) -> Opti
         }
         return None;
     }
+    // A line has no text in a .pptx file: what was typed on it would be lost.
+    if matches!(sh.kind, ShapeKind::Connector { .. }) {
+        return None;
+    }
     Some(sh.text.get_or_insert_with(TextBody::default))
 }
 

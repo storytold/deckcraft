@@ -213,11 +213,11 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
 }
 
 /// Glue end `end` (0 = start, 1 = end) of line `id` to `to` (or unglue with `None`). Plain lines
-/// become connectors when glued.
+/// become connectors when glued, but not with text on them: a connector keeps none in a .pptx file.
 pub fn set_glue(list: &mut [Shape], id: ShapeId, end: u8, to: Option<(ShapeId, u32)>) {
     let Some(s) = list.iter_mut().find(|s| s.id == id) else { return };
     if !matches!(s.kind, ShapeKind::Connector { .. }) {
-        if to.is_none() || !matches!(s.kind, ShapeKind::Shape) {
+        if to.is_none() || !matches!(s.kind, ShapeKind::Shape) || s.text.as_ref().is_some_and(|t| !t.is_empty()) {
             return;
         }
         s.kind = ShapeKind::Connector { start: None, end: None };
