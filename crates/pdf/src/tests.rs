@@ -785,3 +785,202 @@ fn huge_paper_and_long_notes_export_in_bounded_work() {
     let bytes = export(&p, &opts(PageLayout::Notes)).expect("export");
     assert!(bytes.starts_with(b"%PDF-"));
 }
+
+fn explicit_none_shape(
+    id: u32,
+    rect: [f64; 4],
+    lines: &[&str],
+    size: f64,
+    vert_overflow: Option<deckcraft_model::text::TextOverflow>,
+) -> deckcraft_model::Shape {
+    use deckcraft_model::text::{AutoFit, BodyProps, Paragraph, Run, RunProps};
+    let paragraphs = lines
+        .iter()
+        .map(|text| Paragraph { runs: vec![Run::with(*text, RunProps { size: Some(size), ..Default::default() })], ..Default::default() })
+        .collect();
+    deckcraft_model::Shape {
+        id: deckcraft_model::ShapeId(id),
+        xfrm: Some(deckcraft_model::Xfrm::new(rect[0], rect[1], rect[2], rect[3])),
+        text: Some(TextBody {
+            body: BodyProps { wrap: Some(true), autofit: Some(AutoFit::None), vert_overflow, ..Default::default() },
+            paragraphs,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn overflow_report_flags_explicit_no_autofit_box() {
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    slide.shapes.push(explicit_none_shape(42, [80.0, 206.0, 730.0, 64.0], &["Harbor departures", "Pier log"], 32.0, None));
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    assert_eq!(report.len(), 1);
+    let r = &report[0];
+    assert_eq!(r.slide, 0);
+    assert_eq!(r.shape_id, 42);
+    assert_eq!(r.autofit, "none");
+    assert!(r.overflow, "two 32 pt paragraphs overflow a 64 pt box: {r:?}");
+    assert!(!r.clipped, "PDF export does not clip overflowing text");
+    assert!(!r.clip_requested);
+    assert_eq!(r.lines.len(), 2);
+    assert!(r.line_bounds[1] + r.line_bounds[3] > r.text_rect[1] + r.text_rect[3], "{r:?}");
+}
+
+#[test]
+fn overflow_report_distinguishes_fit_and_clip_requested() {
+    use deckcraft_model::text::TextOverflow;
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    slide.shapes.push(explicit_none_shape(10, [40.0, 40.0, 400.0, 120.0], &["Short line"], 18.0, None));
+    slide.shapes.push(explicit_none_shape(11, [80.0, 206.0, 730.0, 64.0], &["Line one", "Line two"], 32.0, Some(TextOverflow::Clip)));
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    assert_eq!(report.len(), 2);
+    let fit = report.iter().find(|r| r.shape_id == 10).expect("fit entry");
+    assert!(!fit.overflow);
+    assert!(!fit.clipped);
+    assert!(!fit.clip_requested);
+    let clipped = report.iter().find(|r| r.shape_id == 11).expect("clip entry");
+    assert!(clipped.overflow);
+    assert!(!clipped.clipped, "renderer does not clip yet");
+    assert!(clipped.clip_requested);
+}
+
+#[test]
+fn overflow_report_respects_slide_selection_and_hidden_flag() {
+    let mut p = deck(2);
+    Arc::make_mut(&mut p.slides[1]).hidden = true;
+    let default_report = super::overflow_report(&p, &PdfOptions::default());
+    assert!(default_report.iter().all(|r| r.slide == 0));
+
+    let with_hidden = super::overflow_report(&p, &PdfOptions { include_hidden: true, ..Default::default() });
+    assert!(with_hidden.iter().any(|r| r.slide == 1));
+
+    let only_second = super::overflow_report(&p, &PdfOptions { slides: Some(vec![1]), ..Default::default() });
+    assert!(!only_second.is_empty());
+    assert!(only_second.iter().all(|r| r.slide == 1));
+}
+
+#[test]
+fn overflow_report_line_bounds_union_transformed_lines() {
+    use deckcraft_model::ShapeId;
+    use deckcraft_render::PlacedText;
+    use deckcraft_text::{LineInfo, TextLayout};
+    use kurbo::{Affine, Rect};
+
+    let layout = TextLayout {
+        inner: Rect::new(0.0, 0.0, 100.0, 20.0),
+        lines: vec![
+            LineInfo { extent: (0.0, 100.0), top: 0.0, bottom: 10.0, ..Default::default() },
+            LineInfo { extent: (0.0, 10.0), top: 10.0, bottom: 20.0, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let pt = PlacedText {
+        shape: ShapeId(7),
+        layout,
+        transform: Affine::rotate(std::f64::consts::FRAC_PI_4),
+        body: TextBody::default(),
+        autofit: None,
+        columns: 1,
+        clip_requested: false,
+    };
+    let r = super::text_overflow_entry(0, &pt).expect("entry");
+    let max_line_y = r.lines.iter().map(|l| l[1] + l[3]).fold(f64::NEG_INFINITY, f64::max);
+    let reported_max_y = r.line_bounds[1] + r.line_bounds[3];
+    assert!((reported_max_y - max_line_y).abs() < 1e-9, "line_bounds must match union of transformed lines: {r:?}");
+    assert!(reported_max_y < 80.0, "must not include empty rotated corner from local union: {reported_max_y}");
+}
+
+#[test]
+fn overflow_report_applies_tolerance_in_slide_points() {
+    use deckcraft_model::ShapeId;
+    use deckcraft_render::PlacedText;
+    use deckcraft_text::{LineInfo, TextLayout};
+    use kurbo::{Affine, Rect};
+
+    let make = |extent_x: f64, bottom: f64, scale: f64| {
+        let pt = PlacedText {
+            shape: ShapeId(9),
+            layout: TextLayout {
+                inner: Rect::new(0.0, 0.0, 100.0, 20.0),
+                lines: vec![LineInfo { extent: (0.0, extent_x), top: 0.0, bottom, ..Default::default() }],
+                overflow: false,
+                ..Default::default()
+            },
+            transform: Affine::scale(scale),
+            body: TextBody::default(),
+            autofit: None,
+            columns: 1,
+            clip_requested: false,
+        };
+        super::text_overflow_entry(0, &pt).expect("entry").overflow
+    };
+    // Inside a 2× group, 0.4 local pt is 0.8 slide pt (> 0.5 pt tolerance), and 0.2 local pt is 0.4 slide pt.
+    assert!(make(100.4, 20.0, 2.0));
+    assert!(make(100.0, 20.4, 2.0));
+    assert!(!make(100.2, 20.2, 2.0));
+    // Inside a 0.5× group, 0.6 local pt is only 0.3 slide pt (within 0.5 pt tolerance).
+    assert!(!make(100.6, 20.6, 0.5));
+}
+
+#[test]
+fn overflow_report_carries_table_cell_clip_request() {
+    use deckcraft_model::table::{Cell, Row, Table};
+    use deckcraft_model::text::TextOverflow;
+    use deckcraft_model::{Shape, ShapeId, ShapeKind, Xfrm};
+
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    let mut cell = Cell::new("Clipped cell");
+    cell.horz_overflow = Some(TextOverflow::Clip);
+    let table = Table { cols: vec![120.0], rows: vec![Row { height: 40.0, cells: vec![cell] }], ..Default::default() };
+    slide.shapes.push(Shape { id: ShapeId(55), xfrm: Some(Xfrm::new(40.0, 40.0, 120.0, 40.0)), kind: ShapeKind::Table(table), ..Default::default() });
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    let entry = report.iter().find(|r| r.shape_id == 55).expect("table cell entry");
+    assert!(entry.clip_requested, "cell.horz_overflow = Clip must set clipRequested: {entry:?}");
+    assert!(!entry.clipped, "renderer does not clip table cells yet");
+}
+
+#[test]
+fn overflow_report_counts_trailing_space_after_in_single_column_body() {
+    use deckcraft_model::text::{Anchor, AutoFit, BodyProps, ParaProps, Paragraph, Run, RunProps, Spacing};
+    use deckcraft_model::{Shape, ShapeId, Xfrm};
+
+    let mut p = deckcraft_model::defaults::new_presentation(None);
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.shapes.clear();
+    let para = Paragraph {
+        props: ParaProps { line_spacing: Some(Spacing::Pts(12.0)), space_after: Some(Spacing::Pts(200.0)), ..Default::default() },
+        runs: vec![Run::with("Short", RunProps { size: Some(12.0), ..Default::default() })],
+        ..Default::default()
+    };
+    let body = TextBody {
+        body: BodyProps {
+            wrap: Some(true),
+            autofit: Some(AutoFit::None),
+            anchor: Some(Anchor::Top),
+            space_first_last: Some(true),
+            inset_l: Some(0.0),
+            inset_r: Some(0.0),
+            inset_t: Some(0.0),
+            inset_b: Some(0.0),
+            ..Default::default()
+        },
+        paragraphs: vec![para],
+        ..Default::default()
+    };
+    slide.shapes.push(Shape { id: ShapeId(66), xfrm: Some(Xfrm::new(40.0, 40.0, 200.0, 100.0)), text: Some(body), ..Default::default() });
+
+    let report = super::overflow_report(&p, &PdfOptions::default());
+    let entry = report.iter().find(|r| r.shape_id == 66).expect("trailing spacing entry");
+    assert!(entry.line_bounds[1] + entry.line_bounds[3] <= entry.text_rect[1] + entry.text_rect[3], "line bounds fit inside inner: {entry:?}");
+    assert!(entry.overflow, "trailing space_after exceeding inner height must flag overflow: {entry:?}");
+}

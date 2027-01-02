@@ -565,6 +565,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut export = None;
     let mut export_params = json!({});
     let mut print = false;
+    let mut report_overflow = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -581,6 +582,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     return Err("--export-params must be a JSON object".into());
                 }
             }
+            "--report-overflow" => report_overflow = true,
             "--print" => print = true,
             "--help" | "-h" => {
                 outln!("{}", help_page("run"));
@@ -591,6 +593,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     for p in save.iter().chain(&export) {
         output_format(p)?;
+    }
+    if report_overflow && export.as_deref().is_none_or(|p| output_format(p).ok() != Some("pdf")) {
+        return Err("--report-overflow needs --export OUT.pdf".into());
     }
     if let Some(path) = save.as_deref() {
         deckcraft_engine::cmd::file::validate_presentation_save(Some(path), None).map_err(|e| e.to_string())?;
@@ -609,6 +614,12 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(p) = export {
         export_params["path"] = json!(p);
         s.execute("file.export", &export_params).map_err(|e| e.to_string())?;
+        if report_overflow {
+            let doc = &s.doc().map_err(|e| e.to_string())?.doc;
+            let pdf_opts = deckcraft_engine::cmd::file::pdf_options(&export_params, doc.slides.len()).map_err(|e| e.to_string())?;
+            let report = deckcraft_engine::pdf::overflow_report(doc, &pdf_opts);
+            outln!("{}", serde_json::to_string(&report).map_err(|e| e.to_string())?);
+        }
     } else if export_params != json!({}) {
         return Err("--export-params needs --export OUT".into());
     }
@@ -959,6 +970,9 @@ mod tests {
         assert!(run(&args(&["--sample", "--export", &bad, "--export-params", "[1]"])).is_err());
         assert!(run(&args(&["--sample", "--export-params", "{}"])).is_ok());
         assert!(run(&args(&["--sample", "--export-params", r#"{"width": 64}"#])).is_err());
+        assert!(run(&args(&["--sample", "--report-overflow"])).is_err());
+        let bad_png = dir.join("out.png").display().to_string();
+        assert!(run(&args(&["--sample", "--export", &bad_png, "--report-overflow"])).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
