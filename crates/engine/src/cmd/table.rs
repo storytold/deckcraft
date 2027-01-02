@@ -254,7 +254,7 @@ impl TableFrame {
 
 /// A `[r, c]` cell param: `Ok(None)` when absent (callers may fall back to the selection), `Err` when
 /// present but not a valid cell, so a bad cell never acts on the selection.
-fn cell_param(p: &Value, key: &str, cmd: &str) -> Result<Option<(usize, usize)>> {
+pub(super) fn cell_param(p: &Value, key: &str, cmd: &str) -> Result<Option<(usize, usize)>> {
     let v = match p.get(key) {
         None | Some(Value::Null) => return Ok(None),
         Some(v) => v,
