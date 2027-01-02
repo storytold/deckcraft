@@ -44,7 +44,18 @@ pub(crate) fn harness_framed(
     builder: egui_kittest::HarnessBuilder<Framed>,
     frame: impl FnMut(&mut SlideApp, &mut egui::Ui) + 'static,
 ) -> egui_kittest::Harness<'static, Framed> {
-    builder.build_eframe(move |cc| Framed { app: window(cc, session, services, |_| {}), frame: Box::new(frame) })
+    harness_framed_with(session, services, builder, |_| {}, frame)
+}
+
+/// [`harness_framed`] with the platform adjusted first, as [`harness_with`] allows.
+pub(crate) fn harness_framed_with(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<Framed>,
+    adjust: impl FnOnce(&mut Platform),
+    frame: impl FnMut(&mut SlideApp, &mut egui::Ui) + 'static,
+) -> egui_kittest::Harness<'static, Framed> {
+    builder.build_eframe(move |cc| Framed { app: window(cc, session, services, adjust), frame: Box::new(frame) })
 }
 
 /// Builds on the caller's size and clock, allowing shared file scripts or control services.
