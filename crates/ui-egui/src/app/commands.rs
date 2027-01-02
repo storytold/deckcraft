@@ -664,8 +664,9 @@ impl SlideApp {
             id
         };
         // A command fired from injected input keeps that provenance: a camera request it
-        // produces must not start the camera, even when the input has gone idle by then.
-        if std::mem::take(&mut self.injected_command_fired) && id == "cameo.preview" {
+        // produces must not start the camera, even when the input has gone idle by then. The
+        // provenance is kept until the camera command itself fires.
+        if id == "cameo.preview" && std::mem::take(&mut self.injected_command_fired) {
             self.injected_camera_request = true;
         }
         match id {
