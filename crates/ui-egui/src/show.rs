@@ -65,6 +65,10 @@ pub struct Show {
     remote_grid: Vec<crate::presenter::Preview>,
     remote_sent: f64,
     remote_opened: bool,
+    /// The visible audience's fitted zoom units, retained for remote commands while hidden.
+    remote_zoom: Option<craft::behavior::ZoomScheme>,
+    /// At most the current and next CPU previews; hidden logic must not populate GPU stores.
+    remote_hidden: presenter::HiddenPictures,
     blank: Option<Blank>,
     /// See All Slides covers the show until a slide is chosen.
     pub grid: bool,
@@ -229,6 +233,8 @@ impl Show {
             remote_grid: vec![],
             remote_sent: f64::NEG_INFINITY,
             remote_opened: false,
+            remote_zoom: None,
+            remote_hidden: Default::default(),
             blank: None,
             grid: false,
             presenter_grid: false,

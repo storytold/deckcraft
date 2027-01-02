@@ -1,6 +1,6 @@
 use super::render::{
-    below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
-    render_threads,
+    FrameInputs, below_playing_video, frame_inputs, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop,
+    render_frame, render_overlay, render_threads,
 };
 use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
@@ -400,26 +400,8 @@ pub(crate) fn prepare(
         return wake;
     }
     let size = render_size(ctx, doc, room_px);
-    let clips = crate::media::slide_media(doc, slide);
-    let hidden: Vec<_> = clips
-        .iter()
-        .filter(|(id, _, clip)| clip.hidden_during_show(media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended)))
-        .map(|clip| clip.0)
-        .collect();
-    let animating = show.state.playing || show.state.trigger_playing();
-    let t = if show.state.playing { now - show.step_start } else { 0.0 };
-    let plays = show.state.trigger_plays();
-    let stamps = show.state.trigger_stamps();
-    let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
-    let key = Key {
-        slide,
-        step: show.state.step,
-        size,
-        doc: Arc::as_ptr(doc) as usize,
-        hidden: hidden.clone(),
-        plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
-        gif: crate::media::gif_key(gifs),
-    };
+    let FrameInputs { key, clips, animating, t, plays, stamps, times } = frame_inputs(show, doc, media, now, gifs, size);
+    let hidden = key.hidden.clone();
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
     let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
