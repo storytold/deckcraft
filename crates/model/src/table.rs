@@ -185,6 +185,11 @@ impl Table {
         self.set_merges(merges.into_iter().filter_map(|m| m.delete_col(at)));
         true
     }
+    /// Merged ranges as inclusive [row, column] pairs, in row-major order.
+    pub fn merged_ranges(&self) -> impl Iterator<Item = ([usize; 2], [usize; 2])> {
+        self.merges().into_iter().map(|m| ([m.r, m.c], [m.r + m.rs - 1, m.c + m.gs - 1]))
+    }
+
     /// The merged areas: every uncovered cell spanning more than one cell, clipped to the grid.
     /// Merges of a well-formed table do not overlap, so together they cover at most the grid; a
     /// file's overlapping spans past that are dropped, so rebuilding them cannot revisit cells

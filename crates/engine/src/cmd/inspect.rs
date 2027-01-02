@@ -90,7 +90,13 @@ pub fn shape_summary(ctx: Option<&Ctx>, sh: &Shape, depth: usize) -> Value {
         }
         match &sh.kind {
             ShapeKind::Table(t) => {
-                o.insert("table".into(), json!({"rows": t.n_rows(), "cols": t.n_cols(), "style": t.style, "cells": t.rows.iter().map(|r| r.cells.iter().map(|c| c.text.text()).collect::<Vec<_>>()).collect::<Vec<_>>()}));
+                let cells: Vec<Vec<_>> = t.rows.iter().map(|r| r.cells.iter().map(|c| c.text.text()).collect()).collect();
+                let mut table = json!({"rows": t.n_rows(), "cols": t.n_cols(), "style": t.style, "cells": cells});
+                let merges: Vec<_> = t.merged_ranges().map(|(from, to)| json!({"from": from, "to": to})).collect();
+                if !merges.is_empty() {
+                    table["merges"] = Value::Array(merges);
+                }
+                o.insert("table".into(), table);
             }
             ShapeKind::Chart(c) => {
                 o.insert("chart".into(), json!({"type": c.kind.label(), "title": c.title, "categories": c.categories, "series": c.series.iter().map(|s| json!({"name": s.name, "values": s.values})).collect::<Vec<_>>()}));
@@ -231,6 +237,27 @@ mod tests {
 
     fn link(action: Action) -> Hyperlink {
         Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
+    }
+
+    #[test]
+    fn slide_inspect_distinguishes_merged_ranges_from_empty_cells() {
+        let mut s = Session::with_new();
+        let table = |s: &mut Session| {
+            let sl = s.execute("slide.inspect", &json!({})).unwrap();
+            sl["shapes"].as_array().unwrap().iter().find_map(|sh| sh.get("table")).unwrap().clone()
+        };
+        s.execute("insert.table", &json!({"rows": 3, "cols": 4})).unwrap();
+        let plain = table(&mut s);
+        assert!(plain.get("merges").is_none());
+        s.execute("table.merge", &json!({"from": [1, 2], "to": [0, 1]})).unwrap();
+        s.execute("table.merge", &json!({"from": [2, 0], "to": [2, 3]})).unwrap();
+        let merged = table(&mut s);
+        assert_eq!(merged["cells"], plain["cells"]);
+        assert_eq!(merged["merges"], json!([{"from": [0, 1], "to": [1, 2]}, {"from": [2, 0], "to": [2, 3]}]));
+        s.execute("table.split", &json!({"cell": [0, 1]})).unwrap();
+        assert_eq!(table(&mut s)["merges"], json!([{"from": [2, 0], "to": [2, 3]}]));
+        s.execute("table.split", &json!({"cell": [2, 0]})).unwrap();
+        assert_eq!(table(&mut s), plain);
     }
 
     #[test]

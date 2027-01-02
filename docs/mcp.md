@@ -150,6 +150,12 @@ rect, text}`, `shape.connect {from, to, preset}`, `shape.freeform {points, close
 (GIF). `deckcraft-cli describe COMMAND` prints any
 command's parameters.
 
+For a table with merged cells, `inspect_slide` and `slide.inspect` include `table.merges`
+alongside the text grid in `table.cells`. Each range uses the same zero-based, inclusive
+row and column pairs as `table.merge`. For example, `{"from":[0,1],"to":[1,2]}` covers
+four cells. Write to the top-left cell and skip the other three. An unmerged table
+omits `merges`.
+
 `add_slide` and `slide.new` reject nonempty text when the layout has no matching placeholder.
 For example, Blank accepts neither title nor body text, and Title Only accepts just a title.
 The error identifies the unsupported field and no slide is added. Empty strings are allowed.
