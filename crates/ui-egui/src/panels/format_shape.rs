@@ -75,6 +75,64 @@ fn format_tabs(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
     Segmented::new(Word::plain("Format options"), Bind::bound(&mut app.ui.format_tab), &entries).show(ui);
 }
 
+/// The effects for a shape, resolved from the shape itself or its layout/master placeholder (#1661).
+/// Returns `(effects, is_inherited)`.
+pub(crate) fn resolved_shape_effects(app: &SlideApp, sh: &deckcraft_model::Shape) -> (deckcraft_model::style::Effects, bool) {
+    if let Some(fx) = &sh.effects {
+        return (fx.clone(), false);
+    }
+    if let Some(d) = app.session.active()
+        && let Some(ctx) = deckcraft_engine::cmd::text::ctx_for(&d.doc, &d.selection)
+        && let (Some(inherited_fx), _) = deckcraft_model::resolve::effects(&ctx, sh)
+    {
+        // A theme reference on this shape is owned here, not inherited from a placeholder.
+        return (inherited_fx, sh.style.is_none());
+    }
+    (deckcraft_model::style::Effects::default(), false)
+}
+
+/// Text effects in the selected formatting span, or all runs when the shape is selected (#1661).
+/// Returns a representative shadow and whether any displayed shadow comes from a text style.
+pub(crate) fn resolved_text_effects(app: &SlideApp, sh: &deckcraft_model::Shape) -> (deckcraft_model::style::Effects, bool) {
+    let mut fx = deckcraft_model::style::Effects::default();
+    let Some(t) = &sh.text else { return (fx, false) };
+    let state = app.session.active();
+    let ctx = state.and_then(|d| deckcraft_engine::cmd::text::ctx_for(&d.doc, &d.selection));
+    let range = state.and_then(|d| {
+        d.selection
+            .text
+            .as_ref()
+            .filter(|s| s.shape == sh.id && s.cell.is_none() && !s.notes)
+            .map(|s| deckcraft_engine::cmd::text::format_range(d, s))
+    });
+    let mut inherited = false;
+    for (pi, p) in t.paragraphs.iter().enumerate() {
+        let mut offset = 0;
+        let default = deckcraft_model::text::RunProps::default();
+        // Empty paragraphs can also paint text-style effects at the insertion point.
+        for (props, len) in p.runs.iter().map(|r| (&r.props, r.char_len())).chain(p.runs.is_empty().then_some((&default, 0))) {
+            let start = (pi, offset);
+            offset += len;
+            let end = (pi, offset);
+            if let Some((a, b)) = range
+                && !((a == b && ((start < a && a <= end) || (a.1 == 0 && start == a))) || (start < b && end > a))
+            {
+                continue;
+            }
+            let resolved = ctx.as_ref().map(|ctx| deckcraft_model::resolve::run(ctx, sh, p, props));
+            let r = resolved.as_ref().unwrap_or(props);
+            if r.shadow.is_some() || r.inner_shadow.is_some() {
+                if fx.outer_shadow.is_none() && fx.inner_shadow.is_none() {
+                    fx.outer_shadow = r.shadow.clone();
+                    fx.inner_shadow = r.inner_shadow.clone();
+                }
+                inherited |= props.shadow.is_none() && props.inner_shadow.is_none();
+            }
+        }
+    }
+    (fx, inherited)
+}
+
 /// A group keeps no slide background fill of its own. It shows Slide background fill when every
 /// shape or text box in it has one, including when the group keeps a fill that a picture in it uses.
 fn members_have_background_fill(sh: &deckcraft_model::Shape) -> bool {
@@ -505,6 +563,7 @@ fn text_tab(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
         });
         text_transparency_slider(app, ui, sh);
     });
+    effects::text_section(app, ui, sh);
     let body = sh.text.as_ref().map(|text| text.body.clone()).unwrap_or_default();
     Section::fixed(Word::plain(tl!("Text Box"))).id_salt("text-box").show(ui, |ui, _| {
         let anchor = match body.anchor.unwrap_or(Anchor::Top) {
