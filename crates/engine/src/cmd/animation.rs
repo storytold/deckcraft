@@ -548,14 +548,11 @@ fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let Some((painted, sticky)) = s.anim_painter.clone() else {
         return Err(bad("animation.painterApply", "pick animations with the Animation Painter first"));
     };
-    if !sticky {
-        s.anim_painter = None;
-    }
     let ids = slide_targets(s, p, "animation.painterApply")?;
     if ids.is_empty() {
         return Err(bad("animation.painterApply", "no target shapes selected"));
     }
-    s.edit(|doc, sel| {
+    let applied = s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.painterApply", "no slide"))?);
         // As in PowerPoint, painting replaces the target's own animations (painting a shape onto
         // itself doesn't double them). A paragraph effect keeps its paragraph only if the target
@@ -575,7 +572,12 @@ fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"applied": added}))
-    })
+    })?;
+    // A refused target leaves the painter ready for the next shape.
+    if !sticky {
+        s.anim_painter = None;
+    }
+    Ok(applied)
 }
 
 #[cfg(test)]
@@ -915,7 +917,7 @@ mod tests {
         let id = shape(&mut s);
         let effects = |s: &mut Session| s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len();
         s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
-        s.execute("animation.painter", &json!({"id": id, "sticky": true})).unwrap();
+        s.execute("animation.painter", &json!({"id": id})).unwrap();
         let commands = ["animation.set", "animation.add", "animation.painterApply"];
         for command in commands {
             s.execute(command, &json!({"effect": "fade", "ids": [id, 999_999]})).unwrap_err();
@@ -927,9 +929,22 @@ mod tests {
                 let why = s.execute(command, &json!({"effect": "fade", "ids": [on_master]})).unwrap_err().to_string();
                 assert!(why.contains("master view"), "{view} {command}: {why}");
             }
+            let press = crate::tools::PointerEvent {
+                kind: crate::tools::PointerKind::Down,
+                x: 110.0,
+                y: 410.0,
+                mods: Default::default(),
+                tol: 1.0,
+                pressure: None,
+            };
+            let why = s.pointer(press).unwrap_err().to_string();
+            assert!(why.contains("master view"), "{view}, a click with the painter: {why}");
         }
         s.execute("view.closeMaster", &json!({})).unwrap();
         assert_eq!(effects(&mut s), 1);
+        // the refusals above left the painter armed
+        s.execute("animation.painterApply", &json!({"ids": [id]})).unwrap();
+        assert!(s.anim_painter.is_none());
         s.execute("animation.set", &json!({"effect": "zoom", "ids": [id]})).unwrap();
         assert_eq!(effects(&mut s), 1);
     }
