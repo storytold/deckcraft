@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Accept Revision",
             ["Review", "Compare"],
             None,
-            "{index} | {all: true} — accept the compared file's side of a change (or all): what is only in the file is added, what is only in the open deck is deleted (all: true leaves the deck's last remaining slide in place), a changed slide becomes the file's",
+            "{index} | {all: true} — accept the compared file's side of a change (or all): what is only in the file is added, what is only in the open deck is deleted (all: true leaves the deck's last remaining slide in place), a changed slide becomes the file's and takes its place in the order (detail `moved`)",
             comparing,
             accept
         ),
@@ -922,10 +922,15 @@ fn revisions_json(st: &crate::DocState) -> Result<Value> {
 
 fn compare(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, bytes) = revised_bytes(p)?;
-    let revised = super::file::open_presentation(&name, &bytes)?;
+    let mut revised = super::file::open_presentation(&name, &bytes)?;
     let st = s.doc_mut()?;
-    let by_position = crate::compare::unrelated(&st.doc, &revised);
-    st.compare = Some(crate::compare::Compare { name, revised: Arc::new(revised), by_position, rejected: Default::default() });
+    let by_position = if deckcraft_format::sniff(&bytes) {
+        crate::compare::unrelated(&st.doc, &revised)
+    } else {
+        !crate::compare::align(&st.doc, &mut revised).ok_or_else(|| bad("review.compare", super::NO_ID_SPACE))?
+    };
+    st.compare =
+        Some(crate::compare::Compare { name, revised: Arc::new(revised), by_position, rejected: Default::default(), stay: Default::default() });
     s.ui_requests.push(UiRequest::Pane { id: "revisions".into() });
     revisions_json(s.doc()?)
 }
@@ -984,7 +989,9 @@ fn reject(s: &mut Session, p: &Value) -> Result<Value> {
     if picked.is_empty() {
         return Err(bad("review.reject", "no such revision"));
     }
-    c.rejected.extend(picked.iter().map(|ch| crate::compare::ChangeKey::of(&doc, ch)));
+    for ch in &picked {
+        c.reject(&doc, ch);
+    }
     Ok(json!({"rejected": picked.len()}))
 }
 

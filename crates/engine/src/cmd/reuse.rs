@@ -205,7 +205,7 @@ fn shape_ids(shapes: &[deckcraft_model::Shape]) -> Vec<ShapeId> {
 }
 
 /// Point connector ends at the renumbered shapes.
-fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
+pub(crate) fn remap_connectors(shapes: &mut [deckcraft_model::Shape], map: &HashMap<ShapeId, ShapeId>, depth: usize) {
     if depth > 64 {
         return;
     }
@@ -256,7 +256,7 @@ fn relink_counted(h: &mut Option<Hyperlink>, map: &HashMap<SlideId, SlideId>, lo
 /// Relink a text body's click and hover links. `shared` holds the imported styles it inherits
 /// from, nearest first, as they were before relinking. With `prompt`, a link the text has only
 /// from its own list style is relinked but not counted.
-fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
+pub(crate) fn relink_text(t: &mut TextBody, shared: &[&ListStyle], prompt: bool, map: &HashMap<SlideId, SlideId>, lost: &mut usize) {
     let inherited = |of: fn(&RunProps) -> &Option<Hyperlink>| -> Vec<Option<Hyperlink>> {
         (0..9).map(|level| shared.iter().filter_map(|l| l.level(level)).find_map(|l| of(&l.run).clone())).collect()
     };
@@ -373,7 +373,7 @@ fn relink_master(doc: &mut Presentation, index: usize, map: &HashMap<SlideId, Sl
 
 /// Point the slide links under `shapes` (click and hover actions, text links) at the copies. `ctx`
 /// is where they take inherited links from, `None` when that did not come along.
-fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
+pub(crate) fn relink_shapes(ctx: Option<&resolve::Ctx>, shapes: &mut [Shape], map: &HashMap<SlideId, SlideId>, lost: &mut usize, depth: usize) {
     if depth > 64 {
         return;
     }
