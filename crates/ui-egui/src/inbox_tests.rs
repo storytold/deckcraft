@@ -139,7 +139,7 @@ fn a_pathless_drop_with_bytes_inserts_and_an_unread_one_is_reported() {
         let doc = h.state().session.active().unwrap();
         (doc.uid, doc.current_slide().unwrap().id)
     };
-    let dropped = |name: &str, bytes: Option<Vec<u8>>| DroppedFile { path: None, name: name.into(), bytes: bytes.map(Into::into) };
+    let dropped = |name: &str, bytes: Option<Vec<u8>>| DroppedFile { path: None, name: name.into(), bytes: bytes.map(Into::into), handle: None };
 
     drops.dropped(vec![dropped("shot.png", Some(png()))]);
     h.run_steps(2);

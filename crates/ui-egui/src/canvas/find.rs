@@ -22,7 +22,7 @@ pub(super) fn show(app: &SlideApp, ui: &mut Ui, space: &CanvasSpace) {
     let (_, end) = target.caret;
     space.paint_overlay(ui, |draw, _| {
         let fill = draw.role(|c| c.state.text_selection);
-        let ink = draw.role(|c| c.accent.solid);
+        let ink = draw.role(|c| c.accent.indicator);
         for rect in layout.selection_rects(Pos { para, ch: start }, Pos { para, ch: end }) {
             let points = BoxState::from_rect(rect).quad.map(|p| space.view.to_screen(to_slide * p));
             let marker = PaintShape::Polygon(points.to_vec());

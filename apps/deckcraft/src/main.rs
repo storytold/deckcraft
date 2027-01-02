@@ -41,7 +41,7 @@ use craft::automation::server::{Listening, ServerLimits, listen_with};
 use craft::behavior::placement::Defaults;
 use craft::dialogs::service::{FilePanels, FileService};
 use craft::host::target::{Backend, ShellInfo};
-use craft::host::{AppInfo, Host, Wake};
+use craft::host::{AppIconSource, AppInfo, Host, Wake};
 use craft::platform::clipboard::{Clipboard, ClipboardImage, SystemClipboard};
 use craft::platform::logs::{self, LogNames};
 use craft::platform::open::FileIntake;
@@ -97,7 +97,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
         name: deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
         version: env!("CARGO_PKG_VERSION"),
     })
-    .icon_png(ICON_128)
+    .app_icon(AppIconSource::new(ICON_128))
     // An agent's request in the open window reaches only the agent folders, also through the window's own reads and writes.
     .files(Arc::new(deckcraft_ui_egui::confined_files::ConfinedFiles::new(Arc::new(service))))
     .i18n(deckcraft_ui_egui::i18n::host_i18n())
@@ -245,7 +245,8 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         std::process::exit(2)
     });
     // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // [--] --version`: answered before process identity, IPC or any window.
+    // --version` with no separator: answered before process identity, IPC or any window. After
+    // the explicit `--` separator, `--version` is a literal file name and is not answered here.
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && early.is_version_query() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "DeckCraft {}", build_flavor::version(build_flavor::COMPILED, deckcraft_ui_egui::flavor::version()));
@@ -265,7 +266,8 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         std::process::exit(2);
     }
 
-    Some(early.passthrough_args)
+    // Keep the launcher's `--` separator: `startup` reads everything after it as a file name.
+    Some(early.passthrough_args_with_launcher_separator())
 }
 
 fn initialize_nightly_process_identity() -> Result<(), process_identity::IdentityError> {
@@ -577,6 +579,33 @@ mod tests {
         app.app.leave();
         eframe::App::on_exit(&mut app);
         assert_eq!(runs.get(), 1, "repeating the exit path must not repeat its hook");
+    }
+
+    /// The Launcher's `--` separator must survive `prepare_launch`: an option-like file name
+    /// after it (`--version`, `--show`) is a file here, not a flag that answers or changes the start.
+    #[test]
+    fn launcher_separator_keeps_option_like_names_as_files() {
+        let root = if cfg!(windows) { r"C:\NightlyData\profiles\deckcraft" } else { "/nightly-data/profiles/deckcraft" };
+        let argv = [
+            craft_nightly::LAUNCH_PROFILE_FLAG,
+            craft_nightly::NIGHTLY_V1_CONTRACT,
+            craft_nightly::PROFILE_ROOT_FLAG,
+            root,
+            "--",
+            "--version",
+            "--show",
+        ]
+        .map(std::ffi::OsString::from);
+        let spec = crate::profile_root::spec();
+        let launch = craft_nightly::parse_startup(build_flavor::BuildFlavor::NightlyV1, &spec, argv, &craft_nightly::StartupOptions::new()).unwrap();
+        assert!(!launch.is_version_query());
+        let forwarded: Vec<String> =
+            launch.passthrough_args_with_launcher_separator().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let Ok(Startup::Run { files, show, .. }) = startup(true, forwarded) else {
+            panic!("separator arguments must start the app, not answer a query");
+        };
+        assert_eq!(files, ["--version".to_string(), "--show".to_string()]);
+        assert!(!show);
     }
 
     #[test]

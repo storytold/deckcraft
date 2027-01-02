@@ -20,7 +20,7 @@ pub(crate) fn paint(draw: &Draw<'_>, cx: &ToolContext<'_>, app: &SlideApp) {
     let Some(style) = cx.style() else { return };
     let view = &space.view;
     let tool = &app.session.tool;
-    let accent = draw.role(|c| c.accent.solid);
+    let accent = draw.role(|c| c.accent.indicator);
     let lines: Vec<SmartLine> = tool
         .guides
         .iter()
@@ -101,7 +101,7 @@ fn paint_shape(draw: &Draw<'_>, view: &CanvasView, tool: &ToolKind, x: deckcraft
         ToolKind::Shape { preset } => preset.as_str(),
         _ => "rect",
     };
-    let accent = draw.role(|c| c.accent.solid);
+    let accent = draw.role(|c| c.accent.indicator);
     let diagonal = || {
         let a = x.affine();
         PaintShape::Path(vec![view.to_screen(a * Point::ZERO), view.to_screen(a * Point::new(x.w, x.h))])

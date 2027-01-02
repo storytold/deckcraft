@@ -60,8 +60,12 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let x0 = initial["x"].as_f64().unwrap() as f32;
     let rx = |q: f32| slide.min.x + (x0 + q) * scale;
 
-    let first = h.get_by_label(words.first_line_indent.as_str()).rect().center();
-    drag(&mut h, first, Pos2::new(rx(36.0), first.y));
+    // Press near the top of the first-line label rect: the drawn first-line marker sits at the strip's top,
+    // while the label-rect centre overlaps the hanging and left grab areas when the indents coincide.
+    let first_rect = h.get_by_label(words.first_line_indent.as_str()).rect();
+    let first = first_rect.center();
+    let first_press = Pos2::new(first.x, first_rect.min.y + 2.0);
+    drag(&mut h, first_press, Pos2::new(rx(36.0), first.y));
     let r = ruler(&mut h);
     let first_line = r["marginLeft"].as_f64().unwrap() + r["indent"].as_f64().unwrap();
     assert!(r["indent"].as_f64().unwrap() > initial["indent"].as_f64().unwrap());
