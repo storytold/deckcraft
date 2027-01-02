@@ -2641,6 +2641,7 @@ fn a_legend_entry_draws_its_own_text_colour_and_size() {
     };
     let entry = |size: Option<f64>| deckcraft_model::chart::LegendEntry {
         idx: 0,
+        deleted: false,
         size,
         bold: Some(true),
         color: Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 200, 0))),

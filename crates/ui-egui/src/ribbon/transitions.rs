@@ -209,11 +209,11 @@ fn paint_transition_tile(cx: &ContentPainterCx<'_>, r: Rect, id: &str) {
     let p = &cx.painter;
     let (accent, well, sunken, border, on_accent) = cx.with_draw(|draw| {
         (
-            draw.role(|c| c.accent.solid).egui(),
+            draw.role(|c| c.accent.fill).egui(),
             draw.role(|c| c.state.selected).egui(),
             draw.role(|c| c.surface.sunken).egui(),
             draw.role(|c| c.line.border).egui(),
-            draw.role(|c| c.text.on_accent).egui(),
+            draw.role(|c| c.text.on_accent_fill).egui(),
         )
     });
     let pic = Rect::from_min_size(r.min + vec2(4.0, 2.0), vec2(r.width() - 8.0, r.height() - 4.0));

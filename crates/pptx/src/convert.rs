@@ -748,6 +748,7 @@ fn run_props_to(r: &dm_text::RunProps) -> cd_text::RunProps {
         glow: r.glow.as_ref().map(glow_to),
         reflection: r.reflection.as_ref().map(reflection_to),
         soft_edge: r.soft_edge,
+        own_effects: None,
         no_proof: r.no_proof,
         normalize_height: r.normalize_height,
     }
@@ -1295,7 +1296,7 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         legend_entries: c
             .legend_entries
             .iter()
-            .map(|e| cd_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to) })
+            .map(|e| cd_chart::LegendEntry { idx: e.idx, deleted: e.deleted, size: e.size, bold: e.bold, color: e.color.as_ref().map(color_ref_to) })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1318,7 +1319,10 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         y_log_base: c.y_log_base,
         y_format: c.y_format.clone(),
         y_hidden: c.y_hidden,
+        y_deleted: c.y_deleted,
         cat_reversed: c.cat_reversed,
+        cat_hidden: c.cat_hidden,
+        cat_deleted: c.cat_deleted,
         y2_min: c.y2_min,
         y2_max: c.y2_max,
         y2_major: c.y2_major,
@@ -1453,7 +1457,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         legend_entries: c
             .legend_entries
             .into_iter()
-            .map(|e| dm_chart::LegendEntry { idx: e.idx, size: e.size, bold: e.bold, color: e.color.map(color_ref_from) })
+            .map(|e| dm_chart::LegendEntry { idx: e.idx, deleted: e.deleted, size: e.size, bold: e.bold, color: e.color.map(color_ref_from) })
             .collect(),
         text_size: c.text_size,
         title_size: c.title_size,
@@ -1478,7 +1482,10 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         y_log_base: c.y_log_base,
         y_format: c.y_format,
         y_hidden: c.y_hidden,
+        y_deleted: c.y_deleted,
         cat_reversed: c.cat_reversed,
+        cat_hidden: c.cat_hidden,
+        cat_deleted: c.cat_deleted,
         y2_min: c.y2_min,
         y2_max: c.y2_max,
         y2_major: c.y2_major,
@@ -1785,6 +1792,8 @@ fn diagram_to(d: &deckcraft_model::Diagram) -> cd_dgm::Diagram {
             .collect(),
         style: d.style.clone(),
         colors: d.colors.clone(),
+        font_size: None,
+        text_color: None,
         imported: d.imported,
         layout_id: d.layout_id.clone(),
         layout_xml: d.layout_xml.clone(),
@@ -1950,6 +1959,7 @@ fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
         text: s.text.as_ref().map(text_body_to),
         hidden: s.hidden,
         locked: s.locked,
+        aspect_lock: None,
         text_box: s.text_box,
         descr: s.descr.clone(),
         title: s.title.clone(),
@@ -2148,6 +2158,7 @@ pub(crate) fn master_to_craft(m: &deckcraft_model::Master) -> craft_pptx::Master
         background: m.background.as_ref().map(background_to),
         title_style: list_style_to_craft(&m.title_style),
         body_style: list_style_to_craft(&m.body_style),
+        body_style_present: None,
         other_style: list_style_to_craft(&m.other_style),
         layouts: m.layouts.iter().map(layout_to).collect(),
         color_map: m.color_map.clone(),
@@ -2402,5 +2413,27 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             .collect(),
         guides: p.guides.into_iter().map(|g| deckcraft_model::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_axis_and_legend_flags_survive_conversion() {
+        let mut chart = deckcraft_model::Chart::default();
+        chart.y_hidden = true;
+        chart.y_deleted = true;
+        chart.cat_hidden = true;
+        chart.cat_deleted = true;
+        chart.legend_entries = vec![deckcraft_model::chart::LegendEntry { idx: 1, deleted: true, size: Some(12.0), bold: Some(true), color: None }];
+        let back = chart_from(chart_to(&chart));
+        assert!(back.y_hidden);
+        assert!(back.y_deleted);
+        assert!(back.cat_hidden);
+        assert!(back.cat_deleted);
+        assert_eq!(back.legend_entries.len(), 1);
+        assert!(back.legend_entries[0].deleted);
     }
 }

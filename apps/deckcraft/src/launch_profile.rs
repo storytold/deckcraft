@@ -73,7 +73,6 @@ mod tests {
             args(&["-V"]),
             args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--version"]),
             args(&[PROFILE_ROOT_FLAG, absolute(), LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, "-V"]),
-            args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--", "--version"]),
         ] {
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &startup_options()).unwrap();
             assert!(launch.is_version_query(), "{argv:?}");
@@ -81,10 +80,23 @@ mod tests {
         for argv in [
             args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--version", "--version"]),
             args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--help"]),
+            args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--", "--version"]),
+            args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--", "-V"]),
         ] {
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &startup_options()).unwrap();
             assert!(!launch.is_version_query(), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn separator_version_flag_is_a_literal_file_name() {
+        let spec = crate::profile_root::spec();
+        let argv = args(&[LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, absolute(), "--", "--version"]);
+        let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv, &startup_options()).unwrap();
+        assert!(launch.has_launcher_separator());
+        assert!(!launch.is_version_query());
+        assert_eq!(launch.passthrough_args, args(&["--version"]));
+        assert_eq!(launch.passthrough_args_with_launcher_separator(), args(&["--", "--version"]));
     }
 
     #[test]
