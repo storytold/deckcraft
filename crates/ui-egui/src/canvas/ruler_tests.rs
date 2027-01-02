@@ -60,9 +60,19 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
     let x0 = initial["x"].as_f64().unwrap() as f32;
     let rx = |q: f32| slide.min.x + (x0 + q) * scale;
 
+    eprintln!("DIAG-RULER before-drag ruler={initial}");
+    eprintln!("DIAG-RULER slide={slide:?} scale={scale} x0={x0} rx0={} rx36={}", rx(0.0), rx(36.0));
+    for (name, label) in
+        [("first_line", words.first_line_indent.as_str()), ("hanging", words.hanging_indent.as_str()), ("left_indent", words.left_indent.as_str())]
+    {
+        let rect = h.get_by_label(label).rect();
+        eprintln!("DIAG-RULER label {name} min={:?} max={:?} center={:?}", rect.min, rect.max, rect.center());
+    }
+
     let first = h.get_by_label(words.first_line_indent.as_str()).rect().center();
     drag(&mut h, first, Pos2::new(rx(36.0), first.y));
     let r = ruler(&mut h);
+    eprintln!("DIAG-RULER after-drag ruler={r}");
     let first_line = r["marginLeft"].as_f64().unwrap() + r["indent"].as_f64().unwrap();
     assert!(r["indent"].as_f64().unwrap() > initial["indent"].as_f64().unwrap());
     assert!((first_line - 36.0).abs() <= 1.0, "the first marker follows the drop");
