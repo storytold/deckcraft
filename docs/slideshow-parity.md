@@ -1,6 +1,6 @@
 # Slide show and presenter view: parity with PowerPoint
 
-> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-16 · **Change:** minor (integrated automatic previews with main's shared show clocks, input and media pipeline, #1655) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-16 · **Change:** minor (integrated automatic previews with main's shared show clocks, input and media pipeline, #1655; retained tilt/Shift wheel handling, bounded input and the pixel-only metadata limitation) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Presenting is the job PowerPoint is hired for. This doc covers the show window, presenter view,
 rehearsal and recording. Transition and animation playback are in
@@ -15,7 +15,7 @@ ready** (estimated), **10–16 h** to parity.
 | Play from Start / from Current Slide (F5, Shift+F5, Cmd+Enter) | yes | yes | |
 | Next/previous by click, arrows, Space, Page Up/Down, Enter, Backspace | yes | yes | #17 reported arrows not working in v0.3.0 AppImage; recheck |
 | Go to slide (number + Enter), first/last | yes | yes: the digits show as "Go to slide …" until Enter, Backspace, Esc, or 3 seconds | Slide numbers are 1-based; 0 and a number past the end do not move |
-| Next/previous by trackpad swipe or mouse wheel | yes | yes | One flick turns one page. The pen ignores the flick |
+| Next/previous by trackpad swipe or mouse wheel | yes | partial | Line/Page wheel input navigates visible slides in event order without cooldown, retaining main's #2158 slide/end-screen/loop behavior; fractions accumulate and reversing direction resets the carry. Tilt and Shift+wheel use the dominant axis. Each event is bounded by the deck length. Ctrl/Cmd+wheel zooms; the pen ignores navigation. Point input remains on the shared canvas gesture path: backends do not reliably distinguish pixel-only wheels from trackpads |
 | Go to slide (number + Enter), first/last | yes | yes | |
 | Black / white screen (B / W) | yes | yes | |
 | End screen, Esc to leave | yes | yes | |
@@ -49,6 +49,23 @@ Both the ribbon gallery and its expanded gallery, as well as Effect Options, fol
 preview preference. Preferences applies that toggle live and Cancel restores its opening value.
 The shared show clock and media synchronizer keep the same transition-only policy in visible and
 hidden passes; ordinary shows retain their audio-aware departure timing.
+
+
+### Pixel-only wheel limitation
+
+The pinned [egui/eframe revision `07c20531`](https://github.com/storytold/egui/tree/07c20531f89717e461c0f387dd1f9649553f9321)
+has `MouseWheelSource` and phase fields, but these are not reliable device metadata across the
+supported backends. Its native `egui-winit::on_mouse_wheel` receives only delta and phase from
+[winit `0dfcec0e`](https://github.com/storytold/winit/tree/0dfcec0eb62fda5904137a63a6dd0c3d83295f45):
+non-macOS sources are `Unknown`; on macOS Point input is classified as Trackpad (including Magic
+Mouse), while momentum is identified separately. The browser wheel adapter always emits
+`Unknown` and a Move phase. Thus the presence of these fields does not establish that a Point
+event is a discrete wheel notch, nor provide a portable points-per-notch conversion.
+
+Point input therefore deliberately retains flick threshold and cooldown; small pixel-only wheel
+steps can still be ignored. No delta-size, timing or phase heuristic is used to claim a fix.
+Completing this path requires reliable wheel-versus-trackpad metadata and notch information in
+the upstream native and browser event integrations; this PR does not change those dependencies.
 
 ## Presenter view
 
@@ -94,6 +111,11 @@ Reading View in a window with navigation: present (checklist row done).
 |---|---|---|
 | 2026-12-16 | minor | Merged main's shared show/input/media pipeline while preserving gallery and Effect Options auto-preview, preference rollback, editor selection and transition-only completion; adapted preview regressions to the shared media synchronizer and clock |
 | 2026-12-07 | minor | Integrated automatic transition previews with the shared-canvas show renderer; retained autonomous completion repaint, transition-only media isolation, selection preservation and main's hidden/grouped-media regressions (#1655, #1659, #1668) |
+| 2026-12-06 | minor | Merged main's #2158 and shared-canvas cutover instead of restoring obsolete canvas input or step-navigation code. Kept dominant-axis tilt/Shift notches, fractional/reversal behavior and deck-bounded input, with migrated regressions. Point metadata prerequisite remains open |
+| 2026-11-30 | trivial | Inspected pinned egui/eframe and winit wheel adapters: source fields exist but are Unknown or platform-derived, not reliable cross-platform pixel-wheel notch metadata. Limitation retained; no behavior change |
+| 2026-11-15 | minor | Tilt-wheel and Shift+wheel Line notches turn the page again; one wheel event is capped at a full pass through the show, and rewinding on the first slide stops at once (#1724 review) |
+| 2026-11-10 | minor | Swipe navigation reads raw Point events, so a discrete wheel's smoothing tail cannot turn another page after a stalled frame; real Point swipes and Ctrl/Cmd wheel zoom remain available (#1724 review) |
+| 2026-11-09 | minor | Discrete wheel steps preserve opposite-direction order at slide boundaries and apply media cues before the next step changes slides (#1724). Pixel-only wheel source metadata remains an upstream prerequisite |
 | 2026-12-06 | minor | Live grouped video redraws shapes above it in descendant drawing order, retaining group transforms and inherited styles; captions above the group and siblings above the video stay visible (#1668) |
 | 2026-11-30 | minor | Hide During Show audio stays hidden while playing, including inside groups; pointer hits and media bars share the current frame's hidden state. Loading and paused videos remain targetable for resume; presenter previews and transition textures hide entry-hidden media (#1659, #1668) |
 | 2026-11-30 | trivial | Preserved the existing repaint on transition completion and added a reading-mode frame/output regression for autonomous exit; no behavior change |
