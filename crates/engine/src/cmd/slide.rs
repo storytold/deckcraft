@@ -805,6 +805,25 @@ mod tests {
     use crate::Session;
 
     #[test]
+    fn undo_notes_stops_at_the_saved_revision() {
+        let mut s = Session::with_new();
+        let write = |s: &mut Session, text| {
+            s.execute("slide.notes", &json!({"text": text, "coalesce": true})).expect("edit notes");
+        };
+        write(&mut s, "Saved notes");
+        crate::cmd::file::mark_saved(&mut s, None).expect("save");
+        write(&mut s, "Saved notes and");
+        write(&mut s, "Saved notes and more");
+
+        s.execute("edit.undo", &json!({})).expect("undo later typing");
+        let st = s.doc().expect("doc");
+        assert_eq!(st.doc.slides[0].notes.text(), "Saved notes");
+        assert!(!st.is_dirty());
+        s.execute("edit.redo", &json!({})).expect("redo later typing");
+        assert_eq!(s.doc().expect("doc").doc.slides[0].notes.text(), "Saved notes and more");
+    }
+
+    #[test]
     fn consecutive_notes_edits_are_one_undo_step() {
         let (mut s, _) = deck(2);
         let read = |s: &Session, i: usize| s.doc().expect("doc").doc.slides[i].notes.text();
