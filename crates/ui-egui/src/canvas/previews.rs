@@ -70,6 +70,7 @@ pub(crate) fn paint(draw: &Draw<'_>, cx: &ToolContext<'_>, app: &SlideApp) {
     {
         let points = &tool.ink_preview;
         let legacy = deckcraft_engine::model::ink_pressure_is_legacy(points);
+        #[expect(clippy::disallowed_methods, reason = "a document colour, not chrome: no theme token names it")]
         let color = DataColor::new(egui::Color32::from_rgba_unmultiplied(color.r, color.g, color.b, color.a));
         let stroke = |draw: &Draw<'_>| {
             if legacy || mode == "highlighter" {

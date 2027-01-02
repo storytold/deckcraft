@@ -48,8 +48,10 @@ pub fn to_color_image(img: &Image, grayscale: bool) -> ColorImage {
         let (r, g, b, a) = (c[0], c[1], c[2], c[3]);
         if grayscale {
             let y = ((r as u32 * 77 + g as u32 * 150 + b as u32 * 29) >> 8) as u8;
+            #[expect(clippy::disallowed_methods, reason = "rendered slide pixels, not chrome")]
             px.push(egui::Color32::from_rgba_premultiplied(y, y, y, a));
         } else {
+            #[expect(clippy::disallowed_methods, reason = "rendered slide pixels, not chrome")]
             px.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
         }
     }
@@ -101,6 +103,7 @@ pub fn shrink_to(img: ColorImage, max: u32) -> ColorImage {
                 }
             }
             let n = n.max(1);
+            #[expect(clippy::disallowed_methods, reason = "rendered slide pixels, not chrome")]
             px.push(egui::Color32::from_rgba_premultiplied((acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, (acc[3] / n) as u8));
         }
     }
