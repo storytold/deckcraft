@@ -38,13 +38,17 @@ pub struct AnimPaneState {
 ///
 /// Rows name effects only in the slide state they were picked in, and equal or retimed effects
 /// can't be told apart from moved ones. So a change made elsewhere leaves no row picked, unless it
-/// brings back a state the pick is known in (Undo, Redo).
+/// is a single edit that leaves the effects alone, or it brings back a state the pick is known in
+/// (Undo, Redo). Equal effect lists after several edits prove nothing: two moves can exchange two
+/// identical effects.
 struct Picked {
     doc: u64,
     slide: usize,
     /// The slide as last seen. An edit makes a new `Arc` and history brings back the old one, so
     /// the same `Arc` is the same state.
     seen: Arc<Slide>,
+    /// The document revision at which `seen` was last current. Every edit counts it up.
+    revision: u64,
     shapes: Vec<ShapeId>,
     rows: Selection<usize>,
     /// Earlier states of the slide.
@@ -114,15 +118,16 @@ impl ItemSource<usize> for Rows {}
 /// must not revive it.
 pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
     let Some(p) = &mut app.anim_pane.picked else { return };
-    let now = app
-        .session
-        .active()
-        .filter(|st| st.uid == p.doc && st.selection.slide == p.slide)
-        .and_then(|st| Some((st.doc.slides.get(p.slide)?, &st.selection.shapes)));
-    let Some((slide, shapes)) = now else {
+    let now =
+        app.session.active().filter(|st| st.uid == p.doc && st.selection.slide == p.slide).and_then(|st| Some((st, st.doc.slides.get(p.slide)?)));
+    let Some((st, slide)) = now else {
         app.anim_pane.picked = None;
         return;
     };
+    let shapes = &st.selection.shapes;
+    // Revert also counts once, but swaps in another document and empties the history.
+    let one_edit = st.revision == p.revision.wrapping_add(1) && !(st.history.undo.is_empty() && st.history.redo.is_empty());
+    p.revision = st.revision;
     if Arc::ptr_eq(slide, &p.seen) {
         // Nothing was edited: another object selection is the user's own.
         if *shapes != p.shapes {
@@ -139,7 +144,7 @@ pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
             app.anim_pane.picked = None;
             return;
         }
-        None if slide.animations == p.seen.animations && *shapes == p.shapes => p.rows.clone(),
+        None if one_edit && slide.animations == p.seen.animations && *shapes == p.shapes => p.rows.clone(),
         None => no_rows(),
     };
     p.advance(slide.clone(), rows);
@@ -351,20 +356,22 @@ fn pick(app: &mut SlideApp, doc: u64, slide: usize, rows: Selection<usize>) {
     // Also with no ids: `edit.deselect` keeps the shape of an open text edit selected.
     run(app, "edit.select", json!({"ids": ids}));
     let Some(st) = app.session.active() else { return };
-    let shapes = st.selection.shapes.clone();
+    let (shapes, revision) = (st.selection.shapes.clone(), st.revision);
     let Some(seen) = shown_slide(app) else { return };
-    app.anim_pane.picked = Some(Picked { doc, slide, seen, shapes, rows, known: Vec::new() });
+    app.anim_pane.picked = Some(Picked { doc, slide, seen, revision, shapes, rows, known: Vec::new() });
 }
 
 /// Changes an effect's timing from the pane. That moves no row, so the pick stays.
 fn retime(app: &mut SlideApp, params: serde_json::Value) {
     run(app, "animation.timing", params);
     let Some(now) = shown_slide(app) else { return };
+    let Some(revision) = app.session.active().map(|st| st.revision) else { return };
     if let Some(p) = &mut app.anim_pane.picked
         && !Arc::ptr_eq(&p.seen, &now)
     {
         let rows = p.rows.clone();
         p.advance(now, rows);
+        p.revision = revision;
     }
 }
 
@@ -408,6 +415,7 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
         doc: st.uid,
         slide: st.selection.slide,
         seen,
+        revision: st.revision,
         shapes: st.selection.shapes.clone(),
         rows: no_rows(),
         known: vec![Known { slide: before, shapes: selected, rows: removed }],

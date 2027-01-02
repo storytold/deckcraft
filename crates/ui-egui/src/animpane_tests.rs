@@ -506,6 +506,63 @@ fn two_fades_exchanging_their_times_are_not_taken_for_a_move() {
 }
 
 #[test]
+fn two_moves_that_exchange_identical_effects_leave_no_row_picked() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut h = harness_on(Some(receiver));
+    let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    // Fade, pulse, fade: two identical fades with another effect between them.
+    h.state_mut().session.execute("animation.remove", &json!({"index": 1})).unwrap();
+    for effect in ["pulse", "fade"] {
+        let params = json!({"effect": effect, "ids": [first], "start": "onClick", "duration": 1000});
+        h.state_mut().session.execute("animation.add", &params).unwrap();
+    }
+    h.run_steps(2);
+    let animations = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().current_slide().unwrap().animations.clone();
+    let before = animations(&h);
+    assert_eq!(before[0], before[2]);
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    // Both requests are drained in the same frame. The picked fade ends up last.
+    let replies: Vec<_> = [(0, 2), (1, 0)]
+        .into_iter()
+        .map(|(index, to)| {
+            let params = json!({"command": "animation.move", "params": {"index": index, "to": to}});
+            let (request, reply) = ControlRequest::new("engine.execute", params);
+            sender.send(request).unwrap();
+            reply
+        })
+        .collect();
+    h.run_steps(3);
+    for reply in replies {
+        assert_eq!(reply.try_recv().unwrap()["ok"], true);
+    }
+    assert_eq!(animations(&h), before);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["fade", "pulse", "fade"], "neither fade is known to be the picked one");
+    assert_eq!(shape_count(&h), shapes);
+}
+
+#[test]
+fn a_revert_to_the_same_effects_leaves_no_row_picked() {
+    let mut h = four_effects();
+    let animations = |h: &Harness<'_, SlideApp>| h.state().session.active().unwrap().current_slide().unwrap().animations.clone();
+    let st = h.state_mut().session.active_mut().unwrap();
+    st.saved_doc = st.doc.clone();
+    let saved = animations(&h);
+    // Moved there and back: the pick is made in a state the saved one only equals.
+    for (index, to) in [(0, 3), (3, 0)] {
+        h.state_mut().session.execute("animation.move", &json!({"index": index, "to": to})).unwrap();
+    }
+    h.run_steps(2);
+    click_row(&mut h, 1, PRIMARY);
+    h.state_mut().session.execute("file.revert", &json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(animations(&h), saved);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(animations(&h), saved);
+}
+
+#[test]
 fn a_move_past_an_identical_effect_does_not_hand_the_pick_to_its_twin() {
     let mut h = harness();
     let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
