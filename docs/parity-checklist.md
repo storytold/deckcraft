@@ -38,7 +38,7 @@ The summary between `<!-- SUMMARY -->
 | Automation (✱) | 100% |
 | Platforms (✱) | 67% |
 
-Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layout, Chart Design), Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending), Format Shape pane, Font, size, bold, italic, underline, strikethrough (only Regular/Bold/Italic faces, #69), Edit chart data, Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232), Paste image from clipboard (Windows open, #763), Audio/video playback in the show (WMA/WMV not decodable yet), Animation pane (reorder, timing), Presenter view (notes, next slide, timer), macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0).
+Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layout, Chart Design), Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending), Format Shape pane, Font, size, bold, italic, underline, strikethrough (only Regular/Bold/Italic faces, #69), Edit chart data, Crop (frame and image handles, Crop to Shape, Aspect Ratio, Fill/Fit; no interactive crop for tiled pictures, #1069), Paste image from clipboard (Windows open, #763), Audio/video playback in the show (WMA/WMV not decodable yet), Animation pane (reorder, timing), Presenter view (notes, next slide, timer), macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0).
 
 **Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 197 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
@@ -187,7 +187,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Pictures | Insert picture (PNG, JPEG, GIF, WebP, BMP, TIFF) | P0 | D |
 | Pictures | Standalone EMF/WMF pictures (engine and drag-drop work; open-dialog filter omits `.emf`/`.wmf`) | P2 | P |
 | Pictures | SVG pictures | P1 | M |
-| Pictures | Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232) | P0 | P |
+| Pictures | Crop (frame and image handles, Crop to Shape, Aspect Ratio, Fill/Fit; no interactive crop for tiled pictures, #1069) | P0 | P |
 | Pictures | Numeric crop offsets & Reset Aspect Ratio (Format Picture pane) | P2 | M |
 | Pictures | Corrections, colour, transparency (recolor, Set Transparent Color, and transparency sliders done; sharpen/soften and colour temperature pending) | P1 | P |
 | Pictures | Artistic effects | P2 | P |
@@ -248,6 +248,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-31 | trivial | Document interactive picture cropping (#1069). Tiled pictures remain excluded, so the score stays partial. |
 | 2026-12-26 | minor | DeckCraft `v0.21.0` & PowerPoint `16.118` refresh: added EN/DE/FR/ES UI row, standalone EMF/WMF (`P`), MOV export (`M`), offline closed captions (`M`), Reading Order Pane (`M`), numeric crop offsets (`M`); reconciled `Handout and Notes masters` (`D`), `Print`/`Equations`/`Remove background` (`P`); renamed `SmartArt`/`WordArt` display labels to `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated transparency note |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |

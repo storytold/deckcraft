@@ -182,6 +182,7 @@ fn shape_items(app: &mut SlideApp, ui: &mut Ui) {
         .active()
         .is_some_and(|st| st.selected_shapes().iter().any(|shape| matches!(shape.kind, deckcraft_model::ShapeKind::Picture { .. })));
     if picture {
+        MenuItem::command("picture.cropMode").label(tl!("Crop")).show(ui);
         MenuItem::command("app.changePictureDialog").label(tl!("Change Picture…")).show(ui);
     }
     for (label, id) in [("Link…", "hyperlink"), ("Edit Alt Text…", "altText")] {

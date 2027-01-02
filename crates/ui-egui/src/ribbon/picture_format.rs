@@ -3,7 +3,7 @@ use super::galleries::{apply_line_answer, line_menu, shapes_gallery};
 use crate::{SlideApp, icons::Icon};
 use craft::behavior::{Selection, SelectionChange, keyed};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, GalleryMore, RibbonGroup, RibbonRow};
-use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu, SplitMenuEnablement};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
@@ -203,29 +203,47 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     arrange_group(app, row);
     row.group(RibbonGroup::new("picture.crop", tl!("Crop"), Icon::Crop.id().into()), |ui| {
-        let opener = Button::new(tl!("Crop"))
-            .icon(Icon::Crop.id())
-            .arrangement(Arrangement::Stacked)
-            .trailing_icon(DisclosureGlyph::menu_button())
-            .popup(PopupKind::Menu)
-            .show(ui);
-        Menu::new(tl!("Crop")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
-            MenuItem::heading(tl!("Crop to Shape")).show(ui);
-            if let Some(preset) = shapes_gallery(ui, cx) {
-                let _ = app.run("shape.change", json!({"preset": preset}));
-                cx.request_close();
-            }
-            Divider::horizontal().show(ui);
-            for (label, value) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-                if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": value, "top": value, "right": value, "bottom": value})))
+        // Crop mode takes one unlocked picture on the slide; the menu's other crops also take several, or one in a group.
+        let menu_available = ["picture.cropAspect", "picture.crop", "shape.change"].iter().any(|id| resolve(ui.ctx(), *id).enabled);
+        SplitButton::<()>::command(
+            "picture.cropMode",
+            SplitMenu::Body(Box::new(|ui, cx| {
+                MenuItem::command(CommandRef::with_params("picture.cropMode", json!({"on": true}))).label(tl!("Crop")).show(ui);
+                Menu::submenu_row(ui, tl!("Aspect Ratio"), |ui, _| {
+                    for ratio in ["1:1", "2:3", "3:4", "3:5", "4:5", "3:2", "4:3", "5:3", "5:4", "16:9", "16:10"] {
+                        MenuItem::command(CommandRef::with_params("picture.cropAspect", json!({"ratio":ratio}))).label(ratio).show(ui);
+                    }
+                });
+                for (label, mode) in [("Fill", "fill"), ("Fit", "fit")] {
+                    MenuItem::command(CommandRef::with_params("picture.cropFill", json!({"mode":mode}))).label(tl!(label)).show(ui);
+                }
+                MenuItem::heading(tl!("Crop to Shape")).show(ui);
+                if let Some(preset) = shapes_gallery(ui, cx) {
+                    let _ = app.run("shape.change", json!({"preset": preset}));
+                    cx.request_close();
+                }
+                Divider::horizontal().show(ui);
+                for (label, value) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
+                    if MenuItem::command(CommandRef::with_params(
+                        "picture.crop",
+                        json!({"left": value, "top": value, "right": value, "bottom": value}),
+                    ))
                     .label(tl!(label))
                     .show(ui)
                     .ran
-                {
-                    cx.request_close();
+                    {
+                        cx.request_close();
+                    }
                 }
-            }
-        });
+            })),
+        )
+        .label(tl!("Crop"))
+        .icon(Icon::Crop.id())
+        .menu_enablement(SplitMenuEnablement::Independent)
+        .body_menu_available(menu_available)
+        .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Crop"))]))
+        .arrangement(Arrangement::Stacked)
+        .show(ui);
     });
     size_group(app, row);
 }

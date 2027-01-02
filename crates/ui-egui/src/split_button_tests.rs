@@ -58,6 +58,109 @@ fn shape_format_group_main_groups_and_its_arrow_opens_the_group_menu() {
     }
 }
 
+/// Two selected pictures with Picture Format open.
+fn two_pictures() -> (Harness<'static, SlideApp>, [u64; 2]) {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let ids = [100.0, 400.0].map(|x| {
+        let r = s.execute("insert.picture", &json!({"name": "a.png", "data": data, "rect": [x, 100.0, 200.0, 100.0]})).unwrap();
+        r["id"].as_u64().unwrap()
+    });
+    s.execute("edit.select", &json!({"ids": ids})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Picture Format".into();
+    h.run_steps(3);
+    (h, ids)
+}
+
+fn crop_of(h: &Harness<'static, SlideApp>, id: u64) -> [f64; 4] {
+    match &h.state().session.active().unwrap().shape(ShapeId(id as u32)).unwrap().kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
+        _ => panic!("not a picture"),
+    }
+}
+
+/// Click the upper half of the stacked Crop button, its main part: the label below belongs to the arrow.
+fn click_crop(h: &mut Harness<'static, SlideApp>) {
+    let rect = h.get_by_role_and_label(Role::Button, "Crop").rect();
+    let pos = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.2);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// Where crop mode can't start (several pictures, a locked one, one in a group) Crop's main half does nothing, by
+/// pointer or by key, while its arrow still opens the menu, by pointer or by key.
+#[test]
+fn crop_options_open_where_crop_mode_is_unavailable() {
+    for case in ["several", "locked", "grouped"] {
+        let (mut h, ids) = two_pictures();
+        let s = &mut h.state_mut().session;
+        if case == "locked" {
+            s.execute("edit.select", &json!({"ids": [ids[0]]})).unwrap();
+            s.execute("shape.lock", &json!({"id": ids[0], "locked": true})).unwrap();
+        } else if case == "grouped" {
+            s.execute("arrange.group", &json!({"ids": ids})).unwrap();
+            s.execute("edit.select", &json!({"ids": [ids[0]]})).unwrap();
+        }
+        h.state_mut().ui.tab = "Picture Format".into();
+        h.run_steps(3);
+
+        click_crop(&mut h);
+        assert!(h.query_by_label("Aspect Ratio").is_none(), "{case}: a click on the main half opens no menu");
+        h.get_by_role_and_label(Role::Button, "Crop").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().session.tool.crop, None, "{case}: the main half starts no crop mode");
+        assert!(h.query_by_label("Aspect Ratio").is_none(), "{case}: Enter on the main half opens no menu");
+
+        click(&mut h, "Crop options");
+        assert!(h.query_by_label("Aspect Ratio").is_some(), "{case}: the arrow opens the menu");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label("Aspect Ratio").is_none(), "{case}: Escape closes the menu");
+
+        h.get_by_role_and_label(Role::Button, "Crop").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert!(h.query_by_label("Aspect Ratio").is_some(), "{case}: Down opens the menu");
+    }
+}
+
+/// Fill, run by key from the Crop menu, crops every selected picture; with one picture selected the main half starts
+/// crop mode.
+#[test]
+fn crop_menu_fills_several_pictures_and_its_main_half_crops_one() {
+    let (mut h, ids) = two_pictures();
+    h.state_mut().session.execute("picture.crop", &json!({"left": 0.5, "keepFrame": true})).unwrap();
+    h.run_steps(3);
+    let before = ids.map(|id| crop_of(&h, id));
+    h.get_by_role_and_label(Role::Button, "Crop").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Fill").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    for (id, before) in ids.into_iter().zip(before) {
+        assert_ne!(crop_of(&h, id), before, "picture {id} is cropped to fill its box");
+    }
+
+    h.state_mut().session.execute("edit.select", &json!({"ids": [ids[0]]})).unwrap();
+    h.run_steps(3);
+    click_crop(&mut h);
+    assert_eq!(h.state().session.tool.crop, Some(ShapeId(ids[0] as u32)));
+    assert!(h.query_by_label("Aspect Ratio").is_none(), "the main half opens no menu");
+}
+
 /// Build a Home harness whose presentation has `n` layouts total. New layouts are named
 /// `Layout 0..`; the returned name and id are the last one in the list.
 fn harness_with_layouts(n: usize) -> (Harness<'static, SlideApp>, String, LayoutId) {

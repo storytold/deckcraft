@@ -94,7 +94,7 @@ PowerPoint is taken out of the areas and charged once, as a discount.
 | Slides, layouts, sections, views | 10 | 82 | Checklist 90% breadth in both areas |
 | Masters, themes, backgrounds | 8 | 75 | Slide Master view, 8 themes; Notes/Handout masters rarely used |
 | Shapes, format, arrange | 14 | 75 | Presets, connectors, smart guides; Format Shape pane thinner |
-| Pictures: insert, crop, styles | 8 | 62 | Works from file; paste fails on Windows (#763); crop partial |
+| Pictures: insert, crop, styles | 8 | 62 | Works from file; paste fails on Windows (#763); interactive crop for non-tiled pictures, numeric offsets pending |
 | Tables | 5 | 78 | Styles, merge/split, grow-to-fit |
 | Charts: column, bar, line, pie with data | 6 | 58 | Chart Data dialog; elements partial |
 | Transitions and common animations | 8 | 76 | 48/48 transitions; effects cover ~85% of use; pane has no timeline |
@@ -182,7 +182,7 @@ Features row of the dimension table keeps ~62% until the next full re-measure). 
 | Tables | 5 | 97% | ~75% | 3–6 | Draw table depth, borders and cell effects depth | [parity-checklist.md](parity-checklist.md) |
 | Charts | 7 | 65% | ~45% | 12–20 | Data grid editing, chart elements, the `chartex` types (waterfall, funnel, treemap, sunburst, histogram, box) | [parity-checklist.md](parity-checklist.md) |
 | Diagram | 4 | 50% | ~35% | 8–14 | PowerPoint diagrams editable (read their data model), the data model on save, more layouts | [parity-checklist.md](parity-checklist.md) |
-| Pictures | 7 | 59% | ~45% | 12–20 | SVG, clipboard paste on Windows (#763), interactive crop handles/offsets, remove background depth, artistic-effect and correction depth | [file-format-parity.md](file-format-parity.md) |
+| Pictures | 7 | 59% | ~45% | 12–20 | SVG, clipboard paste on Windows (#763), numeric crop offsets, remove background depth, artistic-effect and correction depth | [file-format-parity.md](file-format-parity.md) |
 | Media | 4 | 62% | ~60% | 8–14 | WMA/WMV decode, offline closed captions (SRT/WebVTT), record audio/screen, 3-D models and stock content | [file-format-parity.md](file-format-parity.md) |
 | Transitions | 4 | 100% | ~80% | 4–8 | 3-D transitions approximated in 2-D | [animation-parity.md](animation-parity.md) |
 | Animations | 6 | 85% | ~65% | 10–16 | 64 of PowerPoint's ~150 effects | [animation-parity.md](animation-parity.md) |

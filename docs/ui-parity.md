@@ -133,7 +133,7 @@ round trips introduce floating-point noise.
 | Connector glue and rerouting | yes | yes |
 | Edit points on freeforms | yes | partial: Edit Shape ▸ Edit Points turns any shape into a freeform; drag vertices and their Bézier handles (hold Shift, Ctrl/Cmd or Alt/Option while dragging a handle for a smooth, straight or corner point), Ctrl/Cmd-click to add or delete, right-click a point for Smooth/Straight/Corner Point, Delete Point and Open/Close Path, or a segment for Straight/Curved Segment, Add Point, Delete Segment (grayed out on an open outline) and Open/Close Path |
 | Decorative Text adjust handles | yellow handles on transformed text | yes, one per adjust when the text has a warp; dragging sets that guide value |
-| Crop handles, crop to shape, aspect ratio | yes | partial |
+| Crop handles, crop to shape, aspect ratio | yes | Drag the frame handles, pan or scale the picture, or choose Crop to Shape, Aspect Ratio, Fill or Fit. Shift preserves frame proportions on corner drags. Alt/Option crops both sides. Tiled pictures have no interactive crop. |
 | Text caret, selection, double/triple click, drag-select | yes | yes |
 | Exact size/position, lock aspect | yes | yes — Size and Position dialog (height, width, rotation, scale %, lock aspect, position from the top-left), one undo step; ribbon spinners still resize one side at a time |
 | Drag the frame of a text box being edited to move it | yes | yes |
@@ -203,7 +203,7 @@ consistency is open (#73, #56).
 | Missing dialogs (Print, Insert Object and the rest of PowerPoint's ~60) | 4–8 |
 | Window chrome and system appearance (#41, #71) | 3–5 |
 | Arrange All (New Window is one extra window) | 2–3 |
-| Edit points UI, crop depth | 3–6 |
+| Edit points UI, numeric crop offsets | 3–6 |
 | Multiple windows | 3–5 |
 | A screenshot comparison pass on the most-used tabs | 2–4 |
 | **Total** | **~26–46** |

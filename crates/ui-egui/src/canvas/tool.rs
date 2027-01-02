@@ -109,7 +109,7 @@ impl<'a> EngineTool<'a> {
     fn transform_hit(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<Hit> {
         let space = cx.space()?;
         let st = self.app.session.active()?;
-        if self.app.session.tool.editing_points(st).is_some() {
+        if self.app.session.tool.cropping(st).is_some() || self.app.session.tool.editing_points(st).is_some() {
             return None;
         }
         let style = StyleCx::of_env(self.ctx, self.env);
@@ -349,7 +349,10 @@ impl CanvasTool for EngineTool<'_> {
             match (&session.tool.kind, &session.tool.hover) {
                 (ToolKind::Shape { .. } | ToolKind::Ink { .. }, _) => CursorIcon::Crosshair,
                 (ToolKind::TextBox, _) => CursorIcon::Text,
-                (_, Some(Hit::Resize { id, handle })) => resize_cursor(session, *id, *handle),
+                (_, Some(Hit::CropPan { .. })) => CursorIcon::Move,
+                (_, Some(Hit::Crop { id, handle } | Hit::CropImage { id, handle } | Hit::Resize { id, handle })) => {
+                    resize_cursor(session, *id, *handle)
+                }
                 (_, Some(Hit::Rotate { .. })) => CursorIcon::Alias,
                 (_, Some(Hit::TableColumn { .. })) => CursorIcon::ResizeColumn,
                 (_, Some(Hit::TableRow { .. })) => CursorIcon::ResizeRow,
