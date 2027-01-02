@@ -481,7 +481,7 @@ impl Session {
                 }
                 // Animation Painter applies on click.
                 if self.anim_painter.is_some() && !toggle {
-                    let _ = self.execute("animation.painterApply", &json!({"ids": [id]}));
+                    self.execute("animation.painterApply", &json!({"ids": [id]}))?;
                 }
             }
             None => {

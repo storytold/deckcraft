@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use deckcraft_model::ShapeId;
 use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TextBuild, animation_info};
 use serde_json::{Value, json};
 
@@ -18,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Animations", "Animation"],
             None,
             "{effect: fade|fly|zoom|wipe|appear|spin|pulse|fadeOut|lines|… (animation.list), class?: entrance|emphasis|exit|path, option?, path?: [[x,y],…] or OOXML string, closed?: bool, ids?} — replaces the shapes' animations. path (motion paths): points in slide points, as offsets from where the shape sits, or the OOXML path string (slide fractions) animation.get answers",
-            has_selection,
+            on_slide,
             set
         ),
         cmd!(
@@ -27,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Animations", "Advanced Animation"],
             None,
             "{effect, class?, option?, path?: [[x,y],…] or OOXML string, closed?: bool, start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, smoothStart?: number (0–1), smoothEnd?: number (0–1), bounceEnd?: number (0–1), ids?} → {count, path?}",
-            has_selection,
+            on_slide,
             add
         ),
         cmd!("animation.remove", "Remove Animation", ["Animation Pane"], None, "{index} | {ids? (all of the shapes' animations)}", has_slide, remove),
@@ -60,10 +61,28 @@ pub fn specs() -> Vec<CommandSpec> {
             painter_enabled,
             painter_pick
         ),
-        cmd!("animation.painterApply", "Apply Animation", [], Some("Alt+Shift+V"), "{ids?}", has_selection, painter_apply),
+        cmd!("animation.painterApply", "Apply Animation", [], Some("Alt+Shift+V"), "{ids?}", on_slide, painter_apply),
         cmd!(query "animation.list", "Animation Gallery", [], None, "{} → [{id, label, class, options}]", always, list),
         cmd!(query "animation.get", "Animations on Slide", [], None, "{slide?} → [animation]", has_slide, get),
     ]
+}
+
+/// A selection on a slide: the animations are the slide's, and a file leaves out one whose shape isn't there.
+fn on_slide(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.selection.target != crate::Target::Slides) {
+        return Err("only shapes on a slide can be animated: close the master view first".into());
+    }
+    has_selection(s)
+}
+
+/// [`targets`], all of them on the current slide (see [`on_slide`]).
+fn slide_targets(s: &Session, p: &Value, cmd: &str) -> Result<Vec<ShapeId>> {
+    let ids = targets(s, p)?;
+    let st = s.doc()?;
+    match ids.iter().find(|id| st.shape(**id).is_none()) {
+        Some(id) => Err(bad(cmd, format!("no shape {} on this slide", id.0))),
+        None => Ok(ids),
+    }
 }
 
 fn class_of(s: Option<&str>) -> Option<AnimClass> {
@@ -277,7 +296,7 @@ pub fn default_path(effect: &str, option: &str) -> String {
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = targets(s, p)?;
+    let ids = slide_targets(s, p, "animation.set")?;
     let a = build(p, slide_extent(s)?)?;
     s.edit(|doc, sel| {
         let sl = doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.set", "no slide"))?;
@@ -321,7 +340,7 @@ fn easing_fraction(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
 }
 
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = targets(s, p)?;
+    let ids = slide_targets(s, p, "animation.add")?;
     let a = Animation {
         smooth_start: easing_fraction(p, "smoothStart", "animation.add")?.unwrap_or_default(),
         smooth_end: easing_fraction(p, "smoothEnd", "animation.add")?.unwrap_or_default(),
@@ -529,14 +548,11 @@ fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let Some((painted, sticky)) = s.anim_painter.clone() else {
         return Err(bad("animation.painterApply", "pick animations with the Animation Painter first"));
     };
-    if !sticky {
-        s.anim_painter = None;
-    }
-    let ids = targets(s, p)?;
+    let ids = slide_targets(s, p, "animation.painterApply")?;
     if ids.is_empty() {
         return Err(bad("animation.painterApply", "no target shapes selected"));
     }
-    s.edit(|doc, sel| {
+    let applied = s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.painterApply", "no slide"))?);
         // As in PowerPoint, painting replaces the target's own animations (painting a shape onto
         // itself doesn't double them). A paragraph effect keeps its paragraph only if the target
@@ -556,7 +572,12 @@ fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(json!({"applied": added}))
-    })
+    })?;
+    // A refused target leaves the painter ready for the next shape.
+    if !sticky {
+        s.anim_painter = None;
+    }
+    Ok(applied)
 }
 
 #[cfg(test)]
@@ -886,5 +907,45 @@ mod tests {
             "path only fits a motion path"
         );
         assert!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().is_empty(), "a refused add left an animation behind");
+    }
+
+    /// The animations are the slide's, and a file leaves out one whose shape isn't on it: adding one to a shape of a
+    /// layout, a master or nothing is refused rather than lost on save.
+    #[test]
+    fn only_a_shape_on_the_slide_is_animated() {
+        let mut s = Session::with_new();
+        let id = shape(&mut s);
+        let effects = |s: &mut Session| s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len();
+        s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
+        s.execute("animation.painter", &json!({"id": id})).unwrap();
+        let commands = ["animation.set", "animation.add", "animation.painterApply"];
+        for command in commands {
+            s.execute(command, &json!({"effect": "fade", "ids": [id, 999_999]})).unwrap_err();
+        }
+        for view in ["view.slideMaster", "view.notesMaster", "view.handoutMaster"] {
+            s.execute(view, &json!({})).unwrap();
+            let on_master = shape(&mut s);
+            for command in commands {
+                let why = s.execute(command, &json!({"effect": "fade", "ids": [on_master]})).unwrap_err().to_string();
+                assert!(why.contains("master view"), "{view} {command}: {why}");
+            }
+            let press = crate::tools::PointerEvent {
+                kind: crate::tools::PointerKind::Down,
+                x: 110.0,
+                y: 410.0,
+                mods: Default::default(),
+                tol: 1.0,
+                pressure: None,
+            };
+            let why = s.pointer(press).unwrap_err().to_string();
+            assert!(why.contains("master view"), "{view}, a click with the painter: {why}");
+        }
+        s.execute("view.closeMaster", &json!({})).unwrap();
+        assert_eq!(effects(&mut s), 1);
+        // the refusals above left the painter armed
+        s.execute("animation.painterApply", &json!({"ids": [id]})).unwrap();
+        assert!(s.anim_painter.is_none());
+        s.execute("animation.set", &json!({"effect": "zoom", "ids": [id]})).unwrap();
+        assert_eq!(effects(&mut s), 1);
     }
 }
