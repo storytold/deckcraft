@@ -144,6 +144,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-10-25 | Animations: Dissolve In and Out show the shape through noise instead of fading. The pattern is fixed in slide space (about 2 x 1.4 pt blobs, the same at any resolution), what has shown never goes again, and the share shown follows PowerPoint's S over the whole duration, all measured on PowerPoint for Mac's video export at 1080p and 4K |
 | 2026-12-26 | **DeckCraft `v0.21.0` shipped** (release commit `fc21937d` from `main` `8569e20b`, 56 assets; `Cargo.toml` synced separately). Key highlights: German, French, and Spanish UI via `craft-i18n` (#1488, #2106, #2759); shared `craft-ui` port (#2449) and separate macOS Preferences window (#2442); `craft-pptx` reader/writer delegation (#2276); split Intel and Apple silicon macOS builds with bundled `deckcraft-cli` and strict DMG signing (#2931, #2932, #2933, #3067, #175); Flatpak sandbox hardening (#3164); macOS Touch Bar crash fix (#2881); `SECURITY.md` private vulnerability reporting (#3176); lower-resolution PDF export (#2904); FLAC→WAV export in PPTX (#2946); Diagram layout previews (#2935); and non-blocking Open/Insert Picture dialogs (#2120). Note on `#1232`: the `Crop` button and preset menu (`Crop to Shape`, `10%`, `20%`, `Reset`) are visible on the ribbon, while interactive canvas crop handles and numeric crop offsets remain open. |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
@@ -360,6 +361,7 @@ unmerged dependency revision is pinned here.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-10-25 | trivial | Progress log: Dissolve In and Out as a noise mask. Scores and milestone names unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: collapsed stacked headers, synced checklist to 197 features / `84%` breadth (`P2 56%`), removed closed `#60`/`#70`/`#74`/EMF+ gaps, replaced `#1414` with `#763`, clarified `#1232`, recorded `v0.21.0` shipped highlights, aligned `Diagram`/`Decorative Text` naming |
 | 2026-12-06 | trivial | Legacy Intel Mac startup uses shared craft-gpu configuration (#2146), retaining validation on Apple silicon under Rosetta; parity scores unchanged |
 | 2026-11-30 | trivial | Transition-preview Reading View repaint regression and upstream merge; no behavior or parity-score change (#1735) |

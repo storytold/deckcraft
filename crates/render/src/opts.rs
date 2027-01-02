@@ -13,6 +13,8 @@ pub struct ShapeState {
     pub clip: Option<[f64; 4]>,
     /// Colour override for emphasis effects (fill).
     pub tint: Option<Rgba>,
+    /// Dissolve effects: the share (0..1) of the shape that shows, through noise fixed in slide space.
+    pub dissolve: Option<f64>,
     /// Fraction by which to reduce the saturation of the text colours.
     pub text_desaturation: f64,
     /// Per-paragraph states of by-paragraph text builds (paragraph index, state).
@@ -29,6 +31,7 @@ impl Default for ShapeState {
             rotate: 0.0,
             clip: None,
             tint: None,
+            dissolve: None,
             text_desaturation: 0.0,
             paras: vec![],
         }
@@ -45,6 +48,7 @@ impl From<deckcraft_anim::AnimState> for ShapeState {
             rotate: state.rotate,
             clip: state.clip,
             tint: state.tint,
+            dissolve: state.dissolve,
             text_desaturation: state.text_desaturation,
             paras: Vec::new(),
         }
@@ -71,7 +75,7 @@ impl From<deckcraft_anim::AnimState> for ParaState {
     fn from(state: deckcraft_anim::AnimState) -> Self {
         ParaState {
             visible: state.visible,
-            opacity: state.opacity,
+            opacity: state.fade_opacity(),
             offset: Vec2::new(state.offset_x, state.offset_y),
             text_desaturation: state.text_desaturation,
         }

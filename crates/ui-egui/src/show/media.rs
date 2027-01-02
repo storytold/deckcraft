@@ -222,7 +222,7 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
         })
         .collect();
     let hidden = current_hidden(show, doc, i);
-    let visible: Vec<bool> = shapes.iter().zip(&states).map(|(s, a)| a.visible && a.opacity > 0.0 && !hidden.contains(&s.id)).collect();
+    let visible: Vec<bool> = shapes.iter().zip(&states).map(|(s, a)| a.is_shown() && !hidden.contains(&s.id)).collect();
     let mut under = Under { shapes: hits, visible, pick: None };
     let shown = |id: ShapeId| under.visible(id);
     // A hyperlink in text applies when its shape is the one on top.

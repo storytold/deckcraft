@@ -516,7 +516,7 @@ fn prepare_transition(
     {
         let hidden = |id| {
             let state = state_for(tl, id, 0, 0.0, &[], &[]);
-            !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
+            !state.visible || state.opacity <= 0.0 || state.dissolve.is_some_and(|d| d <= 0.0) || frame.hidden.contains(&id)
         };
         let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
         let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
