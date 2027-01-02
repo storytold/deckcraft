@@ -121,12 +121,15 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // A catalog can be present in a local build that cannot draw Korean.
     let mut expected = vec!["en", "de"];
     for code in ["fr", "es"] {
         if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
             expected.push(code);
         }
+    }
+    if has_hangul() && CRAFT_I18N.iter().any(|(code, ..)| *code == "ko") {
+        expected.push("ko");
     }
     assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
@@ -411,4 +414,57 @@ fn a_long_field_label_is_not_clipped() {
     assert!(label.width() > 125.0 || label.height() > 25.0, "the label shows its whole text, wider or on two lines: {label:?}");
     let field = h.get_by_role_and_label(Role::TextInput, text).rect();
     assert!(field.width() > 150.0, "the field keeps its width: {field:?}");
+}
+
+/// The current pin can predate the Korean catalog. An English-only build and a build
+/// without the Hangul face must both skip Korean, including when following the OS.
+#[test]
+fn korean_needs_the_app_catalog_and_a_hangul_face() {
+    let ready = CRAFT_I18N.iter().any(|(code, ..)| *code == "ko") && has_hangul();
+    let korean = Lang::from_code("KO");
+    assert_eq!(korean.is_some(), ready);
+    assert_eq!(Lang::all().any(|l| l.code() == "ko"), ready);
+    assert_eq!(normalize_pref(" ko "), korean.map(Lang::code));
+    for tag in ["ko", "ko-KR", "ko_KR.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), korean, "{tag}");
+    }
+    assert_eq!(first_supported(["ko-KR", "en"]), Some(korean.unwrap_or(Lang::EN)));
+    if let Some(lang) = korean {
+        assert_eq!(lang.name(), "한국어");
+        for key in ["Insert", "New\nSlide", "Slide {n} of {total}"] {
+            assert_ne!(tr(lang, key), key, "{key:?}");
+        }
+        assert_eq!(tr(lang, "A future ribbon item"), "A future ribbon item");
+    }
+}
+
+/// The UI uses Korean and the same command ids as before. Exercise the switch even
+/// when building against a revision without the new catalog.
+#[test]
+fn korean_switch_preserves_tab_ids_and_the_saved_preference() {
+    let ko = use_fixture(
+        "ko",
+        concat!(
+            "@id\tlanguage.name\t한국어\n\tInsert\t삽입\n\tNew\\nSlide\t새\\n슬라이드\n",
+            "\tSlide {n} of {total}\t슬라이드 {n}/{total}\n@plural\t{n} slide|{n} slides\t슬라이드 {n}장\n",
+        ),
+    );
+    for n in [0, 1, 2, 11] {
+        assert_eq!(ko.i18n().trn(ko.lang, n, "{n} slide", "{n} slides"), format!("슬라이드 {n}장"));
+    }
+    assert_eq!(tr(ko, "New\nSlide"), "새\n슬라이드");
+    assert_eq!(fmt(tr(ko, "Slide {n} of {total}"), &[("n", "2"), ("total", "3")]), "슬라이드 2/3");
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(3);
+    h.state_mut().run("app.language", json!({"language": "ko"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "Insert").is_none());
+    h.get_by_role_and_label(Role::Tab, "삽입").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tab, "Insert");
+    let saved: UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    assert_eq!(saved.language, "ko");
+    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Insert");
 }
