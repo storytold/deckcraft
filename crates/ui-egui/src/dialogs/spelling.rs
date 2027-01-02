@@ -1,8 +1,11 @@
 //! Document spelling review and exact-location edits through engine commands.
 
+use std::sync::Arc;
+
 use craft::text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem, SpellingScope};
 use craft::ui::dialog::{DialogHost, DialogId};
 use craft::ui::runtime::env::{Label, Word, WordTemplate, Words};
+use deckcraft_model::Presentation;
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -13,7 +16,8 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, _p
     let (items, locations) = items(app, &[]);
     let info = app.run("review.dictionary", json!({}))?;
     let dialog = CheckSpellingDialog::new(items).scope(SpellingScope::Document).note(dictionary_line(&info, &app.host.words())).modeless();
-    app.dialogs.spelling = Some(SpellingRun { locations });
+    let checked = checked(app, &[]);
+    app.dialogs.spelling = Some(SpellingRun { locations: Arc::new(locations), checked });
     reveal(app, dialog.current());
     Ok(Some(host.open(dialog)))
 }
@@ -33,8 +37,14 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) ->
 pub(crate) fn refresh(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, acted: bool) {
     let Some(dialog) = host.get_mut::<CheckSpellingDialog>() else { return };
     let ignored = dialog.ignored().to_vec();
+    // This runs every frame and the check reads the whole deck, so it runs again only after an
+    // action or when what it depends on changed; a change of selection (Go to) does not count.
+    let now = checked(app, &ignored);
+    if !acted && app.dialogs.spelling.as_ref().is_some_and(|run| run.checked == now) {
+        return;
+    }
     let (items, locations) = items(app, &ignored);
-    app.dialogs.spelling = Some(SpellingRun { locations });
+    app.dialogs.spelling = Some(SpellingRun { locations: Arc::new(locations), checked: now });
     if dialog.items() != items.as_slice() {
         dialog.set_items(items);
     }
@@ -47,7 +57,30 @@ pub(crate) fn refresh(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost,
 #[derive(Default)]
 pub(crate) struct SpellingRun {
     /// The engine's paragraph, character offset, slide and optional shape/cell for each item.
-    pub(crate) locations: Vec<Value>,
+    pub(crate) locations: Arc<Vec<Value>>,
+    /// What those findings were computed from.
+    pub(crate) checked: Option<Checked>,
+}
+
+/// What a check reads. It holds the document itself, so an edit (which always makes a new one) is
+/// told from a change of selection, and a freed document's address can never be mistaken for a new
+/// one.
+pub(crate) struct Checked {
+    uid: u64,
+    doc: Arc<Presentation>,
+    ignored: Vec<String>,
+    user: u64,
+}
+
+impl PartialEq for Checked {
+    fn eq(&self, other: &Self) -> bool {
+        self.uid == other.uid && Arc::ptr_eq(&self.doc, &other.doc) && self.ignored == other.ignored && self.user == other.user
+    }
+}
+
+fn checked(app: &SlideApp, ignored: &[String]) -> Option<Checked> {
+    let st = app.session.active()?;
+    Some(Checked { uid: st.uid, doc: st.doc.clone(), ignored: ignored.to_vec(), user: deckcraft_engine::spell::user_generation() })
 }
 
 fn items(app: &mut SlideApp, ignored: &[String]) -> (Vec<SpellingItem>, Vec<Value>) {

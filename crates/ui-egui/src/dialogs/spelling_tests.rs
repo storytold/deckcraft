@@ -1,6 +1,8 @@
 //! The Spelling dialog with a dictionary: suggestions change the word, Ignore All hides it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -56,6 +58,77 @@ fn spelling_dialog_changes_and_ignores_words() {
     super::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
     h.run_steps(3);
     assert!(super::open_keys(&h.ctx).is_empty());
+}
+
+/// The Spelling dialog is refreshed every frame and the check reads the whole deck, so it keeps
+/// its findings until the deck, the ignored words or the user dictionary change.
+#[test]
+fn spelling_dialog_checks_again_only_when_something_changed() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut session = Session::with_new();
+    install_plan_dictionary("3\nthe\nplan\nour\n");
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna for teh plan"})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
+    h.run_steps(3);
+    let first = findings(&h);
+    assert!(words(&first).contains(&"plna"));
+    h.run_steps(5);
+    assert!(Arc::ptr_eq(&first, &findings(&h)), "an unchanged deck is not checked again");
+    // Go to: the slide and the selection change, not the text.
+    let shape = first[0]["shape"].clone();
+    h.state_mut().session.execute("slide.go", &json!({"index": 0})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+    h.run_steps(3);
+    assert!(Arc::ptr_eq(&first, &findings(&h)), "a change of selection is not checked again");
+    h.state_mut().session.execute("review.spellingChange", &json!({"shape": shape, "para": 0, "start": 4, "word": "plna", "to": "plan"})).unwrap();
+    h.run_steps(3);
+    assert!(!Arc::ptr_eq(&first, &findings(&h)), "an edit is checked again");
+    let first = findings(&h);
+    let labels = h.state().host.words().set::<craft::text::ui::spelling::CheckSpellingWords>();
+    h.get_by_label(labels.ignore_all.as_str()).click();
+    h.run_steps(3);
+    assert!(!Arc::ptr_eq(&first, &findings(&h)), "an ignored word is checked again");
+    // A dictionary installed while the dialog is open: "plan" is no longer in it.
+    let first = findings(&h);
+    assert!(!words(&first).contains(&"plan"));
+    install_plan_dictionary("3\nthe\nour\nfor\n");
+    h.run_steps(3);
+    assert!(!Arc::ptr_eq(&first, &findings(&h)), "an installed dictionary is checked against again");
+    assert!(words(&findings(&h)).contains(&"plan"), "the new dictionary's verdict shows");
+}
+
+/// The cache is keyed by the document: switching to another one, with the same ignored words,
+/// checks that one.
+#[test]
+fn spelling_dialog_checks_another_document() {
+    let _gpu = crate::gpu_lock::gpu_lock();
+    install_plan_dictionary("3\nthe\nplan\nour\n");
+    let mut session = Session::with_new();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our plna"})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1100.0, 700.0)), |_| {});
+    h.state_mut().open_dialog("spelling", json!({}));
+    h.run_steps(3);
+    assert_eq!(words(&findings(&h)), ["plna"]);
+    let uid = h.state().session.active().unwrap().uid;
+    h.state_mut().session.execute("file.new", &json!({})).unwrap();
+    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Our teh"})).unwrap();
+    assert_ne!(h.state().session.active().unwrap().uid, uid, "a second document is active");
+    h.run_steps(3);
+    assert_eq!(words(&findings(&h)), ["teh"]);
+}
+
+fn install_plan_dictionary(dic: &str) {
+    let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\n";
+    deckcraft_engine::spell::install("en-US", deckcraft_engine::spell::Dictionary::parse(aff.as_bytes(), dic.as_bytes()));
+}
+
+fn findings(h: &Harness<'_, SlideApp>) -> Arc<Vec<serde_json::Value>> {
+    h.state().dialogs.spelling.as_ref().unwrap().locations.clone()
+}
+
+fn words(findings: &[serde_json::Value]) -> Vec<&str> {
+    findings.iter().filter_map(|i| i["word"].as_str()).collect()
 }
 
 /// Misspelt words on the slide get squiggles from the background check; not the word being
