@@ -10,9 +10,14 @@ const HIDDEN_WAKE_CAP_SECS: f64 = 0.1;
 /// the slides: the presenter window would open on the same screen, and whichever of the two
 /// windows ends up behind the other stalls the show (the compositor stops pacing a hidden
 /// window). Hosts that can't count displays keep Presenter View.
-pub(crate) fn second_display(ctx: &egui::Context) -> bool {
-    let n = WindowHost::of(ctx).monitors().len();
-    n == 0 || n >= 2
+pub(crate) fn second_display(app: &SlideApp, ctx: &egui::Context) -> bool {
+    // A projector may have been connected or removed since the desktop host was installed.
+    // Two outputs at the same origin mirror the same desktop and cannot separate notes from slides.
+    let origins = match &app.display_origins {
+        Some(read) => read(),
+        None => WindowHost::of(ctx).monitors().iter().map(|m| m.pos_px).collect(),
+    };
+    origins.first().is_none_or(|first| origins.iter().any(|origin| origin != first))
 }
 
 impl SlideApp {
