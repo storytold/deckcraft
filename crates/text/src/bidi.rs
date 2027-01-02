@@ -27,12 +27,7 @@ pub(crate) fn levels(text: &str, chars: &[char], rtl: bool) -> Vec<u8> {
     text.char_indices().map(|(b, _)| info.levels.get(b).map(|l| l.number()).unwrap_or(base)).collect()
 }
 
-/// Is `lang` (BCP 47) a language written right to left? Its runs resolve neutral characters and
-/// digits the right-to-left way (see [`levels_lang`]).
-pub(crate) fn is_rtl_lang(lang: &str) -> bool {
-    let primary = lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
-    matches!(primary.as_str(), "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ji" | "ps" | "sd" | "ug" | "dv" | "syr" | "ckb" | "arc")
-}
+pub(crate) use deckcraft_model::bidi::is_rtl_lang;
 
 /// How a character resolves before levels are assigned.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
