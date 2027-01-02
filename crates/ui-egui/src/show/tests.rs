@@ -743,8 +743,69 @@ fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::
             next: QueueOptions { lanes: 0, ..Default::default() },
             backdrops: QueueOptions { lanes: 0, ..Default::default() },
             previews: QueueOptions { lanes: 0, ..Default::default() },
+            morphs: QueueOptions { lanes: 0, ..Default::default() },
         },
     );
+}
+
+/// The shortest Morph `transition.set` takes (50 ms) has fewer frames than a lane renders ahead.
+#[test]
+fn a_short_morph_plays_on_worker_lanes() {
+    use craft::host::queue::QueueOptions;
+
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({"title": "Second"})).unwrap();
+    s.execute("transition.set", &json!({"kind": "morph", "index": 1, "duration": 50})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let h = harness(s, Services::default());
+    let ctx = &h.ctx;
+    let mut show = Show::new(&doc, 0, false, false);
+    let inline = || QueueOptions { lanes: 0, ..Default::default() };
+    let morphs = QueueOptions { lanes: 1, ..ShowFrameOptions::default().morphs };
+    show.frames.initialize(ctx, &h.state().host, ShowFrameOptions { next: inline(), backdrops: inline(), previews: inline(), morphs });
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 1.0));
+    for pass in 0..8 {
+        let _ = prepare(&mut show, &doc, &media, ctx, 1.0 + pass as f64 * 0.02, &[], room);
+    }
+    assert_eq!(show.frames.shown_slide(), Some(1));
+}
+
+/// A Morph rendered ahead starts its own clock once frames are ready: the visible pass must not
+/// start it first, and the entrance after the Morph stays deferred until then.
+#[test]
+fn a_visible_pass_leaves_the_clock_of_a_morph_rendered_ahead() {
+    use craft::host::queue::QueueOptions;
+
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({"title": "Second"})).unwrap();
+    s.execute("transition.set", &json!({"kind": "morph", "index": 1, "duration": 1000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let h = harness(s, Services::default());
+    let ctx = &h.ctx;
+    let mut show = Show::new(&doc, 0, false, false);
+    let inline = || QueueOptions { lanes: 0, ..Default::default() };
+    let morphs = QueueOptions { lanes: 1, ..ShowFrameOptions::default().morphs };
+    show.frames.initialize(ctx, &h.state().host, ShowFrameOptions { next: inline(), backdrops: inline(), previews: inline(), morphs });
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 1.0));
+    let _ = prepare(&mut show, &doc, &media, ctx, 1.0, &[], room);
+
+    show.observe_visible_frame(2.0, web_time::Instant::now());
+    let trans = show.trans.as_ref().unwrap();
+    assert!(trans.primed && trans.clock.is_none(), "the Morph waits for its frames");
+    // Well past the longest wait, the Morph starts whether or not its frames are ready.
+    let _ = prepare(&mut show, &doc, &media, ctx, 2.0, &[], room);
+    assert_eq!(show.trans.as_ref().unwrap().clock, Some(2.0));
+    // Once it has run its course it is cleared, with the frames rendered ahead for it.
+    let _ = prepare(&mut show, &doc, &media, ctx, 4.0, &[], room);
+    assert!(show.trans.is_none() && !show.frames.morph_starts_clock());
 }
 
 /// A glowing layout is expensive to render; reusing its backdrop must preserve the animation's pixels.
