@@ -83,6 +83,36 @@ fn save(s: &mut Session, format: &str) -> Vec<u8> {
 }
 
 #[test]
+fn refusing_edits_to_a_verbatim_chart_preserves_its_data_and_related_parts() {
+    let bytes = source();
+    let original = deckcraft_pptx::import(&bytes).expect("import");
+    let p = deckcraft_pptx::import_with_chart_budget(&bytes, 0).expect("limited import");
+    let id = p.slides[0].shapes[0].id;
+    let mut s = Session::new();
+    deckcraft_engine::cmd::file::add_opened(&mut s, "owned.pptx", None, p);
+
+    // An editable target first must not be changed before the second target refuses the edit.
+    let other = s.execute("insert.chart", &json!({"type": "column"})).expect("insert");
+    s.execute("selection.select", &json!({"ids": [other["id"], id]})).expect("select");
+    let before = s.doc().expect("doc").doc.clone();
+    for (cmd, params) in [
+        ("chart.options", json!({"title": "Updated"})),
+        ("chart.data", json!({"series": [{"name": "Replacement", "values": [42]}]})),
+        ("chart.type", json!({"type": "line"})),
+        ("format.color", json!({"color": "#123456"})),
+    ] {
+        let err = s.execute(cmd, &params).expect_err(cmd);
+        assert!(err.to_string().contains("read-only"), "{cmd}: {err}");
+        assert_eq!(s.doc().expect("doc").doc.slides[0].shapes, before.slides[0].shapes, "{cmd}");
+    }
+
+    s = open(&save(&mut s, "deckcraft"), "owned.deckcraft");
+    let back = deckcraft_pptx::import(&save(&mut s, "pptx")).expect("reopen");
+    assert_eq!(chart(&back).series, chart(&original).series);
+    assert_eq!(chart(&back).kept, chart(&original).kept);
+}
+
+#[test]
 fn pptx_native_edit_save_reopen_keeps_chart_parts() {
     let mut s = open(&source(), "owned.pptx");
     let kept = chart(&s.doc().expect("doc").doc).kept.clone();

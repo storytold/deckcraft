@@ -1,6 +1,6 @@
 use super::{
     Arc, Caps, ColorRef, ColorTransform, Fill, Result, RunProps, SchemeSlot, Session, Shape, ShapeId, ShapeKind, Strike, Value, bad, bool_or,
-    bool_param, color_param, current_run, ed, edit_shapes, f64_param, format_run, format_run_levels, json, ok, on_param, resolve, str_param,
+    bool_param, color_param, current_run, ed, f64_param, format_run, format_run_levels, json, ok, on_param, resolve, str_param,
 };
 
 pub(super) fn bold(s: &mut Session, p: &Value) -> Result<Value> {
@@ -143,12 +143,10 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
         let only_charts = charts.len() == st.selection.shapes.len();
         if !charts.is_empty() {
             let tc = c.clone();
-            edit_shapes(s, &json!({"ids": charts}), "format.color", |sh| {
-                if let ShapeKind::Chart(ch) = &mut sh.kind {
-                    ch.text_color = Some(tc.clone());
-                    ch.legend_entries.iter_mut().for_each(|e| e.color = None);
-                    ch.raw = None;
-                }
+            crate::cmd::insert::with_chart(s, &json!({"ids": charts}), "format.color", |ch| {
+                ch.text_color = Some(tc.clone());
+                ch.legend_entries.iter_mut().for_each(|e| e.color = None);
+                ch.raw = None;
                 Ok(())
             })?;
             if only_charts {
