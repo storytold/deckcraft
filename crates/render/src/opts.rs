@@ -11,6 +11,8 @@ pub struct ShapeState {
     pub rotate: f64,
     /// Reveal clip in shape-local unit space (0..1): l, t, r, b.
     pub clip: Option<[f64; 4]>,
+    /// Soft edged reveal over the shape's visual bounds (Box, Circle, Diamond, Plus, Wipe, Split).
+    pub reveal: Option<deckcraft_anim::Reveal>,
     /// Colour override for emphasis effects (fill).
     pub tint: Option<Rgba>,
     /// Fraction by which to reduce the saturation of the text colours.
@@ -28,6 +30,7 @@ impl Default for ShapeState {
             scale: (1.0, 1.0),
             rotate: 0.0,
             clip: None,
+            reveal: None,
             tint: None,
             text_desaturation: 0.0,
             paras: vec![],
@@ -44,6 +47,7 @@ impl From<deckcraft_anim::AnimState> for ShapeState {
             scale: (state.scale_x, state.scale_y),
             rotate: state.rotate,
             clip: state.clip,
+            reveal: state.reveal,
             tint: state.tint,
             text_desaturation: state.text_desaturation,
             paras: Vec::new(),
@@ -58,12 +62,14 @@ pub struct ParaState {
     pub opacity: f64,
     /// Translation in shape-local points.
     pub offset: Vec2,
+    /// Soft edged reveal over the paragraph's own text (Box, Circle, Diamond, Plus, Wipe, Split).
+    pub reveal: Option<deckcraft_anim::Reveal>,
     pub text_desaturation: f64,
 }
 
 impl Default for ParaState {
     fn default() -> Self {
-        ParaState { visible: true, opacity: 1.0, offset: Vec2::ZERO, text_desaturation: 0.0 }
+        ParaState { visible: true, opacity: 1.0, offset: Vec2::ZERO, reveal: None, text_desaturation: 0.0 }
     }
 }
 
@@ -73,6 +79,7 @@ impl From<deckcraft_anim::AnimState> for ParaState {
             visible: state.visible,
             opacity: state.opacity,
             offset: Vec2::new(state.offset_x, state.offset_y),
+            reveal: state.reveal,
             text_desaturation: state.text_desaturation,
         }
     }

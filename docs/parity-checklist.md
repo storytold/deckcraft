@@ -249,6 +249,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-26 | minor | DeckCraft `v0.21.0` & PowerPoint `16.118` refresh: added EN/DE/FR/ES UI row, standalone EMF/WMF (`P`), MOV export (`M`), offline closed captions (`M`), Reading Order Pane (`M`), numeric crop offsets (`M`); reconciled `Handout and Notes masters` (`D`), `Print`/`Equations`/`Remove background` (`P`); renamed `SmartArt`/`WordArt` display labels to `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated transparency note |
+| 2026-11-03 | trivial | Clip-style entrance effects (Box, Circle, Diamond, Plus, Wipe, Split) reveal through a soft edge; Entrance, emphasis, exit effects row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |
