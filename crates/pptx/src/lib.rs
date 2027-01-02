@@ -536,16 +536,24 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         if need_ole && has_unpreviewed_ole_shapes(&slide_arc.shapes) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
+        // The media timing is applied before the Cameo marks: a recorded Cameo is a media
+        // shape that the marks turn into a picture, and its timing values (the rewind of
+        // `fill="remove"`, the narration) belong to the clip the marks copy into playback.
+        let timing = se.child(craft_xml::Local("timing"));
+        if let Some(timing) = timing
+            && need_media
+            && let Some(slide_arc) = pres.slides.get_mut(i)
+            && has_media_shapes(&slide_arc.shapes)
+        {
+            apply_media_timing(timing, &mut std::sync::Arc::make_mut(slide_arc).shapes);
+        }
         apply_cameo_marks(&mut pkg, &target, &se, pres, i);
         let laser = read_slide_laser(&sb);
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         if let Some(trace) = laser {
             std::sync::Arc::make_mut(slide_arc).laser = Some(trace);
         }
-        let Some(timing) = se.child(craft_xml::Local("timing")) else { continue };
-        if need_media && has_media_shapes(&slide_arc.shapes) {
-            apply_media_timing(timing, &mut std::sync::Arc::make_mut(slide_arc).shapes);
-        }
+        let Some(timing) = timing else { continue };
         if need_builds {
             let mut info = SlideTimingInfo::default();
             collect_timing_offsets(timing, 0, &mut info.offsets, 0);

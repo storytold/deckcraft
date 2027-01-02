@@ -199,6 +199,8 @@ impl SlideApp {
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
             injected_active: false,
+            injected_command_fired: false,
+            injected_camera_request: false,
             next_show_from_control: false,
             queued_start_error: None,
             eyedropper: None,
@@ -401,6 +403,11 @@ impl SlideApp {
 
     fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.injected_active = !WindowHost::of(ctx).injected_idle();
+        // Injected input queues a command the runtime may fire in a later pass, after the
+        // input has gone idle: the command keeps that provenance.
+        if self.injected_active {
+            self.injected_command_fired = true;
+        }
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;
@@ -467,7 +474,10 @@ impl SlideApp {
     /// Apply a `cameo.preview` request from the engine to the live camera host.
     pub(crate) fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
         let on = on.unwrap_or_else(|| !self.camera.preview_on());
-        if on && self.injected_active {
+        // A camera request from an injected command must not start the camera: the request
+        // arrives after the injected input has gone idle, so the provenance is kept with it.
+        let injected = std::mem::take(&mut self.injected_camera_request);
+        if on && (self.injected_active || injected) {
             return;
         }
         if on && let Some(device) = device {

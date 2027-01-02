@@ -248,6 +248,11 @@ pub struct SlideApp {
     show_instance: u64,
     /// Whether the current frame is processing synthetic/injected window input.
     pub(crate) injected_active: bool,
+    /// A command fired from injected input, which the runtime may hand over in a later frame:
+    /// a camera request it produces must not start the camera.
+    pub(crate) injected_command_fired: bool,
+    /// A camera request that came from an injected command: the camera must not start for it.
+    pub(crate) injected_camera_request: bool,
     /// A control-channel command queued a show start; the next StartShow request takes that
     /// provenance so the show cannot open the local camera or microphone without a local action.
     pub(crate) next_show_from_control: bool,

@@ -30,6 +30,9 @@ pub struct Renderer {
     morphs: morph_path::Cache,
     /// Whether we are currently drawing an outer-shadow silhouette pass for an ancestor group.
     in_shadow_pass: bool,
+    /// The outer shadow's linear map in slide space, while a shadow silhouette is drawn: the
+    /// shadow's scale and skew also move a child's animated offset, as PowerPoint draws it.
+    shadow_offset_linear: Option<Affine>,
     /// Cumulative shape traversal counter to prevent nested group amplification DoS.
     render_work: usize,
     /// Visits spent on outer-shadow silhouette passes, kept apart so they cannot use up the budget
@@ -52,6 +55,7 @@ impl Default for Renderer {
             group_fill: None,
             morphs: morph_path::Cache::default(),
             in_shadow_pass: false,
+            shadow_offset_linear: None,
             render_work: 0,
             shadow_work: 0,
             skip: None,
@@ -173,6 +177,7 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
+        self.shadow_offset_linear = None;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
@@ -189,6 +194,7 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
+        self.shadow_offset_linear = None;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, slide));
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
@@ -224,6 +230,7 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
+        self.shadow_offset_linear = None;
         let mut old_opts = opts.without_ink_cutoff();
         old_opts.ink_until_ms = opts.outgoing_ink_until_ms;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
@@ -275,6 +282,7 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
+        self.shadow_offset_linear = None;
         let (w, h) = output_size(pres, opts);
         let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
         let view = Affine::translate((opts.offset.0, opts.offset.1)) * Affine::scale(opts.scale);
@@ -442,11 +450,16 @@ impl Renderer {
                 * Affine::scale_non_uniform(st.scale.0, st.scale.1)
                 * Affine::translate(-c.to_vec2());
             let view = Affine::translate((f.opts.offset.0, f.opts.offset.1)) * Affine::scale(f.opts.scale);
-            if self.in_shadow_pass {
-                m = parent * view * Affine::translate(st.offset) * view.inverse() * x.affine() * around;
-            } else {
-                m = view * Affine::translate(st.offset) * view.inverse() * parent * x.affine() * around;
-            }
+            // A shadow silhouette is drawn with the shadow's scale and skew, so the child's
+            // animated offset moves with them, as PowerPoint draws it.
+            let offset = match self.shadow_offset_linear {
+                Some(linear) => {
+                    let moved = linear * Point::new(st.offset.x, st.offset.y);
+                    Vec2::new(moved.x, moved.y)
+                }
+                None => st.offset,
+            };
+            m = view * Affine::translate(offset) * view.inverse() * parent * x.affine() * around;
         }
         if let Some(a) = camera_turn(rctx, s, x.w, x.h) {
             m *= a;
@@ -487,10 +500,17 @@ impl Renderer {
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sh.blur / 3.0 * k)));
                         self.in_shadow_pass = true;
+                        // The shadow's linear map in slide space: the offset of a child in the
+                        // silhouette is scaled and skewed with the shadow, as PowerPoint draws it.
+                        let view = Affine::translate((f.opts.offset.0, f.opts.offset.1)) * Affine::scale(f.opts.scale);
+                        let linear = linear_part(view.inverse() * shift * view);
+                        let outer = self.shadow_offset_linear.replace(linear);
                         for ch in children {
                             self.shape(ctx, f, rctx, ch, shift * gm, depth + 1);
                         }
+                        self.shadow_offset_linear = outer;
                         self.in_shadow_pass = false;
+        self.shadow_offset_linear = None;
                         ctx.set_transform(Affine::IDENTITY);
                         ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);
                         ctx.set_paint(color(c.with_alpha(255), 1.0));
@@ -1314,4 +1334,13 @@ impl Renderer {
             ctx.pop_layer();
         }
     }
+}
+
+/// The linear part of an affine map: the shadow's scale and skew, which move a child's animated
+/// offset.
+fn linear_part(a: Affine) -> Affine {
+    let zero = a * Point::ZERO;
+    let x = a * Point::new(1.0, 0.0);
+    let y = a * Point::new(0.0, 1.0);
+    Affine::new([x.x - zero.x, x.y - zero.y, y.x - zero.x, y.y - zero.y, 0.0, 0.0])
 }

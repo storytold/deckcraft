@@ -211,7 +211,7 @@ impl SlideApp {
                     self.set_status(error.clone());
                     return Err(error);
                 }
-                if let Err(error) = check_pending_take_save(self, uid, params.get("format").and_then(Value::as_str)).and_then(|()| self.commit_take_before_save(uid)) {
+                if let Err(error) = check_pending_take_save(self, uid, params.get("path").and_then(Value::as_str), id == "file.export", params.get("format").and_then(Value::as_str)).and_then(|()| self.commit_take_before_save(uid)) {
                     collapse_split_undo(self, split_undo.take());
                     // A locally fired command discards its returned error, so the status bar is
                     // the only place the refusal is visible: name the pending save here. The take
@@ -655,6 +655,11 @@ impl SlideApp {
         } else {
             id
         };
+        // A command fired from injected input keeps that provenance: a camera request it
+        // produces must not start the camera, even when the input has gone idle by then.
+        if std::mem::take(&mut self.injected_command_fired) && id == "cameo.preview" {
+            self.injected_camera_request = true;
+        }
         match id {
             "edit.paste" => self.paste(ctx, fired.pasted.clone()),
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {

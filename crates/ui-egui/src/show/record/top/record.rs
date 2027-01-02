@@ -2,7 +2,6 @@
 use egui::{RichText, Ui};
 
 use super::super::{RecordStatus, RecordView};
-use super::RED;
 use crate::show::Show;
 
 const RED_TEXT: egui::Color32 = egui::Color32::from_rgb(255, 120, 120);

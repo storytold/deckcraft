@@ -1279,11 +1279,15 @@ impl Show {
                 &fallback
             }
         };
-        if self.state.playing {
-            consider((now + 1.0 / 60.0).min(self.step_start + timeline.step_duration(self.state.step)));
-        }
-        if self.state.trigger_playing() {
-            consider(now + 1.0 / 60.0);
+        // A paused take holds the animation clock too: an expired animation deadline cannot
+        // advance the show while the recording is paused, so it must not keep waking it.
+        if self.record_paused_at.is_none() {
+            if self.state.playing {
+                consider((now + 1.0 / 60.0).min(self.step_start + timeline.step_duration(self.state.step)));
+            }
+            if self.state.trigger_playing() {
+                consider(now + 1.0 / 60.0);
+            }
         }
         if !self.state.playing && self.trans.is_none() {
             let idle_from = self.step_end.max(self.slide_start);

@@ -881,7 +881,13 @@ fn check_save_staged_take(app: &SlideApp, command: &str, params: &Value) -> Resu
     if command != "file.save" {
         return Ok(());
     }
-    check_pending_take_save(app, app.session.active().map(|doc| doc.uid), params.get("format").and_then(Value::as_str))
+    check_pending_take_save(
+        app,
+        app.session.active().map(|doc| doc.uid),
+        params.get("path").and_then(Value::as_str),
+        false,
+        params.get("format").and_then(Value::as_str),
+    )
 }
 
 fn staged_take_owner(app: &SlideApp) -> Option<u64> {
@@ -1576,10 +1582,22 @@ fn collect_serializing_targets(
         && let Some(sim) = sims.get_mut(uid)
     {
         // `edit.copy` replaces the clipboard; a later `edit.paste` must use that result rather
-        // than the clipboard the batch started with. Simulate the slide case when requested;
-        // otherwise the copy carries shapes (or text), so no slides are pasted.
-        if params.get("scope").and_then(Value::as_str) == Some("slides") {
-            let slides: Vec<deckcraft_model::Slide> = sim.selected.iter().filter_map(|id| sim.doc.slide(deckcraft_model::SlideId(*id)).cloned()).collect();
+        // than the clipboard the batch started with. The scope follows the engine's `copy`:
+        // slides are copied when they are asked for, and also when slides are selected and
+        // neither shapes nor text are; otherwise the copy carries shapes (or text), so no
+        // slides are pasted.
+        let scope_slides = params.get("scope").and_then(Value::as_str) == Some("slides");
+        let selection = app.session.documents().iter().find(|d| d.uid == *uid).map(|d| &d.selection);
+        let implicit_slides = selection.is_some_and(|sel| sel.shapes.is_empty() && sel.text.is_none()) && !sim.selected.is_empty();
+        if scope_slides || implicit_slides {
+            // The engine copies the selected slides, or the current one when the scope asks for
+            // slides and none are selected.
+            let ids: Vec<u32> = if sim.selected.is_empty() {
+                sim.ids.get(sim.current).copied().into_iter().collect()
+            } else {
+                sim.selected.clone()
+            };
+            let slides: Vec<deckcraft_model::Slide> = ids.iter().filter_map(|id| sim.doc.slide(deckcraft_model::SlideId(*id)).cloned()).collect();
             sim.clipboard_slides = slides;
         } else {
             sim.clipboard_slides.clear();
@@ -1611,6 +1629,11 @@ fn mark_unmodeled_command(app: &SlideApp, id: &str, params: &Value, sim: &mut Sl
     // either: the run path's stack and the simulated one stay the same.
     if !app.session.command_changes_document(id, params) {
         return;
+    }
+    // A shape the engine inserts takes an id from the document's allocator, so the simulated
+    // allocator advances with it: a later slide id must be the one the engine hands out.
+    if id == "shape.insert" {
+        sim.next_id = sim.next_id.saturating_add(1);
     }
     sim.edit_doc();
     if id == "design.slideSize" {
@@ -3551,6 +3574,36 @@ mod tests {
         assert!(placeholders > 0, "the default content layout instantiates its placeholders");
         assert_eq!(sim.ids[1], start + 1, "the slide takes the first id");
         assert_eq!(sim.next_id, start + 1 + placeholders as u32, "every placeholder shape consumes an id");
+    }
+
+    /// A shape the engine inserts takes an id from the document's allocator, so the simulated
+    /// allocator advances with it: a later slide takes the id the engine hands out.
+    #[test]
+    fn a_simulated_shape_insert_advances_the_allocator() {
+        let app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc_state = app.session.active().expect("deck");
+        let (uid, doc, start) = (doc_state.uid, doc_state.doc.clone(), doc_state.doc.next_id);
+        let mut sims: std::collections::HashMap<u64, SlideSim> = std::iter::once((uid, SlideSim::from_doc(&doc, &doc_state.selection))).collect();
+        let mut active = 0usize;
+        let mut out = Vec::new();
+        collect_serializing_targets(&app, "shape.insert", &json!({"preset": "rect"}), &[uid], &mut sims, &mut active, &mut out, false);
+        let sim = sims.get(&uid).expect("simulation");
+        assert_eq!(sim.next_id, start + 1, "the inserted shape consumes an id");
+    }
+
+    /// `edit.copy` without an explicit scope copies the selected slides when nothing else is
+    /// selected, as the engine does, so a later paste is simulated.
+    #[test]
+    fn a_simulated_copy_without_a_scope_copies_the_selected_slides() {
+        let app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc_state = app.session.active().expect("deck");
+        let (uid, doc) = (doc_state.uid, doc_state.doc.clone());
+        let mut sims: std::collections::HashMap<u64, SlideSim> = std::iter::once((uid, SlideSim::from_doc(&doc, &doc_state.selection))).collect();
+        let mut active = 0usize;
+        let mut out = Vec::new();
+        collect_serializing_targets(&app, "edit.copy", &json!({}), &[uid], &mut sims, &mut active, &mut out, false);
+        let sim = sims.get(&uid).expect("simulation");
+        assert_eq!(sim.clipboard_slides.len(), 1, "the selected slide reached the simulated clipboard");
     }
 
     /// A clipboard slide paste adds the copied slides to the simulated document, so an export

@@ -116,12 +116,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         // Clear the shared editor's undo history so a slide change cannot restore
         // another slide's text via Ctrl+Z.
         let eid = edit::editor_id();
-        ui.ctx().memory_mut(|m| {
-            if let Some(mut state) = egui::TextEditState::load(m, eid) {
-                state.clear_undoer();
-                state.store(m, eid);
-            }
-        });
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), eid) {
+            state.clear_undoer();
+            state.store(ui.ctx(), eid);
+        }
     }
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept

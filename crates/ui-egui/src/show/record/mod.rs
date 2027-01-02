@@ -426,6 +426,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // starts a fresh microphone buffer; paused navigation still works after settlement.
     if was_recording && (rec.status != RecordStatus::Recording || rec.pause_pending) {
         settle_capture(app, show, &mut rec, doc, now);
+    } else if rec.status == RecordStatus::Idle && rec.captured && !rec.settled {
+        // A Resume and a Stop in one frame leave the take idle and unsettled: the frame began
+        // paused, so the check above skipped it. Settle it here, at the Stop, so the recorded
+        // time is the capture's own and not the idle time that follows.
+        settle_capture(app, show, &mut rec, doc, now);
     }
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
     canvas::bubble(ui, &rec, layout);

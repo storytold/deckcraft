@@ -141,7 +141,12 @@ impl CanvasTool for ShowTool<'_> {
         } else {
             self.under = None;
         }
-        if self.show.hold.is_none() && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some()) {
+        // A paused recording holds the animation clock: repainting for an animation that cannot
+        // advance only spins the frame loop while the take stays paused.
+        if self.show.hold.is_none()
+            && self.show.record_paused_at.is_none()
+            && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some())
+        {
             cx.request_repaint();
         }
     }
