@@ -9,6 +9,7 @@ description = "DeckCraft engine: sessions, undo history, selection, the command 
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-mime = { workspace = true }
 # Tells EMF from WMF when a picture is inserted (#2392).
 craft-metafile = { workspace = true }
@@ -42,3 +43,7 @@ craft-metafile = { workspace = true, features = ["write"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
 
+
+[features]
+default = []
+wingman = ["deckcraft-format/wingman", "deckcraft-model/wingman", "deckcraft-pdf/wingman", "deckcraft-ppt/wingman", "deckcraft-pptx/wingman", "deckcraft-render/wingman", "deckcraft-text/wingman"]

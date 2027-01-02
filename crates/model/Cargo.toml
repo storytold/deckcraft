@@ -1,5 +1,6 @@
 [package]
 name = "deckcraft-model"
+links = "deckcraft_model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +10,7 @@ description = "DeckCraft document model: presentations, masters, layouts, slides
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-drawingml = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
@@ -16,3 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 unicode-segmentation = { workspace = true }
+
+[features]
+default = []
+wingman = []
