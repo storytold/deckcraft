@@ -51,8 +51,13 @@ pub(crate) fn view(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ToggleButton::command("view.notes").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui);
     });
     row.group(RibbonGroup::new("zoom", "Zoom", Icon::ZoomGlass.id().into()), |ui| {
-        let mut entries: Vec<Entry<Option<u16>>> =
-            [400, 200, 150, 100, 75, 66, 50, 33].into_iter().map(|pct| Entry::new(Some(pct), format!("{pct}%"))).collect();
+        // The Slide Sorter zoom runs from 50% to 300%, so the presets outside it are left out there (#1753).
+        let sorter = app.ui.view == crate::ViewMode::Sorter;
+        let mut entries: Vec<Entry<Option<u16>>> = [400, 200, 150, 100, 75, 66, 50, 33]
+            .into_iter()
+            .filter(|pct| !sorter || (50..=300).contains(pct))
+            .map(|pct| Entry::new(Some(pct), format!("{pct}%")))
+            .collect();
         entries.push(Entry::new(None, tl!("Fit")));
         let picked = SplitButton::command("view.zoomDialog", SplitMenu::Entries(&entries))
             .label(tl!("Zoom"))
