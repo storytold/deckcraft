@@ -9,6 +9,7 @@ description = "DeckCraft legacy PowerPoint 97-2003 (.ppt/.pot/.pps) import, writ
 workspace = true
 
 [dependencies]
+craft-codepage = { workspace = true }
 deckcraft-model = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-color = { workspace = true }
