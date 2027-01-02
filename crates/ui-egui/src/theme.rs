@@ -194,8 +194,9 @@ pub fn font_definitions(extra: &[std::sync::Arc<deckcraft_fonts::FontFace>]) -> 
             // Exact craft-fonts family names: the Korean face is "NanumGothic" (no space), and
             // the symbol faces are "Noto Sans Symbols" / "Noto Sans Symbols 2". A near-miss here
             // would leave Hangul and the ◉ laser toggle without a glyph. Hebrew backs the
-            // Language dialog's native "עברית" label where no system font supplies it.
-            || matches!(f.family, "Noto Sans Arabic" | "Noto Sans Hebrew" | "NanumGothic" | "Noto Sans Symbols" | "Noto Sans Symbols 2")
+            // Language dialog's native "עברית" label where no system font supplies it. Georgian
+            // draws the Georgian interface (`i18n::Lang::from_code` offers it only with this face).
+            || matches!(f.family, "Noto Sans Arabic" | "Noto Sans Hebrew" | "Noto Sans Georgian" | "NanumGothic" | "Noto Sans Symbols" | "Noto Sans Symbols 2")
             // This opt-in native face follows the existing families. Keep per-character
             // fallback and Latin metrics; no Chinese payload enters the wasm allowlist.
             || (cfg!(not(target_arch = "wasm32")) && f.family == "LXGW WenKai Lite" && f.style == "Regular");
@@ -427,6 +428,42 @@ mod tests {
         });
         // This checks ink and coverage only, not bidi ordering or GPOS mark positioning.
         for (c, size, ink) in drawn("עבריתשלוםdeck42") {
+            assert!(ink, "{c:?} has no ink at {size} px");
+        }
+    }
+
+    /// The embedded Noto Sans Georgian draws every letter of the alphabet and ქართული, without a
+    /// system font, in the regular and the bold interface family.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_georgian_face_draws_the_alphabet() {
+        if !crate::i18n::georgian_face() {
+            assert!(option_env!("CRAFT_FONTS_REQUIRED").is_none(), "required native font input must include Noto Sans Georgian");
+            eprintln!("optional font input absent: native Georgian coverage was not qualified");
+            return;
+        }
+        // The face is variable and drawn at its default instance, which must be Regular, not Thin.
+        use skrifa::raw::TableProvider;
+        let face = deckcraft_fonts::CRAFT_FONTS.iter().find(|f| f.family == "Noto Sans Georgian").unwrap();
+        let face = skrifa::FontRef::new(face.bytes).unwrap();
+        assert_eq!(face.os2().unwrap().us_weight_class(), 400, "the default instance must be Regular");
+        if let Ok(fvar) = face.fvar() {
+            let axes = fvar.axes().unwrap();
+            let wght = axes.iter().find(|a| a.axis_tag() == skrifa::Tag::new(b"wght")).expect("a wght axis");
+            assert_eq!(wght.default_value().to_f64(), 400.0, "the default instance must be Regular");
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(super::font_definitions(&[]));
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| {
+            for family in [FontFamily::Proportional, FontFamily::Name("bold".into())] {
+                let font = egui::FontId::new(13.0, family);
+                for c in 'ა'..='ჰ' {
+                    assert!(fonts.has_glyph(&font, c), "missing glyph {c:?}");
+                }
+            }
+        });
+        for (c, size, ink) in drawn("ქართული") {
             assert!(ink, "{c:?} has no ink at {size} px");
         }
     }

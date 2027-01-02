@@ -24,6 +24,9 @@
 //! # Adding a language
 //! 1. craft-i18n gets `locales/<code>/deckcraft.tsv` (its `common.tsv` already names the language).
 //! 2. Add its code to [`LANGUAGES`].
+//! 3. If the default interface faces don't draw its script, add its craft-fonts face to
+//!    `theme::font_definitions` and a check for that face to [`Lang::from_code`], like
+//!    [`georgian_face`].
 //!
 //! The Preferences dropdown, `app.language` and the system-language match pick it up from there.
 //! Until then a catalog craft-i18n already has is embedded but not offered: the interface
@@ -44,7 +47,8 @@ pub use craft_i18n::{fmt, fmt_plain};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-/// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use;
+/// The embedded catalogs for the languages in [`LANGUAGES`]; [`Lang::from_code`] also checks for the
+/// face a language needs. Built on first use;
 /// a locale is parsed on its first lookup.
 static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let (i18n, problems) = I18n::new(CRAFT_I18N, &LANGUAGES);
@@ -71,8 +75,15 @@ pub const AUTO: &str = "auto";
 /// language and the fallback. German (`de`) is neutral across Germany, Austria and Switzerland:
 /// `de-DE`, `de-AT`, `de_CH.UTF-8` … resolve to it. French (`fr`) likewise for France, Canada,
 /// Belgium and Switzerland: `fr-FR`, `fr-CA`, `fr_BE.UTF-8` …. Spanish (`es`) is one catalog for
-/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` ….
-pub static LANGUAGES: [&str; 4] = ["en", "de", "fr", "es"];
+/// Spain and Latin America: `es-ES`, `es-MX`, `es-419`, `es_AR.UTF-8` …. Georgian (`ka`) also
+/// needs a face that draws it ([`georgian_face`]).
+pub static LANGUAGES: [&str; 5] = ["en", "de", "fr", "es", "ka"];
+
+/// Whether this build embeds the craft-fonts face the interface draws Georgian with. Builds
+/// without craft-fonts don't, nor do web builds (their size budget), so they don't offer Georgian.
+pub(crate) fn georgian_face() -> bool {
+    deckcraft_fonts::CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Georgian")
+}
 
 /// A language the UI can be shown in: English, or an offered language whose catalogs are embedded.
 #[derive(Clone, Copy)]
@@ -112,12 +123,16 @@ impl Lang {
         self.i18n().name(self.lang)
     }
 
-    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
+    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded
+    /// and whose letters the interface fonts have.
     pub fn from_code(code: &str) -> Option<Lang> {
         let code = LANGUAGES.iter().find(|l| l.eq_ignore_ascii_case(code.trim()))?;
         #[cfg(test)]
         if let Some(l) = FIXTURE.get().filter(|l| l.code() == *code) {
             return Some(l);
+        }
+        if *code == "ka" && !georgian_face() {
+            return None;
         }
         I18N.from_code(code).map(|lang| Lang { lang, catalogs: None })
     }
@@ -129,7 +144,7 @@ impl Lang {
     }
 
     /// Every language the interface can be shown in: [`LANGUAGES`] in order, those with embedded
-    /// catalogs (English only in a build without craft-i18n).
+    /// catalogs and a face that draws them (English only in a build without craft-i18n).
     pub fn all() -> impl Iterator<Item = Lang> {
         LANGUAGES.iter().filter_map(|l| Lang::from_code(l))
     }

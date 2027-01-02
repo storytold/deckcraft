@@ -85,7 +85,7 @@ options #74, and EMF/WMF/EMF+ rendering are already implemented.)
 
 ## Languages
 
-English, German, French and Spanish. Interface text comes from the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs (`locales/<lang>/deckcraft.tsv`); the interface follows the system language, or Preferences › Interface language (#15). Detail:
+English, German, French, Spanish and Georgian (builds that embed craft-fonts' Noto Sans Georgian; not the web). Interface text comes from the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs (`locales/<lang>/deckcraft.tsv`); the interface follows the system language, or Preferences › Interface language (#15). Detail:
 [docs/localization-parity.md](docs/localization-parity.md).
 
 | Language | Code | UI strings | Status | Hours to full |
@@ -117,7 +117,7 @@ Ranked; detail and the full beta plan in [docs/roadmap.md](docs/roadmap.md).
    fills, bevels, connectors, tables, charts, animations, media (including playback options), sections, masters, 3-D models,
    animation bounce end, and EMF/WMF/EMF+ pictures. Still open: a corpus of real decks,
    MicroType Express font subsets, and SVG. 36–64 h.
-3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French and Spanish have shipped). 10–17 h.
+3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French, Spanish and Georgian have shipped). 10–17 h.
 4. **Output:** vector PDF. 5–8 h. (Native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306.)
 5. **Depth that users hit:** font weights (#69), chart data and elements, Animation Pane timeline,
    presenter view on the right display, native macOS menu bar, Format Shape pane. 33–56 h.
@@ -145,6 +145,7 @@ unmerged dependency revision is pinned here.
 | Date | What landed |
 |---|---|
 | 2026-12-26 | **DeckCraft `v0.21.0` shipped** (release commit `fc21937d` from `main` `8569e20b`, 56 assets; `Cargo.toml` synced separately). Key highlights: German, French, and Spanish UI via `craft-i18n` (#1488, #2106, #2759); shared `craft-ui` port (#2449) and separate macOS Preferences window (#2442); `craft-pptx` reader/writer delegation (#2276); split Intel and Apple silicon macOS builds with bundled `deckcraft-cli` and strict DMG signing (#2931, #2932, #2933, #3067, #175); Flatpak sandbox hardening (#3164); macOS Touch Bar crash fix (#2881); `SECURITY.md` private vulnerability reporting (#3176); lower-resolution PDF export (#2904); FLAC→WAV export in PPTX (#2946); Diagram layout previews (#2935); and non-blocking Open/Insert Picture dialogs (#2120). Note on `#1232`: the `Crop` button and preset menu (`Crop to Shape`, `10%`, `20%`, `Reset`) are visible on the ribbon, while interactive canvas crop handles and numeric crop offsets remain open. |
+| 2026-12-25 | Georgian interface: Preferences › Interface language and `app.language` offer `ka` from the Georgian DeckCraft catalog in craft-i18n (`craft-i18n.rev` moves to a commit that has it), in builds that embed Noto Sans Georgian from craft-fonts; web builds don't, so they don't offer it |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
 | 2026-12-06 | Nonblocking dialogs (#2120 / #2040) migrate cleanly to current main's shared host Files tickets, removing the obsolete local rfd launcher. Browser Change Picture retains its command and original shape ids; transition sounds retain selected slides. Cross-document Reuse Slides restores complete selection and viewed slide identity before reactivating the other document. |
@@ -361,6 +362,7 @@ unmerged dependency revision is pinned here.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-26 | minor | `v0.21.0` docs refresh: collapsed stacked headers, synced checklist to 197 features / `84%` breadth (`P2 56%`), removed closed `#60`/`#70`/`#74`/EMF+ gaps, replaced `#1414` with `#763`, clarified `#1232`, recorded `v0.21.0` shipped highlights, aligned `Diagram`/`Decorative Text` naming |
+| 2026-12-25 | minor | Georgian interface (`ka`) in builds that embed its craft-fonts face, not the web; scores unchanged (not one of the twelve key languages) |
 | 2026-12-06 | trivial | Legacy Intel Mac startup uses shared craft-gpu configuration (#2146), retaining validation on Apple silicon under Rosetta; parity scores unchanged |
 | 2026-11-30 | trivial | Transition-preview Reading View repaint regression and upstream merge; no behavior or parity-score change (#1735) |
 | 2026-11-30 | trivial | Nonblocking dialog review fixes (#2120): async-only capabilities, cross-document view/selection restoration, cancellation without timing retries; frozen-main functional and documentation histories retained; parity scores unchanged |

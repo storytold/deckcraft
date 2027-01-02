@@ -20,7 +20,7 @@ revision history.
 | 1 | PPTX corpus is only decks we author (no PowerPoint reference renders) | File format | B | 20–35 | [file-format-parity.md](file-format-parity.md) |
 | 2 | Startup crashes on some Windows GPUs (#40, #59) | Stability | B | 6–12 | this file |
 | 3 | SVG pictures don't render (EMF/WMF/EMF+ do) | File format | B | 4–8 | [file-format-parity.md](file-format-parity.md) |
-| 4 | Localization: English, German, French and Spanish only | Localization | B (2 more languages) | 40–71 | [localization-parity.md](localization-parity.md) |
+| 4 | Localization: English, German, French, Spanish and Georgian only | Localization | B (2 more languages) | 40–71 | [localization-parity.md](localization-parity.md) |
 | 5 | No native OS print dialog (`File › Print` uses PDF preview/export) | Feature | | 5–8 | [file-format-parity.md](file-format-parity.md) |
 | 6 | Fonts: only Regular, Bold and Italic faces (#69) | Feature | B | 3–5 | [ui-parity.md](ui-parity.md) |
 | 7 | Image paste fails on Windows (#763); Linux not re-checked | Feature | B | 2–4 | [ui-parity.md](ui-parity.md) |
@@ -322,10 +322,11 @@ Detail in [hardware-parity.md](hardware-parity.md).
 
 Detail in [localization-parity.md](localization-parity.md).
 
-- **English, German, French and Spanish only** (merged #1488, #2106, #2759 via `craft-i18n`; #15). The interface
+- **English, German, French, Spanish and Georgian only** (merged #1488, #2106, #2759 via `craft-i18n`; #15). The interface
   reads the shared craft-i18n catalogs and follows the system language; German covers the ribbon,
   menus, palette, status bar, File tab, dialogs and panes, French (#1492) much of the same, not yet
   native-reviewed, and Spanish (#2607) about as much, with its DeckCraft rows (not the shared rows) native-reviewed.
+  Georgian is offered only by builds that embed craft-fonts' Noto Sans Georgian, so not on the web.
   PowerPoint for Mac ships 26 languages: 3–16 h per language plus native review. Beta needs at
   least two more languages (`zh-Hant` #3181 and `ru` #1571 are in review / upstream-blocked).
 - **Korean/CJK font in the web build** (#101 closed via #331/#376). `crates/fonts/build.rs` embeds only `Inter` and `BIZ UDPGothic` on `wasm32`, so the web build lacks a bundled Korean face (desktop borrows Malgun Gothic, Apple SD Gothic Neo or Noto Sans CJK).
@@ -361,6 +362,7 @@ Detail in [localization-parity.md](localization-parity.md).
 |---|---|---|
 | 2026-12-27 | trivial | Aligned native OS print dialog with #3306: Post-Beta (`File › Print` PDF flow covers Beta); cleared `B` on ranked row 5; native macOS menu bar remains a Beta blocker; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, narrowed `#101` to web font, noted `#1103` still open, clarified Print PDF flow vs native OS print, updated dialog count (41 keys / 40 distinct) and `Diagram` naming |
+| 2026-12-25 | minor | Georgian interface in builds that embed its craft-fonts face, not the web; the beta languages still missing are unchanged |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
 | 2026-11-13 | minor | French interface (#1492); localization gap narrowed to three more beta languages |
 | 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |
