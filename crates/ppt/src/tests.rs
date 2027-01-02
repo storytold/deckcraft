@@ -209,6 +209,24 @@ fn streams_with_document(
     outline: &[Vec<u8>],
     extra: &[Vec<u8>],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    streams_after(&[], token, times, master, slide, title_master, [outline, extra])
+}
+
+/// The test document with `master` and `slide` whose first record is `first`, read before others
+/// of its kind.
+fn streams_with_first(first: &[u8], master: Vec<u8>, slide: Vec<u8>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    streams_after(first, 0xE391_C05F, 1, master, slide, None, [&[], &[]])
+}
+
+fn streams_after(
+    first: &[u8],
+    token: u32,
+    times: usize,
+    master: Vec<u8>,
+    slide: Vec<u8>,
+    title_master: Option<Vec<u8>>,
+    [outline, extra]: [&[Vec<u8>]; 2],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let pictures = atom(0xF01E, 0x6E0, &[&[0u8; 17][..], &png()].concat());
     let mut fbse = vec![0u8; 36];
     fbse[0] = 6;
@@ -251,7 +269,7 @@ fn streams_with_document(
         container(rt::SLIDE_LIST_WITH_TEXT, 0, &[vec![persist(3); times], outline.to_vec()].concat()),
         container(rt::SLIDE_LIST_WITH_TEXT, 2, &[persist(4)]),
     ];
-    let document = container(rt::DOCUMENT, 0, &[&parts[..], extra].concat());
+    let document = container(rt::DOCUMENT, 0, &[&[first.to_vec()], &parts[..], extra].concat());
     let mut stream = vec![];
     let mut offsets = vec![];
     let parts: Vec<Vec<u8>> = [document, master, slide, notes()].into_iter().chain(title_master).collect();
@@ -958,4 +976,142 @@ fn outline_numbering_from_the_ppt9_tag() {
     let paras = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs;
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
+}
+
+/// A slide of the test document holding `shapes`, imported with `extra` records in its document.
+fn slide_of(shapes: &[Vec<u8>], extra: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], extra));
+    p.slides[0].as_ref().clone()
+}
+/// The drawing group's own properties are those of new shapes: a shape already there that says no
+/// colour is white, and one that doesn't say it keeps its text on one line wraps it.
+#[test]
+fn a_shape_does_not_take_the_look_of_new_shapes() {
+    let group = container(
+        rt::DRAWING_GROUP,
+        0,
+        &[container(rt::DGG_CONTAINER, 0, &[fopt(&[(prop::FILL_COLOR, 0x0000_00FF), (prop::WRAP_TEXT, 2), (prop::LINE_BOOLS, 0x0008_0000)])])],
+    );
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2049, 0xA00), anchor(400, 500, 2000, 1200), text_box(4, "Text", &[])]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[shape])]);
+    let p = open_streams(streams_with_first(&group, master(), slide));
+    let s = &p.slides[0].shapes[0];
+    assert_eq!(s.fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0xFF, 0xFF, 0xFF)))));
+    assert_ne!(s.line.as_ref().unwrap().fill, Some(Fill::None));
+    assert_eq!(s.text.as_ref().unwrap().body.wrap, Some(true));
+}
+
+/// Text in no placeholder has the document's style for it, not its master's.
+#[test]
+fn loose_text_has_the_documents_style() {
+    let style = |size: u16| master_style(4, &pf_bytes(0, false), &cf_bytes(false, 0, size, [0, 0, 0]));
+    let environment = container(rt::ENVIRONMENT, 0, &[style(20)]);
+    let mut m = master();
+    m.splice(8..8, style(12));
+    let len = (m.len() - 8) as u32;
+    m[4..8].copy_from_slice(&len.to_le_bytes());
+    let boxed = container(rt::SP_CONTAINER, 0, &[fsp(202, 2049, 0xA00), anchor(400, 500, 2000, 1200), text_box(4, "Text", &[])]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[boxed])]);
+    let size = |first: &[u8]| {
+        let p = open_streams(streams_with_first(first, m.clone(), slide.clone()));
+        p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs[0].runs[0].props.size
+    };
+    assert_eq!(size(&environment), Some(20.0));
+    assert_eq!(size(&[]), Some(12.0));
+    // One of the document's that can't be read is none.
+    assert_eq!(size(&container(rt::ENVIRONMENT, 0, &[atom(rt::TEXT_MASTER_STYLE, 4, &[5])])), Some(12.0));
+}
+/// A colour given as another of the shape's, darker or lighter.
+#[test]
+fn a_colour_made_from_another_is_read() {
+    let back = |how: u32| {
+        let props = fopt(&[(prop::FILL_TYPE, 7), (prop::FILL_COLOR, 0x0040_80C0), (prop::FILL_BACK_COLOR, how), (prop::FILL_FOCUS, 100)]);
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, 0xA00), props, anchor(1600, 800, 2400, 2400)]);
+        let Some(Fill::Gradient(g)) = slide_of(&[shape], &[]).shapes[0].fill.clone() else { panic!("no gradient") };
+        match g.stops[1].color.base {
+            deckcraft_model::style::ColorBase::Rgb { rgb } => rgb,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let (same, dark, light) = (back(0x1000_00F0), back(0x1080_01F0), back(0x1080_02F0));
+    assert_eq!(same, Rgba::rgb(0xC0, 0x80, 0x40));
+    assert!(dark.r < same.r && same.r < light.r);
+    // Grey; turned over; its high bits turned over.
+    let grey = back(0x1000_80F0);
+    assert!(grey.r == grey.g && grey.g == grey.b && (0x80..0xA0).contains(&grey.r), "{grey:?}");
+    assert_eq!(back(0x1000_20F0), Rgba::rgb(0x3F, 0x7F, 0xBF));
+    assert_eq!(back(0x1000_40F0), Rgba::rgb(0x40, 0x00, 0xC0));
+    // The colours the shape doesn't say: of its line and of its shadow.
+    assert_eq!((back(0x1000_00F2), back(0x1000_00F3)), (Rgba::BLACK, Rgba::rgb(0x80, 0x80, 0x80)));
+}
+
+/// A colour made from a fill that the shape doesn't say is made from white.
+#[test]
+fn a_colour_made_from_the_usual_fill_is_read() {
+    let props = fopt(&[(prop::LINE_COLOR, 0x1080_01F0), (prop::LINE_BOOLS, 0x0008_0008)]);
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, 0xA00), props, anchor(1600, 800, 2400, 2400)]);
+    let line = slide_of(&[shape], &[]).shapes[0].line.clone().unwrap();
+    assert_eq!(line.fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0x80, 0x80, 0x80)))));
+}
+
+/// A slide with a footer of no words shows the ones the master's footer has.
+#[test]
+fn a_footer_kept_in_the_master_is_shown() {
+    let flags: u16 = 0x20;
+    let hf = container(rt::HEADERS_FOOTERS, 3, &[atom(rt::HEADERS_FOOTERS_ATOM, 0, &[&0u16.to_le_bytes()[..], &flags.to_le_bytes()].concat())]);
+    let footer = |text: &str, fields: &[u32]| {
+        let fields: Vec<_> = fields.iter().map(|at| atom(rt::FOOTER_MC, 0, &at.to_le_bytes())).collect();
+        let shape =
+            container(rt::SP_CONTAINER, 0, &[fsp(1, 1030, 0xA00), anchor(4000, 500, 2700, 4300), placeholder(0x09), text_box(4, text, &fields)]);
+        let p = open_streams(streams_with_document(0xE391_C05F, 1, master_with(&[shape]), slide(), None, &[], std::slice::from_ref(&hf)));
+        p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).map(|s| s.text.as_ref().unwrap().text())
+    };
+    assert_eq!(footer("*Housing Strategy", &[0]).as_deref(), Some("Housing Strategy"));
+    assert_eq!(footer("*", &[0]), None);
+    assert_eq!(footer("Housing Strategy", &[]).as_deref(), Some("Housing Strategy"));
+    // An asterisk that isn't a field is one.
+    assert_eq!(footer("Prices * 2*", &[10, 99]).as_deref(), Some("Prices * 2"));
+}
+
+/// The footer a slide gives goes in its places of the master's, unless that makes one too long.
+#[test]
+fn a_slides_footer_goes_where_the_masters_says() {
+    let hf = |text: &str| {
+        let atoms = [atom(rt::HEADERS_FOOTERS_ATOM, 0, &[0, 0, 0x20, 0]), atom(rt::CSTRING, 2, &utf16(text))];
+        container(rt::HEADERS_FOOTERS, 3, &atoms)
+    };
+    let footer = |own: &str, master: &str, fields: u32| {
+        let fields: Vec<_> = (0..fields).map(|at| atom(rt::FOOTER_MC, 0, &at.to_le_bytes())).collect();
+        let shape =
+            container(rt::SP_CONTAINER, 0, &[fsp(1, 1030, 0xA00), anchor(4000, 500, 2700, 4300), placeholder(0x09), text_box(4, master, &fields)]);
+        let p = open_streams(streams_with_document(0xE391_C05F, 1, master_with(&[shape]), slide(), None, &[], &[hf(own)]));
+        p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).unwrap().text.as_ref().unwrap().text()
+    };
+    assert_eq!(footer("Ours", "* * page", 1), "Ours * page");
+    assert_eq!(footer(&"x".repeat(100), &"*".repeat(1000), 1000), "x".repeat(100));
+}
+/// A slide with a colour scheme of its own that follows its master's background has it in its own
+/// colours.
+#[test]
+fn a_masters_background_takes_the_slides_colours() {
+    let background =
+        container(rt::SP_CONTAINER, 0, &[fsp(1, 1025, 0xC00), fopt(&[(prop::FILL_COLOR, 0x0800_0004), (prop::FILL_BOOLS, 0x0010_0010)])]);
+    let mut m = master();
+    let own = solid_background(0x0000_00FF);
+    let at = m.windows(own.len()).position(|w| w == own).unwrap();
+    assert_eq!(own.len(), background.len());
+    m.splice(at..at + own.len(), background);
+    let slide = |flags: u16| container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, flags), scheme_with_fill([0x11, 0x22, 0xCC]), drawing(None, &[])]);
+    let of = |flags: u16| open_streams(streams_with_first(&[], m.clone(), slide(flags))).slides[0].background.clone();
+    // fMasterObjects, fMasterScheme, fMasterBackground.
+    assert_eq!(of(0x7), None);
+    let own = deckcraft_model::ColorRef::rgb(Rgba::rgb(0x11, 0x22, 0xCC));
+    assert_eq!(of(0x5), Some(Background::Fill { fill: Fill::solid(own.clone()) }));
+    // So does a title master with a scheme of its own.
+    let titles = container(rt::SLIDE, 0, &[slide_atom(0, MASTER_ID, 0x5), scheme_with_fill([0x11, 0x22, 0xCC]), drawing(None, &[])]);
+    let on_it = container(rt::SLIDE, 0, &[slide_atom(0, TITLE_MASTER_ID, 0x7), drawing(None, &[])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, m.clone(), on_it, Some(titles), &[], &[]));
+    let (_, layout) = p.layout(p.slides[0].layout).unwrap();
+    assert_eq!(layout.background, Some(Background::Fill { fill: Fill::solid(own) }));
 }

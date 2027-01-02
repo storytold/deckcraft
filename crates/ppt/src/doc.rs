@@ -50,6 +50,7 @@ pub mod rt {
     pub const CURRENT_USER: u16 = 0x0FF6;
     pub const DATETIME_MC: u16 = 0x0FF7;
     pub const GENERIC_DATE_MC: u16 = 0x0FF8;
+    pub const FOOTER_MC: u16 = 0x0FFA;
     pub const PLACEHOLDER_ATOM: u16 = 0x0BC3;
     pub const PERSIST_DIRECTORY: u16 = 0x1772;
     pub const CRYPT_SESSION: u16 = 0x2F14;
