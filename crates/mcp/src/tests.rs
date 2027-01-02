@@ -73,6 +73,39 @@ fn list_presentations_names_the_open_documents() {
     assert_eq!(docs[0]["active"], true, "{r}");
 }
 
+/// #2619: headless `app.open` on an already open file shows that copy, edits and all, like the window.
+#[test]
+fn headless_app_open_shows_the_already_open_copy() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-mcp-reopen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deck.deckcraft").to_string_lossy().into_owned();
+    let mut author = Server::new(Box::new(Headless::new()));
+    tool(&mut author, "new_presentation", json!({}));
+    tool(&mut author, "save_presentation", json!({"path": path}));
+
+    let mut s = Server::new(Box::new(Headless::new()));
+    let open = |s: &mut Server, params: Value| tool(s, "call_app", json!({"method": "app.open", "params": params}));
+    let first = open(&mut s, json!({"path": path}));
+    assert!(first.get("alreadyOpen").is_none(), "{first}");
+    tool(&mut s, "add_slide", json!({"title": "Unsaved"}));
+
+    // `background` is a window option; headless it changes nothing.
+    let again = open(&mut s, json!({"path": path, "background": true}));
+    assert_eq!(again["alreadyOpen"], true, "{again}");
+    assert_eq!(again["slides"], 2, "{again}");
+    let listed = tool(&mut s, "list_presentations", json!({}));
+    let docs = listed["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 1, "{listed}");
+    assert_eq!(docs[0]["dirty"], true, "{listed}");
+
+    let batch =
+        call(&mut s, 1, "tools/call", json!({"name": "call_app", "arguments": {"method": "app.open", "params": {"paths": [path], "source": "os"}}}));
+    assert_eq!(batch["result"]["isError"], true, "{batch}");
+    assert!(batch["result"]["content"][0]["text"].as_str().unwrap().contains("missing `path`"), "{batch}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #1151: `insert_chart` takes x, y, w and h like `insert_picture` and `insert_table`.
 #[test]
 fn insert_chart_takes_a_box() {

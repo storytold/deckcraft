@@ -62,7 +62,7 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 | `ui.show.hold` | `{t: number\|null}` | Hold show clocks at elapsed seconds, or release the hold with `null` |
 | `ui.animPreview` | `{time: number\|null}` | Hold the canvas animation preview, or release the hold with `null`; without a preview return `{held: false}` |
 | `ui.eyedropper` | `{mode: menu\|transparent}` | Arm the canvas colour sampler |
-| `app.open` | `{path, background?}` or `{paths, source: "os"}` | Open a file, start its background open, or process an OS open batch |
+| `app.open` | `{path, background?}` or `{paths, source: "os"}` | Open a file, start its background open, or process an OS open batch. An already open file is shown with its unsaved edits (imports such as outlines or `.ppt`, and repaired files, are read again). The window replies `null` (`{failed}` for a batch) or, with `background: true`, `{opening: path or null}`, and may ignore that request while another file is opening. Headless MCP runs `file.open`: `{document, slides, …}`, plus `alreadyOpen: true`, `title` and `path` for an open file; it ignores `background` and takes no `paths` batch |
 | `app.reuseSlidesDialog` | `{path}` | Open the reuse-slides chooser for a presentation |
 | `ui.update.offer` | `{tag}` | Offer the named update through the update dialog (desktop only) |
 | `ui.prefs` | `{units: in\|cm}` | Apply the length-unit preference through Preferences |
