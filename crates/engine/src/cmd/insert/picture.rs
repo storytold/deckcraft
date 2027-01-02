@@ -2,6 +2,7 @@ use super::{
     EngineError, MediaClip, NO_ID_SPACE, PictureFill, Result, Session, Shape, ShapeKind, Value, Xfrm, add_shape, bad, base64_decode, default_rect,
     json, rect_param, str_param, xfrm_of,
 };
+use deckcraft_model::text::{Action, Hyperlink};
 
 /// Read media bytes from `data` (base64) or `path`.
 pub(crate) fn media_bytes(p: &Value, cmd: &str) -> Result<(String, Vec<u8>)> {
@@ -268,7 +269,16 @@ fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
         Ok((media, poster))
     })?;
     let clip = MediaClip { media, video, poster, volume: 1.0, duration_ms, width, height, ..Default::default() };
-    let id = add_shape(s, "insert.media", Shape { xfrm: Some(rect), kind: ShapeKind::Media(clip), descr: name, ..Default::default() }, true)?;
+    // As in PowerPoint, a click on the clip plays it.
+    let click = Some(Hyperlink {
+        action: Action::PlayMedia,
+        tooltip: String::new(),
+        highlight_click: false,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+    });
+    let id = add_shape(s, "insert.media", Shape { xfrm: Some(rect), kind: ShapeKind::Media(clip), descr: name, click, ..Default::default() }, true)?;
     if let Some(w) = &warning {
         s.ui_requests.push(crate::UiRequest::Message { text: w.clone() });
     }
