@@ -180,10 +180,7 @@ fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
             let id = slide.id;
             let at = first_target.min(doc.slides.len());
             doc.slides.insert(at, Arc::new(slide));
-            // After a slide in no section the summary stays in none, so the sections keep the slide order.
-            if at.checked_sub(1).and_then(|i| doc.slides.get(i)).is_none_or(|prev| doc.section_of(prev.id).is_some()) {
-                super::slide::reassign_sections(doc, &[id], at);
-            }
+            super::slide::reassign_sections(doc, &[id], at);
             sel.slide = at;
             sel.slides.clear();
         } else {
