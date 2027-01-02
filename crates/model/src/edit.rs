@@ -133,7 +133,8 @@ pub fn insert(body: &mut TextBody, pos: Pos, text: &str, props: Option<RunProps>
     (pi, ch)
 }
 
-/// Delete the range between `a` and `b`; returns the caret at the start.
+/// Delete the range between `a` and `b`; returns the caret at the start. A paragraph left empty
+/// keeps the formatting of its deleted text on its end mark, for the text typed next.
 pub fn delete(body: &mut TextBody, a: Pos, b: Pos) -> Pos {
     if body.paragraphs.is_empty() {
         return (0, 0);
@@ -166,10 +167,14 @@ pub fn delete(body: &mut TextBody, a: Pos, b: Pos) -> Pos {
         None => vec![],
     };
     if let Some(p) = body.paragraphs.get_mut(s.0) {
+        let end_props = props_of_range(p, s.1);
         let i = split_at(p, s.1);
         p.runs.truncate(i);
         p.runs.extend(tail);
         p.normalize();
+        if p.runs.is_empty() {
+            p.end_props = end_props;
+        }
     }
     if e.0 > s.0 && e.0 < body.paragraphs.len() {
         body.paragraphs.drain(s.0 + 1..=e.0);
@@ -632,6 +637,23 @@ mod tests {
         // hostile positions
         delete(&mut b, (99, 99), (0, 0));
         assert_eq!(b.text(), "");
+    }
+
+    /// Emptying a paragraph leaves its formatting for the text typed next, also when the deleted
+    /// range reaches into later paragraphs.
+    #[test]
+    fn text_typed_after_deleting_whole_paragraphs_keeps_the_first_ones_format() {
+        for end in [(0, 3), (1, 3), (2, 5)] {
+            let mut b = body("one\ntwo\nthree");
+            let big = RunProps { size: Some(40.0), italic: Some(true), ..Default::default() };
+            // On the runs alone, as in a file whose paragraphs have no end mark properties.
+            b.paragraphs[0].runs[0].props = big.clone();
+            b.paragraphs[1].runs[0].props.bold = Some(true);
+            let at = delete(&mut b, (0, 0), end);
+            insert(&mut b, at, "new", None);
+            assert_eq!(b.paragraphs[0].text(), "new");
+            assert_eq!(b.paragraphs[0].runs[0].props, big, "deleted to {end:?}");
+        }
     }
 
     #[test]
