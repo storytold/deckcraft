@@ -414,6 +414,7 @@ impl SlideApp {
         } else {
             id
         };
+        let params = || if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
         match id {
             "edit.paste" | "edit.pasteText" if !["text", "html"].iter().any(|key| fired.command.params.get(*key).is_some()) => {
                 if id == "edit.pasteText" {
@@ -428,9 +429,11 @@ impl SlideApp {
             "file.save" if fired.command.params.get("path").is_none() => self.save(),
             "show.fromStart" => self.start_show(self.show_start_index(), false),
             "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
+            "edit.paste" | "edit.pasteSpecial" => {
+                let _ = self.run_paste(id, params());
+            }
             id => {
-                let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
-                if let Ok(reply) = self.run(id, params)
+                if let Ok(reply) = self.run(id, params())
                     && matches!(id, "edit.copy" | "edit.cut")
                 {
                     self.offer_clipboard(ctx, &reply);

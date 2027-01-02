@@ -227,6 +227,8 @@ pub enum Message {
     Fmt(&'static str, Vec<(&'static str, String)>),
     /// A count in its plural form: the English `one` and `other` forms, with `{n}`.
     Count(u64, &'static str, &'static str),
+    /// Two messages shown one after the other.
+    Both(Box<Message>, Box<Message>),
 }
 
 impl Message {
@@ -235,6 +237,7 @@ impl Message {
         match self {
             Message::Fmt(template, args) => fmt_plain(template, &pairs(args)),
             Message::Count(n, one, other) => fmt_plain(if *n == 1 { one } else { other }, &[("n", &n.to_string())]),
+            Message::Both(a, b) => format!("{} · {}", a.english(), b.english()),
         }
     }
 
@@ -243,6 +246,7 @@ impl Message {
         match self {
             Message::Fmt(template, args) => fmt(t(template), &pairs(args)),
             Message::Count(n, one, other) => tn(*n, one, other),
+            Message::Both(a, b) => format!("{} · {}", a.shown(), b.shown()),
         }
     }
 }

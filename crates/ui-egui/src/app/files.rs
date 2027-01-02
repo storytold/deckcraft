@@ -11,7 +11,21 @@ use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
+use crate::i18n::Message;
 use crate::save_origin::{self, SaveOrigin};
+
+/// What a reply says the links to slides lost: `removed`, counted, for links that are gone, and the
+/// zooms whose link stays but that no longer come back.
+pub(crate) fn lost_links(reply: &Value, removed: (&'static str, &'static str)) -> Option<Message> {
+    let count = |key: &str| reply.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+    let removed = count("lostLinks").map(|n| Message::Count(n, removed.0, removed.1));
+    let one_way =
+        count("lostReturns").map(|n| Message::Count(n, "{n} zoom no longer returns to its slide", "{n} zooms no longer return to their slides"));
+    match (removed, one_way) {
+        (Some(a), Some(b)) => Some(Message::Both(a.into(), b.into())),
+        (a, b) => a.or(b),
+    }
+}
 
 pub(crate) fn smaller_pdf_label() -> &'static str {
     tl!("Smaller PDF (150 DPI)")
@@ -459,16 +473,9 @@ impl SlideApp {
         match result {
             Ok(out) => {
                 self.reuse_target = None;
-                let lost = out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0);
-                self.set_status_message(if lost > 0 {
-                    crate::i18n::Message::Count(
-                        lost,
-                        "Removed {n} link to a slide that was not reused",
-                        "Removed {n} links to slides that were not reused",
-                    )
-                } else {
-                    crate::i18n::Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides")
-                });
+                let removed = ("Removed {n} link to a slide that was not reused", "Removed {n} links to slides that were not reused");
+                let inserted = || Message::Count(picked.len() as u64, "Inserted {n} slide", "Inserted {n} slides");
+                self.set_status_message(lost_links(&out, removed).unwrap_or_else(inserted));
                 Ok(())
             }
             Err(e) => {
