@@ -3584,6 +3584,183 @@ fn file_info_reports_the_presentation() {
     assert!(empty.execute("file.info", &json!({})).is_err());
 }
 
+#[test]
+fn save_refuses_to_overwrite_an_externally_changed_open_file() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-save-conflict-{}-{}", std::process::id(), crate::recovery::instance_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deck.deckcraft");
+    let copy = dir.join("my-copy.deckcraft");
+    let path_str = path.to_string_lossy().to_string();
+    let copy_str = copy.to_string_lossy().to_string();
+
+    let mut original = session();
+    original.execute("file.saveAs", &json!({"path": path_str})).unwrap();
+    let mut opened = Session::new();
+    opened.execute("file.open", &json!({"path": path_str})).unwrap();
+    opened.execute("slide.new", &json!({})).unwrap();
+    let external = b"changed outside DeckCraft";
+    std::fs::write(&path, external).unwrap();
+
+    let error = opened.execute("file.save", &json!({})).unwrap_err().to_string();
+    assert!(error.contains("changed on disk"), "{error}");
+    let alias = dir.join(".").join("deck.deckcraft");
+    let error = opened.execute("file.save", &json!({"path": alias.to_string_lossy()})).unwrap_err().to_string();
+    assert!(error.contains("changed on disk"), "{error}");
+    let error = opened.execute("file.saveAs", &json!({"path": path_str})).unwrap_err().to_string();
+    assert!(error.contains("different name"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), external);
+    assert!(opened.doc().unwrap().is_dirty());
+    opened.execute("file.saveAs", &json!({"path": copy_str})).unwrap();
+    assert!(!opened.doc().unwrap().is_dirty());
+    assert!(copy.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn save_of_a_moved_or_deleted_file_requires_an_explicit_new_destination() {
+    for moved in [false, true] {
+        let dir = std::env::temp_dir().join(format!("deckcraft-missing-save-{}-{moved}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.deckcraft");
+        let mut s = Session::with_new();
+        s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        if moved {
+            std::fs::rename(&path, dir.join("moved.deckcraft")).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let error = s.execute("file.save", &json!({})).unwrap_err().to_string();
+        assert!(error.contains("moved or deleted") && error.contains("different name or location"), "{error}");
+        assert!(!path.exists());
+        assert!(s.doc().unwrap().is_dirty());
+        s.execute("file.saveAs", &json!({"path": dir.join("copy.deckcraft").to_string_lossy()})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Saving outputs must not require public read authority over the independent write root.
+#[test]
+fn repeated_saves_under_disjoint_automation_roots_preserve_external_changes() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-write-only-save-{}-{}", std::process::id(), crate::recovery::instance_id()));
+    let input = dir.join("input");
+    let output = dir.join("output");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(&[input], std::slice::from_ref(&output)).unwrap().unwrap();
+    let path = output.join("deck.deckcraft");
+    let path_text = path.to_string_lossy().to_string();
+    let mut s = session();
+    crate::file_access::confine(Some(&roots), || {
+        s.execute("file.saveAs", &json!({"path": path_text})).unwrap();
+        for _ in 0..2 {
+            s.execute("slide.new", &json!({})).unwrap();
+            s.execute("file.save", &json!({})).unwrap();
+            assert!(!s.doc().unwrap().is_dirty());
+            assert!(crate::io::read_file(&path_text).is_err(), "write authority must not grant public reads");
+        }
+        s.execute("slide.new", &json!({})).unwrap();
+        std::fs::write(&path, b"external version").unwrap();
+        let error = s.execute("file.save", &json!({})).unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert!(s.doc().unwrap().is_dirty());
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"external version");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn export_to_the_open_file_refreshes_the_save_baseline_without_clearing_edits() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-baseline-{}-{}", std::process::id(), crate::recovery::instance_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deck.deckcraft").to_string_lossy().to_string();
+    let mut s = session();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("file.export", &json!({"path": path})).unwrap();
+    assert!(s.doc().unwrap().is_dirty(), "Export must not mark the edit saved");
+    s.execute("file.save", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn removed_symlink_does_not_hide_a_conflicting_destination() {
+    use std::os::unix::fs::symlink;
+
+    let dir = std::env::temp_dir().join(format!("deckcraft-removed-alias-{}-{}", std::process::id(), crate::recovery::instance_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("deck.deckcraft");
+    let alias = dir.join("alias.deckcraft");
+    let mut original = session();
+    original.execute("file.saveAs", &json!({"path": target.to_string_lossy()})).unwrap();
+    symlink(&target, &alias).unwrap();
+    let mut opened = Session::new();
+    opened.execute("file.open", &json!({"path": alias.to_string_lossy()})).unwrap();
+    opened.execute("slide.new", &json!({})).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::fs::write(&target, b"external edit").unwrap();
+    let error = opened.execute("file.save", &json!({"path": target.to_string_lossy()})).unwrap_err().to_string();
+    assert!(error.contains("changed on disk"), "{error}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"external edit");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every export writer must check source aliases, not just presentation serializers.
+#[cfg(unix)]
+#[test]
+fn export_formats_refuse_external_changes_through_source_aliases() {
+    use std::os::unix::fs::symlink;
+
+    for format in ["png", "jpeg", "pdf", "gif", "pptx", "deckcraft", "txt", "rtf"] {
+        let dir = std::env::temp_dir().join(format!("deckcraft-export-alias-{}-{format}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.deckcraft");
+        let alias = dir.join(format!("chosen.{format}"));
+        let mut s = Session::with_new();
+        s.execute("design.slideSize", &json!({"w": 64, "h": 64})).unwrap();
+        s.execute("file.saveAs", &json!({"path": source.to_string_lossy()})).unwrap();
+        symlink(&source, &alias).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        let baseline = s.doc().unwrap().file_fingerprint;
+        std::fs::write(&source, b"external version").unwrap();
+        let error = s.execute("file.export", &json!({"path": alias.to_string_lossy(), "format": format, "scale": 0.1})).unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{format}: {error}");
+        assert_eq!(std::fs::read(&source).unwrap(), b"external version", "{format}");
+        assert_eq!(s.doc().unwrap().file_fingerprint, baseline, "{format}");
+        assert!(s.doc().unwrap().is_dirty(), "{format}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Checking only the suggested name or the first output misses a later aliased destination.
+#[cfg(unix)]
+#[test]
+fn numbered_exports_guard_each_source_alias_and_report_completed_outputs() {
+    use std::os::unix::fs::symlink;
+
+    let dir = std::env::temp_dir().join(format!("deckcraft-numbered-alias-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.deckcraft");
+    let mut s = Session::with_new();
+    s.execute("design.slideSize", &json!({"w": 64, "h": 64})).unwrap();
+    s.execute("file.saveAs", &json!({"path": source.to_string_lossy()})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    symlink(&source, dir.join("bundle2.png")).unwrap();
+    std::fs::write(&source, b"external batch version").unwrap();
+    let baseline = s.doc().unwrap().file_fingerprint;
+    let error =
+        s.execute("file.export", &json!({"path": dir.join("bundle.png").to_string_lossy(), "all": true, "scale": 0.1})).unwrap_err().to_string();
+    assert!(error.contains("changed on disk") && error.contains("slides 1–1 were written"), "{error}");
+    assert!(std::fs::read(dir.join("bundle1.png")).unwrap().starts_with(b"\x89PNG"));
+    assert_eq!(std::fs::read(&source).unwrap(), b"external batch version");
+    assert_eq!(s.doc().unwrap().file_fingerprint, baseline);
+    assert!(s.doc().unwrap().is_dirty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The Print page's Slides box (#76): PowerPoint-style ranges, 1-based.
 #[test]
 fn slide_ranges_parse_like_powerpoints_print_box() {
@@ -7216,6 +7393,8 @@ fn background_loads_are_adopted_through_a_command() {
     let other = s.stage_loaded(cmd::file::LoadedFile {
         path: "/elsewhere.pptx".into(),
         doc: Default::default(),
+        file_fingerprint: 0,
+        file_resolved_path: None,
         format: Some(cmd::file::OpenedFileFormat::OpenXml),
         powerpoint_source_directory: None,
         damaged: Default::default(),
@@ -7224,6 +7403,47 @@ fn background_loads_are_adopted_through_a_command() {
     assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
     assert!(s.execute("file.adopt", &json!({})).is_err());
     std::fs::remove_file(&path).ok();
+}
+
+/// Disk loads retain both the Save baseline and main's PowerPoint picker hint.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn disk_loads_keep_external_save_protection_and_powerpoint_source_hints() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-load-baseline-{}-{}", std::process::id(), crate::recovery::instance_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("source.pptx");
+    let path = path.to_str().unwrap();
+    let source = Session::with_new();
+    let bytes = cmd::file::save_bytes(&source.doc().unwrap().doc, "pptx").unwrap();
+    for via_host in [false, true] {
+        std::fs::write(path, &bytes).unwrap();
+        let loaded = if via_host {
+            cmd::file::read_presentation_file_with(
+                path,
+                |path| std::fs::metadata(path).map(|m| (m.is_file(), m.len())).map_err(|e| e.to_string()),
+                |path| std::fs::read(path).map_err(|e| e.to_string()),
+            )
+        } else {
+            cmd::file::read_presentation_file(path)
+        }
+        .unwrap();
+        let mut session = Session::new();
+        let token = session.stage_loaded(loaded);
+        session.execute("file.adopt", &json!({"path": path, "token": token})).unwrap();
+        let document = session.doc().unwrap();
+        assert_eq!(document.powerpoint_source_directory.as_deref(), Some(dir.as_path()));
+        assert_eq!(document.file_resolved_path, crate::io::resolved_path(path));
+        assert_eq!(document.file_fingerprint, Some(crate::io::fingerprint(&bytes)));
+        session.execute("slide.new", &json!({})).unwrap();
+        std::fs::write(path, b"external version").unwrap();
+        assert!(session.execute("file.save", &json!({})).unwrap_err().to_string().contains("changed on disk"));
+        assert_eq!(std::fs::read(path).unwrap(), b"external version");
+        assert!(session.doc().unwrap().is_dirty());
+    }
+    let memory = cmd::file::loaded_file(path, &bytes).unwrap();
+    assert!(memory.powerpoint_source_directory.is_none());
+    assert!(memory.file_resolved_path.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

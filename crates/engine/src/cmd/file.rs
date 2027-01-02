@@ -292,6 +292,8 @@ pub enum OpenedFileFormat {
 pub struct LoadedFile {
     pub path: String,
     pub doc: Presentation,
+    pub file_fingerprint: u64,
+    pub file_resolved_path: Option<String>,
     /// A native or Open XML presentation can keep its path; imported outlines cannot.
     pub format: Option<OpenedFileFormat>,
     /// What the file had lost or damaged.
@@ -304,7 +306,9 @@ pub struct LoadedFile {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_presentation_file(path: &str) -> Result<LoadedFile> {
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
-    load_presentation(path, &bytes, true)
+    let mut loaded = load_presentation(path, &bytes, true)?;
+    loaded.file_resolved_path = crate::io::resolved_path(path);
+    Ok(loaded)
 }
 
 /// Parse `bytes` as the presentation file `path`, as [`read_presentation_file`] does after
@@ -326,17 +330,30 @@ fn load_presentation(path: &str, bytes: &[u8], from_disk: bool) -> Result<Loaded
     } else {
         None
     };
-    Ok(LoadedFile { path: path.to_string(), doc, format, powerpoint_source_directory, damaged })
+    Ok(LoadedFile {
+        path: path.to_string(),
+        doc,
+        file_fingerprint: crate::io::fingerprint(bytes),
+        file_resolved_path: None,
+        format,
+        powerpoint_source_directory,
+        damaged,
+    })
 }
 
 /// Add a loaded presentation as the active document: the shared end of `file.open` and
 /// `file.adopt`. A damaged file opens as an untitled repaired copy, so Save can't overwrite the
 /// original with the empty media.
 fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
-    let LoadedFile { path, doc, format, powerpoint_source_directory, damaged } = f;
+    let LoadedFile { path, doc, file_fingerprint, file_resolved_path, format, powerpoint_source_directory, damaged } = f;
     let keep_path = format.is_some() && damaged.is_empty();
     let i = add_opened(s, &path, keep_path.then(|| path.clone()), doc);
-    s.doc_mut()?.opened_format = format.filter(|_| keep_path);
+    let st = s.doc_mut()?;
+    st.opened_format = format.filter(|_| keep_path);
+    if keep_path {
+        st.file_fingerprint = Some(file_fingerprint);
+        st.file_resolved_path = file_resolved_path;
+    }
     report_damage(s, &damaged)?;
     s.doc_mut()?.powerpoint_source_directory = powerpoint_source_directory;
     opened_reply(s, i, &damaged)
@@ -688,8 +705,59 @@ pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<()> {
     mark_saved_snapshot(s, uid, snapshot, path)
 }
 
-fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    crate::io::write_file(path, bytes).map_err(EngineError::Other)
+/// Compare a destination only with its originating presentation's saved identity.
+/// Every Save/Save As and every file.export output, including numbered images, uses this guard.
+/// Different destinations, other open documents, and transport-private aliases are not covered.
+/// This detects existing changes, not writes racing the later replacement.
+pub fn check_save_destination_with<R>(
+    open_path: Option<&str>,
+    opened_resolved: Option<&str>,
+    expected: Option<u64>,
+    path: &str,
+    matches: R,
+) -> Result<bool>
+where
+    R: FnOnce(&str, u64) -> std::result::Result<bool, String>,
+{
+    let same = open_path.is_some_and(|open_path| crate::io::same_file_path(open_path, opened_resolved, path));
+    if same {
+        let expected = expected.ok_or_else(|| {
+            EngineError::Other(format!("{path}: the opened file has no saved baseline; save under a different name to keep both versions"))
+        })?;
+        if !matches(path, expected).map_err(EngineError::Other)? {
+            return Err(EngineError::Other(format!(
+                "{path}: file changed on disk since it was opened or saved; save under a different name to keep both versions"
+            )));
+        }
+    }
+    Ok(same)
+}
+
+/// Record only bytes successfully written to this native destination.
+pub fn record_file_baseline(s: &mut Session, uid: u64, path: &str, bytes: &[u8]) -> Result<()> {
+    let st = s.docs.iter_mut().find(|d| d.uid == uid).ok_or_else(|| EngineError::Other("the presentation is closed".into()))?;
+    st.file_fingerprint = Some(crate::io::fingerprint(bytes));
+    st.file_resolved_path = crate::io::resolved_path(path);
+    Ok(())
+}
+
+/// Export changes the file baseline, but does not mark the document itself saved.
+fn write_checked(s: &mut Session, path: &str, bytes: &[u8]) -> Result<()> {
+    let st = s.doc()?;
+    let same_open_file = check_save_destination_with(
+        st.path.as_deref(),
+        st.file_resolved_path.as_deref(),
+        st.file_fingerprint,
+        path,
+        crate::io::file_matches_baseline,
+    )?;
+    let expected = same_open_file.then(|| s.active().and_then(|st| st.file_fingerprint)).flatten();
+    crate::io::write_file_if_unchanged(path, bytes, expected).map_err(EngineError::Other)?;
+    if same_open_file {
+        let uid = s.doc()?.uid;
+        record_file_baseline(s, uid, path, bytes)?;
+    }
+    Ok(())
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
@@ -701,8 +769,10 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let format = format_for_path(&path);
     let bytes = save_bytes(&s.doc()?.doc, format)?;
-    write_file(&path, &bytes)?;
+    write_checked(s, &path, &bytes)?;
     mark_saved(s, Some(path.clone()))?;
+    let uid = s.doc()?.uid;
+    record_file_baseline(s, uid, &path, &bytes)?;
     Ok(json!({"path": path, "bytes": bytes.len()}))
 }
 
@@ -819,20 +889,21 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     match format.as_str() {
         "png" | "jpeg" | "jpg" => {
+            let doc = st.doc.clone();
             let slides: Vec<usize> = match opt_usize_param(p, "slide", "file.export")? {
                 Some(i) => vec![i],
-                None if bool_or(p, "all", false) => (0..st.doc.slides.len()).collect(),
+                None if bool_or(p, "all", false) => (0..doc.slides.len()).collect(),
                 None => vec![st.selection.slide],
             };
             // Every slide checked before any file is written, so a bad index leaves nothing behind.
-            if let Some(i) = slides.iter().find(|i| **i >= st.doc.slides.len()) {
+            if let Some(i) = slides.iter().find(|i| **i >= doc.slides.len()) {
                 return Err(bad("file.export", format!("no slide {i}")));
             }
-            let scale = image_scale(&st.doc, scale);
+            let scale = image_scale(&doc, scale);
             let mut written = vec![];
             for (k, i) in slides.iter().enumerate() {
                 let img = deckcraft_render::render_slide(
-                    &st.doc,
+                    &doc,
                     *i,
                     &deckcraft_render::RenderOpts { scale, transparent_background: transparent, ..Default::default() },
                 );
@@ -846,7 +917,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
                     pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()
                 };
                 // Say which slides made it when one can't be written (disk full part-way).
-                write_file(&out, &bytes)
+                write_checked(s, &out, &bytes)
                     .map_err(|e| if written.is_empty() { e } else { EngineError::Other(format!("{e} (slides 1–{k} were written)")) })?;
                 written.push(out);
             }
@@ -854,7 +925,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "pdf" => {
             let bytes = pdf_bytes(&st.doc, p)?;
-            write_file(&path, &bytes)?;
+            write_checked(s, &path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }
         "gif" => {
@@ -864,7 +935,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
                 gp["slides"] = json!(parse_slide_range(text, st.doc.slides.len())?);
             }
             let out = crate::gif_export::encode(&st.doc, &crate::gif_export::GifOptions::from_params(&gp)?)?;
-            write_file(&path, &out.bytes)?;
+            write_checked(s, &path, &out.bytes)?;
             Ok(json!({
                 "path": path,
                 "bytes": out.bytes.len(),
@@ -876,7 +947,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf" => {
             let bytes = save_bytes(&st.doc, &format)?;
-            write_file(&path, &bytes)?;
+            write_checked(s, &path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len()}))
         }
         other => Err(bad("file.export", format!("unknown format `{other}`"))),
@@ -1004,7 +1075,7 @@ mod color_at_tests;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{parse_slide_range, write_file};
+    use super::parse_slide_range;
 
     #[test]
     fn broad_and_repeated_slide_ranges_expand_once() {
@@ -1037,7 +1108,7 @@ mod tests {
         let dest_str = dest.to_str().unwrap();
         std::fs::write(&dest, b"old").unwrap();
         std::fs::write(dir.join("deck.deckcraft.saving"), b"precious").unwrap();
-        write_file(dest_str, b"new").unwrap();
+        crate::io::write_file(dest_str, b"new").unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("deck.deckcraft.saving")).unwrap(), b"precious");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -1050,7 +1121,7 @@ mod tests {
         let dir = scratch("failed");
         let dest = dir.join("target");
         std::fs::create_dir(&dest).unwrap();
-        assert!(write_file(dest.to_str().unwrap(), b"new").is_err());
+        assert!(crate::io::write_file(dest.to_str().unwrap(), b"new").is_err());
         assert!(dest.is_dir());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1065,7 +1136,9 @@ where
     R: FnOnce(&str) -> std::result::Result<Vec<u8>, String>,
 {
     let bytes = crate::io::read_file_with(path, metadata, read).map_err(EngineError::Other)?;
-    load_presentation(path, &bytes, true)
+    let mut loaded = load_presentation(path, &bytes, true)?;
+    loaded.file_resolved_path = crate::io::resolved_path(path);
+    Ok(loaded)
 }
 
 /// Records the serialized snapshot as the saved state of its originating document.
