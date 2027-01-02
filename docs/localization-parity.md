@@ -19,7 +19,7 @@ placeholders before the value goes in, and counts take the language's plural for
 language, and switch with it while they show. A message built from a template (`Saved {name}`, `Inserted {n} slides`,
 `Couldn't save {name}: {error}`) is kept as the template and filled in as it is drawn; the control channel and scripts read
 its English text. Still English:
-engine messages with variable parts (they need `@msg` template matching, which the `craft-i18n` crate doesn't have yet), the native macOS menu bar and some choice lists outside dialogs (ribbon menus, panes, the File tab's Print page). Other requests: #30 and PR #34
+engine messages with variable parts (they need `@msg` template matching, which the `craft-i18n` crate doesn't have yet) and some choice lists outside dialogs (ribbon menus, panes, the File tab's Print page). Other requests: #30 and PR #34
 (Ukrainian) and the language PRs listed in storytold/craft-i18n#48, whose catalogs can now land
 in craft-i18n; each language is offered only once a DeckCraft change adds its code to `LANGUAGES`
 (see below). Dimension score: **~21% ready** (estimated: English complete, German, French and

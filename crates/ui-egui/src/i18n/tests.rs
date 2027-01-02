@@ -267,6 +267,51 @@ fn template_status_messages_stay_english_for_scripts() {
     set_current(Lang::EN);
 }
 
+/// The macOS app menu's labels: a translated key keeps `{app}` for craft-menu, About falls back
+/// to the `About DeckCraft` row, and a key without a translation stays English so craft-menu
+/// shows the system's own title.
+#[test]
+fn mac_app_menu_labels_come_from_the_catalogs() {
+    let ru = fixture_lang(
+        "ru",
+        "\tAbout DeckCraft\tО программе DeckCraft
+\tHide {app}\tСкрыть {app}
+\tHide Others\tСкрыть остальные
+\tQuit {app}\tЗавершить {app}
+",
+    );
+    let labels: Vec<String> = MAC_APP_MENU.iter().map(|key| mac_app_menu_label(ru, key)).collect();
+    assert_eq!(labels, ["О программе DeckCraft", "Services", "Скрыть {app}", "Скрыть остальные", "Show All", "Завершить {app}"]);
+
+    // An `About {app}` row wins over the app's own About label.
+    let de = fixture_lang("de", "\tAbout {app}\tÜber {app}\n\tAbout DeckCraft\tÜber das Programm\n");
+    assert_eq!(mac_app_menu_label(de, "About {app}"), "Über {app}");
+    // English is the source: every key comes back as it is.
+    for key in MAC_APP_MENU {
+        assert_eq!(mac_app_menu_label(Lang::EN, key), key);
+    }
+}
+
+/// Every offered language translates the app menu's About and the standard items its catalogs
+/// share (Services, Hide Others, Show All). `Hide {app}` and `Quit {app}` are left out only
+/// because the pinned craft-i18n has no rows for them yet, so they show in English: add them to
+/// the list once craft-i18n has the rows and `craft-i18n.rev` is bumped.
+/// Skipped in a build without craft-i18n (`CRAFT_I18N_DIR`), which is English only.
+#[test]
+fn offered_languages_translate_the_mac_app_menu() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    for lang in Lang::all().filter(|l| l.code() != "en") {
+        for key in ["About {app}", "Services", "Hide Others", "Show All"] {
+            // A translation may be spelled like the English ("Services" in French), so look for the row.
+            let translated = has(lang, key) || (key == "About {app}" && has(lang, "About DeckCraft"));
+            assert!(translated, "{}: no translation for the app menu's {key:?}", lang.code());
+        }
+    }
+}
+
 /// A French catalog for the tests, in craft-i18n's format. Exact wording and plural forms are
 /// checked here, so a wording change in craft-i18n never fails a pin bump.
 const FR: &str = "@id\tlanguage.name\tFrançais
