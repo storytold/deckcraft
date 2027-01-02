@@ -69,8 +69,11 @@ fn drag_indents_add_move_and_remove_tabs_on_the_ruler() {
         eprintln!("DIAG-RULER label {name} min={:?} max={:?} center={:?}", rect.min, rect.max, rect.center());
     }
 
-    let first = h.get_by_label(words.first_line_indent.as_str()).rect().center();
-    drag(&mut h, first, Pos2::new(rx(36.0), first.y));
+    let first_rect = h.get_by_label(words.first_line_indent.as_str()).rect();
+    let first = first_rect.center();
+    let first_press = Pos2::new(first.x, first_rect.min.y + 2.0);
+    eprintln!("DIAG-RULER first press point={first_press:?} (label centre={first:?})");
+    drag(&mut h, first_press, Pos2::new(rx(36.0), first.y));
     let r = ruler(&mut h);
     eprintln!("DIAG-RULER after-drag ruler={r}");
     let first_line = r["marginLeft"].as_f64().unwrap() + r["indent"].as_f64().unwrap();
