@@ -32,6 +32,10 @@ struct Video {
 struct Owned {
     owner: Owner,
     clip: MediaClip,
+    /// Last nonzero live gain, used by the show's Unmute control.
+    restore_volume: f64,
+    /// Whether the live show controls have overridden the authored clip volume.
+    live_volume_override: bool,
     /// Address of the source bytes this voice was started with.
     source: usize,
     /// Which play started this voice (see [`MediaHost::play_count`]).
@@ -253,12 +257,26 @@ impl MediaHost {
         let Some(item) = doc.media(clip.media) else { return };
         let bytes = item.data.clone();
         let media_key = Arc::as_ptr(&bytes) as usize;
+        let (volume, restore_volume, live_volume_override) = self
+            .owners
+            .get(&id)
+            .filter(|owned| owned.source == media_key)
+            .map(|owned| {
+                if owned.live_volume_override {
+                    (self.player.volume(key(id)).unwrap_or(owned.clip.volume as f32) as f64, owned.restore_volume, true)
+                } else {
+                    (clip.volume, if clip.volume > 0.0 { clip.volume } else { 1.0 }, false)
+                }
+            })
+            .unwrap_or((clip.volume, if clip.volume > 0.0 { clip.volume } else { 1.0 }, false));
+        let mut live_clip = clip.clone();
+        live_clip.volume = volume;
         let duration = if clip.duration_ms > 0 { clip.duration_ms as f64 / 1000.0 } else { self.duration_of(&bytes) };
         let spec = VoiceSpec {
-            clip: ClipParams::from_ms(clip.trim_start_ms, clip.trim_end_ms, clip.fade_in_ms, clip.fade_out_ms, clip.volume),
+            clip: ClipParams::from_ms(live_clip.trim_start_ms, live_clip.trim_end_ms, live_clip.fade_in_ms, live_clip.fade_out_ms, live_clip.volume),
             looping: clip.loop_play,
             duration,
-            audio: clip.volume > 0.0,
+            audio: live_clip.volume > 0.0,
         };
         let source_changed = self.owners.get(&id).is_some_and(|o| o.source != media_key);
         // A shape whose feed could not be had (the cap, a decode error) tries again on each play.
@@ -271,7 +289,7 @@ impl MediaHost {
         }
         self.player.play(key(id), media_key as u64, &bytes, spec, from);
         self.plays += 1;
-        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key, play: self.plays });
+        self.owners.insert(id, Owned { owner, clip: live_clip, restore_volume, live_volume_override, source: media_key, play: self.plays });
     }
 
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
@@ -305,6 +323,35 @@ impl MediaHost {
 
     pub fn pause(&mut self, id: ShapeId) {
         self.player.pause(key(id));
+    }
+
+    /// Set the live voice gain without restarting its media clock.
+    pub fn set_volume(&mut self, doc_uid: u64, doc: &Presentation, id: ShapeId, volume: f64) {
+        self.ensure_doc(doc_uid);
+        let Some(owned) = self.owners.get(&id) else { return };
+        let Some(item) = doc.media(owned.clip.media) else { return };
+        let bytes = item.data.clone();
+        let media_key = Arc::as_ptr(&bytes) as usize;
+        if media_key != owned.source {
+            return;
+        }
+        self.player.set_volume(key(id), media_key as u64, &bytes, volume);
+        if let Some(owned) = self.owners.get_mut(&id) {
+            let volume = volume.clamp(0.0, 1.0);
+            owned.clip.volume = volume;
+            if volume > 0.0 {
+                owned.restore_volume = volume;
+            }
+            owned.live_volume_override = true;
+        }
+    }
+
+    pub fn volume(&self, id: ShapeId) -> Option<f32> {
+        self.player.volume(key(id))
+    }
+
+    pub fn restore_volume(&self, id: ShapeId) -> f64 {
+        self.owners.get(&id).map_or(1.0, |owned| owned.restore_volume)
     }
 
     fn same_source(&self, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
@@ -616,6 +663,57 @@ mod tests {
         host.set_document(None);
         assert!(host.ids().is_empty(), "closing the last document stops playback");
         assert!(host.status(id).is_none());
+    }
+
+    #[test]
+    fn live_mute_restores_each_clip_last_audible_volume() {
+        let (first_doc, id, mut first) = deck(4100, wav_level(0.5, 0.5));
+        first.volume = 0.25;
+        let (second_doc, _, mut second) = deck(4100, wav_level(0.5, 0.5));
+        second.volume = 0.0;
+        let mut host = MediaHost::new(None);
+
+        host.play(1, &first_doc, id, &first, None, Owner::Show);
+        assert!(host.wait_for_audio(id));
+        host.set_volume(1, &first_doc, id, 0.0);
+        assert_eq!(host.restore_volume(id), 0.25);
+        assert!(level(&host, id).abs() < 0.001, "mute takes effect immediately");
+        host.set_volume(1, &first_doc, id, host.restore_volume(id));
+        let resumed = level(&host, id);
+        assert!((resumed - 0.125).abs() < 0.02, "unmute restores the previous gain: {resumed}");
+        host.set_volume(1, &first_doc, id, 0.0);
+        let paused_at = host.status(id).map(|s| s.position).unwrap_or(-1.0);
+        host.pause(id);
+        host.toggle(1, &first_doc, id, &first, Owner::Show);
+        assert_eq!(host.volume(id), Some(0.0), "resume keeps the live mute state");
+        assert_eq!(host.restore_volume(id), 0.25, "resume keeps the remembered gain");
+        assert_eq!(host.status(id).map(|s| s.position), Some(paused_at), "resume does not seek or restart");
+        host.set_volume(1, &first_doc, id, host.restore_volume(id));
+        assert!((level(&host, id) - 0.125).abs() < 0.02, "unmute after resume still restores the clip gain");
+
+        host.play(1, &second_doc, id, &second, None, Owner::Show);
+        assert_eq!(host.restore_volume(id), 1.0, "a different clip starts with its own restore gain");
+        host.set_volume(1, &second_doc, id, 0.0);
+        assert_eq!(host.restore_volume(id), 1.0, "initially muted clips unmute to full gain");
+    }
+
+    #[test]
+    fn resume_uses_new_authored_volume_until_the_live_control_overrides_it() {
+        let (doc, id, clip) = deck(4200, wav_level(0.5, 0.5));
+        let mut host = MediaHost::new(None);
+        host.play(1, &doc, id, &clip, None, Owner::Show);
+        host.pause(id);
+        let mut authored = clip.clone();
+        authored.volume = 0.25;
+        host.toggle(1, &doc, id, &authored, Owner::Show);
+        assert_eq!(host.volume(id), Some(0.25_f32), "authored setting applies on same-source resume");
+        assert_eq!(host.restore_volume(id), 0.25);
+
+        host.set_volume(1, &doc, id, 0.5);
+        host.pause(id);
+        host.toggle(1, &doc, id, &authored, Owner::Show);
+        assert_eq!(host.volume(id), Some(0.5_f32), "explicit live volume remains across resume");
+        assert_eq!(host.restore_volume(id), 0.5);
     }
 
     #[test]
