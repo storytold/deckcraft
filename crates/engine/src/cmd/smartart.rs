@@ -738,18 +738,24 @@ mod tests {
 
     #[test]
     fn an_unmoved_box_at_another_nodes_place_makes_the_pairing_a_guess() -> Result<()> {
+        // One box deleted and another duplicated: as many boxes as before, ids in order.
+        let names = ["Ann", "Bo", "Cy"];
         for (kind, moved) in [("process", false), ("blockList", false), ("blockList", true)] {
-            // One box deleted and another duplicated: as many boxes as before, ids in order.
-            let (mut s, gid) = graphic(kind, &["Ann", "Bo", "Cy"])?;
-            let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
-            let (ann, bo, cy) = (first(&s, "Ann")?, first(&s, "Bo")?, first(&s, "Cy")?);
-            s.execute("edit.duplicate", &json!({"ids": [bo.0]}))?;
-            s.execute("edit.delete", &json!({"ids": [ann.0]}))?;
-            if moved {
-                nudge(&mut s, gid, cy)?;
+            for (gone, twice) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+                let (mut s, gid) = graphic(kind, &names)?;
+                let first = |s: &Session, k: usize| {
+                    let text = names.get(k).copied().unwrap_or_default();
+                    boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))
+                };
+                let (gone, twice, other) = (first(&s, gone)?, first(&s, twice)?, first(&s, 3 - gone - twice)?);
+                s.execute("edit.duplicate", &json!({"ids": [twice.0]}))?;
+                s.execute("edit.delete", &json!({"ids": [gone.0]}))?;
+                if moved {
+                    nudge(&mut s, gid, other)?;
+                }
+                s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+                assert_eq!(outline(&mut s, gid, "text")?, names, "{kind}, {gone:?} deleted, {twice:?} twice, moved: {moved}");
             }
-            s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
-            assert_eq!(outline(&mut s, gid, "text")?, ["Ann", "Bo", "Cy"], "{kind}, moved: {moved}");
         }
         // Copied by an earlier version after a restack: new ids in stacking order, then a box moved.
         let (mut s, gid) = graphic("blockList", &["Ann", "Bo", "Cy"])?;

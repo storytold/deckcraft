@@ -144,8 +144,8 @@ fn same_place(a: &Xfrm, b: &Xfrm) -> bool {
 /// Which of `children` (in a group whose child space is `area`) shows which node, whatever their
 /// stacking order (`arrange.reorder` changes it). Boxes still where the layout puts them go by
 /// place. Once one was moved, they go by the ids the layout gave them, in order; `false` says that
-/// pairing is a guess, because the boxes were restacked as well, their number changed, or an unmoved
-/// box sits at another one's place.
+/// pairing is a guess, because the boxes were restacked as well, their number changed, their ids
+/// have a gap, or an unmoved box sits at another one's place.
 pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>, bool) {
     // Each layout box with text, and what it shows. A job title box follows its one-node shape.
     let mut last = None;
@@ -181,6 +181,10 @@ pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>
     let ascending =
         |order: &[usize]| order.windows(2).all(|w| matches!(w, [a, b] if children.get(*a).map(|c| c.id.0) < children.get(*b).map(|c| c.id.0)));
     by_id.sort_by_key(|&s| children.get(s).map(|c| c.id.0));
+    // The layout and copying give out ids without a gap. A gap means that a box was deleted and another
+    // added, such as a duplicate, which sits a little off and so looks like a moved box.
+    let id_at = |s: Option<&usize>| s.and_then(|&s| children.get(s)).map(|c| c.id.0 as usize);
+    let ids_in_a_row = id_at(by_id.first()).zip(id_at(by_id.last())).is_some_and(|(a, b)| b.checked_sub(a) == children.len().checked_sub(1));
     // A box that wasn't moved must sit at its own item's place, not at another's: otherwise one box
     // was deleted and another duplicated, or an older copy got new ids in stacking order.
     let at_item = |s: usize, k: usize| {
@@ -192,6 +196,7 @@ pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>
         None => {
             children.len() == items.len()
                 && ascending(&(0..children.len()).collect::<Vec<_>>())
+                && ids_in_a_row
                 && by_id.iter().enumerate().all(|(k, &s)| at_item(s, k))
         }
     };
