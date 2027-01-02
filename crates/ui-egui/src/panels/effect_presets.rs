@@ -134,6 +134,7 @@ fn card_fill(p: &Painter, r: Rect) {
 }
 
 /// `layers` rounded rects growing from `r` by up to `spread`, each faint, so the edge falls off.
+#[expect(clippy::disallowed_methods, reason = "preview art: the halo fades the colour it is given")]
 fn halo(p: &Painter, r: Rect, spread: f32, color: Color32, layers: u32) {
     for i in (1..=layers).rev() {
         let k = i as f32 / layers as f32;
@@ -146,6 +147,7 @@ fn halo(p: &Painter, r: Rect, spread: f32, color: Color32, layers: u32) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "preview art: the sample shadow's ink, the same in every theme")]
 fn paint_shadow(p: &Painter, tile: Rect, id: &str) {
     let r = card(tile);
     let ink = Color32::from_rgba_unmultiplied(0, 0, 0, 120);
@@ -189,6 +191,7 @@ fn paint_glow(p: &Painter, tile: Rect, radius: f64) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "preview art: the feather fades the colour it is given")]
 fn paint_soft(p: &Painter, tile: Rect, radius: f64) {
     let t = Tokens::get(p.ctx());
     let r = card(tile).expand(2.0);

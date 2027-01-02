@@ -8004,6 +8004,96 @@ fn a_shape_in_front_of_edited_text_takes_the_click() {
     assert!(st.selection.text.as_ref().is_none_or(|t| t.shape.0 as u64 != tb), "the click on the member in front left the text: {:?}", st.selection);
 }
 
+/// A host's save confirmation marks the document saved as it was when posted; until then (or if
+/// it never comes) the document stays dirty, and later edits keep it dirty.
+#[test]
+fn confirm_saved_marks_only_the_posted_snapshot() {
+    let mut s = session();
+    s.execute("slide.new", &json!({})).unwrap();
+    let uid = s.doc().unwrap().uid;
+    let snapshot = s.doc().unwrap().doc.clone();
+    assert!(s.doc().unwrap().is_dirty(), "unconfirmed: still dirty");
+    // Another presentation opens and becomes active before the confirmation arrives.
+    s.add_document(DocState::new(deckcraft_model::Presentation::default(), None, "Other".into()));
+    assert!(s.confirm_saved(uid, snapshot.clone(), 1));
+    assert!(!s.documents()[0].is_dirty(), "the saved presentation is clean, not the active one");
+    s.set_active(0);
+    s.execute("slide.new", &json!({})).unwrap();
+    assert!(s.confirm_saved(uid, snapshot, 2));
+    assert!(s.doc().unwrap().is_dirty(), "edits after the posted save stay unsaved");
+    assert!(!s.confirm_saved(u64::MAX, s.doc().unwrap().doc.clone(), 3), "a closed document confirms nothing");
+}
+
+/// Confirmations can arrive out of order: a late answer to an older save must not replace the
+/// newer saved state, and a repeated answer does nothing.
+#[test]
+fn a_late_older_confirmation_does_not_replace_a_newer_saved_state() {
+    let mut s = session();
+    let uid = s.doc().unwrap().uid;
+    let first = s.doc().unwrap().doc.clone();
+    s.execute("slide.new", &json!({})).unwrap();
+    let second = s.doc().unwrap().doc.clone();
+    s.execute("slide.new", &json!({})).unwrap();
+    let third = s.doc().unwrap().doc.clone();
+
+    // The newer save (request 2) is confirmed first, then the older one (1) arrives late.
+    assert!(s.set_saved_path(uid, "deck.deckcraft".into()));
+    assert!(s.confirm_saved(uid, second.clone(), 2));
+    assert!(!s.confirm_saved(uid, first, 1), "an older confirmation is refused");
+    let doc = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc.saved_doc, &second), "the newer saved state stays");
+    assert_eq!(doc.path.as_deref(), Some("deck.deckcraft"), "the path is what the save went to, not changed by a confirmation");
+    assert!(doc.is_dirty(), "the edit after the newer save is unsaved");
+
+    assert!(!s.confirm_saved(uid, second, 2), "the same save confirmed twice applies once");
+    assert!(s.confirm_saved(uid, third.clone(), 3));
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().saved_doc, &third));
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+/// A confirmation names the document it is for, by its session identity. It marks that document
+/// saved and leaves every other open document dirty, whichever is active.
+#[test]
+fn a_confirmation_marks_only_the_document_it_names() {
+    let mut s = session();
+    let first = s.doc().unwrap().uid;
+    s.add_document(DocState::new(deckcraft_model::Presentation::default(), None, "Second".into()));
+    let second = s.doc().unwrap().uid;
+    s.execute("slide.new", &json!({})).unwrap();
+    let posted = s.doc().unwrap().doc.clone();
+    s.set_active(0);
+    s.execute("slide.new", &json!({})).unwrap();
+    assert!(s.documents().iter().all(|d| d.is_dirty()), "both are edited");
+
+    assert!(s.confirm_saved(second, posted, 1));
+    let [a, b] = s.documents() else { panic!("two documents") };
+    assert_eq!((a.uid, b.uid), (first, second));
+    assert!(a.is_dirty(), "the active document was not the one saved, and stays unsaved");
+    assert!(!b.is_dirty(), "the document the save came from is saved");
+}
+
+/// A save of a document that has since been closed confirms nothing. A document reopened from the
+/// same content is a new document: the old confirmation does not clean it.
+#[test]
+fn a_closed_documents_confirmation_does_not_reach_its_reopened_twin() {
+    let mut s = session();
+    s.execute("slide.new", &json!({})).unwrap();
+    let old = s.doc().unwrap().uid;
+    let snapshot = s.doc().unwrap().doc.clone();
+    let content = snapshot.as_ref().clone();
+    s.close_document(0);
+    assert!(s.documents().is_empty(), "the presentation is closed");
+    assert!(!s.confirm_saved(old, snapshot.clone(), 1), "a closed document's confirmation applies to nothing");
+
+    s.add_document(DocState::new(content, None, "Reopened".into()));
+    let reopened = s.doc().unwrap().uid;
+    assert_ne!(old, reopened, "a reopened file is a new document");
+    s.execute("slide.new", &json!({})).unwrap();
+    assert!(s.doc().unwrap().is_dirty());
+    assert!(!s.confirm_saved(old, snapshot, 2), "the old save does not confirm the new document");
+    assert!(s.doc().unwrap().is_dirty(), "the reopened document stays unsaved");
+}
+
 /// A box at `rect` and a second box at `other` on a fresh slide; smart guides on, the grid off.
 /// The first box is selected.
 fn snap_scene(rect: [f64; 4], other: [f64; 4]) -> (Session, u64) {

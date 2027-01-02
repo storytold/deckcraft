@@ -44,6 +44,7 @@ pub mod presenter;
 /// Presenter content shared with the browser popup.
 pub mod presenter_view;
 pub mod ribbon;
+pub mod save_origin;
 pub mod settings;
 pub mod show;
 pub mod sorter;

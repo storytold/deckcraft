@@ -36,6 +36,7 @@ pub(crate) fn show_grid(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpa
     let size = st.doc.slide_size;
     let spacing = app.session.prefs.grid_spacing;
     let [r, g, b, a] = GRID_INK.0;
+    #[expect(clippy::disallowed_methods, reason = "the grid is drawn on the slide in its own fixed ink, as document content")]
     let _ = CanvasGrid::new(tl!("Grid"))
         .spacing(Vec2::new(spacing, spacing))
         .origin(Point::ZERO)

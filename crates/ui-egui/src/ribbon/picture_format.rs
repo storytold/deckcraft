@@ -261,10 +261,13 @@ pub(super) fn style_grid(
 }
 
 /// The sky of a Picture Styles tile's sample picture: document content, so it is the same in every theme.
+#[expect(clippy::disallowed_methods, reason = "the sample picture is document content, the same in every theme")]
 const SKY: Color32 = Color32::from_rgb(0x7F, 0xB2, 0xE5);
 /// The hills of the sample picture.
+#[expect(clippy::disallowed_methods, reason = "the sample picture is document content, the same in every theme")]
 const HILLS: Color32 = Color32::from_rgb(0x3A, 0x7D, 0x44);
 /// The shadow a style casts under the sample picture.
+#[expect(clippy::disallowed_methods, reason = "the sample picture is document content, the same in every theme")]
 const SHADOW: Color32 = Color32::from_black_alpha(60);
 /// How far the shadow is offset, as a fraction of the picture's size.
 const SHADOW_OFFSET: f32 = 0.06;
@@ -290,6 +293,7 @@ fn paint_picture_style(cx: &ContentPainterCx<'_>, r: Rect, lk: Option<deckcraft_
             preset => PaintShape::Rect(r, CornerRadius::same(if preset == "rect" { 0 } else { 6 })),
         };
         d.data_fill(&shape, DataColor::from(sky));
+        #[expect(clippy::disallowed_methods, reason = "the sample picture's frame is the style's own document colour")]
         match lk.frame {
             Some((c, w)) => d.stroke_placed(
                 &shape,
@@ -342,6 +346,7 @@ fn paint_recolor(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraft_co
             if let Some(th) = adj.bilevel {
                 rgb = [if y >= th * 255.0 { 255.0 } else { 0.0 }; 3];
             }
+            #[expect(clippy::disallowed_methods, reason = "the recoloured sample picture is computed document content")]
             let c = Color32::from_rgb(rgb[0].clamp(0.0, 255.0) as u8, rgb[1].clamp(0.0, 255.0) as u8, rgb[2].clamp(0.0, 255.0) as u8);
             let w = r.width() / n as f32;
             d.data_fill(
@@ -349,6 +354,7 @@ fn paint_recolor(cx: &ContentPainterCx<'_>, r: Rect, id: &str, sc: &deckcraft_co
                 DataColor::from(c),
             );
         }
+        #[expect(clippy::disallowed_methods, reason = "the sample picture's outline is document content, the same in every theme")]
         d.stroke_placed(
             &PaintShape::Rect(r, CornerRadius::ZERO),
             StrokePlace::Outside,

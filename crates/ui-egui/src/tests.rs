@@ -1621,6 +1621,7 @@ fn paste_image_event_inserts_one_picture() {
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
     harness.run_steps(2);
     let before = harness.state().session.active().unwrap().doc.slides[0].shapes.len();
+    #[expect(clippy::disallowed_methods, reason = "test data: the pixels of a pasted image")]
     let image = egui::ColorImage::filled([2, 2], egui::Color32::from_rgb(1, 2, 3));
     harness.event(egui::Event::PasteImage(std::sync::Arc::new(image)));
     harness.run_steps(2);
