@@ -7,7 +7,7 @@ use craft::host::{PickId, PickRequest, Picked, WriteIntent};
 use deckcraft_engine::cmd::file::{
     WRITABLE_EXTENSIONS, format_for_path, is_presentation_save_format, mark_saved_snapshot, presentation_save_format, save_bytes,
 };
-use deckcraft_model::Presentation;
+use deckcraft_model::{Presentation, ShapeId, ShapeKind};
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
@@ -40,6 +40,8 @@ pub(crate) enum FileOperation {
         params: Value,
         /// Slides selected for a transition sound when the request started.
         slides: Vec<deckcraft_model::SlideId>,
+        /// Identity of the clip targeted by a caption file picker.
+        caption_clip: Option<(ShapeId, Arc<()>)>,
     },
     /// Offer slides from the supplied bytes without reading them again.
     Reuse {
@@ -114,7 +116,7 @@ fn succeeded(outcome: &SaveOutcome) -> bool {
 }
 
 fn captures_shapes(command: &str) -> bool {
-    matches!(command, "shape.fill" | "picture.change")
+    matches!(command, "shape.fill" | "picture.change" | "media.captions.attach")
 }
 
 fn open_request(purpose: &str) -> PickRequest {
@@ -123,6 +125,7 @@ fn open_request(purpose: &str) -> PickRequest {
         "picture" => request.filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
         "audio" => request
             .filter("Audio", &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"]),
+        "captions" => request.filter(tl!("Caption files"), &["srt", "vtt"]),
         "video" => request.filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
         "theme" => request.filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).filter("Office Theme", &["thmx"]),
         _ => request
@@ -453,7 +456,7 @@ impl SlideApp {
         args["keepFormatting"] = json!(keep);
         args["slides"] = json!(picked);
         let result = match self.reuse_target {
-            Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[]),
+            Some(target) if !self.viewing_target(&target) => self.execute_on_target(&target, "Reuse Slides", "slide.reuse", &args, &[], None),
             _ => self.session.execute("slide.reuse", &args).map_err(|e| e.to_string()),
         };
         match result {
@@ -491,7 +494,20 @@ impl SlideApp {
         }
         let slides =
             if command == "transition.sound" { self.session.active().map(|d| d.selection.slides.to_vec()).unwrap_or_default() } else { Vec::new() };
-        self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params, slides });
+        let caption_clip = if command == "media.captions.attach" {
+            let Some(id) = params.get("id").and_then(|id| serde_json::from_value::<ShapeId>(id.clone()).ok()) else {
+                self.set_status(tl!("Select an embedded audio or video clip"));
+                return;
+            };
+            let Some(ShapeKind::Media(clip)) = self.session.active().and_then(|d| d.shape(id)).map(|shape| &shape.kind) else {
+                self.set_status(tl!("Select an embedded audio or video clip"));
+                return;
+            };
+            Some((id, clip.identity.clone()))
+        } else {
+            None
+        };
+        self.queue_file_pick(purpose, FileOperation::Command { purpose: purpose.into(), command: command.into(), params, slides, caption_clip });
     }
 
     fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
@@ -687,7 +703,7 @@ impl SlideApp {
     }
 
     fn apply_external_file(&mut self, operation: FileOperation, target: FileTarget, name: &str, bytes: &[u8]) {
-        let (cmd, mut params, picture, slides) = match operation {
+        let (cmd, mut params, picture, slides, caption_clip) = match operation {
             FileOperation::Apply(purpose) => {
                 let cmd = match command_for(purpose, name, bytes) {
                     Ok(cmd) => cmd,
@@ -701,9 +717,11 @@ impl SlideApp {
                 } else {
                     json!({})
                 };
-                (cmd.to_string(), params, false, Vec::new())
+                (cmd.to_string(), params, false, Vec::new(), None)
             }
-            FileOperation::Command { purpose, command, params, slides } => (command, params, purpose == "picture", slides),
+            FileOperation::Command { purpose, command, params, slides, caption_clip } => {
+                (command, params, purpose == "picture", slides, caption_clip)
+            }
             FileOperation::Reuse { keep } => {
                 self.begin_reuse_bytes(name, bytes, keep, target);
                 return;
@@ -724,7 +742,7 @@ impl SlideApp {
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd) && cmd != "transition.sound") {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
-            self.execute_on_target(&target, name, &cmd, &params, &slides).map(|_| ())
+            self.execute_on_target(&target, name, &cmd, &params, &slides, caption_clip.as_ref()).map(|_| ())
         };
         match result {
             Err(e) if cmd == "file.openBytes" => self.notify(e),
@@ -743,6 +761,7 @@ impl SlideApp {
         cmd: &str,
         params: &Value,
         slides: &[deckcraft_model::SlideId],
+        caption_clip: Option<&(ShapeId, Arc<()>)>,
     ) -> Result<Value, String> {
         let FileTarget::Document { doc, place } = target else {
             self.session.execute("file.new", &json!({})).map_err(|e| e.to_string())?;
@@ -772,7 +791,7 @@ impl SlideApp {
             st.selection.text = None;
             st.selection.cells = None;
         }
-        let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
+        let result = self.validate_file_shapes(cmd, params, caption_clip).and_then(|()| self.session.execute(cmd, params).map_err(|e| e.to_string()));
         if let (Some(mut sel), Some(st)) = (saved, self.session.active_mut()) {
             // Restore A before reactivating B; insertion can have shifted A's viewed slide.
             if let Some(i) = viewed.and_then(|id| st.doc.slide_index(id)) {
@@ -784,8 +803,13 @@ impl SlideApp {
         result
     }
 
-    fn validate_file_shapes(&self, command: &str, params: &Value) -> Result<(), String> {
-        if captures_shapes(command) {
+    fn validate_file_shapes(&self, command: &str, params: &Value, caption_clip: Option<&(ShapeId, Arc<()>)>) -> Result<(), String> {
+        if let Some((id, identity)) = caption_clip {
+            let d = self.session.doc().map_err(|e| e.to_string())?;
+            if !matches!(d.shape(*id).map(|shape| &shape.kind), Some(ShapeKind::Media(clip)) if Arc::ptr_eq(&clip.identity, identity)) {
+                return Err(tl!("The audio or video clip chosen for this caption file is no longer there").into());
+            }
+        } else if captures_shapes(command) {
             let d = self.session.doc().map_err(|e| e.to_string())?;
             let ids = params.get("ids").and_then(Value::as_array).map(Vec::as_slice);
             let single = params.get("id").map(std::slice::from_ref);

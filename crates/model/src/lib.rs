@@ -227,10 +227,17 @@ impl Default for CustomPath {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MediaClip {
+    /// A runtime identity shared by edits of this clip. Copies get a fresh allocation.
+    /// Compare with `Arc::ptr_eq`. Value equality and native files ignore this identity.
+    #[serde(skip)]
+    pub identity: Arc<()>,
     pub media: MediaId,
     pub video: bool,
     /// Poster frame image.
     pub poster: Option<MediaId>,
+    /// Embedded caption files in playback preference order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<MediaId>,
     /// Crop of the picture (left, top, right, bottom as fractions), PowerPoint's `srcRect` on the video.
     pub crop: [f64; 4],
     pub trim_start_ms: u32,
@@ -1107,7 +1114,12 @@ impl Presentation {
     }
     /// Add media bytes, reusing an identical existing item.
     pub fn add_media(&mut self, name: &str, content_type: &str, data: Vec<u8>) -> Option<MediaId> {
-        if let Some(m) = self.media.iter().find(|m| m.data.len() == data.len() && *m.data == data) {
+        self.add_media_matching(name, content_type, data, |_| true)
+    }
+
+    /// Reuse identical bytes only when the existing item also satisfies the caller's metadata policy.
+    pub fn add_media_matching(&mut self, name: &str, content_type: &str, data: Vec<u8>, compatible: impl Fn(&MediaItem) -> bool) -> Option<MediaId> {
+        if let Some(m) = self.media.iter().find(|m| m.data.len() == data.len() && compatible(m) && *m.data == data) {
             return Some(m.id);
         }
         let id = MediaId(self.alloc_id()?);

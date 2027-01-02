@@ -1326,6 +1326,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-captions"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
+dependencies = [
+ "craft-timeline",
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-cfb"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
@@ -2567,6 +2577,7 @@ name = "deckcraft-media"
 version = "0.20.0"
 dependencies = [
  "craft-audio",
+ "craft-captions",
  "craft-media",
  "craft-video",
  "image",

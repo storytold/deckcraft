@@ -3,14 +3,26 @@
 //! One walker, written once ([`walkers!`]) and expanded twice: [`visit`] reads ids, [`visit_mut`]
 //! rewrites them in place. It covers pictures (and their artistic-effect originals), picture fills
 //! wherever a fill can sit (shapes, lines, text runs, table cells and styles, chart series and
-//! points, backgrounds, theme format schemes), media clips and their posters, 3-D models, OLE and
+//! points, backgrounds, theme format schemes), media clips and their posters and caption tracks, 3-D models, OLE and
 //! SmartArt previews and kept parts, SmartArt node pictures, picture bullets, hyperlink, transition and
 //! animation sounds, and embedded font faces. Adding a `MediaId` field to the model means adding
 //! it here; the shape kinds are matched exhaustively so a new kind can't be missed.
 
 use std::collections::HashSet;
 
-use deckcraft_model::{MediaId, Presentation, Shape, Slide};
+use deckcraft_media::captions::format_for_name;
+use deckcraft_model::{MediaId, MediaItem, Presentation, Shape, Slide};
+
+/// Caption parsing uses the stored filename, even when identical bytes have other uses.
+pub(crate) fn compatible_caption_format(name: &str, existing: &MediaItem) -> bool {
+    let format = format_for_name(name);
+    format == format_for_name(&existing.name) && (format.is_none() || existing.link.is_none())
+}
+
+/// Store embedded media arriving through attachment or transfer.
+pub(crate) fn add_media(doc: &mut Presentation, name: &str, content_type: &str, data: Vec<u8>) -> Option<MediaId> {
+    doc.add_media_matching(name, content_type, data, |existing| compatible_caption_format(name, existing))
+}
 
 macro_rules! walkers {
     ($($m:tt)?) => {
@@ -159,6 +171,9 @@ macro_rules! walkers {
                 ShapeKind::Chart(c) => chart(c, f),
                 ShapeKind::Media(m) => {
                     f(&$($m)? m.media);
+                    for track in &$($m)? m.captions {
+                        f(track);
+                    }
                     if let Some(p) = &$($m)? m.poster {
                         f(p);
                     }

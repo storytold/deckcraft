@@ -238,6 +238,19 @@ impl MediaHost {
         self.owners.get(&id).map(|o| &o.clip)
     }
 
+    /// The current model clip for a voice that still plays the same embedded source.
+    /// A voice carried across slides must keep its original clip even if another slide uses its id.
+    pub(crate) fn live_clip<'a>(&self, doc: &'a Presentation, id: ShapeId, near: usize) -> Option<&'a MediaClip> {
+        let original = self.clip(id)?;
+        let locate = |slide: &'a deckcraft_model::Slide| {
+            let ShapeKind::Media(clip) = &deckcraft_model::find_shape(&slide.shapes, id)?.kind else {
+                return None;
+            };
+            (Arc::ptr_eq(&original.identity, &clip.identity) && self.same_source(doc, id, clip)).then_some(clip)
+        };
+        doc.slide_at(near).and_then(locate).or_else(|| doc.slides.iter().find_map(|slide| locate(slide)))
+    }
+
     /// Shapes with a voice (playing, paused or ended).
     pub fn ids(&self) -> Vec<ShapeId> {
         self.owners.keys().copied().collect()

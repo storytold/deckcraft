@@ -236,6 +236,15 @@ impl SlideApp {
                     s.keep_cursor = self.ui.show_keep_cursor;
                 }
             }
+            "show.setMediaCaptions" => {
+                let show = self.show.as_mut().ok_or_else(|| tl!("Start a slide show first"))?;
+                show.captions_on = match p.get("on") {
+                    Some(Value::Bool(on)) => *on,
+                    None => !show.captions_on,
+                    _ => return Err(tl!("Media caption visibility must be true or false").into()),
+                };
+                return Ok(json!({"on": show.captions_on}));
+            }
             "show.end" => {
                 self.show = None;
                 self.media.stop_owned(media::Owner::Show);
@@ -339,6 +348,10 @@ impl SlideApp {
                 } else {
                     self.pick_and_reuse(keep);
                 }
+            }
+            "app.attachCaptionDialog" => {
+                let id = p.get("id").and_then(Value::as_u64).ok_or_else(|| tl!("Select an embedded audio or video clip"))?;
+                self.pick_and_run("captions", "media.captions.attach", json!({"id": id}));
             }
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
             "app.saveAsDialog" => self.save_as_dialog("deckcraft"),

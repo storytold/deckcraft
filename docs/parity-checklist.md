@@ -11,7 +11,7 @@ The summary between `<!-- SUMMARY -->
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
 | P1 | 66 | 45 | 18 | 3 | 82% |
-| P2 | 59 | 19 | 28 | 12 | 56% |
+| P2 | 59 | 19 | 29 | 11 | 57% |
 
 | Area | Parity |
 |---|---|
@@ -28,7 +28,7 @@ The summary between `<!-- SUMMARY -->
 | Charts | 65% |
 | Diagram | 50% |
 | Pictures | 59% |
-| Media | 62% |
+| Media | 65% |
 | Transitions | 100% |
 | Animations | 85% |
 | Slide show | 68% |
@@ -40,7 +40,7 @@ The summary between `<!-- SUMMARY -->
 
 Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layout, Chart Design), Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending), Format Shape pane, Font, size, bold, italic, underline, strikethrough (only Regular/Bold/Italic faces, #69), Edit chart data, Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232), Paste image from clipboard (Windows open, #763), Audio/video playback in the show (WMA/WMV not decodable yet), Animation pane (reorder, timing), Presenter view (notes, next slide, timer), macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 197 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 1 partial, 196 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -200,7 +200,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Media | Insert audio (any common format) | P0 | D |
 | Media | Insert video | P1 | D |
 | Media | Audio/video playback in the show (WMA/WMV not decodable yet) | P0 | P |
-| Media | Offline closed captions (SRT / WebVTT) | P2 | M |
+| Media | Offline Closed Captions for embedded audio and video (SRT/WebVTT, Slide Show display and toggle, native save, PPTX round-trip pending) | P2 | P | partial (window) |
 | Media | Trim, fade in/out, volume, loop, play across slides | P2 | D |
 | Media | Record audio / screen recording | P2 | M |
 | Media | Icons, 3-D models, stock content | P2 | M |

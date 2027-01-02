@@ -57,6 +57,9 @@ pub(crate) enum ShowCommands {
     /// Toggle a white audience screen.
     #[command(label = "White screen", default = "W", default = ",")]
     White,
+    /// Toggle attached media captions for this show.
+    #[command(label = "Media Captions", default = "C")]
+    MediaCaptions,
     /// Erase this slide's ink.
     #[command(label = "Erase ink", default = "E")]
     EraseInk,
@@ -209,6 +212,10 @@ pub(crate) fn run_command(
         }
         Black | White => {
             toggle_blank(show, if command == Black { Blank::Black } else { Blank::White });
+            None
+        }
+        MediaCaptions => {
+            show.captions_on = !show.captions_on;
             None
         }
         EraseInk => {
