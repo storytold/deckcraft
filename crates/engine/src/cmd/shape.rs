@@ -9,8 +9,9 @@ use deckcraft_model::{ColorRef, Effects, Fill, Geom, Line, ShapeId, ShapeStyle};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, current_shapes, edit_geometry, edit_shapes, f64_param,
-    has_selection, has_slide, id_param, ok, opt_usize_param, require_any, str_param, target_selection, targets, usize_param, with_param, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, command_space_targets, current_shapes, edit_command_positions,
+    edit_geometry, edit_shapes, f64_param, has_selection, has_slide, id_param, ok, opt_usize_param, require_any, str_param, target_selection,
+    targets, usize_param, with_param, xfrm_of,
 };
 use crate::{Result, Session};
 
@@ -215,12 +216,29 @@ pub fn specs() -> Vec<CommandSpec> {
 fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (f64_param(p, "dx"), f64_param(p, "dy"));
     let (ax, ay) = (f64_param(p, "x"), f64_param(p, "y"));
-    edit_geometry(s, p, "shape.move", |sh| {
-        if let Some(x) = sh.xfrm.as_mut() {
-            x.x = clamp_pos(ax.unwrap_or(x.x) + dx.unwrap_or(0.0));
-            x.y = clamp_pos(ay.unwrap_or(x.y) + dy.unwrap_or(0.0));
-        }
-        Ok(())
+    let relative = dx.is_some() || dy.is_some();
+    let (ax, ay) = (ax.map(clamp_pos), ay.map(clamp_pos));
+    let (target, targets) = command_space_targets(s, p, "shape.move", relative)?;
+    edit_command_positions(s, &target, "shape.move", &targets, |sh| {
+        let base = deckcraft_geom::Point::new(ax.unwrap_or(sh.xfrm.x), ay.unwrap_or(sh.xfrm.y));
+        let delta = if relative {
+            let origin = sh.slide_position(base);
+            let bounded = |pos: f64, delta: f64| {
+                // Existing out-of-range origins must not snap back on a zero or small nudge.
+                if clamp_pos(pos) != pos {
+                    return delta;
+                }
+                let next = pos + delta;
+                let limited = clamp_pos(next);
+                if limited == next { delta } else { limited - pos }
+            };
+            sh.local_delta("shape.move", bounded(origin.x, dx.unwrap_or(0.0)), bounded(origin.y, dy.unwrap_or(0.0)))?
+        } else {
+            deckcraft_geom::Vec2::ZERO
+        };
+        // Relative limits are slide-space limits: group-local coordinates can legitimately
+        // exceed them after alignment and refitting. Absolute positions keep containing units.
+        Ok(base + delta)
     })
 }
 
