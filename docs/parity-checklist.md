@@ -190,7 +190,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Pictures | Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232) | P0 | P |
 | Pictures | Numeric crop offsets & Reset Aspect Ratio (Format Picture pane) | P2 | M |
 | Pictures | Corrections, colour, transparency (recolor, Set Transparent Color, and transparency sliders done; sharpen/soften and colour temperature pending) | P1 | P |
-| Pictures | Artistic effects | P2 | P |
+| Pictures | Artistic effects (all 22; effect options such as pencil pressure pending) | P2 | P |
 | Pictures | Remove background (tolerance preset action; manual mark mode pending) | P2 | P |
 | Pictures | Picture styles and borders | P1 | D |
 | Pictures | Change / reset picture | P1 | D |

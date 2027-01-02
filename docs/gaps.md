@@ -276,7 +276,7 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
 Zoom: live thumbnails, the zoom-in animation and the native `p166:sldZm` element (3–5 h;
 `insert.zoom` makes linked pictures with Return to Zoom), reuse slides pane with thumbnails
 (1–2 h; `slide.reuseList` partial UI landed, though #1103 remains open; reused content now fits the destination size), laser pointer from the presenter window (1–2 h),
-artistic effects (3–6 h for the other 15 of 22; 7 approximated and round-tripped), remove
+artistic effect options (4–8 h; all 22 effects are approximated and round-tripped, #3077, but each has only its default settings, and an opened file's settings such as pencil pressure are dropped on save: craft-libs keeps only the effect's name), remove
 background (6–10 h; needs a model or a classical matte), insert screenshot (2–3 h), record
 audio/screen and record slide show (8–12 h), compare presentations beyond accepting and rejecting each revision, or all (#850; per-object accept and reject, markers on the slide: 2–4 h), password protection (4–6 h, ECMA-376
 agile encryption), ink to text and math beyond Ink to Shape (6–10 h), 3-D models and stock content
@@ -359,6 +359,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-29 | minor | Artistic effects: the other 15 of 22 (pencil sketch, chalk sketch, marker, paint brush, paint strokes, watercolor sponge, smooth pastels, plastic wrap, glass, cement, texturizer, light screen, mosaic bubbles, crisscross etching, diffused glow) applied, removed and round-tripped (#3077). Effect options remain |
 | 2026-12-27 | trivial | Aligned native OS print dialog with #3306: Post-Beta (`File › Print` PDF flow covers Beta); cleared `B` on ranked row 5; native macOS menu bar remains a Beta blocker; implementation status unchanged |
 | 2026-12-26 | minor | `v0.21.0` docs refresh: deduplicated headers, removed closed `#60`/`#74`/`#71`/`#30`/`#34`, replaced `#1414`→`#763`, `#203`→`#1993`, `#55`→`#192`, narrowed `#101` to web font, noted `#1103` still open, clarified Print PDF flow vs native OS print, updated dialog count (41 keys / 40 distinct) and `Diagram` naming |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
