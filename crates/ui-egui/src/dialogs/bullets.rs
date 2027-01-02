@@ -83,7 +83,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
         ];
         let tabs = vec![
             ParamTab::new(
-                "Bulleted",
+                tl!("Bulleted"),
                 vec![
                     styles(
                         "char",
@@ -97,7 +97,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, params: &Value) -> HostedPara
                 ],
             ),
             ParamTab::new(
-                "Numbered",
+                tl!("Numbered"),
                 vec![
                     styles(
                         "scheme",
