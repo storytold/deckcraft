@@ -168,7 +168,8 @@ fn markup<'a>(xml: &'a str, links: &HashMap<&str, Cow<'a, str>>, pictures: bool)
             _ if picture => {}
             _ => {
                 out.push(name.into());
-                for t in parts.filter(|t| !t.starts_with("spid=")) {
+                // A save numbers that picture anew.
+                for t in parts.filter(|t| !t.starts_with("spid=") && !(name == "p:cNvPr" && t.starts_with("id="))) {
                     match t.split_once('=').filter(|_| t.starts_with("r:")) {
                         Some((name, id)) => {
                             if let Some(to) = links.get(id.trim_matches(['"', '\''])) {
@@ -269,7 +270,8 @@ mod tests {
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let (object, image) = (format!("{rel}/oleObject"), format!("{rel}/image"));
         let shown = |id: &str, pic: &str| {
-            let xml = format!("<p:oleObj r:id=\"{id}\"><p:pic><a:blip r:embed=\"{pic}\"/></p:pic></p:oleObj>");
+            let number = pic.trim_start_matches("rId");
+            let xml = format!("<p:oleObj r:id=\"{id}\"><p:pic><p:cNvPr id=\"{number}\" name=\"\"/><a:blip r:embed=\"{pic}\"/></p:pic></p:oleObj>");
             json!({"xml": xml, "parts": [[id, object, 7], [pic, image, 8]]})
         };
         let linked = |a: &str, b: &str| {
