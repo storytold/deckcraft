@@ -79,7 +79,7 @@ fn parse_section<T: serde::de::DeserializeOwned + Default>(input: &LegacyInput<'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::settings::{Location, OpenOptions, SettingsStore, Source};
+    use craft::settings::{Location, OpenOptions, SaveStatus, SettingsStore, Source};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -94,6 +94,119 @@ mod tests {
 
     fn options(dir: &Path) -> OpenOptions<DeckSettings> {
         OpenOptions::new(Location::Dir(dir.to_path_buf())).legacy(legacy(dir))
+    }
+
+    #[test]
+    fn saved_slide_size_presets_round_trip_and_old_preferences_default() -> TestResult {
+        let old: Prefs = serde_json::from_str("{}")?;
+        assert!(old.slide_size_presets.is_empty());
+
+        let path = dir("slide-size-presets")?;
+        let mut settings = DeckSettings::default();
+        settings.prefs.slide_size_presets.push(("Floor :: A/B".into(), 420.0, 595.0));
+        let (mut store, _) = SettingsStore::open_with(options(&path));
+        store.set(settings.clone());
+        store.flush()?;
+        drop(store);
+        let (reopened, report) = SettingsStore::open_with(options(&path));
+        assert!(matches!(report.source, Source::File));
+        assert!(report.section_errors.is_empty());
+        assert_eq!(reopened.get().prefs.slide_size_presets, settings.prefs.slide_size_presets);
+        drop(reopened);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn app_saved_slide_size_preset_flushes_and_case_update_reopens_once() -> TestResult {
+        let path = dir("app-slide-size-preset")?;
+        let mut harness = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)),
+            |platform| platform.settings = Location::Dir(path.clone()),
+        );
+        harness.run_steps(2);
+        harness.state_mut().save_slide_size_preset("Écran".into(), 960.0, 540.0);
+        harness.state_mut().save_slide_size_preset("écran".into(), 720.0, 540.0);
+        assert_eq!(harness.state().session.prefs.slide_size_presets, vec![("écran".into(), 720.0, 540.0)]);
+        assert_eq!(harness.state().store.get().prefs.slide_size_presets, vec![("écran".into(), 720.0, 540.0)]);
+        assert!(harness.state().store.is_dirty());
+
+        let tick = harness.state_mut().store.tick(web_time::Instant::now());
+        match tick.status {
+            SaveStatus::Saved => {}
+            SaveStatus::Pending => {
+                let due = tick.next_deadline.expect("pending save should report its deadline");
+                assert!(matches!(harness.state_mut().store.tick(due).status, SaveStatus::Saved));
+            }
+            status => panic!("expected a successful settings save, got {status:?}"),
+        }
+
+        let (reopened, report) = SettingsStore::open_with(options(&path));
+        assert!(matches!(report.source, Source::File));
+        assert!(report.section_errors.is_empty());
+        assert_eq!(reopened.get().prefs.slide_size_presets, vec![("écran".into(), 720.0, 540.0)]);
+        drop(reopened);
+        harness.state_mut().leave();
+        drop(harness);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_slide_size_presets_do_not_discard_legacy_preferences() -> TestResult {
+        let wrong_shape = serde_json::json!({"gridSpacing": 11.0, "slideSizePresets": {"bad": ["Wide", 960.0, 540.0]}}).to_string();
+        let (settings, errors) = parse_legacy(&[Ok(None), Ok(Some(wrong_shape.as_bytes()))])?;
+        assert!(errors.is_empty());
+        assert_eq!(settings.prefs.grid_spacing, 11.0);
+        assert!(settings.prefs.slide_size_presets.is_empty());
+
+        let mixed_entries = serde_json::json!({
+            "gridSpacing": 13.0,
+            "slideSizePresets": [["Wide", 960.0, 540.0], ["bad width", "wide", 540.0], "not a preset", ["Tall", 420.0, 595.0]]
+        })
+        .to_string();
+        let (settings, errors) = parse_legacy(&[Ok(None), Ok(Some(mixed_entries.as_bytes()))])?;
+        assert!(errors.is_empty());
+        assert_eq!(settings.prefs.grid_spacing, 13.0);
+        assert_eq!(settings.prefs.slide_size_presets, vec![("Wide".into(), 960.0, 540.0), ("Tall".into(), 420.0, 595.0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_saved_slide_sizes_keep_first_valid_trimmed_unicode_lowercase_name() -> TestResult {
+        let prefs = serde_json::json!({
+            "gridSpacing": 17.0,
+            "slideSizePresets": [
+                [" Sheet ", 960.0, 540.0],
+                ["sheet", 720.0, 540.0],
+                ["Bad", 20.0, 540.0],
+                [" bAD ", 420.0, 595.0],
+                ["Other", 720.0, 540.0],
+                ["Écran", 960.0, 540.0],
+                [" écran ", 720.0, 540.0],
+                ["Straße", 960.0, 540.0],
+                ["STRASSE", 720.0, 540.0]
+            ]
+        })
+        .to_string();
+        let (settings, errors) = parse_legacy(&[Ok(None), Ok(Some(prefs.as_bytes()))])?;
+        assert!(errors.is_empty());
+        let settings = settings.sanitized();
+        assert_eq!(settings.prefs.grid_spacing, 17.0);
+        assert_eq!(
+            settings.prefs.slide_size_presets,
+            vec![
+                ("Sheet".into(), 960.0, 540.0),
+                ("bAD".into(), 420.0, 595.0),
+                ("Other".into(), 720.0, 540.0),
+                ("Écran".into(), 960.0, 540.0),
+                ("Straße".into(), 960.0, 540.0),
+                ("STRASSE".into(), 720.0, 540.0),
+            ]
+        );
+        Ok(())
     }
 
     #[test]
