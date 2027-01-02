@@ -125,3 +125,43 @@ fn a_photo_album_lays_out_a_metafile_with_its_own_aspect() {
         assert!((aspect - 2.0).abs() < 0.05, "{name} keeps its 2:1 frame in the album, got {aspect}");
     }
 }
+
+#[test]
+fn a_wmf_whose_bytes_look_like_a_pict_keeps_its_wmf_aspect() {
+    // `craft_metafile::size` checks a PICT header first; `parse` plays the WMF. Bytes 10..12
+    // are the WMF bbox's right edge and the PICT v1 version marker; the PICT header's right
+    // edge is the WMF bbox top (bytes 8..10), read big-endian there and little-endian here,
+    // so it takes a value that is positive both ways.
+    let (ops, region) = two_rects();
+    let mut bytes = wmf(&ops, region).expect("WMF").bytes;
+    bytes[8..10].copy_from_slice(&[0x02, 0x02]);
+    bytes[10..12].copy_from_slice(&[0x11, 0x01]);
+    let (right, bottom) = (i16::from_le_bytes([bytes[10], bytes[11]]), i16::from_le_bytes([bytes[12], bytes[13]]));
+    let (left, top) = (i16::from_le_bytes([bytes[6], bytes[7]]), i16::from_le_bytes([bytes[8], bytes[9]]));
+    let want = f64::from(right - left) / f64::from(bottom - top);
+    assert!(craft_metafile::is_pict(&bytes), "the fixture must look like a PICT too");
+    let pict = craft_metafile::size(&bytes).expect("the PICT header's size");
+    assert!((f64::from(pict.0) / f64::from(pict.1) - want).abs() > 0.05, "the PICT header must not agree with the WMF frame");
+    let mut s = Session::with_new();
+    let item = json!({"data": base64_encode(&bytes), "name": "overlap.wmf"});
+    s.execute("insert.photoAlbum", &json!({"pictures": [item], "layout": "1"})).expect("album");
+    let doc = &s.doc().expect("doc").doc;
+    let sh = doc.slides.iter().flat_map(|sl| &sl.shapes).find(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).expect("album picture");
+    let x = sh.xfrm.expect("xfrm");
+    assert!((x.w / x.h - want).abs() < 0.05, "the WMF frame {want} wins, got {} from {}x{}", x.w / x.h, x.w, x.h);
+}
+
+#[test]
+fn an_extreme_metafile_keeps_its_frame_aspect_in_the_album() {
+    // 1000 x 10 pt: the raster is drawn at DEFAULT_SIDE, 1024 x 10, so its aspect would be off by
+    // more than 2%. Guards the ruled-on frame-px semantics.
+    let (ops, _) = two_rects();
+    let emf = emf(&ops, Rect::new(0.0, 0.0, 1000.0, 10.0), "DeckCraft", "wide").expect("EMF");
+    let mut s = Session::with_new();
+    let item = json!({"data": base64_encode(&emf), "name": "wide.emf"});
+    s.execute("insert.photoAlbum", &json!({"pictures": [item], "layout": "1"})).expect("album");
+    let doc = &s.doc().expect("doc").doc;
+    let sh = doc.slides.iter().flat_map(|sl| &sl.shapes).find(|sh| matches!(sh.kind, ShapeKind::Picture { .. })).expect("album picture");
+    let x = sh.xfrm.expect("xfrm");
+    assert!((x.w / x.h - 100.0).abs() < 1.0, "the frame aspect, got {} from {}x{}", x.w / x.h, x.w, x.h);
+}
