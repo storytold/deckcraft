@@ -477,7 +477,8 @@ impl<'a> Ctx<'a> {
         {
             s.ph = Some(Placeholder { kind, idx: ph.position, ..Default::default() });
         }
-        s.geom = geom::geometry(raw.shape_type, &props);
+        let size = s.xfrm.unwrap_or_default();
+        s.geom = geom::geometry(raw.shape_type, &props, size.w, size.h);
         if geom::is_connector(raw.shape_type) {
             s.kind = ShapeKind::Connector { start: None, end: None };
         }
