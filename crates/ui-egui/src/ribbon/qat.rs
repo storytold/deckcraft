@@ -144,7 +144,7 @@ pub fn is_enabled(app: &SlideApp, id: &str) -> bool {
         return false;
     }
     match id {
-        "app.home" => true,
+        "app.home" => crate::app::catalog::file_view_available(app, id),
         "file.save" | "show.fromStart" | "review.spelling" | "app.find" => app.session.active().is_some(),
         id => enabled(app, id),
     }
