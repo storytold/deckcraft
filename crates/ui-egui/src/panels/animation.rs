@@ -77,8 +77,33 @@ struct PickedAnims {
     anim_keys: Vec<AnimKey>,
 }
 
+impl PickedAnims {
+    /// Whether these picks still describe this document, slide, effect list and canvas selection.
+    fn matches(&self, uid: u64, slide: usize, anim_keys: &[AnimKey], shapes: &[ShapeId]) -> bool {
+        self.uid == uid && self.slide == slide && self.anim_keys == anim_keys && same_shapes(&self.shapes, shapes)
+    }
+}
+
 fn same_shapes(a: &[ShapeId], b: &[ShapeId]) -> bool {
     a.len() == b.len() && a.iter().all(|id| b.contains(id))
+}
+
+/// The effect identities of the active slide as they are now.
+fn current_keys(app: &SlideApp) -> Option<Vec<AnimKey>> {
+    let slide = app.session.active()?.current_slide()?;
+    Some(slide.animations.iter().map(AnimKey::from_anim).collect())
+}
+
+/// After a timing command from the pane itself: keep the row picks that matched just before it
+/// by following the effects' new timing, so the command does not reset them to the whole shape.
+fn follow_timing(app: &mut SlideApp, still_picked: bool) {
+    if !still_picked {
+        return;
+    }
+    let Some(keys) = current_keys(app) else { return };
+    if let Some(p) = app.anim_pane.picked.as_mut() {
+        p.anim_keys = keys;
+    }
 }
 
 struct Rows {
@@ -110,17 +135,13 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let uid = st.uid;
     let slide_index = st.selection.slide;
     let anims = slide.animations.clone();
-    let anim_keys: Vec<AnimKey> = anims.iter().map(AnimKey::from_anim).collect();
+    let mut anim_keys: Vec<AnimKey> = anims.iter().map(AnimKey::from_anim).collect();
     let anim_shapes_exist: Vec<bool> = anims.iter().map(|a| st.shape(a.shape).is_some()).collect();
     let sel_shapes = st.selection.shapes.clone();
     let tl = deckcraft_anim::Timeline::new(slide, st.doc.slide_size.width, st.doc.slide_size.height);
     let bars = animtimeline::bars(anims.len(), &tl.effects());
-    let (selected, lead, anchor) = match app
-        .anim_pane
-        .picked
-        .as_ref()
-        .filter(|p| p.uid == uid && p.slide == slide_index && p.anim_keys == anim_keys && same_shapes(&p.shapes, &sel_shapes))
-    {
+    let still_picked = app.anim_pane.picked.as_ref().is_some_and(|p| p.matches(uid, slide_index, &anim_keys, &sel_shapes));
+    let (selected, lead, anchor) = match app.anim_pane.picked.as_ref().filter(|p| p.matches(uid, slide_index, &anim_keys, &sel_shapes)) {
         Some(p) => (
             p.selected.iter().copied().filter(|&i| i < anims.len()).collect::<Vec<_>>(),
             p.lead.filter(|&i| i < anims.len()),
@@ -253,6 +274,10 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             None => {}
         }
     }
+    follow_timing(app, still_picked);
+    if still_picked && let Some(keys) = current_keys(app) {
+        anim_keys = keys;
+    }
     let mut selection_changed = false;
     for event in out.events {
         match event {
@@ -296,6 +321,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             {
                 if MenuItem::new(label).show(ui).ran {
                     run(app, "animation.timing", json!({"index": i, "start": start}));
+                    follow_timing(app, still_picked);
                 }
             }
             Divider::horizontal().show(ui);

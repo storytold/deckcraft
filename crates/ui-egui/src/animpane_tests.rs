@@ -273,6 +273,12 @@ fn ctrl_click_selects_arbitrary_effects_and_toggles_them_off() {
     assert_ne!(row_selected(&h, "First"), Some(true));
     assert_ne!(row_selected(&h, "Second"), Some(true));
     assert_eq!(row_selected(&h, "Third"), Some(true));
+
+    click_row_with(&mut h, 3, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert!(selected_shapes(&h).is_empty());
+    for name in ["First", "Second", "Third"] {
+        assert_ne!(row_selected(&h, name), Some(true));
+    }
 }
 
 #[test]
@@ -298,6 +304,7 @@ fn ctrl_click_tracks_distinct_effects_on_the_same_shape() {
 
     click_row_with(&mut h, 3, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
     assert_eq!(alpha_selected(&h), vec![true, true]);
+    assert_eq!(h.state().session.active().unwrap().selection.shapes.iter().map(|id| id.0).collect::<Vec<_>>(), vec![shapes[0]]);
     assert_ne!(h.get_by_role_and_label(Role::ListItem, "Beta").accesskit_node().is_selected(), Some(true));
 
     click_row_with(&mut h, 1, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
@@ -305,6 +312,35 @@ fn ctrl_click_tracks_distinct_effects_on_the_same_shape() {
     assert_eq!(h.state().session.active().unwrap().selection.shapes.iter().map(|id| id.0).collect::<Vec<_>>(), vec![shapes[0]]);
     let at = play(&mut h, "▶ Play From");
     assert!((3.0..3.1).contains(&at), "plays from the remaining selected row: {at}");
+}
+
+#[test]
+fn a_timing_edit_from_the_pane_keeps_the_picked_rows() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    let shapes: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[0], "name": "Alpha"})).unwrap();
+    h.state_mut().session.execute("shape.rename", &json!({"id": shapes[1], "name": "Beta"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [shapes[0]]})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "pulse", "start": "afterPrevious", "duration": 1000})).unwrap();
+    h.run_steps(3);
+
+    let alpha_selected = |h: &Harness<'_, SlideApp>| -> Vec<bool> {
+        let mut rows: Vec<_> = h.query_all_by_role_and_label(Role::ListItem, "Alpha").collect();
+        rows.sort_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y));
+        rows.into_iter().map(|n| n.accesskit_node().is_selected() == Some(true)).collect()
+    };
+
+    click_row(&mut h, 3, egui::PointerButton::Primary);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
+
+    let before = timing(&h, 2);
+    let a = h.get_by_role_and_label(Role::Slider, "Timing bar 3").rect();
+    let edge = h.get_by_role_and_label(Role::Slider, "Timing bar 3 end").rect().center();
+    drag(&mut h, edge, edge - egui::vec2(a.width() / 2.0, 0.0));
+    assert_ne!(timing(&h, 2), before);
+    assert_eq!(alpha_selected(&h), vec![false, true]);
 }
 
 #[test]
