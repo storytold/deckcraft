@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use deckcraft_color::{ColorTransform, Rgba, SchemeSlot};
 use deckcraft_model::style::{Dash, LineCap, LineEnd, LineJoin, PictureFill, PictureMode, Shadow};
-use deckcraft_model::text::{Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop};
+use deckcraft_model::text::{
+    Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop, TextDir,
+};
 use deckcraft_model::{
     Background, ColorRef, Effects, Fill, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation, Run, RunProps,
     Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
@@ -412,7 +414,7 @@ impl<'a> Ctx<'a> {
                 None => block.text_type == ty::NOTES,
             };
             if is_notes {
-                let mut body = self.text_body(&block, &scope, &raw.props);
+                let mut body = self.text_body(&block, &scope, &raw.props, false);
                 body.body = BodyProps::default();
                 return body;
             }
@@ -498,7 +500,7 @@ impl<'a> Ctx<'a> {
             s.effects = Some(Effects { outer_shadow: Some(shadow), ..Default::default() });
         }
         if let Some(block) = self.text_block(raw, scope) {
-            s.text = Some(self.text_body(&block, scope, &props));
+            s.text = Some(self.text_body(&block, scope, &props, raw.flip_v));
         } else if ph.is_some() {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
@@ -685,7 +687,8 @@ impl<'a> Ctx<'a> {
     /// The text block of a shape: its own, or the slide list's outline block it points at.
     fn text_block(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<TextBlock> {
         let tb = raw.text?;
-        let own = text::read_block(tb.children())?;
+        let mut own = text::read_block(tb.children())?;
+        own.numbering.clone_from(&raw.numbering);
         match own.outline_ref {
             Some(i) if own.chars.is_empty() => scope
                 .outline
@@ -700,8 +703,19 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn text_body(&self, block: &TextBlock, scope: &Scope, props: &Props) -> TextBody {
+    fn text_body(&self, block: &TextBlock, scope: &Scope, props: &Props, upside_down: bool) -> TextBody {
         let inset = |id, d: f64| props.get(id).map_or(d, |v| f64::from(v as i32) / EMU).max(0.0);
+        // Lines running down the page, then the whole text turned by quarters. PowerPoint 97 to 2003
+        // has only these two flows, and reads the others as lines across ([MS-ODRAW] §2.4.5, notes).
+        let flow = u32::from(matches!(props.get(prop::TEXT_FLOW), Some(1 | 4)));
+        // A shape upside down here keeps its text upright; in the model it turns it over.
+        let over = if upside_down { 2 } else { 0 };
+        let (vert, rot) = match (flow + props.get(prop::TEXT_DIRECTION).unwrap_or(0) % 4 + over) % 4 {
+            1 => (Some(TextDir::Vertical), None),
+            2 => (None, Some(180.0)),
+            3 => (Some(TextDir::Vertical270), None),
+            _ => (None, None),
+        };
         let body = BodyProps {
             inset_l: Some(inset(prop::TEXT_LEFT, 7.2)),
             inset_t: Some(inset(prop::TEXT_TOP, 3.6)),
@@ -717,6 +731,8 @@ impl<'a> Ctx<'a> {
             anchor_ctr: Some(matches!(props.get(prop::ANCHOR_TEXT), Some(3 | 4 | 5 | 8 | 9))),
             wrap: Some(props.get(prop::WRAP_TEXT) != Some(2)),
             autofit: Some(AutoFit::None),
+            vert,
+            rot,
             ..Default::default()
         };
         TextBody { body, paragraphs: self.paragraphs(block, scope), ..Default::default() }
@@ -774,8 +790,7 @@ impl<'a> Ctx<'a> {
             if matches!(para.props.bullet, Some(Bullet::Char { .. }))
                 && let Some((scheme, start_at)) = block
                     .outline_index
-                    .and_then(|i| scope.numbering.get(i))
-                    .and_then(Option::as_ref)
+                    .map_or(Some(&block.numbering), |i| scope.numbering.get(i).and_then(Option::as_ref))
                     .zip(first_cf.pp9rt)
                     .and_then(|(entries, i)| entries.get(usize::from(i)))
                     .and_then(|e| e.auto_number)

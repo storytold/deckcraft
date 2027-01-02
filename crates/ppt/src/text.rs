@@ -143,10 +143,10 @@ pub fn read_pf(c: &mut Cursor) -> Option<Pf> {
         pf.space_after = Some(c.i16()?);
     }
     if bit(m, 8) {
-        pf.left_margin = Some(c.u16()?);
+        pf.left_margin = margin(c.u16()?);
     }
     if bit(m, 10) {
-        pf.indent = Some(c.u16()?);
+        pf.indent = margin(c.u16()?);
     }
     if bit(m, 15) {
         pf.default_tab = Some(c.u16()?);
@@ -443,6 +443,8 @@ pub struct TextBlock {
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
     pub outline_index: Option<usize>,
+    /// The text's own PowerPoint 2000 formatting, for text that isn't in the slide list.
+    pub numbering: Vec<Pf9>,
 }
 
 /// Read a text block from a run of records starting at its `TextHeaderAtom` (inside a client text
@@ -502,6 +504,18 @@ fn read_style_runs(r: &Rec, total: u32, b: &mut TextBlock) {
     }
 }
 
+/// The widest margin taken, 28 inches in master units: half of the widest slide there can be. What
+/// PowerPoint leaves in the levels a ruler doesn't use starts at about 36.
+const WIDEST_MARGIN: u16 = 16_128;
+
+/// A margin or indent in master units. One below zero or too wide is no margin, and would push the
+/// text off its box.
+fn margin(v: u16) -> Option<u16> {
+    (v <= WIDEST_MARGIN).then_some(v)
+}
+
+/// The margins and indents of a ruler. A level with one that can't be has neither: PowerPoint leaves
+/// anything in those the text doesn't use, beside sound ones in the others.
 fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     let mut out = [(None, None); 5];
     let mut c = Cursor::new(r.data);
@@ -524,7 +538,8 @@ fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
             slot.1 = c.u16();
         }
     }
-    out
+    let sound = |v: Option<u16>| v.is_none_or(|v| margin(v).is_some());
+    out.map(|(left, indent)| if sound(left) && sound(indent) { (left, indent) } else { (None, None) })
 }
 
 #[cfg(test)]

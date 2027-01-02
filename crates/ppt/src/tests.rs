@@ -1,7 +1,7 @@
 //! End-to-end tests over `.ppt` files built here from records (never files made by PowerPoint).
 #![allow(clippy::unwrap_used)]
 
-use deckcraft_model::text::{Align, Bullet, RunKind};
+use deckcraft_model::text::{Align, Bullet, RunKind, TextDir};
 use deckcraft_model::{Background, Fill, PhType, Presentation, Rgba, ShapeKind, Slide};
 
 use crate::doc::rt;
@@ -958,4 +958,87 @@ fn outline_numbering_from_the_ppt9_tag() {
     let paras = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs;
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
+}
+
+/// A slide of the test document holding `shapes`, imported with `extra` records in its document.
+fn slide_of(shapes: &[Vec<u8>], extra: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], extra));
+    p.slides[0].as_ref().clone()
+}
+/// Text turned by a quarter runs down the page; turned twice more, back up it.
+#[test]
+fn text_direction_is_read() {
+    let vert = |props: &[(u16, u32)]| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, 0xA00), fopt(props), anchor(1600, 800, 2400, 2400), text_box(4, "Text", &[])]);
+        slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().body.vert
+    };
+    assert_eq!(vert(&[]), None);
+    assert_eq!(vert(&[(prop::TEXT_FLOW, 4)]), Some(TextDir::Vertical));
+    for across in [2, 3, 5] {
+        assert_eq!(vert(&[(prop::TEXT_FLOW, across)]), None, "{across}");
+    }
+    assert_eq!(vert(&[(prop::TEXT_FLOW, 1)]), Some(TextDir::Vertical));
+    assert_eq!(vert(&[(prop::TEXT_FLOW, 1), (prop::TEXT_DIRECTION, 2)]), Some(TextDir::Vertical270));
+}
+/// Text in a box of its own keeps its automatic numbers in the shape's data, not the slide list's.
+#[test]
+fn a_text_boxs_own_numbering_is_read() {
+    let mut prop9 = 0x0300_0000u32.to_le_bytes().to_vec();
+    prop9.extend_from_slice(&1u16.to_le_bytes());
+    prop9.extend_from_slice(&3u16.to_le_bytes());
+    prop9.extend_from_slice(&4i16.to_le_bytes());
+    prop9.extend_from_slice(&[0; 8]);
+    let tag = [atom(rt::CSTRING, 0, &utf16("___PPT9")), atom(rt::BINARY_TAG_DATA, 0, &atom(rt::STYLE_TEXT_PROP9, 0, &prop9))];
+    let data = container(rt::CLIENT_DATA, 0, &[container(rt::PROG_TAGS, 0, &[container(rt::PROG_BINARY_TAG, 0, &tag)])]);
+    let mut style = vec![];
+    style.extend_from_slice(&4u32.to_le_bytes());
+    style.extend_from_slice(&0u16.to_le_bytes());
+    style.extend_from_slice(&pf_bytes(0, true));
+    style.extend_from_slice(&4u32.to_le_bytes());
+    // The run names entry 0 (pp9rt in fontStyle bits 10–13).
+    style.extend_from_slice(&[0, 4, 0, 0, 0, 0]);
+    let text = text_box(4, "One", &[atom(rt::STYLE_TEXT_PROP, 0, &style)]);
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(202, 2050, 0xA00), anchor(1600, 800, 2400, 2400), data, text]);
+    let bullet = slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().paragraphs[0].props.bullet.clone();
+    assert_eq!(bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
+}
+/// A margin far off the page is damage: the text stays in its box.
+#[test]
+fn a_ruler_with_impossible_margins_is_ignored() {
+    // fLeftMargin1 to 5 and fIndent1.
+    let mut ruler = 0x0000_01F8u32.to_le_bytes().to_vec();
+    for v in [0xFE20u16, 0xFF28, 0x5D56, 0x7F38, 0x8058, 0x8178] {
+        ruler.extend_from_slice(&v.to_le_bytes());
+    }
+    let shape = |extra: &[Vec<u8>]| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(202, 2050, 0xA00), anchor(1600, 800, 2400, 2400), text_box(4, "Text", extra)]);
+        slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().paragraphs[0].props.clone()
+    };
+    assert_eq!(shape(&[atom(rt::TEXT_RULER, 0, &ruler)]), shape(&[]));
+    // A level that is fine stays, whatever the others have.
+    let first = [&0x0000_0018u32.to_le_bytes()[..], &226u16.to_le_bytes(), &0x5D56u16.to_le_bytes()].concat();
+    let alone = [&0x0000_0008u32.to_le_bytes()[..], &226u16.to_le_bytes()].concat();
+    assert_ne!(shape(&[atom(rt::TEXT_RULER, 0, &first)]), shape(&[]));
+    assert_eq!(shape(&[atom(rt::TEXT_RULER, 0, &first)]), shape(&[atom(rt::TEXT_RULER, 0, &alone)]));
+    // Ten inches are fine on a wide slide.
+    let wide = [&0x0000_0008u32.to_le_bytes()[..], &5760u16.to_le_bytes()].concat();
+    assert_ne!(shape(&[atom(rt::TEXT_RULER, 0, &wide)]), shape(&[]));
+}
+
+/// A shape upside down keeps its text upright, which in the model takes turning the text back.
+#[test]
+fn text_of_a_shape_upside_down_is_upright() {
+    let turned_with = |flags: u32, props: &[(u16, u32)]| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, flags), fopt(props), anchor(1600, 800, 2400, 2400), text_box(4, "Text", &[])]);
+        let s = slide_of(&[shape], &[]).shapes[0].clone();
+        let body = s.text.unwrap().body;
+        (s.xfrm.unwrap().flip_v, body.vert, body.rot)
+    };
+    let turned = |flags| turned_with(flags, &[]);
+    assert_eq!(turned(0xA00), (false, None, None));
+    assert_eq!(turned(0xA80), (true, None, Some(180.0)));
+    // Lines down the page, turned by halves or not.
+    assert_eq!(turned_with(0xA80, &[(prop::TEXT_FLOW, 1)]), (true, Some(TextDir::Vertical270), None));
+    assert_eq!(turned_with(0xA80, &[(prop::TEXT_FLOW, 1), (prop::TEXT_DIRECTION, 2)]), (true, Some(TextDir::Vertical), None));
 }

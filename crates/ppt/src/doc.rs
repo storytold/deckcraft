@@ -349,19 +349,23 @@ pub fn headers_footers(container: &Rec) -> Option<HeadersFooters> {
     })
 }
 
+/// The records of the `___PPT9` tag in `parent`: what PowerPoint 2000 added to it.
+pub fn ppt9<'a>(parent: &Rec<'a>) -> Option<Records<'a>> {
+    let tag = parent
+        .child(rt::PROG_TAGS)?
+        .children_of(rt::PROG_BINARY_TAG)
+        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())))?;
+    // The tag's data is an atom whose body holds records.
+    tag.child(rt::BINARY_TAG_DATA).map(|data| Records::new(data.data))
+}
+
 /// The PowerPoint 2000 paragraph formatting of the slides' outline text ([MS-PPT] §2.4.22.10,
 /// the document's `___PPT9` tag): by slide id and text type, one `StyleTextProp9Atom` for each of
 /// the slide's outline blocks of that type, in order.
 pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> {
     let mut out: HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> = HashMap::new();
-    let tags = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS));
-    let Some(tags) = tags else { return out };
-    let ppt9 = tags
-        .children_of(rt::PROG_BINARY_TAG)
-        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())));
-    let Some(data) = ppt9.and_then(|t| t.child(rt::BINARY_TAG_DATA)) else { return out };
-    // The tag's data is an atom whose body holds records.
-    for props in Records::new(data.data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
+    let Some(ppt9) = document.child(rt::LIST).and_then(|l| ppt9(&l)) else { return out };
+    for props in ppt9.filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
         let mut header = None;
         for r in props.children() {
             if r.kind == rt::OUTLINE_TEXT_PROPS_HEADER {
