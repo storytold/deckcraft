@@ -750,6 +750,34 @@ fn desaturate_grays_text_box_runs_without_recoloring_the_fill() {
 }
 
 #[test]
+fn desaturate_grays_a_style_fill_behind_text() {
+    use deckcraft_model::{AnimClass, Animation, SchemeSlot, ShapeStyle};
+
+    // #2742: a shape as `shape.insert` makes it, filled by its style, not by `Shape::fill`.
+    let mut sh = text_shape(2, "MM", 80.0, 80.0);
+    sh.text_box = false;
+    sh.style = Some(ShapeStyle::accent(SchemeSlot::Accent1));
+    let id = sh.id;
+    let mut p = deck_with(vec![sh]);
+    std::sync::Arc::make_mut(&mut p.slides[0]).animations.push(Animation {
+        shape: id,
+        class: AnimClass::Emphasis,
+        effect: "desaturate".into(),
+        duration_ms: 500,
+        ..Default::default()
+    });
+    let timeline = deckcraft_anim::ShowState::timeline(&p, 0);
+    let at_end = |id| ShapeState::from(timeline.state_at(id, None, 1.0));
+    let before = render_slide(&p, 0, &RenderOpts::default());
+    let after = render_slide(&p, 0, &RenderOpts { state: Some(&at_end), ..Default::default() });
+    // A corner of the shape, clear of its text.
+    let [r, g, b, _] = before.pixel(90, 190);
+    assert!(r != g || g != b, "the style fill is in colour");
+    let [r, g, b, _] = after.pixel(90, 190);
+    assert!(r == g && g == b && r < 255, "the style fill is grayed: {r} {g} {b}");
+}
+
+#[test]
 fn desaturate_grays_painted_text_shadow_glow_and_highlight() {
     use deckcraft_model::style::{Glow, Shadow};
     use deckcraft_model::{AnimClass, Animation};

@@ -183,7 +183,7 @@ impl ShowState {
     /// The timeline of slide `i`.
     pub fn timeline(pres: &Presentation, i: usize) -> Timeline {
         match pres.slides.get(i) {
-            Some(s) => Timeline::new(s, pres.slide_size.width, pres.slide_size.height),
+            Some(s) => Timeline::for_slide(pres, s),
             None => Timeline::default(),
         }
     }

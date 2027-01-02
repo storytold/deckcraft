@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, TRANSITIONS, TextBuild};
 use deckcraft_model::{
-    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Fill, PhType, Placeholder, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody,
-    Transition, Xfrm,
+    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Fill, PhType, Placeholder, Presentation, Rgba, SchemeSlot, Shape, ShapeId, ShapeStyle,
+    Slide, SlideId, TextBody, Transition, Xfrm,
 };
 
 use crate::{
@@ -208,6 +208,62 @@ fn desaturate_grays_the_text_of_a_placeholder_or_a_shape_with_text() {
         let s = done(id);
         assert_eq!(s.text_desaturation, 0.0, "shape {id} has no text to gray: {s:?}");
         assert!(s.tint.is_some(), "shape {id} with no text desaturates its fill: {s:?}");
+    }
+}
+
+/// A presentation whose first slide holds `shapes`, each playing `effect`, with a theme that
+/// differs from the default one in the accents the tests use.
+fn deck_animating(shapes: Vec<Shape>, effect: &str) -> Presentation {
+    let mut p = Presentation::default();
+    let colors = &mut Arc::make_mut(&mut p.masters[0]).theme.colors;
+    colors.set(SchemeSlot::Accent1, Rgba::rgb(10, 200, 40));
+    colors.set(SchemeSlot::Accent2, Rgba::rgb(200, 30, 160));
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.animations = shapes.iter().map(|s| anim(s.id.0, AnimClass::Emphasis, effect, AnimStart::OnClick)).collect();
+    slide.shapes = shapes;
+    p
+}
+
+fn is_gray(c: Rgba) -> bool {
+    c.r == c.g && c.g == c.b
+}
+
+#[test]
+fn desaturate_grays_a_fill_from_the_style_layout_or_master() {
+    // #2742: a shape with text grays its fill too when that fill is inherited.
+    let text = || Some(TextBody::from_text("Hi"));
+    let styled = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent2)), text: text(), ..shape(1, "Styled") };
+    let ph = |id, kind| Shape { ph: Some(Placeholder { kind, ..Default::default() }), text: text(), ..shape(id, "Placeholder") };
+    let mut p = deck_animating(vec![styled, ph(2, PhType::Title), ph(3, PhType::Body)], "desaturate");
+    let layout = p.slides[0].layout;
+    let master = Arc::make_mut(&mut p.masters[0]);
+    for s in &mut master.shapes {
+        if s.ph_type() == Some(PhType::Body) {
+            s.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 220))));
+        }
+    }
+    let lp = master.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    lp.shapes.retain(|s| s.ph_type() != Some(PhType::Title) && s.ph_type() != Some(PhType::CtrTitle));
+    lp.shapes.push(Shape { fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(220, 0, 0)))), ..ph(9, PhType::Title) });
+    let tl = ShowState::timeline(&p, 0);
+    for id in 1..=3 {
+        let s = tl.state(ShapeId(id), None, 3, 0.0);
+        assert!((s.text_desaturation - 1.0).abs() < 1e-9, "shape {id} grays its text: {s:?}");
+        assert!(s.tint.is_some_and(is_gray), "shape {id} grays its fill: {s:?}");
+    }
+}
+
+#[test]
+fn color_emphasis_starts_from_the_visible_fill() {
+    // #2742: the base colour is the effective fill in the slide's own theme, not the default accent.
+    let styled = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent2)), ..shape(1, "Styled") };
+    let themed = Shape { fill: Some(Fill::solid(ColorRef::scheme(SchemeSlot::Accent2))), ..shape(2, "Themed") };
+    let p = deck_animating(vec![styled, themed], "darken");
+    let accent2 = p.masters[0].theme.colors.get(SchemeSlot::Accent2);
+    let expected = accent2.lerp(Rgba::BLACK, 0.4);
+    let tl = ShowState::timeline(&p, 0);
+    for id in 1..=2 {
+        assert_eq!(tl.state(ShapeId(id), None, 2, 0.0).tint, Some(expected), "shape {id}");
     }
 }
 
