@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Home", "Clipboard"],
             Some("Cmd+V"),
-            "{text?: plain text to paste, html?: rich text from another app, scope?: slides} → {ids | slides | caret, lostLinks?: links removed because their slide is in the presentation copied from, lostReturns?: zooms that no longer return}",
+            "{text?: plain text to paste, html?: rich text from another app, scope?: slides} → {ids | id: of a new text box | slides | caret, lostLinks?: links removed because their slide is in the presentation copied from, lostReturns?: zooms that no longer return}, null with nothing to paste",
             has_doc,
             paste
         ),
@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Special",
             ["Home", "Clipboard"],
             None,
-            "{as: destinationTheme|keepSource|picture|text} — Use Destination Theme, Keep Source Formatting, Picture (PNG), Keep Text Only. → as edit.paste",
+            "{as: destinationTheme|keepSource|picture|text} — Use Destination Theme, Keep Source Formatting, Picture (PNG), Keep Text Only. → as edit.paste; picture: {id}; text: {id} of a new text box, or {caret}",
             has_doc,
             paste_special
         ),
@@ -84,7 +84,7 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
             let (a, b) = t.ordered();
             let plain = deckcraft_model::edit::text_range(&body, a, b);
             let sliced = deckcraft_model::edit::slice(&body, a, b);
-            s.clipboard = crate::Clipboard { text: Some(sliced), plain: plain.clone(), from: Some(st.uid), ..Default::default() };
+            s.clipboard = crate::Clipboard { text: Some(sliced), plain: plain.clone(), ..crate::Clipboard::copied_from(st) };
             return Ok(plain);
         }
         return Ok(String::new());
@@ -99,12 +99,12 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         }
         let media = st.doc.media.iter().filter(|m| mids.contains(&m.id)).cloned().collect();
         let plain = slides.iter().map(|x| x.title()).collect::<Vec<_>>().join("\n");
-        s.clipboard = crate::Clipboard { slides, media, plain: plain.clone(), from: Some(st.uid), ..Default::default() };
+        s.clipboard = crate::Clipboard { slides, media, plain: plain.clone(), ..crate::Clipboard::copied_from(st) };
         return Ok(plain);
     }
     // Selected table cells copy as their text: a tab between cells and a paragraph per row.
     if let Some(plain) = super::table::selected_cells_text(st).filter(|_| p.get("id").is_none() && p.get("ids").is_none()) {
-        s.clipboard = crate::Clipboard { text: Some(TextBody::from_text(&plain)), plain: plain.clone(), from: Some(st.uid), ..Default::default() };
+        s.clipboard = crate::Clipboard { text: Some(TextBody::from_text(&plain)), plain: plain.clone(), ..crate::Clipboard::copied_from(st) };
         return Ok(plain);
     }
     let mut shapes: Vec<Shape> = st
@@ -139,7 +139,7 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
         color_map: ctx.color_map.clone(),
         fonts: ctx.master.theme.fonts.clone(),
     });
-    s.clipboard = crate::Clipboard { shapes, placeholders, media, plain: plain.clone(), source_theme, from: Some(st.uid), ..Default::default() };
+    s.clipboard = crate::Clipboard { shapes, placeholders, media, plain: plain.clone(), source_theme, ..crate::Clipboard::copied_from(st) };
     Ok(plain)
 }
 
@@ -336,6 +336,22 @@ fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deck
     Ok(map)
 }
 
+/// The slides that links from another presentation may still lead to: none, except in the file they were copied from,
+/// closed and opened again, where a slide that is still the same keeps its links.
+fn slides_still_there(clip: &crate::Clipboard, st: &crate::DocState) -> HashMap<SlideId, SlideId> {
+    let Some(((file, then), path)) = clip.file.as_ref().zip(st.path.as_ref()) else { return HashMap::new() };
+    if crate::io::same_file_key(file) != crate::io::same_file_key(path) {
+        return HashMap::new();
+    }
+    then.slides.iter().filter(|sl| same_slide(sl, then, &st.doc)).map(|sl| (sl.id, sl.id)).collect()
+}
+
+/// Whether `slide` of `then` is the same in `now`, pictures included: their ids, like a slide's, can name others there.
+fn same_slide(slide: &Slide, then: &deckcraft_model::Presentation, now: &deckcraft_model::Presentation) -> bool {
+    let media = |doc: &deckcraft_model::Presentation, id| doc.media(id).map(|m| (m.data.clone(), m.link.clone()));
+    now.slide(slide.id).is_some_and(|sl| sl == slide) && crate::media_refs::slide_media(slide).into_iter().all(|id| media(then, id) == media(now, id))
+}
+
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     // External plain text (from the system clipboard) wins when given and differs from ours.
     // HTML from Pages or Keynote keeps bold, italic and underline when it says the same words.
@@ -351,8 +367,9 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         return paste_plain(s, t);
     }
     // Slide ids repeat across presentations, so a link from another one is kept only when its
-    // slide is pasted too.
+    // slide is pasted too, or when that one is this file opened again.
     let foreign = s.clipboard.from != Some(s.doc()?.uid);
+    let still_there = if foreign { slides_still_there(&s.clipboard, s.doc()?) } else { HashMap::new() };
     let (editing, notes) = s.doc()?.selection.text.as_ref().map_or((false, false), |t| (true, t.notes));
     // Copied shapes are pasted as shapes even while a text box is being edited (the caret leaves it), but never into the notes.
     if editing && (notes || s.clipboard.text.is_some() || s.clipboard.shapes.is_empty()) {
@@ -364,7 +381,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 for p in &mut body.paragraphs {
                     (p.def_props, p.end_props) = Default::default();
                 }
-                reuse::relink_text(&mut body, &[], false, &HashMap::new(), &mut lost);
+                reuse::relink_text(&mut body, &[], false, &still_there, &mut lost);
             }
             let mut reply = super::text::paste_body(s, &body)?;
             lost.report(&mut reply);
@@ -396,6 +413,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut lost = reuse::Lost::default();
             if foreign {
+                slide_map.extend(still_there);
                 for sl in &mut copies {
                     reuse::relink_shapes(None, &mut sl.shapes, &slide_map, &mut lost, 0);
                     reuse::relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost);
@@ -435,7 +453,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut lost = reuse::Lost::default();
             if foreign {
-                reuse::relink_shapes(None, &mut shapes, &HashMap::new(), &mut lost, 0);
+                reuse::relink_shapes(None, &mut shapes, &still_there, &mut lost, 0);
             }
             reid("edit.paste", doc, &mut shapes)?;
             crate::media_refs::visit_mut::shapes(&mut shapes, &mut remap_media(&media));
@@ -1074,6 +1092,94 @@ mod tests {
             let out = other.execute("edit.paste", &json!({})).unwrap();
             assert_eq!((out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0), links(&other, &[2])), (lost, vec![]), "text: {out}");
         }
+    }
+
+    /// In its own file, closed and opened again, a copy keeps the links to slides that are still the same.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_copy_keeps_its_links_in_the_same_file_opened_again() {
+        let dir = std::env::temp_dir().join(format!("deckcraft_reopened_paste_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["deck.deckcraft", "deck.pptx"] {
+            let [path, other] = ["", "other-"].map(|prefix| json!({"path": dir.join(format!("{prefix}{name}"))}));
+            let mut s = Session::with_new();
+            for title in ["Two", "Three"] {
+                s.execute("slide.new", &json!({"title": title})).unwrap();
+            }
+            s.execute("slide.go", &json!({"index": 0})).unwrap();
+            for slide in [1, 2] {
+                let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80]})).unwrap()["id"].clone();
+                s.execute("insert.hyperlink", &json!({"id": id, "slide": slide})).unwrap();
+            }
+            s.execute("file.saveAs", &other).unwrap();
+            s.execute("file.saveAs", &path).unwrap();
+            s.execute("file.close", &json!({})).unwrap();
+            s.execute("file.open", &path).unwrap();
+            let linked: Vec<ShapeId> = s.doc().unwrap().doc.slides[0].shapes.iter().filter(|sh| sh.click.is_some()).map(|sh| sh.id).collect();
+            assert_eq!(linked.len(), 2, "{name}");
+            let mut copies = vec![];
+            s.execute("edit.select", &json!({"ids": linked})).unwrap();
+            for params in [json!({}), json!({"scope": "slides"})] {
+                s.execute("edit.copy", &params).unwrap();
+                copies.push(s.clipboard.clone());
+            }
+            s.execute("file.close", &json!({})).unwrap();
+
+            // (file pasted into, whether slide 2 was changed after the copy, links lost)
+            for (into, changed, lost) in [(&path, false, 0), (&path, true, 1), (&other, false, 2)] {
+                for clip in &copies {
+                    s.execute("file.open", into).unwrap();
+                    if changed {
+                        s.execute("slide.go", &json!({"index": 1})).unwrap();
+                        s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80]})).unwrap();
+                    }
+                    s.execute("slide.go", &json!({"index": 0})).unwrap();
+                    s.clipboard = clip.clone();
+                    let out = s.execute("edit.paste", &json!({})).unwrap();
+                    assert_eq!(out.get("lostLinks").and_then(Value::as_u64).unwrap_or(0), lost, "{into}, changed {changed}: {out}");
+                    s.execute("file.close", &json!({"discard": true})).unwrap();
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A .pptx numbers its slides and pictures in order: after a swap, only the picture tells two slides apart.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_copy_does_not_take_a_swapped_picture_slide_for_the_one_it_led_to() {
+        const PICTURES: [&str; 2] = [
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC",
+        ];
+        let dir = std::env::temp_dir().join(format!("deckcraft_swapped_paste_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = json!({"path": dir.join("deck.pptx")});
+        let mut s = Session::with_new();
+        for picture in PICTURES {
+            s.execute("slide.new", &json!({"layout": "Blank"})).unwrap();
+            s.execute("design.background", &json!({"picture": picture})).unwrap();
+        }
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 200, 80]})).unwrap()["id"].clone();
+        s.execute("insert.hyperlink", &json!({"id": id, "slide": 1})).unwrap();
+        s.execute("file.saveAs", &path).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+
+        s.execute("file.open", &path).unwrap();
+        let linked = s.doc().unwrap().doc.slides[0].shapes.iter().find(|sh| sh.click.is_some()).unwrap().id;
+        let before = s.doc().unwrap().doc.slides[1].clone();
+        s.execute("edit.select", &json!({"ids": [linked]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("slide.move", &json!({"from": 2, "to": 1})).unwrap();
+        s.execute("file.saveAs", &path).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+
+        s.execute("file.open", &path).unwrap();
+        assert!(s.doc().unwrap().doc.slides[1] == before, "the slides are equal but for the picture's bytes");
+        let out = s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(out.get("lostLinks").and_then(Value::as_u64), Some(1), "{out}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// #3342: the same for a link in the notes, and for the slide a zoom comes back from.

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use craft::host::{PickId, Picked, ScriptedFiles};
 use craft::platform::open::DroppedFile;
+use craft::ui::runtime::commands::{CommandRef, FirePhase, FireSource, Fired};
 
 use deckcraft_model::ShapeKind;
 use serde_json::json;
@@ -390,7 +391,7 @@ fn paste_reports_links_removed_in_another_presentation() {
     let app = h.state_mut();
     app.run("slide.new", json!({})).unwrap();
     app.run("slide.go", json!({"index": 0})).unwrap();
-    let shape = app.run("shape.insert", json!({"preset": "rect", "rect": [20, 20, 100, 80]})).unwrap()["id"].clone();
+    let shape = app.run("shape.insert", json!({"preset": "rect", "rect": [20, 20, 100, 80], "text": "Go"})).unwrap()["id"].clone();
     app.run("insert.hyperlink", json!({"id": shape, "slide": 1})).unwrap();
     app.run("edit.select", json!({"ids": [shape]})).unwrap();
     app.run("edit.copy", json!({})).unwrap();
@@ -404,6 +405,16 @@ fn paste_reports_links_removed_in_another_presentation() {
         app.set_status(String::new());
         app.run_paste(id, params).unwrap();
         assert_eq!(app.status_message.clone().unwrap().english(), "Removed 1 link to a slide that was not pasted", "{id}");
+    }
+    // A key or menu item can carry its parameters.
+    for (id, params) in [("edit.paste", json!({"text": "Go"})), ("edit.pasteSpecial", json!({"as": "destinationTheme"}))] {
+        let app = h.state_mut();
+        app.set_status(String::new());
+        app.run("edit.deselect", json!({})).unwrap();
+        let command = CommandRef::with_params(id, params);
+        let ctx = h.ctx.clone();
+        h.state_mut().fire(&ctx, &Fired::new(command, FireSource::Menu, FirePhase::Press, 0.0));
+        assert_eq!(h.state().status_message.clone().unwrap().english(), "Removed 1 link to a slide that was not pasted", "{id} fired");
     }
 }
 

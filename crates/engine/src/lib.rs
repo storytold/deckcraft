@@ -505,10 +505,19 @@ pub struct Clipboard {
     pub plain: String,
     /// The `uid` of the document it was copied from. Its slide ids mean nothing in another.
     pub from: Option<u64>,
+    /// That document's file and what it held then, to know its slides in the file opened again.
+    pub(crate) file: Option<(String, Arc<Presentation>)>,
     /// The theme the shapes were copied under, for Paste Special › Keep Source Formatting.
     pub source_theme: Option<SourceTheme>,
     /// How many times the shapes were pasted (each paste offsets further).
     pub pastes: u32,
+}
+
+impl Clipboard {
+    /// A clipboard with nothing in it yet but where its content comes from.
+    pub(crate) fn copied_from(st: &DocState) -> Self {
+        Clipboard { from: Some(st.uid), file: st.path.clone().map(|path| (path, st.doc.clone())), ..Default::default() }
+    }
 }
 
 type TextEditTarget = (u64, usize, Target, ShapeId, Option<(usize, usize)>, bool);
