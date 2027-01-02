@@ -1,7 +1,7 @@
 use super::{
-    Ctx, Fields, Fill, Image, Opts, PathMorph, Point, RENDERER, Rect, Region, RenderOpts, Renderer, Rgba, ShapeState, SlideFields, TextMorph,
-    crop_dest, dpi_for_scale, gif_frame, image_dpi, images, morph_path, morph_text, needs_filters, parse_path, pasteboard_region, place_slide,
-    place_slide_with, render_blend, render_shapes, render_slide, render_slide_drawn, slide_extent, text_transform,
+    Ctx, Fields, Fill, Image, Opts, PathMorph, Point, RENDERER, Rect, Region, RenderOpts, Renderer, Rgba, ShapeState, SlideFields, SlidePart,
+    TextMorph, crop_dest, dpi_for_scale, gif_frame, image_dpi, images, morph_path, morph_text, needs_filters, parse_path, pasteboard_region,
+    place_slide, place_slide_with, render_blend, render_shapes, render_slide, render_slide_drawn, render_slide_part, slide_extent, text_transform,
 };
 use deckcraft_model::chart::{ChartType, Trendline, TrendlineType};
 use deckcraft_model::style::ColorRef;
@@ -2741,6 +2741,233 @@ fn a_picture_in_a_placeholder_shows_the_layout_placeholders_fill_behind_transpar
             assert!(clear[..3].iter().all(|v| *v > 240), "case {i}: the slide shows through: {clear:?}");
         }
     }
+}
+
+#[test]
+fn layout_picture_placeholders_draw_template_artwork_without_overriding_slide_pictures() {
+    let half = |clear_left: bool, color: image::Rgba<u8>| {
+        let img = image::RgbaImage::from_fn(8, 4, |x, _| if clear_left && x < 4 { image::Rgba([0, 0, 0, 0]) } else { color });
+        let mut out = std::io::Cursor::new(vec![]);
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let placeholder = || Some(Placeholder { kind: PhType::Picture, idx: 11, ..Default::default() });
+    let layout_picture = |media| Shape {
+        id: ShapeId(2),
+        ph: placeholder(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+        ..Default::default()
+    };
+
+    // A picture stored on the layout itself is backdrop content and repeats on slides that use it.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", half(true, image::Rgba([20, 20, 160, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(media));
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(Shape { id: ShapeId(3), ph: placeholder(), ..Default::default() });
+    let img = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "transparent layout-picture pixels show the slide");
+    let opaque = img.pixel(400, 200);
+    assert!(opaque[2] > 140 && opaque[0] < 40, "the layout picture is drawn: {opaque:?}");
+
+    // A slide picture for the same placeholder replaces the template picture, including its
+    // transparent pixels. The independent inherited-fill behavior remains covered by #2068 above.
+    let mut p = Presentation::default();
+    let template = p.add_media("template.png", "image/png", half(false, image::Rgba([200, 20, 20, 255]))).expect("media");
+    let slide_picture = p.add_media("slide.png", "image/png", half(true, image::Rgba([20, 20, 160, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(template));
+    let child = Shape {
+        id: ShapeId(3),
+        ph: placeholder(),
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: slide_picture, ..Default::default() } },
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(child);
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "the replaced layout picture does not show through");
+    let opaque = img.pixel(400, 200);
+    assert!(opaque[2] > 140 && opaque[0] < 40, "the slide picture wins: {opaque:?}");
+
+    // A hidden matching slide picture does not replace the layout picture unless hidden shapes
+    // are explicitly included in the render.
+    let mut p = Presentation::default();
+    let template = p.add_media("template.png", "image/png", half(false, image::Rgba([200, 20, 20, 255]))).expect("media");
+    let slide_picture = p.add_media("slide.png", "image/png", half(false, image::Rgba([20, 20, 160, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    std::sync::Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(template));
+    let hidden_child = Shape {
+        id: ShapeId(3),
+        ph: placeholder(),
+        hidden: true,
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: slide_picture, ..Default::default() } },
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(hidden_child);
+    let shown_layout = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() }).pixel(400, 200);
+    assert!(shown_layout[0] > 180 && shown_layout[2] < 50, "the visible layout picture remains when its child is hidden: {shown_layout:?}");
+    let shown_child = render_slide(&p, 0, &RenderOpts { scale: 1.0, show_hidden: true, ..Default::default() }).pixel(400, 200);
+    assert!(shown_child[2] > 140 && shown_child[0] < 40, "show_hidden lets the slide picture override its layout parent: {shown_child:?}");
+
+    // Non-picture empty layout placeholders remain hidden.
+    let mut p = Presentation::default();
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(Shape {
+        id: ShapeId(2),
+        ph: placeholder(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        ..Default::default()
+    });
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "an empty layout placeholder remains unpainted");
+
+    // The full slide paints content after its backdrop. An empty slide child inherits the
+    // layout picture's fill, but must not paint that fill over the picture itself.
+    let mut p = Presentation::default();
+    let artwork = p.add_media("filled-layout.png", "image/png", half(false, image::Rgba([220, 120, 20, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(artwork));
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(Shape { id: ShapeId(3), ph: placeholder(), ..Default::default() });
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let full_slide = img.pixel(200, 200);
+    assert!(
+        full_slide[0] > 180 && full_slide[1] > 80 && full_slide[2] < 50,
+        "the inherited picture remains visible on the full slide: {full_slide:?}"
+    );
+}
+
+#[test]
+fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_chart_and_table() {
+    let ph = || Some(Placeholder { kind: PhType::Picture, idx: 11, ..Default::default() });
+    let add_layout_picture = |p: &mut Presentation, media| {
+        let lid = p.slides[0].layout;
+        std::sync::Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|layout| layout.id == lid).expect("layout").shapes.push(Shape {
+            id: ShapeId(2),
+            ph: ph(),
+            xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+            kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+            ..Default::default()
+        });
+    };
+    let solid = {
+        let image = image::RgbaImage::from_pixel(8, 4, image::Rgba([200, 60, 20, 255]));
+        let mut out = std::io::Cursor::new(vec![]);
+        image::DynamicImage::ImageRgba8(image).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+
+    // Transition/PDF split rendering keeps the empty placeholder from covering the backdrop.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(Shape { id: ShapeId(3), ph: ph(), ..Default::default() });
+    let back = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    let content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(back.pixel(200, 200)[0] > 180, "the backdrop contains the layout picture");
+    assert_eq!(content.pixel(200, 200)[3], 0, "an empty matching placeholder contributes no content layer");
+
+    // When no index-matched layout placeholder exists, parent resolution falls back to the
+    // same placeholder kind. The split and full-slide paths must use that resolved parent too.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    let mut child = Shape { id: ShapeId(3), ph: ph(), ..Default::default() };
+    child.ph.as_mut().expect("placeholder").idx = 12;
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(child);
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_back = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(full.pixel(200, 200)[0] > 180, "the resolved parent picture remains visible on the full slide");
+    assert!(split_back.pixel(200, 200)[0] > 180, "the resolved parent picture remains in the split backdrop");
+    assert_eq!(split_content.pixel(200, 200)[3], 0, "the fallback-resolved empty placeholder contributes no content");
+    let normal = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let editing = render_slide(&p, 0, &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
+    assert_ne!(editing.pixels, normal.pixels, "edit mode still draws the fallback-resolved placeholder affordance");
+
+    // Placeholder resolution may also select a Picture parent for a compatible Obj child by
+    // index. Suppression follows that resolved parent instead of requiring equal child kinds.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    let obj = Shape { id: ShapeId(3), ph: Some(Placeholder { kind: PhType::Obj, idx: 11, ..Default::default() }), ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(obj);
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_back = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(full.pixel(200, 200)[0] > 180, "the compatible Picture parent remains visible on the full slide");
+    assert!(split_back.pixel(200, 200)[0] > 180, "the compatible Picture parent remains in the split backdrop");
+    assert_eq!(split_content.pixel(200, 200)[3], 0, "the compatible empty placeholder contributes no content");
+    let editing = render_slide(&p, 0, &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
+    assert_ne!(editing.pixels, full.pixels, "edit mode keeps the compatible placeholder affordance");
+
+    {
+        // An empty resolved placeholder remains transparent even when its transform moves and
+        // resizes it away from the layout picture's transform.
+        let mut p = Presentation::default();
+        let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+        add_layout_picture(&mut p, media);
+        let lid = p.slides[0].layout;
+        let layout = std::sync::Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|l| l.id == lid).expect("layout");
+        let parent = layout.shapes.iter_mut().find(|shape| shape.id == ShapeId(2)).expect("picture placeholder");
+        parent.fill = Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(20, 20, 220))));
+        let mut moved = Shape { id: ShapeId(6), ph: ph(), ..Default::default() };
+        moved.xfrm = Some(Xfrm::new(145.0, 125.0, 250.0, 150.0));
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(moved.clone());
+        let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        let split_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+        let full_overlap = full.pixel(200, 200);
+        assert!(full_overlap[0] > 180 && full_overlap[2] < 50, "layout artwork wins over the contrasting fill: {full_overlap:?}");
+        assert_eq!(split_content.pixel(200, 200)[3], 0, "moved empty placeholder contributes no split content");
+
+        // Morph renders changed shapes directly rather than through slide(). It must match the
+        // backdrop-only frame at an interior mix, including where the moved placeholder overlaps art.
+        let mut outgoing = (*p.slides[0]).clone();
+        outgoing.shapes.clear();
+        let incoming = (*p.slides[0]).clone();
+        p.slides = vec![std::sync::Arc::new(outgoing), std::sync::Arc::new(incoming)];
+        let opts = RenderOpts { scale: 1.0, ..Default::default() };
+        let parts = &[(moved, false)];
+        let blend = render_blend(&p, (0, 1), 0.5, parts, &[], &[], &opts);
+        let backdrop_only = render_blend(&p, (0, 1), 0.5, &[], &[], &[], &opts);
+        assert_eq!(blend.pixel(200, 200), backdrop_only.pixel(200, 200), "Morph keeps the overlapping layout artwork");
+        let morph_overlap = blend.pixel(200, 200);
+        assert!(morph_overlap[0] > 180 && morph_overlap[2] < 50, "Morph preserves artwork over contrasting fill: {morph_overlap:?}");
+        assert_eq!(blend.pixels, backdrop_only.pixels, "the empty placeholder adds no content throughout the frame");
+    }
+
+    // Content-bearing shapes with placeholder metadata remain in the split content layer.
+    let chart_shape = Shape {
+        id: ShapeId(4),
+        ph: ph(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        kind: ShapeKind::Chart(Box::new(Chart::sample(ChartType::Column))),
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(chart_shape);
+    let chart_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(chart_content.pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0), "the populated chart is retained in content");
+
+    let table_shape = Shape {
+        id: ShapeId(5),
+        ph: ph(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        kind: ShapeKind::Table(Table::new(2, 2, 400.0, 100.0)),
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid).expect("media");
+    add_layout_picture(&mut p, media);
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(table_shape);
+    let table_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(table_content.pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0), "the populated table is retained in content");
 }
 
 #[test]

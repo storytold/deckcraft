@@ -69,6 +69,24 @@ pub(crate) struct Frame<'a> {
     pub(crate) fields: SlideFields,
 }
 
+fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: bool, edit: bool) -> bool {
+    if s.ph.is_none() {
+        return false;
+    }
+    if !show_layout
+        || edit
+        || !matches!(s.kind, ShapeKind::Shape)
+        || s.text.as_ref().is_some_and(|text| !text.is_empty())
+        || s.fill.is_some()
+        || s.line.is_some()
+        || s.effects.is_some()
+        || s.style.is_some()
+    {
+        return false;
+    }
+    resolve::parents(rctx, s).0.is_some_and(|parent| matches!(parent.kind, ShapeKind::Picture { .. }))
+}
+
 /// A shape being drawn: its resolved geometry, fill, line and effects, in shape space `m` at size
 /// `w` x `h`, shared by the stages of `Renderer::geometry_shape`.
 struct ShapeDraw<'a, 'ctx> {
@@ -160,7 +178,17 @@ impl Renderer {
         if show_layout && let Some(l) = rctx.layout {
             let lctx = Ctx::for_layout(f.pres, rctx.master, l);
             for s in &l.shapes {
-                if s.ph.is_none() {
+                // A picture placeholder can carry template artwork in its own right. Keep empty
+                // placeholders hidden, and let a slide picture for the same placeholder replace
+                // the layout picture instead of showing through its transparent pixels.
+                let inherited_picture = matches!(&s.kind, ShapeKind::Picture { .. })
+                    && s.ph.is_some()
+                    && !slide.shapes.iter().any(|child| {
+                        matches!(&child.kind, ShapeKind::Picture { .. })
+                            && (!child.hidden || f.opts.show_hidden)
+                            && resolve::parents(rctx, child).0.is_some_and(|parent| std::ptr::eq(parent, s))
+                    });
+                if s.ph.is_none() || inherited_picture {
                     self.shape(ctx, f, &lctx, s, view, 0);
                 }
             }
@@ -176,7 +204,12 @@ impl Renderer {
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
             self.backdrop(&mut ctx, &f, &rctx, slide, view);
+            let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
             for s in &slide.shapes {
+                // Do not paint an empty autoshape placeholder over inherited picture artwork.
+                if inherits_layout_picture_placeholder(s, &rctx, show_layout, opts.edit) {
+                    continue;
+                }
                 self.shape(&mut ctx, &f, &rctx, s, view, 0);
             }
         }
@@ -197,8 +230,11 @@ impl Renderer {
                     // Shapes filled with the background (`useBgFill`) still show it.
                     let (fill, ph) = resolve::background(&rctx, Some(slide));
                     self.bg = Some((fill, ph, view));
+                    let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
                     for s in &slide.shapes {
-                        self.shape(&mut ctx, &f, &rctx, s, view, 0);
+                        if !inherits_layout_picture_placeholder(s, &rctx, show_layout, opts.edit) {
+                            self.shape(&mut ctx, &f, &rctx, s, view, 0);
+                        }
                     }
                 }
             }
@@ -242,11 +278,17 @@ impl Renderer {
         }
         let fo = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
         let fnew = Frame { pres, opts, fields: Self::fields(pres, new.1, opts) };
+        let (show_layout_old, _) = resolve::show_master_shapes(old.0, co.layout);
+        let (show_layout_new, _) = resolve::show_master_shapes(new.0, cn.layout);
         let mut drawn: Vec<ShapeId> = Vec::new();
         // Set only now: the backdrop's ids may clash with the frame's.
         self.paths = paths.to_vec();
         for (s, from_old) in shapes {
             let (f, c) = if *from_old { (&fo, &co) } else { (&fnew, &cn) };
+            let show_layout = if *from_old { show_layout_old } else { show_layout_new };
+            if inherits_layout_picture_placeholder(s, c, show_layout, opts.edit) {
+                continue;
+            }
             let Some(tm) = text.iter().find(|m| m.old == s.id || m.new == s.id) else {
                 self.shape(&mut ctx, f, c, s, view, 0);
                 continue;
