@@ -5,13 +5,13 @@
 > **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
 
 The summary between `<!-- SUMMARY -->
-**Weighted breadth parity: 84%** over 197 features.
+**Weighted breadth parity: 84%** over 199 features.
 
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
 | P1 | 66 | 45 | 18 | 3 | 82% |
-| P2 | 59 | 19 | 28 | 12 | 56% |
+| P2 | 61 | 21 | 28 | 12 | 57% |
 
 | Area | Parity |
 |---|---|
@@ -35,12 +35,13 @@ The summary between `<!-- SUMMARY -->
 | Review | 58% |
 | Draw | 50% |
 | Undo & clipboard | 100% |
+| Business visuals (✱) | 100% |
 | Automation (✱) | 100% |
 | Platforms (✱) | 67% |
 
 Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layout, Chart Design), Export to PDF (slides, notes pages, handouts; text layer, links, bookmarks; vector artwork pending), Format Shape pane, Font, size, bold, italic, underline, strikethrough (only Regular/Bold/Italic faces, #69), Edit chart data, Crop (and crop to shape, aspect ratio; preset menu visible, interactive canvas handles pending, #1232), Paste image from clipboard (Windows open, #763), Audio/video playback in the show (WMA/WMV not decodable yet), Animation pane (reorder, timing), Presenter view (notes, next slide, timer), macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 197 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 199 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -238,6 +239,8 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Undo & clipboard | Unlimited undo/redo | P0 | D |
 | Undo & clipboard | Cut, copy, paste shapes and slides | P0 | D |
 | Undo & clipboard | Paste special (keep formatting, picture, text only) | P1 | D |
+| Business visuals (✱) | Harvey balls: insert 0/4…4/4 (any `of` 1–100), edit value, parts and colours from Shape Format, round-trip in .pptx as a tagged group (#2127) | P2 | D |
+| Business visuals (✱) | Checkboxes: checked, unchecked, crossed; Space toggles; round-trip in .pptx as a tagged group (#2127) | P2 | D |
 | Automation (✱) | Every command scriptable (CLI, control channel, MCP; remote reply IDs, envelopes and framing validated, #718) | P0 | D |
 | Automation (✱) | Headless rendering and conversion | P0 | D |
 | Platforms (✱) | macOS, Windows, Linux builds (split Intel/Apple silicon macOS builds & strict DMG signing in v0.21.0) | P0 | P |
@@ -249,6 +252,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-26 | minor | DeckCraft `v0.21.0` & PowerPoint `16.118` refresh: added EN/DE/FR/ES UI row, standalone EMF/WMF (`P`), MOV export (`M`), offline closed captions (`M`), Reading Order Pane (`M`), numeric crop offsets (`M`); reconciled `Handout and Notes masters` (`D`), `Print`/`Equations`/`Remove background` (`P`); renamed `SmartArt`/`WordArt` display labels to `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated transparency note |
+| 2026-11-14 | minor | Business visuals (✱) area: Harvey balls and checkboxes (#2127), both D; summary regenerated |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |

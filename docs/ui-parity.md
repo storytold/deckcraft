@@ -147,6 +147,7 @@ round trips introduce floating-point noise.
 | Slide Sorter sections: a bar per section, add, rename in place, collapse, drag the whole section (its slides move with it) | yes | yes |
 | Image paste from the clipboard | yes | macOS pastes a picture when the paste carries no text (TIFF), and rich text copies and pastes as HTML (bold, italic, underline). Windows image paste stays open (#763) |
 | Font menu: every installed family with its faces | yes | families yes; only Regular/Bold/Italic faces (#69) |
+| Harvey balls and checkboxes | add-ins only | Insert › Symbols › Harvey Ball (0/4…4/4) and Checkbox (checked, unchecked, crossed). While one is selected, Shape Format shows a value stepper, a parts drop-down (2, 3, 4, 5, 8, 10) and fill, background and outline colours, or the checkbox state and colour. Shape Fill and Shape Outline on a selected element, or on a group holding one, set its own colours (a ball's fill, ring colour and weight; a checkbox's colour), so redraws keep them; in a group, a format it can't hold leaves it as it is. Space toggles a selected checkbox; a resize redraws a ball round; Flip is refused, as for a Diagram graphic; a part moves, resizes and deletes only with its element (#2127) |
 
 ## Keyboard shortcuts
 
@@ -215,6 +216,7 @@ consistency is open (#73, #56).
 | 2026-12-26 | minor | `v0.21.0` refresh: collapsed stacked headers, noted `craft-ui` port (#2449) and separate macOS Preferences window (#2442), updated dialog count (41 keys / 40 distinct; removed non-existent `Notes Pages`), updated PowerPoint `16.118` tab/pattern counts clean-room, replaced `#1414`→`#763`, aligned `Diagram`/`Decorative Text` naming |
 | 2026-12-22 | trivial | A retired Replace Font form refuses acceptance visibly instead of editing another presentation (#3185); same-owner repeats still work; scores unchanged |
 | 2026-11-30 | trivial | Nonblocking file pickers (#2120 / #2040): async-only host support, cancellation without retries and cross-document Reuse Slides view/selection restoration; existing blocking-picker scope documented; scores unchanged |
+| 2026-11-14 | minor | Insert › Symbols › Harvey Ball and Checkbox; Shape Format controls for the selected one, Shape Fill and Shape Outline set its own colours, Flip refused; Space toggles a checkbox (#2127). Scores unchanged |
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
 | 2026-10-31 | trivial | No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged |

@@ -84,6 +84,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             apply_text_color(app, command, pick);
         }
     }
+    super::generated::element_group(app, row);
     row.group(RibbonGroup::new("shapeFormat.insert", "Insert Shapes", Icon::Shapes.id().into()), |ui| {
         let response = Button::new(tl!("Shapes"))
             .icon(Icon::Shapes.id())

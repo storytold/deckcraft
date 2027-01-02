@@ -1,4 +1,5 @@
 use super::galleries::{Fl, kurbo_flatten, layout_gallery, shapes_gallery};
+use super::pictures::{Visual, picture};
 use super::view::zoom_menu;
 use super::{Icon, SlideApp, states};
 use craft::keymap::CommandRef;
@@ -7,6 +8,7 @@ use craft::pages::ui::TableSizePicker;
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{Bind, BodyCx, Entry, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
 use craft::ui::popover::Popover;
@@ -18,6 +20,59 @@ use deckcraft_engine::ToolKind;
 use egui::{Color32, Rect, Ui, pos2};
 use serde_json::json;
 use std::sync::OnceLock;
+
+/// The states Insert ▸ Checkbox and Shape Format ▸ Checkbox offer, with their menu labels.
+pub(super) const CHECK_STATES: [(&str, &str); 3] = [("checked", "Checked"), ("unchecked", "Unchecked"), ("crossed", "Crossed")];
+
+/// "{name} options", the name of a split button's arrow.
+fn options_label(name: &str) -> String {
+    crate::i18n::fmt(tl!("{name} options"), &[("name", name)])
+}
+
+/// Insert ▸ Symbols ▸ Harvey Ball: the button inserts a quarter-filled ball; its menu offers 0/4 to 4/4.
+fn harvey_ball_button(app: &mut SlideApp, ui: &mut Ui) {
+    let entries: Vec<_> = (0..=4u16)
+        .map(|value| {
+            let entry = Entry::new(value, format!("{value}/4"));
+            match picture(Visual::Ball { value, of: 4 }) {
+                Some(icon) => entry.icon(icon),
+                None => entry,
+            }
+        })
+        .collect();
+    let ball = SplitButton::command("insert.harveyBall", SplitMenu::Entries(&entries))
+        .label(tl!("Harvey Ball"))
+        .icon(Icon::HarveyBall.id())
+        .tooltip(TooltipSpec::new(tl!("Insert a Harvey ball")))
+        .arrow_label(options_label(tl!("Harvey Ball")))
+        .show(ui);
+    if let Some(value) = ball.chosen {
+        let _ = app.run("insert.harveyBall", json!({"value": value, "of": 4}));
+    }
+}
+
+/// Insert ▸ Symbols ▸ Checkbox: the button inserts a ticked box; its menu offers each state.
+fn checkbox_button(app: &mut SlideApp, ui: &mut Ui) {
+    let entries: Vec<_> = CHECK_STATES
+        .iter()
+        .map(|(state, label)| {
+            let entry = Entry::new(*state, crate::i18n::t(label));
+            match picture(Visual::Check(state)) {
+                Some(icon) => entry.icon(icon),
+                None => entry,
+            }
+        })
+        .collect();
+    let check = SplitButton::command("insert.checkbox", SplitMenu::Entries(&entries))
+        .label(tl!("Checkbox"))
+        .icon(Icon::Checkbox.id())
+        .tooltip(TooltipSpec::new(tl!("Insert a checkbox")))
+        .arrow_label(options_label(tl!("Checkbox")))
+        .show(ui);
+    if let Some(state) = check.chosen {
+        let _ = app.run("insert.checkbox", json!({"state": state}));
+    }
+}
 
 fn photo_album_button(app: &mut SlideApp, ui: &mut Ui) {
     let entries = [
@@ -212,6 +267,10 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .arrangement(Arrangement::Stacked)
                 .show(ui);
         }
+        Stack::new().show(ui, |ui, _| {
+            harvey_ball_button(app, ui);
+            checkbox_button(app, ui);
+        });
     });
     row.group(RibbonGroup::new("media", tl!("Media"), Icon::Video.id().into()), |ui| {
         Button::command("app.insertVideoDialog").label(tl!("Video")).icon(Icon::Video.id()).arrangement(Arrangement::Stacked).show(ui);

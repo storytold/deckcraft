@@ -13,6 +13,7 @@ mod corpus_themes;
 mod default_text_style;
 mod export_scale;
 mod fills;
+mod generated;
 mod kept_parts;
 mod locks;
 mod malformed;

@@ -21,10 +21,12 @@ pub(crate) mod diagram_thumbs;
 mod draw;
 pub(crate) mod fonts;
 mod galleries;
+mod generated;
 mod home;
 mod insert;
 mod masters;
 mod picture_format;
+mod pictures;
 mod playback;
 pub mod qat;
 mod review;
@@ -258,6 +260,9 @@ pub(crate) fn scroll_position(app: &SlideApp, ctx: &egui::Context) -> craft::beh
 
 #[cfg(test)]
 mod master_layout_tests;
+
+#[cfg(test)]
+mod generated_tests;
 
 #[cfg(test)]
 mod align_tests;
