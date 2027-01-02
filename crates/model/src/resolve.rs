@@ -255,17 +255,24 @@ pub fn detach_placeholder(ctx: &Ctx, shape: &mut Shape) {
     // from its own only), never the master's.
     let table = matches!(own.kind, crate::ShapeKind::Table(_));
     let font_src = own.style.as_ref().or(lp.filter(|_| !table).and_then(|s| s.style.as_ref()));
+    let mut font_ref = font_src.map_or_else(|| ("none".into(), None), |st| st.font_ref.clone());
+    // An uncoloured level uses tx1, not the presentation default it would inherit once detached.
+    // Keep this fallback on the shape so a later Quick Style can replace it. Level fills win over it.
+    let needs_tx1 = text.as_ref().is_some_and(|(_, levels)| levels.iter().flatten().any(|l| l.run.fill.is_none()));
+    if needs_tx1 {
+        font_ref.1 = Some(ColorRef::scheme(SchemeSlot::Tx1));
+    }
 
     // One style for the copy, each reference taken from the shape that supplied that property. A
     // property with an explicit value ignores its reference, except a gradient without stops,
     // which takes them from its own shape's style; a neutral reference (index 0) adds nothing.
     let style_of = |s: Option<&Shape>| s.and_then(|s| s.style.clone());
     let neutral = (0, ColorRef::scheme(SchemeSlot::Tx1));
-    let style = chain.clone().any(|s| s.style.is_some()).then(|| ShapeStyle {
+    let style = (needs_tx1 || chain.clone().any(|s| s.style.is_some())).then(|| ShapeStyle {
         fill_ref: style_of(fill_src).map_or_else(|| neutral.clone(), |st| st.fill_ref),
         line_ref: style_of(line_src).map_or_else(|| neutral.clone(), |st| st.line_ref),
         effect_ref: style_of(effects_src).map_or_else(|| neutral.clone(), |st| st.effect_ref),
-        font_ref: font_src.map_or_else(|| ("none".into(), None), |st| st.font_ref.clone()),
+        font_ref,
     });
 
     shape.xfrm = Some(xfrm(ctx, &own));
