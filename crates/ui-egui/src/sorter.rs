@@ -368,7 +368,8 @@ pub(crate) fn outline_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>)
                         Picture::painter(Label::Empty, ThumbAspect::new(7, 5), |cx, rect| {
                             cx.with_draw(|draw| {
                                 let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
-                                let ink = if index == current { draw.role(|color| color.accent.solid) } else { draw.role(|color| color.text.muted) };
+                                let ink =
+                                    if index == current { draw.role(|color| color.accent.indicator) } else { draw.role(|color| color.text.muted) };
                                 draw.stroke(&shape, StrokeWidth::Thin, ink);
                             });
                         })

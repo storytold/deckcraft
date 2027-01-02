@@ -2261,7 +2261,7 @@ fn selecting_transition_does_not_auto_preview_when_disabled() {
     h.state_mut().ui.tab = "Transitions".into();
     h.state_mut().open_dialog("preferences", json!({}));
     h.run_steps(3);
-    h.get_by_label("Automatically preview transitions when selecting them").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Automatically preview transitions when selecting them").click();
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);

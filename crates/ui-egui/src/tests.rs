@@ -262,7 +262,7 @@ fn opening_a_file_with_missing_fonts_shows_a_toast_once() {
     harness.state_mut().session.execute("file.openBytes", &json!({"name": "a.pptx", "data": data})).unwrap();
     harness.run_steps(2);
     assert_eq!(notices(&harness.ctx).len(), 1, "one notice for the opened document");
-    assert!(harness.query_by_label_contains("Qqq Nonexistent Sans").is_some());
+    assert!(harness.query_all_by_label_contains("Qqq Nonexistent Sans").next().is_some());
     // Closed, it stays closed for that document.
     harness.get_by_label("Dismiss").click();
     harness.run_steps(2);
@@ -2037,7 +2037,8 @@ fn a_drag_on_the_macos_status_bar_moves_the_window() {
     h.state_mut().inset_titlebar = true;
     h.run_steps(4);
     // The free stretch after the slide counter, before the language link and the controls.
-    let from = egui::pos2(150.0, h.get_by_label("Window status bar").rect().center().y);
+    let bar = h.get_by_label("Window status bar").rect();
+    let from = bar.center();
     let to = from + egui::vec2(0.0, -60.0);
     let mut started = false;
     for event in [

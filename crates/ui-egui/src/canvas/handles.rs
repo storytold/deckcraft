@@ -71,7 +71,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             && let Some(cell) = frame.cell_rect(row, column)
         {
             let points = BoxState::from_rect(cell).quad.map(|p| space.view.to_screen(frame.affine * p));
-            draw.stroke(&PaintShape::Polygon(points.to_vec()), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+            draw.stroke(&PaintShape::Polygon(points.to_vec()), StrokeWidth::Medium, draw.role(|c| c.accent.indicator));
         }
         if let Some((id, ..)) = st.selection.cells
             && editing.is_none()

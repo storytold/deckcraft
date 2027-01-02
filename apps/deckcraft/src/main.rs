@@ -41,7 +41,7 @@ use craft::automation::server::{Listening, ServerLimits, listen_with};
 use craft::behavior::placement::Defaults;
 use craft::dialogs::service::{FilePanels, FileService};
 use craft::host::target::{Backend, ShellInfo};
-use craft::host::{AppInfo, Host, Wake};
+use craft::host::{AppIconSource, AppInfo, Host, Wake};
 use craft::platform::clipboard::{Clipboard, ClipboardImage, SystemClipboard};
 use craft::platform::logs::{self, LogNames};
 use craft::platform::open::FileIntake;
@@ -97,7 +97,7 @@ fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exi
         name: deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
         version: env!("CARGO_PKG_VERSION"),
     })
-    .icon_png(ICON_128)
+    .app_icon(AppIconSource::new(ICON_128))
     // An agent's request in the open window reaches only the agent folders, also through the window's own reads and writes.
     .files(Arc::new(deckcraft_ui_egui::confined_files::ConfinedFiles::new(Arc::new(service))))
     .i18n(deckcraft_ui_egui::i18n::host_i18n())

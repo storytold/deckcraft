@@ -317,7 +317,7 @@ fn language_list_reveals_current_language_once_per_opening() {
         let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
         h.query_all_by_role(Role::ListBoxOption)
             .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(&en_gb)))
-            .is_some_and(|node| node.rect().intersects(listbox))
+            .is_some_and(|node| node.rect().intersect(listbox).area() > 0.0)
     };
     assert!(shows_en_gb(&h), "the current language is revealed when the dialog opens");
     // The wheel moves the list away from it, and later frames do not scroll it back.
@@ -353,7 +353,7 @@ fn language_list_reveals_off_screen_current_language_on_open_and_keeps_wheel_scr
             let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
             h.query_all_by_role(Role::ListBoxOption)
                 .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(&name)))
-                .is_some_and(|node| node.rect().intersects(listbox))
+                .is_some_and(|node| node.rect().intersect(listbox).area() > 0.0)
         };
         assert!(shows(&h), "{tag} is past the visible rows, so opening the dialog reveals it");
         // Scroll toward the end of the list that is farther from the row, so the row can leave the view.
@@ -402,7 +402,7 @@ fn language_list_keyboard_moves_the_lead_and_commits_the_new_language() {
         let listbox = h.get_by_role_and_label(Role::ListBox, "Language").rect();
         h.query_all_by_role(Role::ListBoxOption)
             .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
-            .is_some_and(|node| node.rect().intersects(listbox))
+            .is_some_and(|node| node.rect().intersect(listbox).area() > 0.0)
     };
     h.get_by_role_and_label(Role::ListBox, "Language").focus();
     h.run_steps(2);
