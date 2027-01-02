@@ -362,6 +362,16 @@ pub fn register() {
     register_app_icons(SET.get_or_init(|| AppIcons::new("deckcraft", Some(geometry::BASE_STROKE), entries.as_slice())));
 }
 
+/// Draw an icon inside `rect` for controls that still paint their own chrome (the Record shell).
+/// Upstream's icon geometry is registered as SVG; this text fallback keeps the control legible
+/// where the framework's SVG painter is not available.
+pub fn paint(painter: &egui::Painter, rect: egui::Rect, icon: Icon, ink: egui::Color32, disabled: bool) {
+    let color = if disabled { ink.gamma_multiply(0.4) } else { ink };
+    let env = craft::ui::runtime::env::Env::of_root(painter.ctx());
+    let spec = craft::ui::primitives::IconSpec::svg(icon.id()).data_color(craft::ui::style::DataColor::new(color));
+    craft::ui::primitives::paint_icon(painter, &env.tokens, env.direction, rect, &spec);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

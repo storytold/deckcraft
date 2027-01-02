@@ -93,6 +93,13 @@ fn finite_or_zero(v: f64) -> f64 {
 }
 
 impl ShowState {
+    /// Restart the trigger clock at `now` without advancing any running trigger (used when a
+    /// paused recording resumes so the held interval is not added to triggered animations).
+    pub fn reset_trigger_clock(&mut self, now: f64) {
+        if now.is_finite() {
+            self.last_now = Some(now);
+        }
+    }
     fn animated(&self, pres: &Presentation) -> bool {
         !pres.show.without_animation
     }

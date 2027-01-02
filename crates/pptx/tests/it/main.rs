@@ -1,5 +1,7 @@
 mod anchor;
 mod anim_auto_reverse;
+mod cameo;
+mod cameo_alt_text;
 mod chart_embed;
 mod chart_major_gridlines;
 mod comments;
@@ -28,6 +30,7 @@ mod picture_bullets;
 mod placeholders;
 mod roundtrip;
 mod sample;
+mod screen_recording;
 mod smartart;
 mod sniff;
 mod table_styles;

@@ -21,6 +21,7 @@ impl SlideApp {
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);
+        self.observe_frame_clock(frame::clock(ctx));
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
         if host.injected_idle() {
@@ -29,7 +30,14 @@ impl SlideApp {
         let roots = self.control_roots.clone();
         while host.injected_idle() {
             let Some(request) = channel.next_request() else { break };
-            let reply = file_access::confine(roots.as_ref(), || control::handle(self, ctx, &request));
+            let reply = file_access::confine(roots.as_ref(), || {
+                // A control-channel request is automation, not the window: it may not start screen
+                // capture or read the user's window titles.
+                self.session.set_ui_caller(false);
+                let reply = control::handle(self, ctx, &request);
+                self.session.set_ui_caller(true);
+                reply
+            });
             // The keys and clicks it queued fire their commands in later passes: they stay held to the folders.
             if let Some(roots) = &roots
                 && !host.injected_idle()

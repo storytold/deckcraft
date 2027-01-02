@@ -217,6 +217,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(mut copy) = doc.slides.get(*i).map(|x| x.as_ref().clone()) else { continue };
             let joins = before == Some(last) || doc.section_of(copy.id).is_some();
             copy.id = SlideId(doc.alloc_id().ok_or_else(|| bad("slide.duplicate", NO_ID_SPACE))?);
+            copy.renew_instance();
             // Animations follow the new shape ids, triggers included.
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);

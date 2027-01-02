@@ -307,6 +307,11 @@ impl MediaHost {
         self.player.pause(key(id));
     }
 
+    /// Start a paused voice again, from the position it stopped at.
+    pub fn resume(&mut self, id: ShapeId) {
+        self.player.resume(key(id));
+    }
+
     fn same_source(&self, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
         doc.media(clip.media).is_some_and(|item| self.owners.get(&id).is_some_and(|o| o.source == Arc::as_ptr(&item.data) as usize))
     }

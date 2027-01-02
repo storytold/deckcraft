@@ -1,4 +1,5 @@
 //! Format Background pane: picture transparency, tiling, and Apply to All.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use deckcraft_engine::Session;
 use deckcraft_model::style::PictureMode;

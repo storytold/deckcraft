@@ -62,6 +62,8 @@ pub struct ShowState {
     /// The current slide was reached by going back (← / Backspace), so the show plays the
     /// transition of the slide it left, in reverse, as PowerPoint does (#1531).
     pub backward: bool,
+    /// The slide the current one replaced; used to hand off the departing slide's take data.
+    previous: Option<usize>,
     /// The show has entered a slide (so `slide` and `step` are meaningful and can be saved).
     active: bool,
     /// The time of the last [`ShowState::tick`] (seconds), for the triggered animations' clocks.
@@ -165,6 +167,11 @@ impl ShowState {
         self.next_index(pres)
     }
 
+    /// The slide a navigation left behind, when the current slide differs from it.
+    pub fn departed(&self) -> Option<usize> {
+        self.previous.filter(|p| *p != self.slide)
+    }
+
     pub fn first_index(&self, pres: &Presentation) -> Option<usize> {
         self.visit(pres).first().copied()
     }
@@ -208,9 +215,11 @@ impl ShowState {
 
     /// Show slide `i`: as it was left when the show has been there before, otherwise from the start.
     fn enter(&mut self, pres: &Presentation, i: usize) {
+        let previous = self.active.then_some(self.slide);
         self.leave(pres);
         self.active = true;
         self.slide = i;
+        self.previous = previous;
         self.ended = false;
         self.backward = false;
         // Time spent elsewhere never counts for this slide's triggered animations.
@@ -358,6 +367,7 @@ impl ShowState {
             self.step = ShowState::steps(pres, self.slide);
             self.playing = false;
             self.backward = false;
+            self.previous = Some(self.slide);
             return ShowAction::Slide(self.slide);
         }
         // #844: undoing the automatic first step left the slide as before it appeared, and the show

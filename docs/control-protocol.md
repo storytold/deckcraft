@@ -58,7 +58,7 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 | `ui.screenshot` | `{path?, region?: [x0,y0,x1,y1], window?: docWindow\|presenter}` | Capture a PNG of the named window or the main window. A region is in window points. Without a path, return `{base64, mime, width, height, pixels_per_point}`; with a path, return `{path, width, height, pixels_per_point}`. Unknown or closed windows are refused |
 | `ui.render` | `{path?, slide?, scale?}` | Render a slide headlessly |
 | `ui.resize` / `app.focusWindow` | `{width, height}` / `{}` | Resize or focus the main OS window |
-| `show.start` / `show.end` | `{from?: slide index, custom?: name, reading?, rehearse?, transitionPreview?, presenter?}` / `{}` | Play or end a show. `custom` plays that custom show without changing Set Up. Otherwise, the default starts at the first slide of the show order. A `from` that is not a slide is refused; a hidden slide plays. `presenter: true` forces Presenter View, including in reading mode, wherever Presenter View is available. A same-origin Web parent can disable it with `?host=parent&presenter=false`. An explicit `presenter: true` request then returns a host-disabled error before starting or changing the show; ordinary audience playback remains available. `transitionPreview` cannot combine with `rehearse`, `presenter` or a custom show |
+| `show.start` / `show.end` | `{from?: slide index, custom?: name, reading?, rehearse?, record?, preview?, transitionPreview?, presenter?}` / `{}` | Play or end a show. `custom` plays that custom show without changing Set Up. Otherwise, the default starts at the first slide of the show order; with `preview` and no `from`, it starts at the editor's selected slide. A `from` that is not a slide is refused; a hidden slide plays. `presenter: true` forces Presenter View, including in reading mode, wherever Presenter View is available. A same-origin Web parent can disable it with `?host=parent&presenter=false`. An explicit `presenter: true` request then returns a host-disabled error before starting or changing the show; ordinary audience playback remains available. `record` keeps timings, narration, ink and laser; `preview` replays a take without saving. A Record ▸ Audio take in progress owns the microphone, so `record` and `preview` are refused until it stops. `preview`/`transitionPreview` cannot combine with `rehearse`, `presenter` or a custom show; `record` cannot combine with `rehearse` |
 | `ui.show.hold` | `{t: number\|null}` | Hold show clocks at elapsed seconds, or release the hold with `null` |
 | `ui.animPreview` | `{time: number\|null}` | Hold the canvas animation preview, or release the hold with `null`; without a preview return `{held: false}` |
 | `ui.eyedropper` | `{mode: menu\|transparent}` | Arm the canvas colour sampler |
@@ -70,6 +70,14 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 | `ui.contextMenu` | `{part, key}` | Queue a context menu for a slide, section, animation, Selection object or flagged notes word |
 | `ui.paneState` | `{part: selection\|sorter, fold?, rename?}` | Replace folded groups or sections, or request a rename. `rename: null` cancels a rename, including a pending start. Selection keys are shape IDs; sorter keys are section indices |
 | `app.save` / `app.export` / `app.quit` | `{path?, …}` / `{path, …}` / `{save?: bool}` | Save, export using `file.export` parameters, or quit. Quit discards without prompting unless `save: true` asks to save every presentation first |
+
+`show.end` (and its `engine.execute` form) refuses to finalize an unsaved recording take from an
+automation caller. End the recording from the DeckCraft window so the window-owned take can be
+saved into its presentation.
+
+Screen recording on the desktop captures the full desktop image from the OS and applies the chosen
+target and region crop locally; no capture request is narrowed to a single display at the platform
+API level.
 
 `docWindow` targets the document window after its first displayed pass. `presenter` targets the
 Presenter View's recorded local viewport while that window is open. A remote browser presenter

@@ -2446,6 +2446,7 @@ dependencies = [
  "craft-update",
  "deckcraft-engine",
  "deckcraft-media",
+ "deckcraft-screen",
  "deckcraft-ui-egui",
  "eframe",
  "egui",
@@ -2493,6 +2494,7 @@ dependencies = [
  "chrono",
  "craft-metafile",
  "craft-mime",
+ "craft-xml",
  "deckcraft-anim",
  "deckcraft-color",
  "deckcraft-fonts",
@@ -2504,6 +2506,7 @@ dependencies = [
  "deckcraft-ppt",
  "deckcraft-pptx",
  "deckcraft-render",
+ "deckcraft-screen",
  "deckcraft-text",
  "i_overlay",
  "image",
@@ -2512,6 +2515,7 @@ dependencies = [
  "memory-stats",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "unicode-properties",
  "zip 3.0.0",
@@ -2662,6 +2666,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckcraft-screen"
+version = "0.20.0"
+dependencies = [
+ "craft-media",
+ "craft-video",
+ "log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "deckcraft-text"
 version = "0.20.0"
 dependencies = [
@@ -2693,6 +2707,7 @@ dependencies = [
  "deckcraft-media",
  "deckcraft-model",
  "deckcraft-render",
+ "deckcraft-screen",
  "deckcraft-text",
  "eframe",
  "egui",
@@ -2706,6 +2721,7 @@ dependencies = [
  "toml",
  "ttf-parser",
  "web-time",
+ "zip 3.0.0",
 ]
 
 [[package]]

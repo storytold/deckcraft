@@ -83,7 +83,9 @@ fn media_autoplay_respects_ancestor_conditions_and_delays() {
         )
     });
     assert!(immediate[0].autoplay, "delay=0 ancestor allows autoplay");
+    assert_eq!(immediate[0].start_delay_ms, Some(0));
     assert!(immediate[1].autoplay, "untargeted onBegin delay=0 ancestor allows autoplay");
+    assert_eq!(immediate[1].start_delay_ms, Some(0));
 
     let delayed_and_onclick = clips(|v, a| {
         format!(
@@ -106,7 +108,8 @@ fn media_autoplay_respects_ancestor_conditions_and_delays() {
             r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:video><p:cMediaNode><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="500"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cMediaNode></p:video></p:childTnLst></p:cTn></p:par>"#
         )
     });
-    assert!(!delayed_media_cond[0].autoplay, "non-zero media cond delay is not autoplay");
+    assert!(delayed_media_cond[0].autoplay, "non-zero media cond delay is a delayed autoplay");
+    assert_eq!(delayed_media_cond[0].start_delay_ms, Some(500));
 }
 
 #[test]

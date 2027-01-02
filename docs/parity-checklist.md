@@ -3,6 +3,17 @@
 > **Generated:** 2026-12-26 (summary by `cargo xtask parity`; updated for DeckCraft `v0.21.0` and PowerPoint for Mac `16.118` offline rows) · **Target:** Microsoft PowerPoint for Mac 16.118 (Microsoft 365)
 
 > **Last updated:** 2026-12-26 · DeckCraft `v0.21.0` refresh: marked EN built-in + DE/FR/ES interface localization when built with `CRAFT_I18N_DIR` (`#1488`, `#2106`, `#2759`), split Intel/Apple silicon macOS builds (`#2931`–`#2933`, `#3067`, `#175`), and standalone EMF/WMF (`P`, open-dialog filter pending); reconciled stale `M` rows already in code (`Handout and Notes masters` → `D`; `Print`, `Equations`, `Remove background` → `P`); replaced retired `SmartArt`/`WordArt` display labels with `Diagram`/`Decorative Text`; replaced `#1414` with `#763`; updated `Corrections, colour, transparency` to note implemented transparency sliders; added offline PowerPoint `16.118` rows (closed captions `SRT`/`WebVTT`, Reading Order Pane, numeric crop offsets & Reset Aspect Ratio, `MOV` export).
+>
+> **Previously (2026-11-09):** Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
+>
+> **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
+> **Previously (2026-12-20, Record):** Screen recording is partial (display/region capture; no window, pointer or system audio) and Record Slide Show is partial (timings, narration, pen ink, laser; the Record view can record a separate screen take of the displayed slide, while camera capture and in-show screen recording stay open).
+>
+> **Previously (2026-11-03, Record):** Record ▸ Audio records a default-microphone take onto the slide it started on (desktop only), so the audio/screen recording row is partial.
+>
+> **Previously (2026-11-02):** Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P. Scores unchanged.
+>
+> **Previously (2026-11-01):** Locked-shape and no-outline regressions added for #1621; fill row re-assessed: remains D; No Fill hit-testing now follows resolved appearance. Scores unchanged.
 
 The summary between `<!-- SUMMARY -->
 **Weighted breadth parity: 84%** over 197 features.
@@ -11,7 +22,7 @@ The summary between `<!-- SUMMARY -->
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
 | P1 | 66 | 45 | 18 | 3 | 82% |
-| P2 | 59 | 19 | 28 | 12 | 56% |
+| P2 | 59 | 19 | 30 | 10 | 58% |
 
 | Area | Parity |
 |---|---|
@@ -28,10 +39,10 @@ The summary between `<!-- SUMMARY -->
 | Charts | 65% |
 | Diagram | 50% |
 | Pictures | 59% |
-| Media | 62% |
+| Media | 65% |
 | Transitions | 100% |
 | Animations | 85% |
-| Slide show | 68% |
+| Slide show | 71% |
 | Review | 58% |
 | Draw | 50% |
 | Undo & clipboard | 100% |
@@ -202,7 +213,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Media | Audio/video playback in the show (WMA/WMV not decodable yet) | P0 | P |
 | Media | Offline closed captions (SRT / WebVTT) | P2 | M |
 | Media | Trim, fade in/out, volume, loop, play across slides | P2 | D |
-| Media | Record audio / screen recording | P2 | M |
+| Media | Record audio / screen recording (Record ▸ Audio records a default-microphone take on desktop; screen recording captures a display or region into an H.264/MP4 clip, with no window, pointer or system audio) | P2 | P |
 | Media | Icons, 3-D models, stock content | P2 | M |
 | Media | Embedded objects (OLE): insert; foreign objects kept on round trip | P2 | P |
 | Transitions | Transition gallery (fade, push, wipe, split, cover, uncover, zoom, morph…) | P0 | D |
@@ -226,7 +237,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Slide show | Rehearse timings | P2 | D |
 | Slide show | Custom shows | P2 | D |
 | Slide show | Set up show (loop, kiosk, without animation) | P1 | D |
-| Slide show | Record slide show (narration) | P2 | M |
+| Slide show | Record slide show (timings, per-slide narration, pen ink and laser trace; the Record view records a separate screen take of the displayed slide, while camera capture and in-show screen recording stay open) | P2 | P |
 | Slide show | Multi-monitor presenting | P1 | M |
 | Review | Comments (add, reply, resolve, delete) | P1 | D |
 | Review | Accessibility checker | P2 | D |

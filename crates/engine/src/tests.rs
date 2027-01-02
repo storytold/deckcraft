@@ -6819,6 +6819,26 @@ fn wordart_adjust_handle_drags_and_undoes() {
     assert!(body.warp_adj.is_empty(), "undo restores the default adjusts");
 }
 
+/// An inline `picture` is read, so it also decides the type: a `path` beside it names bytes nobody
+/// reads and must not turn an SVG into an unknown file.
+#[test]
+fn a_shape_picture_fill_is_typed_from_the_bytes_it_reads() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100]})).unwrap();
+    // The tag sits past the 512 bytes the sniffer scans, so only the name can say `svg`.
+    let svg =
+        format!("<?xml version=\"1.0\"?><!--{}--><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/></svg>", "x".repeat(600));
+    s.execute("shape.fill", &json!({"picture": cmd::base64_encode(svg.as_bytes()), "name": "drawing.svg", "path": "C:/old/photo.png"}))
+        .expect("a picture fill from inline bytes");
+    let fill = match s.doc().unwrap().selected_shapes()[0].fill.clone() {
+        Some(deckcraft_model::Fill::Picture(pf)) => pf,
+        other => panic!("{other:?}"),
+    };
+    let m = s.doc().unwrap().doc.media(fill.media).expect("the media");
+    assert_eq!(m.content_type, "image/svg+xml", "the inline bytes decide the type, not the path");
+}
+
 #[test]
 fn shape_picture_fill_options_tile_offset_and_round_trip() {
     use deckcraft_model::style::PictureMode;
@@ -7738,6 +7758,25 @@ fn shape_geometry_commands_limit_size_and_position() {
     s.execute("shape.resize", &json!({"h": 1e100, "lockAspect": true})).unwrap();
     let x = xfrm(&s);
     assert!(within(&s), "locked resize stored {x:?}");
+    // A locked resize caps both sides proportionally instead of distorting the ratio at the limit.
+    s.execute("shape.setBounds", &json!({"x": 0, "y": 0, "w": 324, "h": 162})).unwrap();
+    s.execute("shape.resize", &json!({"h": 10000, "lockAspect": true})).unwrap();
+    let x = xfrm(&s);
+    assert!((x.w / x.h - 2.0).abs() < 1e-9, "the locked aspect ratio survives the size cap: {x:?}");
+    assert!((x.w - 15_840.0).abs() < 1e-6 && (x.h - 7_920.0).abs() < 1e-6, "the requested width caps both sides: {x:?}");
+    s.execute("shape.resize", &json!({"w": 30000, "lockAspect": true})).unwrap();
+    let x = xfrm(&s);
+    assert!((x.w / x.h - 2.0).abs() < 1e-9 && x.h > 0.0, "a width-limited resize keeps the ratio too: {x:?}");
+    // An extreme locked request caps the pair from the ratio instead of overflowing to a
+    // NaN or a zero side: height-driven and width-driven overflow both land on the capped size.
+    s.execute("shape.setBounds", &json!({"x": 0, "y": 0, "w": 324, "h": 162})).unwrap();
+    s.execute("shape.resize", &json!({"h": 1e308, "lockAspect": true})).unwrap();
+    let x = xfrm(&s);
+    assert!((x.w - 15_840.0).abs() < 1e-6 && (x.h - 7_920.0).abs() < 1e-6, "a height-driven overflow lands on the capped ratio: {x:?}");
+    s.execute("shape.setBounds", &json!({"x": 0, "y": 0, "w": 162, "h": 324})).unwrap();
+    s.execute("shape.resize", &json!({"w": 1e308, "lockAspect": true})).unwrap();
+    let x = xfrm(&s);
+    assert!((x.w - 7_920.0).abs() < 1e-6 && (x.h - 15_840.0).abs() < 1e-6, "a width-driven overflow lands on the capped ratio: {x:?}");
     s.execute("shape.move", &json!({"x": 1e100, "y": -1e100})).unwrap();
     let x = xfrm(&s);
     assert!(within(&s), "move stored {x:?}");

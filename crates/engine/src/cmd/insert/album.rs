@@ -1,4 +1,4 @@
-use super::picture::{content_type, media_bytes};
+use super::picture::{content_type, detect_name, media_bytes};
 use super::{NO_ID_SPACE, Result, Session, ShapeKind, Value, bad, base64_encode, json};
 
 /// Maximum number of picture and text items a photo album can carry.
@@ -71,7 +71,10 @@ enum AlbumFrame {
 }
 
 struct AlbumPic {
+    /// The name the user sees (the caption and the shape's description).
     name: String,
+    /// The source file's name, which alone can type bytes that came inline from a path.
+    type_name: String,
     bytes: Vec<u8>,
     px_w: f64,
     px_h: f64,
@@ -319,19 +322,23 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
             continue;
         }
         let (name, bytes) = media_bytes(item, "insert.photoAlbum")?;
-
         album_check_picture_bytes(&name, bytes.len()).map_err(|message| bad("insert.photoAlbum", message))?;
         total = album_check_total_bytes(total, bytes.len()).map_err(|message| bad("insert.photoAlbum", message))?;
-        let ct = content_type(&name, &bytes);
+        // The type comes from the name the bytes came from; the display name stays as the user
+        // gave it. The `insert.picture` that places the item gets inline `data` (no path), so the
+        // source name travels with it as `typeName`.
+        let type_name = detect_name(item, &name);
+        let ct = content_type(&type_name, &bytes);
         if !ct.starts_with("image/") {
             return Err(bad("insert.photoAlbum", format!("{name} is not a picture")));
         }
         if ct != "image/svg+xml" && deckcraft_render::decode_image(&bytes).is_none() {
             return Err(bad("insert.photoAlbum", format!("{name}: the picture can't be read")));
         }
-        let (px_w, px_h) = image_px(&bytes);
+        let (px_w, px_h) = image_px(&bytes, ct == "image/svg+xml");
         items.push(AlbumItem::Picture(AlbumPic {
             name,
+            type_name,
             bytes,
             px_w,
             px_h,
@@ -343,7 +350,10 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
     Ok(items)
 }
 
-fn image_px(bytes: &[u8]) -> (f64, f64) {
+fn image_px(bytes: &[u8], svg: bool) -> (f64, f64) {
+    if svg && let Some(dims) = svg_px(bytes) {
+        return dims;
+    }
     // A metafile's frame gives its aspect; the raster reader can't size it.
     if craft_metafile::is_metafile(bytes)
         && let Ok(pic) = craft_metafile::parse(bytes)
@@ -358,6 +368,85 @@ fn image_px(bytes: &[u8]) -> (f64, f64) {
         .map(|(w, h)| (w as f64, h as f64))
         .filter(|(w, h)| *w > 0.0 && *h > 0.0)
         .unwrap_or((4.0, 3.0))
+}
+
+/// The root `<svg>` dimensions in pixels, from complete `width`/`height` lengths or the
+/// `viewBox`. The XML reader finds the actual document root, so long comments or processing
+/// instructions before it cannot supply fake attributes.
+fn svg_px(bytes: &[u8]) -> Option<(f64, f64)> {
+    let text = craft_xml::to_utf8(bytes);
+    let mut events = craft_xml::Options::local().events(&text);
+    let root = loop {
+        match events.next() {
+            Ok(Some(craft_xml::Event::Start { name, attrs })) => break craft_xml::El { name, attrs, children: Vec::new() },
+            Ok(Some(_)) => {}
+            _ => return None,
+        }
+    };
+    if !root.local().eq_ignore_ascii_case("svg") {
+        return None;
+    }
+    let len = |name: &str| -> Option<f64> { root.attr_local(name).and_then(svg_length) };
+    if let (Some(w), Some(h)) = (len("width"), len("height")) {
+        return Some((w, h));
+    }
+    let view = root.attr_local("viewBox")?;
+    let nums: Vec<f64> = view.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+    if nums.len() == 4 && nums[2].is_finite() && nums[3].is_finite() && nums[2] > 0.0 && nums[3] > 0.0 {
+        return Some((nums[2], nums[3]));
+    }
+    None
+}
+
+/// A complete SVG length in CSS pixels: the number (including exponent notation) and unit must
+/// both parse, so `3e2` is 300 while an unsupported unit or a numeric prefix falls back.
+fn svg_length(value: &str) -> Option<f64> {
+    let s = value.trim();
+    let bytes = s.as_bytes();
+    let mut at = 0;
+    if bytes.get(at).is_some_and(|b| matches!(b, b'+' | b'-')) {
+        at += 1;
+    }
+    let mut digits = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+        at += 1;
+        digits += 1;
+    }
+    if bytes.get(at) == Some(&b'.') {
+        at += 1;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if bytes.get(at).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        at += 1;
+        if bytes.get(at).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            at += 1;
+        }
+        let exp = at;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        if at == exp {
+            return None;
+        }
+    }
+    let number: f64 = s[..at].parse().ok()?;
+    let factor = match s[at..].to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        _ => return None,
+    };
+    let px = number * factor;
+    (px.is_finite() && px > 0.0).then_some(px)
 }
 
 fn file_stem(name: &str) -> String {
@@ -695,8 +784,15 @@ fn items_from_slides(doc: &deckcraft_model::Presentation, slides: &[&deckcraft_m
             } else {
                 media.map(|m| m.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "picture".into())
             };
+            // The dialog only carries display names back, so the seed says what the bytes are: an
+            // SVG whose tag lies past the sniffer's first bytes needs its source name, and the
+            // stored content type is the only record of it.
+            let type_name = media
+                .map(|m| if m.content_type == "image/svg+xml" { "picture.svg".to_string() } else { m.name.clone() })
+                .unwrap_or_else(|| "picture".to_string());
             items.push(json!({
                 "name": name,
+                "typeName": type_name,
                 "data": media.map(|m| base64_encode(&m.data)).unwrap_or_default(),
                 "rot": sh.xfrm.map(|x| x.rot).unwrap_or(0.0),
                 "brightness": fill.adjust.brightness,
@@ -777,7 +873,8 @@ fn insert_album(s: &mut Session, items: Vec<AlbumItem>, opts: &AlbumOpts, at: Op
                 let (title, placed) = place_pictures(width, height, layout, &pics, captions);
                 for (pic, cell) in pics.iter().zip(placed) {
                     let data = base64_encode(&pic.bytes);
-                    let inserted = s.execute("insert.picture", &json!({"name": pic.name, "data": data, "rect": cell.pic}))?;
+                    let inserted =
+                        s.execute("insert.picture", &json!({"name": pic.name, "typeName": pic.type_name, "data": data, "rect": cell.pic}))?;
                     let Some(id) = inserted.get("id").and_then(Value::as_u64) else {
                         return Err(bad("insert.photoAlbum", "the picture was not inserted"));
                     };
@@ -804,6 +901,99 @@ fn insert_album(s: &mut Session, items: Vec<AlbumItem>, opts: &AlbumOpts, at: Op
     }
     s.execute("slide.go", &json!({"index": first}))?;
     Ok(json!({"slides": slides, "first": first, "pictures": pictures, "album": album_id}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A photo picked from a path keeps its file name for the type: the album's own check, and the
+    /// `insert.picture` that places it (which gets inline data, so the name is all it has).
+    #[test]
+    fn a_photo_album_picture_from_a_path_is_typed_by_its_file_name() {
+        let mut s = Session::with_new();
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("drawing.svg");
+        // The tag sits past the 512 bytes the sniffer scans, so only the file name can say `svg`.
+        let svg =
+            format!("<?xml version=\"1.0\"?><!--{}--><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/></svg>", "x".repeat(600));
+        std::fs::write(&path, svg.as_bytes()).unwrap();
+        let r = s
+            .execute(
+                "insert.photoAlbum",
+                &json!({"pictures": [{"path": path.to_string_lossy(), "name": "Drawing"}], "layout": "1", "captions": true}),
+            )
+            .expect("an svg named only by its path is a photo");
+        assert_eq!(r["slides"], 1, "{r}");
+        // The caption comes from the display name the user gave, not the path's file name.
+        let texts: Vec<String> =
+            s.doc().unwrap().doc.slides.iter().flat_map(|sl| sl.shapes.iter()).filter_map(|sh| sh.text.as_ref().map(|t| t.text())).collect();
+        assert!(texts.iter().any(|t| t == "Drawing"), "the caption keeps the display name: {texts:?}");
+
+        // Reopening the album hands the dialog's items back: `items_from_slides` must seed the
+        // source type, or the SVG is refused the second time round.
+        let _ = s.execute("insert.photoAlbumEdit", &json!({})).expect("the edit asks its dialog for the items");
+        let params = s
+            .ui_requests
+            .iter()
+            .find_map(|r| match r {
+                crate::UiRequest::Dialog { id, params } if id == "photoAlbum" => Some(params.clone()),
+                _ => None,
+            })
+            .expect("the edit dialog carries the album's items");
+        let items = params.get("items").cloned().unwrap_or(Value::Null);
+        let first = items.get(0).cloned().unwrap_or(Value::Null);
+        assert!(first.get("typeName").and_then(Value::as_str).is_some_and(|t| t.ends_with(".svg")), "the seed says what the bytes are: {params}");
+        let edited = s.execute("insert.photoAlbumEdit", &json!({"pictures": items, "layout": "1"})).expect("the reopened album re-inserts its svg");
+        assert_eq!(edited["slides"], 1, "{edited}");
+        let picture = s
+            .doc()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .flat_map(|sl| sl.shapes.iter())
+            .find(|sh| matches!(sh.kind, ShapeKind::Picture { .. }))
+            .and_then(|sh| sh.xfrm)
+            .expect("the album picture's box");
+        assert!((picture.w - picture.h).abs() < 1e-6, "a square SVG gets a square box, got {}x{}", picture.w, picture.h);
+    }
+
+    #[test]
+    fn an_svg_uses_its_width_or_viewbox_beyond_the_sniff_window() {
+        let long = format!("<!--{}--><svg viewBox=\"0 0 200 100\"></svg>", "x".repeat(600));
+        assert_eq!(image_px(long.as_bytes(), true), (200.0, 100.0));
+        assert_eq!(image_px(b"<svg width=\"72px\" height=\"36px\"></svg>", true), (72.0, 36.0));
+        assert_eq!(image_px(b"<svg width=\"50%\" height=\"50%\" viewBox=\"0 0 40 30\"></svg>", true), (40.0, 30.0));
+        assert_eq!(
+            image_px(b"<!-- <svg width=\"10\" height=\"10\"/> --><svg width=\"400\" height=\"300\"></svg>", true),
+            (400.0, 300.0),
+            "a commented example is not the document root"
+        );
+        assert_eq!(
+            image_px(b"<svg width=\"400\" height=\"3e2\" viewBox=\"0 0 10 10\"></svg>", true),
+            (400.0, 300.0),
+            "the complete exponent length is parsed"
+        );
+        assert_eq!(
+            image_px(b"<svg width=\"400\" height=\"3e2px\" viewBox=\"0 0 10 10\"></svg>", true),
+            (400.0, 300.0),
+            "an exponent with a supported pixel unit is parsed"
+        );
+        assert_eq!(
+            image_px(b"<svg width=\"400\" height=\"300parsec\" viewBox=\"0 0 200 100\"></svg>", true),
+            (200.0, 100.0),
+            "an unsupported unit falls back to the viewBox instead of taking the numeric prefix"
+        );
+        assert_eq!(image_px(b"<svg width=\"1in\" height=\"2in\"></svg>", true), (96.0, 192.0), "absolute units convert to CSS pixels");
+        let nested = format!("<svg width=\"120\" height=\"120\">{}{}</svg>", "<g>".repeat(300), "</g>".repeat(300));
+        assert_eq!(image_px(nested.as_bytes(), true), (120.0, 120.0), "deep descendants do not hide the root dimensions");
+        let utf16be: Vec<u8> = std::iter::once(0xFE)
+            .chain(std::iter::once(0xFF))
+            .chain("<svg width=\"64\" height=\"64\"></svg>".encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(image_px(&utf16be, true), (64.0, 64.0), "a UTF-16BE SVG is normalized before reading");
+    }
 }
 
 #[cfg(test)]

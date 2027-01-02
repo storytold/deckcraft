@@ -109,13 +109,18 @@ pub(crate) struct DialogRequest {
     pub id: String,
     /// Values passed to the module's opener.
     pub params: Value,
+    /// Whether the window itself (not automation) queued this open: close and quit dialogs may
+    /// finalize a user's take only with that authority, and the later idle pass must not turn an
+    /// automation request into a window one.
+    pub ui_caller: bool,
 }
 
 impl SlideApp {
     /// Queues an open for the main window's dialog pump.
     pub(crate) fn open_dialog(&mut self, id: &str, params: Value) {
         self.palette_open = false;
-        self.dialogs.requests.push(DialogRequest { id: id.into(), params });
+        let ui_caller = self.session.ui_caller();
+        self.dialogs.requests.push(DialogRequest { id: id.into(), params, ui_caller });
     }
 }
 
@@ -301,10 +306,15 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
         let mut spelled = false;
         settle(app, ctx, host, &mut spelled);
+        let previous_caller = app.session.ui_caller();
         for request in std::mem::take(&mut app.dialogs.requests) {
+            // Run the opener under the origin that queued it: an automation `app.dialog` must not
+            // gain window authority from the idle pass that drains the request.
+            app.session.set_ui_caller(request.ui_caller);
             if let Err(error) = open_now(app, ctx, host, &request.id, &request.params) {
                 app.set_status(error);
             }
+            app.session.set_ui_caller(previous_caller);
         }
         for open in host.open_dialogs() {
             let Some(spec) = open.key.as_deref().and_then(form) else { continue };
@@ -332,6 +342,12 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
 pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &Value) -> Option<Result<Value, String>> {
     if !matches!(method, "ui.dialog.open" | "ui.dialog.close" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel") {
         return None;
+    }
+    if matches!(method, "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.dialog.close")
+        && let Some(closing) = app.dialogs.closing.as_mut()
+        && closing.asked
+    {
+        closing.automation_answer = true;
     }
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| match method {
         "ui.dialog.open" => Some((|| {

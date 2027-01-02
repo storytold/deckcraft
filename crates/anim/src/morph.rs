@@ -599,7 +599,12 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
         };
         let reshape = reshaped(sa, sb);
         let recrop = recropped(sa, sb);
-        if reshape || recrop || content(sa) == content(sb) {
+        // Timed ink has a per-stroke visibility clock: merging identical layers would hide the
+        // outgoing strokes behind the incoming cutoff. Untimed ink composites the same either way,
+        // so keep the merged path unless either layer actually carries timestamps.
+        let ink =
+            [sa, sb].iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Ink { strokes } if strokes.iter().any(|s| s.at_ms.is_some())));
+        if !ink && (reshape || recrop || content(sa) == content(sb)) {
             let mut m = Shape { xfrm: x, ..sb.clone() };
             if recrop && let ShapeKind::Picture { fill } = &mut m.kind {
                 fill.crop = match (xa, xb, x) {

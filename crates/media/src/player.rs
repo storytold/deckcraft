@@ -31,6 +31,62 @@ pub trait AudioOut {
     }
 }
 
+/// A microphone. The host (cpal on desktop) fills a mono buffer the recording show and the
+/// Record ▸ Audio take drain. Without one, timings and ink are still kept and the control is
+/// disabled.
+pub trait MicIn {
+    /// Open the default input device. Capture runs on the device's own callback thread; this call
+    /// only sets the stream up and may report why a device or permission is unavailable.
+    fn start(&mut self) -> Result<(), String>;
+    /// Mono samples captured since the last take, and their sample rate. `(0, empty)` when the
+    /// microphone is not running.
+    fn take(&mut self) -> (u32, Vec<f32>);
+    /// Samples waiting to be taken. The record bar and recording badge use this to show the
+    /// microphone is live.
+    fn captured(&self) -> usize {
+        0
+    }
+    /// Whether the device's buffer filled and later samples were dropped (a slide longer than the
+    /// take allowance). `take` cannot see them, so the recorder asks here.
+    fn dropped(&self) -> bool {
+        false
+    }
+    /// Seconds the current buffer spans from its first kept sample to the newest sample the
+    /// device received, including any dropped after the buffer filled. `None` means the host
+    /// cannot say and the caller falls back to the retained sample count.
+    fn buffered_seconds(&self) -> Option<f64> {
+        None
+    }
+    /// Drain the buffer as one snapshot: rate, kept samples, real captured seconds (including
+    /// frames dropped at the cap), and whether the cap dropped frames. Hosts with one shared
+    /// buffer should override this so the values are read and reset under the same lock.
+    fn drain(&mut self) -> MicDrain {
+        let dropped = self.dropped();
+        let seconds = self.buffered_seconds();
+        let (rate, samples) = self.take();
+        MicDrain { rate, samples, seconds, dropped, ended_ago: None }
+    }
+    /// Why capture stopped on its own (the device was unplugged, the stream errored), if it did.
+    /// `start` clears it; a recorder that sees one must not present the take as complete.
+    fn failure(&self) -> Option<String> {
+        None
+    }
+    fn stop(&mut self);
+}
+
+/// One drain of the microphone buffer.
+pub struct MicDrain {
+    pub rate: u32,
+    pub samples: Vec<f32>,
+    /// Real captured duration of the buffer, including any frames dropped at the cap.
+    pub seconds: Option<f64>,
+    /// Frames were dropped at the cap since the previous drain.
+    pub dropped: bool,
+    /// How long before this drain capture stopped on its own, when known. `None` means the drain
+    /// itself is the capture boundary.
+    pub ended_ago: Option<f64>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayState {
     /// Waiting for the audio to decode.
@@ -352,6 +408,16 @@ impl Player {
                 v.state = PlayState::Paused;
             }
         });
+    }
+
+    /// Start a paused voice again, from the position it stopped at.
+    pub fn resume(&mut self, key: u64) {
+        self.with(|m| {
+            if let Some(v) = m.voices.iter_mut().find(|v| v.key == key && v.state == PlayState::Paused) {
+                v.state = PlayState::Playing;
+            }
+        });
+        self.ensure_stream();
     }
 
     /// Remove voice `key`.

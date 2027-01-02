@@ -1,0 +1,19 @@
+[package]
+name = "deckcraft-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DeckCraft screen capture: the host screen-capture contract and the screen-recording H.264/MP4 encoder"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The MP4 muxer and demuxer (craft-libs).
+craft-media = { workspace = true, features = ["isobmff"] }
+thiserror = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+# The H.264 decoder the encoder tests decode their own output with (craft-libs).
+craft-video = { workspace = true }

@@ -69,6 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: "{text, active?: [start, end]} — an input method's composition (preedit) at the insertion point; empty text cancels it",
             enabled: has_text,
+            discover: None,
             run: compose,
             journal: false,
             undoable: false,
@@ -111,6 +112,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: "{before, after, bytes?: bool}",
             enabled: has_text,
+            discover: None,
             run: delete_surrounding,
             journal: false,
             undoable: false,
@@ -267,7 +269,7 @@ pub fn body_of<'a>(st: &'a DocState, t: &TextSel) -> Option<&'a TextBody> {
     sh.text.as_ref()
 }
 
-fn body_mut<'a>(doc: &'a mut Presentation, sel: &Selection, t: &TextSel) -> Option<&'a mut TextBody> {
+pub(crate) fn body_mut<'a>(doc: &'a mut Presentation, sel: &Selection, t: &TextSel) -> Option<&'a mut TextBody> {
     if t.notes {
         return doc.slides.get_mut(sel.slide).map(|s| &mut Arc::make_mut(s).notes);
     }

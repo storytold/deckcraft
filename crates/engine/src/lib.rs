@@ -23,6 +23,7 @@ pub mod links;
 pub mod media_refs;
 pub mod recovery;
 pub mod sample;
+pub mod screen;
 pub mod sounds;
 pub mod spell;
 pub mod templates;
@@ -57,6 +58,17 @@ pub enum EngineError {
     Other(String),
     #[error("internal error in `{0}` (the presentation was kept as it was): {1}")]
     Internal(String, String),
+    /// A screen-capture failure, with the short code clients already read (`busy`,
+    /// `noDevice`, …) kept beside the message instead of being flattened into [`Other`].
+    #[error("{message}")]
+    Screen { code: &'static str, message: String },
+}
+
+impl From<deckcraft_screen::ScreenError> for EngineError {
+    fn from(e: deckcraft_screen::ScreenError) -> Self {
+        let code = e.code();
+        EngineError::Screen { code, message: e.to_string() }
+    }
 }
 
 impl From<deckcraft_model::ModelError> for EngineError {
@@ -449,8 +461,19 @@ pub enum UiRequest {
     },
     StartShow {
         from: usize,
+        /// Record timings and pen ink, rather than only playing the show.
+        #[serde(default)]
+        record: bool,
+        /// Play the deck with the timings and narration already recorded, saving nothing.
+        #[serde(default)]
+        preview: bool,
     },
     Message {
+        text: String,
+    },
+    /// The outcome of a screen recording take (inserted or failed), which must reach the user
+    /// even while a slide show hides the status bar; the host posts it as a notice.
+    ScreenTake {
         text: String,
     },
     PickFile {
@@ -465,6 +488,13 @@ pub enum UiRequest {
         shape: ShapeId,
         ms: Option<u64>,
         selection: Selection,
+    },
+    /// Camera Format ▸ Camera ▸ Preview (`cameo.preview`). The UI host owns the camera source;
+    /// `on` is `Some` for an explicit start/stop and `None` for a toggle, and `device` names the
+    /// camera to open (the source's default when absent).
+    CameraPreview {
+        on: Option<bool>,
+        device: Option<String>,
     },
 }
 
@@ -516,7 +546,8 @@ struct TextEditSession {
     target: TextEditTarget,
     before: Arc<DocState>,
     latest: Arc<Presentation>,
-    journal_start: usize,
+    /// Identifies the journal entries this text edit added, so cancelling it removes only them.
+    id: u64,
 }
 
 pub struct Session {
@@ -524,6 +555,8 @@ pub struct Session {
     active: Option<usize>,
     pub prefs: Prefs,
     pub journal: Vec<(String, Value)>,
+    /// The text edit session each journal entry belongs to, or 0 for an ordinary command.
+    journal_owner: Vec<u64>,
     pub clipboard: Clipboard,
     pub ui_requests: Vec<UiRequest>,
     pub tool: tools::ToolState,
@@ -541,6 +574,18 @@ pub struct Session {
     pub recovery_dir: Option<std::path::PathBuf>,
     /// Media playback state, written by the UI host every frame (empty without a host).
     pub media_status: std::collections::HashMap<ShapeId, MediaStatus>,
+    /// Live camera preview state, written by the UI host as its camera source reports it.
+    pub camera_status: deckcraft_media::camera::CameraStatus,
+    /// The camera the live preview has open, when one is.
+    pub camera_device: Option<String>,
+    /// Screen capture host and the recording in progress (see [`screen`]).
+    pub screen: screen::ScreenState,
+    /// The last screen take that ended could not be inserted (its file was kept, and the message
+    /// says where). The UI reads this before closing over a failed insert.
+    pub screen_insert_failed: bool,
+    /// The encoder failed to write the last screen take's file. The UI keeps the window open for
+    /// this close request so the user can see the error before the take is gone.
+    pub screen_finish_failed: bool,
     /// Animated GIF pictures paused with `media.gifPlay` (the others play).
     pub gif_paused: std::collections::HashSet<ShapeId>,
     /// Text keys follow the Mac (Option+arrows move by word, Cmd+arrows to the line or text
@@ -552,8 +597,16 @@ pub struct Session {
     /// Presentations a host read off the UI thread, waiting for `file.adopt` (by token).
     loaded: Vec<(u64, cmd::file::LoadedFile)>,
     next_loaded: u64,
+    /// Media bytes staged for a command that must not journal the payload itself.
+    staged_media: Vec<(u64, Vec<u8>)>,
+    next_staged_media: u64,
+    next_text_session: u64,
     /// Compositions the application settled itself (see [`Session::composition_settles`]).
     composition_settles: u64,
+    /// Commands come from the DeckCraft window's own controls, not from an automation client
+    /// (MCP, the CLI, or a control-channel request). Commands that capture or expose the user's
+    /// screen check it; the app sets it, the transport clears it while it runs a remote call.
+    ui_caller: bool,
     active_generation: u64,
     text_edit_session: Option<TextEditSession>,
 }
@@ -562,6 +615,15 @@ impl Default for Session {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// State saved while background work runs under another document: the previously active
+/// document, its text-edit boundary, and the active document's Edit Points state.
+pub struct ActiveSwitch {
+    previous: Option<usize>,
+    session: Option<TextEditSession>,
+    origin: Option<(u64, Arc<Presentation>)>,
+    vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
 
 impl Session {
@@ -574,6 +636,7 @@ impl Session {
             active: None,
             prefs: Prefs::default(),
             journal: vec![],
+            journal_owner: vec![],
             clipboard: Clipboard::default(),
             ui_requests: vec![],
             tool: tools::ToolState::default(),
@@ -584,16 +647,107 @@ impl Session {
             depth: 0,
             recovery_dir: None,
             media_status: Default::default(),
+            camera_status: Default::default(),
+            camera_device: None,
+            screen: Default::default(),
+            screen_insert_failed: false,
+            screen_finish_failed: false,
             gif_paused: Default::default(),
             mac_keys: cfg!(target_os = "macos"),
             panics_caught: 0,
             loaded: vec![],
             next_loaded: 0,
+            staged_media: vec![],
+            next_staged_media: 0,
+            next_text_session: 0,
             composition_settles: 0,
+            ui_caller: false,
             active_generation: 0,
             text_edit_session: None,
         }
     }
+    /// Install the host's screen-capture device (the app does this once at start-up). Without one,
+    /// screen recording reports itself unavailable.
+    pub fn set_screen_host(&mut self, host: Option<Box<dyn deckcraft_screen::ScreenIn>>) {
+        self.screen.set_host(host);
+    }
+
+    /// Whether commands come from the DeckCraft window (`true`) or an automation client. The app
+    /// sets this once; screen capture commands that start a take or expose window titles require
+    /// it, so an MCP or control-channel caller cannot record the user's screen or read titles.
+    pub fn set_ui_caller(&mut self, ui: bool) {
+        self.ui_caller = ui;
+    }
+
+    pub fn ui_caller(&self) -> bool {
+        self.ui_caller
+    }
+
+    /// Let a running screen recording take the frames the host has captured. The UI calls this
+    /// once a frame with its clock (`now`, in seconds). A capture failure — or a `stop`, which only
+    /// asks the encoder to write the file — ends the take: the finished file is inserted on the
+    /// current slide on the tick that receives it (an empty take is dropped) and one message for
+    /// the status bar says why the recording stopped.
+    pub fn screen_tick(&mut self, now: f64) {
+        let reason = self.screen.tick(now);
+        if self.screen.take_finish_failed() {
+            self.screen_finish_failed = true;
+        }
+        if let Some((stopped, why)) = self.screen.take_ended_with_reason() {
+            let destination = self.screen.destination();
+            let slide_identity = self.screen.destination_identity();
+            self.screen.clear_destination();
+            // A take finishing during a shape drag must not insert into the drag's working
+            // document where cancel_drag could discard it. Abandon that interaction first so the
+            // take gets its own undo entry outside the drag.
+            if let Some((uid, _)) = destination {
+                if let Some(idx) = self.documents().iter().position(|d| d.uid == uid) {
+                    if self.active_index() == Some(idx) {
+                        self.cancel_pointer_interaction();
+                    } else {
+                        // Only the destination document's own snapshot is cleared; the user's live
+                        // drag in the active document uses the session-wide tool state.
+                        let st = &mut self.docs[idx];
+                        if let Some(i) = st.interaction.take()
+                            && !Arc::ptr_eq(&i.doc, &st.doc)
+                        {
+                            st.doc = i.doc;
+                            st.selection = i.selection;
+                            st.revision += 1;
+                        }
+                    }
+                }
+            } else if self.active().is_some_and(|d| d.interaction.is_some()) {
+                self.cancel_pointer_interaction();
+            }
+            let why = if why.is_empty() { reason.unwrap_or_default() } else { why };
+            // The error texts carry no closing period; the status bar reads complete sentences.
+            let why = if why.is_empty() {
+                String::new()
+            } else if why.ends_with(['.', '!', '?']) {
+                format!("{why} ")
+            } else {
+                format!("{why}. ")
+            };
+            let text = match cmd::screen::insert_take_bound(self, &stopped, destination, slide_identity) {
+                Ok(_) => {
+                    self.screen_insert_failed = false;
+                    self.screen_finish_failed = false;
+                    format!("{why}The screen recording was inserted on this slide.")
+                }
+                Err(e) => {
+                    self.screen_insert_failed = true;
+                    // The take is kept, so say where: the recorder's window shows this message
+                    // when the status bar is not drawn (a slide show).
+                    format!("{why}The screen recording couldn't be inserted: {e}. The take is kept at {}.", stopped.path.display())
+                }
+            };
+            self.ui_requests.push(UiRequest::ScreenTake { text });
+        } else if let Some(text) = reason {
+            self.ui_requests.push(UiRequest::ScreenTake { text });
+        }
+    }
+
     /// Hand over a presentation read on another thread ([`cmd::file::read_presentation_file`]);
     /// `file.adopt` with the returned token adds it as a document, through the command path like
     /// `file.open` (journaled, panic-guarded). Only the latest few wait; older ones are dropped.
@@ -610,6 +764,22 @@ impl Session {
     pub(crate) fn take_loaded(&mut self, token: u64) -> Option<cmd::file::LoadedFile> {
         let i = self.loaded.iter().position(|(t, _)| *t == token)?;
         Some(self.loaded.remove(i).1)
+    }
+    /// Stage media bytes for a command that refers to them by token, so the command journal keeps a
+    /// small reference instead of a copy of the payload.
+    pub fn stage_media(&mut self, bytes: Vec<u8>) -> u64 {
+        self.next_staged_media = self.next_staged_media.wrapping_add(1);
+        let token = self.next_staged_media;
+        self.staged_media.push((token, bytes));
+        token
+    }
+    /// The staged media for `token`, kept so a journal replay can use the same narration bytes.
+    pub(crate) fn staged_media(&self, token: u64) -> Option<Vec<u8>> {
+        self.staged_media.iter().find(|(t, _)| *t == token).map(|(_, bytes)| bytes.clone())
+    }
+    /// Drop staged media that no command consumed (a failed save's leftovers).
+    pub fn clear_staged_media(&mut self) {
+        self.staged_media.clear();
     }
     /// A session with one new presentation open.
     pub fn with_new() -> Self {
@@ -641,6 +811,46 @@ impl Session {
             self.active = Some(i);
         }
         self.forget_vertex_kind_unless(was);
+    }
+    /// Run `f` with document `idx` active, then put the previous document and its open text edit
+    /// session back. Background work on another document must not drop the user's Cancel baseline.
+    pub fn with_active<R>(&mut self, idx: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = self.active_index();
+        if previous == Some(idx) || idx >= self.docs.len() {
+            return f(self);
+        }
+        let switch = self.switch_active_background(idx);
+        let result = f(self);
+        self.restore_active_background(switch);
+        result
+    }
+    /// Switch the active document for background work, saving the previous document and its
+    /// open text-edit boundary/Edit Points state for [`Self::restore_active_background`].
+    pub fn switch_active_background(&mut self, idx: usize) -> ActiveSwitch {
+        let previous = self.active_index();
+        let session = self.text_edit_session.clone();
+        let origin = self.active().map(|st| (st.uid, st.doc.clone()));
+        let vertex_kind = self.tool.vertex_kind.clone();
+        self.set_active(idx);
+        ActiveSwitch { previous, session, origin, vertex_kind }
+    }
+    /// Put the document, text-edit boundary and Edit Points state back after background work.
+    pub fn restore_active_background(&mut self, switch: ActiveSwitch) {
+        if let Some(prev) = switch.previous.filter(|p| *p < self.docs.len()) {
+            self.set_active(prev);
+            if let Some(boundary) = switch.session
+                && self.text_target() == Some(boundary.target)
+                && self.active().is_some_and(|st| Arc::ptr_eq(&st.doc, &boundary.latest))
+            {
+                self.text_edit_session = Some(boundary);
+            }
+            if let Some(kind) = switch.vertex_kind
+                && let Some((uid, doc)) = &switch.origin
+                && self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(&st.doc, doc) && st.shape(kind.0).is_some())
+            {
+                self.tool.vertex_kind = Some(kind);
+            }
+        }
     }
     pub fn add_document(&mut self, d: DocState) -> usize {
         let was = self.active().map(|d| d.uid);
@@ -778,11 +988,14 @@ impl Session {
                 if outer
                     && let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
                     && st.uid == uid
-                    && !Arc::ptr_eq(&old, &st.doc)
                 {
-                    st.doc = old;
-                    st.selection = sel;
-                    st.revision += 1;
+                    let doc_changed = !Arc::ptr_eq(&old, &st.doc);
+                    let selection_changed = st.selection != sel;
+                    if doc_changed || selection_changed {
+                        st.doc = old;
+                        st.selection = sel;
+                        st.revision += 1;
+                    }
                 }
                 if outer {
                     self.tool.vertex_kind = vertex_kind;
@@ -823,12 +1036,12 @@ impl Session {
             }
         }
         if spec.journal && outer {
+            let owner = self.text_edit_session.as_ref().map_or(0, |b| b.id);
             self.journal.push((id.to_string(), params.clone()));
+            self.journal_owner.push(owner);
             if self.journal.len() > 10_000 {
                 self.journal.drain(..1000);
-                if let Some(boundary) = &mut self.text_edit_session {
-                    boundary.journal_start = boundary.journal_start.saturating_sub(1000);
-                }
+                self.journal_owner.drain(..1000);
             }
         }
         if outer {
@@ -1108,6 +1321,7 @@ impl Session {
         let before = self.doc()?.clone();
         let boundary = self.text_edit_session.clone();
         let journal = self.journal.clone();
+        let journal_owner = self.journal_owner.clone();
         let settles = self.composition_settles;
         let depth = self.depth;
         let mut output = None;
@@ -1127,6 +1341,7 @@ impl Session {
             self.depth = depth;
             self.text_edit_session = boundary;
             self.journal = journal;
+            self.journal_owner = journal_owner;
             self.composition_settles = settles;
             return Err(error);
         }
@@ -1148,7 +1363,8 @@ impl Session {
             before.doc = composition.before;
             before.selection = composition.before_selection;
         }
-        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len() });
+        self.next_text_session = self.next_text_session.wrapping_add(1).max(1);
+        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, id: self.next_text_session });
         Ok(())
     }
 }
@@ -1179,7 +1395,20 @@ impl Session {
             st.notes_run = None;
             st.notes_before = None;
             st.revision = st.revision.wrapping_add(1);
-            self.journal.truncate(boundary.journal_start);
+            // Only this text edit's entries are rolled back: a background edit on another document
+            // appended entries while this boundary was set aside, and those stay in the journal.
+            let journal = std::mem::take(&mut self.journal);
+            let owners = std::mem::take(&mut self.journal_owner);
+            let mut kept_journal = Vec::with_capacity(journal.len());
+            let mut kept_owners = Vec::with_capacity(owners.len());
+            for (entry, owner) in journal.into_iter().zip(owners) {
+                if owner != boundary.id {
+                    kept_journal.push(entry);
+                    kept_owners.push(owner);
+                }
+            }
+            self.journal = kept_journal;
+            self.journal_owner = kept_owners;
         }
         Ok(())
     }

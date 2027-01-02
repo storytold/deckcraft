@@ -24,6 +24,14 @@ fn ok(value: Value) -> Reply {
     Reply::from_result(Ok(value))
 }
 
+/// The refusal an automation caller gets when it asks to end a show that holds an unsaved take.
+const END_TAKE_REFUSED: &str = "End the current show from the DeckCraft window to save or discard its recording";
+
+/// Whether the open show holds a take that has not been saved into its presentation yet.
+fn unsaved_take(app: &SlideApp) -> bool {
+    app.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take)
+}
+
 fn err(error: impl std::fmt::Display) -> Reply {
     Reply::from_result(Err(error.to_string()))
 }
@@ -43,7 +51,8 @@ pub fn all_commands(app: &SlideApp) -> Value {
             .filter(|def| def.command.id == row.id)
             .find_map(|def| def.defaults.first().map(|binding| binding.text(&def.scope)))
             .unwrap_or_default();
-        v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": true, "ui": true}));
+        let enabled = if row.id == "audio.record" { crate::app::catalog::audio_record_enabled(app) } else { true };
+        v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": enabled, "ui": true}));
     }
     Value::Array(v)
 }
@@ -65,9 +74,13 @@ pub fn inspect(app: &SlideApp, ctx: &egui::Context) -> Value {
         "home": app.backstage_open(),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "showing": app.show.as_ref().map(|s| {
-            let (n, aspect) = app.session.active().map(|d| {
-                let h = d.doc.slide_size.height.max(1.0) as f32;
-                (d.doc.slides.len(), d.doc.slide_size.width as f32 / h)
+            // A show owned by another deck draws that deck's grid; resolve the same owner the
+            // show UI uses, falling back to the active document when the show has no owner.
+            let doc = s.doc_uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).map(|d| &d.doc)
+                .or_else(|| app.session.active().map(|d| &d.doc));
+            let (n, aspect) = doc.map(|doc| {
+                let h = doc.slide_size.height.max(1.0) as f32;
+                (doc.slides.len(), doc.slide_size.width as f32 / h)
             }).unwrap_or((0, 16.0 / 9.0));
             let now = ctx.input(|i| i.time);
             // PLAN: assumed Show::showing_value(&self, &egui::Context, usize, f32, egui::Rect, f64) -> Value (show-w4)
@@ -100,6 +113,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+            if id == "show.end" && unsaved_take(app) {
+                return err(END_TAKE_REFUSED);
+            }
             wrap(app.run(id, params))
         }
         "engine.commands" => ok(all_commands(app)),
@@ -252,12 +268,13 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
-            if app.show.is_some() {
-                host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
-                app.note_injected(ctx);
-                return Reply::AfterInput;
+            // An automation caller has no authority to finalize the user's unsaved take: the
+            // window ends the show and saves it.
+            if unsaved_take(app) {
+                return err(END_TAKE_REFUSED);
             }
-            ok(Value::Null)
+            let now = ctx.input(|input| input.time);
+            wrap(crate::show::end_show(app, now).map(|()| Value::Null))
         }
         "ui.show.hold" => wrap(hold_show(app, p)),
         "app.open" => wrap(open_request(app, p)),
@@ -313,11 +330,38 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.save" => wrap(app.run("file.save", p.clone())),
         "app.export" => wrap(app.run("file.export", p.clone())),
         "app.quit" => {
-            if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
-                return err("not every presentation could be saved");
+            // A control-channel quit has no authority to stop or commit a screen take: direct
+            // Stop is window-only, so refuse while a take is recording or being written.
+            if app.screen_take_busy() {
+                return err("stop the screen recording from the window before quitting");
             }
-            // An empty Quit guard records automation's decision to discard without a prompt.
+            // An automation quit has no authority to finalize an open Show take: the window ends
+            // the show and saves it.
+            if unsaved_take(app) {
+                return err(END_TAKE_REFUSED);
+            }
+            // A standalone Record Audio take lives outside the documents: only the window may
+            // stop or discard it.
+            if app.audio_recording() {
+                return err("stop or cancel the audio recording from the window before quitting");
+            }
+            // A description typed into the Alt Text pane is written before the quit saves.
+            crate::panels::flush_alt_text(app);
+            let save = p.get("save").and_then(Value::as_bool) == Some(true);
+            if save {
+                // A script typed into the Record view's notes field is not in the document yet:
+                // write it before the take is finalized and the snapshot is saved.
+                if let Err(error) = crate::show::flush_record_notes(app, None) {
+                    return err(error);
+                }
+                if !app.save_all() {
+                    return err("not every presentation could be saved");
+                }
+            }
+            // An empty Quit guard records automation's decision to discard without a prompt; the
+            // approval below answers the documents it covers so no prompt opens.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
+            app.approve_quit_discard();
             if !app.quit_allowed() {
                 return err("the closing guard has not finished");
             }
@@ -552,14 +596,28 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         None => Ok(false),
         Some(value) => value.as_bool().ok_or_else(|| format!("`{key}` must be true or false")),
     };
-    let (rehearse, preview, presenter) = (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?);
-    if preview && (rehearse || presenter) {
-        return Err("`transitionPreview` cannot be combined with `rehearse` or `presenter`".into());
+    let (rehearse, transition_preview, presenter, record, preview) =
+        (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?, flag("record")?, flag("preview")?);
+    let any_preview = preview || transition_preview;
+    if any_preview && (rehearse || presenter) {
+        return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
+    }
+    if record && rehearse {
+        return Err("`record` cannot be combined with `rehearse`".into());
+    }
+    if record && any_preview {
+        return Err("`record` cannot be combined with `preview` or `transitionPreview`".into());
+    }
+    if (record || any_preview) && app.audio_recording() {
+        return Err("stop or cancel the audio recording first: it owns the microphone".into());
+    }
+    if record && deckcraft_engine::file_access::current().is_some() {
+        return Err("microphone recording is not available to agent requests: start it in the app".into());
     }
     if presenter && app.presenter_disabled {
         return Err("presenter view is disabled by the host".into());
     }
-    let reading = flag("reading")? || preview;
+    let reading = flag("reading")? || any_preview;
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
         return Err("no presentation open".into());
@@ -569,22 +627,32 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         Some(value) => Some(value.as_str().ok_or("`custom` must be text")?).filter(|name| !name.is_empty()),
     };
     if let Some(name) = custom {
-        if presenter || preview {
+        if presenter || any_preview {
             return Err("`presenter` and `transitionPreview` do not apply to a custom show".into());
         }
         if app.session.active().and_then(|document| deckcraft_anim::ShowState::play_custom(&document.doc, name)).is_none() {
             return Err(format!("custom show `{name}` has no playable slides"));
         }
-        app.start_custom_show(name, reading);
+        app.try_start_custom_show(name, reading)?;
     } else {
-        let from = from
-            .unwrap_or_else(|| if preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
+        let from = from.unwrap_or_else(|| {
+            if any_preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() }
+        });
         let presenter = if presenter { crate::show::PresenterStart::Forced } else { crate::show::PresenterStart::Setting };
-        app.start_show_with(from, reading, presenter);
+        app.try_start_show_with(from, reading, presenter)?;
     }
     if let Some(show) = app.show.as_mut() {
         show.rehearse |= rehearse;
-        if preview && let Some(document) = app.session.active() {
+        show.record = record && !preview;
+        show.recording_preview = preview;
+        if show.record {
+            // Start through the Record view: its status, clock and captured flag must match the
+            // capture, or the shell shows Idle while the show records and `save_take` has to rely
+            // on a flag only the shell otherwise sets.
+            show.start_record_view(ctx.input(|input| input.time));
+            crate::show::start_show_mic(&mut app.services.mic, show);
+        }
+        if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));
         }
     }
@@ -973,6 +1041,247 @@ mod tests {
         sender.send(request).map_err(|_| "control channel closed")?;
         harness.run_steps(2);
         Ok(reply.try_recv()?)
+    }
+
+    /// A screen device that lists one display, so the answer's title and the start gate are both
+    /// visible in a reply.
+    struct OneDisplay;
+
+    impl deckcraft_screen::ScreenIn for OneDisplay {
+        fn status(&mut self) -> deckcraft_screen::CaptureStatus {
+            deckcraft_screen::CaptureStatus::Ready
+        }
+        fn targets(&mut self) -> Result<Vec<deckcraft_screen::CaptureTarget>, deckcraft_screen::ScreenError> {
+            Ok(vec![deckcraft_screen::CaptureTarget {
+                id: 1,
+                kind: deckcraft_screen::TargetKind::Display,
+                title: "Fake display".into(),
+                width: 160,
+                height: 120,
+            }])
+        }
+        fn start(&mut self, _o: &deckcraft_screen::CaptureOptions) -> Result<(), deckcraft_screen::ScreenError> {
+            Ok(())
+        }
+        fn frame(&mut self) -> Result<Option<deckcraft_screen::ScreenFrame>, deckcraft_screen::ScreenError> {
+            Ok(None)
+        }
+        fn stop(&mut self) {}
+    }
+
+    /// A control-channel request is automation, not the window: it may not start screen capture and
+    /// it is not shown the user's window titles, even though the app's own session is a UI caller.
+    #[test]
+    fn a_control_request_cannot_start_screen_capture_or_read_target_titles() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.set_screen_host(Some(Box::new(OneDisplay)));
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.screenRecord", "params": {"action": "targets"}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["targets"][0]["id"], 1, "{reply}");
+        assert_eq!(reply["result"]["targets"][0]["title"], Value::Null, "a window title is the user's, not an automation caller's: {reply}");
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.screenRecord", "params": {"action": "start"}}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("DeckCraft window"), "{reply}");
+        assert!(!harness.state().session.screen.is_recording(), "a control request does not record the screen");
+        Ok(())
+    }
+
+    /// A control-channel quit cannot stop or commit a user's screen take: direct screen Stop is
+    /// window-only, so quit is refused while the take records or is written.
+    #[test]
+    fn a_control_quit_cannot_stop_a_running_screen_take() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.set_screen_host(Some(Box::new(OneDisplay)));
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        harness.state_mut().session.set_ui_caller(true);
+        harness.state_mut().session.execute("show.screenRecord", &json!({"action": "start"}))?;
+        assert!(harness.state().session.screen.is_recording(), "the take is running");
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("screen recording"), "{reply}");
+        assert!(harness.state().session.screen.is_recording(), "the control quit did not stop the take");
+        Ok(())
+    }
+
+    /// An automation quit cannot turn an open Show take into document edits: it is refused
+    /// without saving, and the show stays owned by the window.
+    #[test]
+    fn a_control_quit_refuses_an_open_take_without_committing_it() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        {
+            let app = harness.state_mut();
+            app.start_show(0, false);
+            let uid = app.session.active().unwrap().uid;
+            let show = app.show.as_mut().unwrap();
+            show.begin_recording(0.0);
+            show.doc_uid = Some(uid);
+            show.record = true;
+            show.record_view.captured = true;
+        }
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("End the current show"), "{reply}");
+        let app = harness.state();
+        assert!(app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the take stays with the window");
+        assert!(
+            app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+            "the automation quit did not commit the take"
+        );
+        Ok(())
+    }
+
+    /// Automation Quit must refuse while a standalone Record Audio take exists: it lives outside
+    /// the documents, so only the window can stop or discard it.
+    #[test]
+    fn a_control_quit_refuses_a_standalone_audio_recording() -> Result<(), Box<dyn Error>> {
+        struct CalmMic;
+        impl deckcraft_media::MicIn for CalmMic {
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn take(&mut self) -> (u32, Vec<f32>) {
+                (8_000, Vec::new())
+            }
+            fn stop(&mut self) {}
+        }
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services { mic: Some(Box::new(CalmMic)), ..Default::default() },
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        harness.state_mut().session.set_ui_caller(true);
+        harness.state_mut().start_audio_recording()?;
+        assert!(harness.state().audio_recording(), "the take is running");
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("audio recording"), "{reply}");
+        assert!(harness.state().audio_recording(), "the control quit did not drop the take");
+        Ok(())
+    }
+
+    /// `app.quit {}` is an explicit discard: a dirty presentation closes without a prompt, and
+    /// the approval covers only the document states it was given for.
+    #[test]
+    fn a_control_quit_explicitly_discards_a_dirty_presentation() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        harness.state_mut().session.execute("file.properties", &json!({"title": "Draft"}))?;
+        assert!(harness.state().session.active().unwrap().is_dirty(), "the edited presentation is dirty");
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(crate::dialogs::top_dialog(&harness.ctx).is_none(), "no prompt was opened for the explicit discard");
+        assert!(harness.state().quit_allowed(), "the discard approval lets the window close");
+        Ok(())
+    }
+
+    /// A queued `app.dialog {"id":"quit"}` from automation must not gain window authority in the
+    /// idle pass that drains it and finalize the user's open take.
+    #[test]
+    fn a_control_dialog_quit_cannot_finalize_a_users_take() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        {
+            let app = harness.state_mut();
+            app.start_show(0, false);
+            let uid = app.session.active().unwrap().uid;
+            let show = app.show.as_mut().unwrap();
+            show.begin_recording(0.0);
+            show.doc_uid = Some(uid);
+            show.record = true;
+            show.record_view.captured = true;
+        }
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "app.dialog", "params": {"id": "quit"}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        harness.run_steps(3);
+        let app = harness.state();
+        assert!(crate::dialogs::top_dialog(&harness.ctx).is_none(), "automation did not open the quit prompt");
+        assert!(app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the take stays with the window");
+        assert!(
+            app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+            "the queued dialog did not commit the take"
+        );
+        Ok(())
+    }
+
+    /// A confined control-channel request does not gain microphone capture authority: a recording
+    /// show start is refused before the show or the installed microphone opens.
+    #[test]
+    fn a_control_record_start_does_not_open_the_microphone() -> Result<(), Box<dyn Error>> {
+        struct CalmMic(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl deckcraft_media::MicIn for CalmMic {
+            fn start(&mut self) -> Result<(), String> {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+            fn take(&mut self) -> (u32, Vec<f32>) {
+                (8_000, Vec::new())
+            }
+            fn stop(&mut self) {}
+        }
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut harness = harness_with(
+            session,
+            crate::Services { mic: Some(Box::new(CalmMic(opened.clone()))), ..Default::default() },
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.state_mut().control_roots = Some(deckcraft_engine::file_access::AutomationRoots::none());
+        harness.run_steps(2);
+        let reply = call(&mut harness, &sender, "show.start", json!({"record": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("microphone recording is not available to agent requests"), "{reply}");
+        assert!(harness.state().show.is_none(), "the recording show did not start");
+        assert!(!opened.load(std::sync::atomic::Ordering::Acquire), "automation did not open the microphone");
+        Ok(())
     }
 
     #[test]
@@ -1426,6 +1735,59 @@ mod tests {
         client.join().map_err(|_| "the client thread panicked")??;
         harness.run_steps(2);
         assert!(harness.query_by_label(notice).is_some(), "the request ran in the frame");
+        Ok(())
+    }
+
+    /// Automation `show.end` selects the show owner's last slide without dropping another
+    /// document's open text-edit session: Cancel Text still restores the user's text.
+    #[test]
+    fn show_end_preserves_another_documents_text_edit_session() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.new", &json!({})).unwrap();
+        let doc_a = session.active().ok_or("document A")?.uid;
+        let doc_a_doc = session.active().ok_or("document A")?.doc.clone();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let doc_b = session.active().ok_or("document B")?.uid;
+        let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"}))?["id"]
+            .as_u64()
+            .ok_or("shape id")?;
+        let text = |session: &deckcraft_engine::Session| {
+            session
+                .active()
+                .and_then(|st| st.shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap())))
+                .and_then(|sh| sh.text.as_ref())
+                .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        session.execute("text.edit", &json!({"id": shape})).unwrap();
+        session.execute("text.selectAll", &json!({})).unwrap();
+        session.execute("text.insert", &json!({"text": "changed"})).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        {
+            let app = harness.state_mut();
+            app.session.set_ui_caller(true);
+            let mut show = crate::show::Show::new(&doc_a_doc, 1, false, false);
+            show.doc_uid = Some(doc_a);
+            app.show = Some(show);
+        }
+        let reply = call(&mut harness, &sender, "show.end", json!({}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let app = harness.state_mut();
+        assert!(app.show.as_ref().is_none_or(|show| show.ended), "the show ended");
+        assert_eq!(app.session.active().ok_or("active document")?.uid, doc_b, "the user stays in their document");
+        assert_eq!(text(&app.session), "changed", "the typed text stays until Cancel Text");
+        app.session.finish_text_edit_session(true).unwrap();
+        assert_eq!(text(&app.session), "orig", "Cancel Text still restores the text the user was editing");
+        let a = app.session.documents().iter().find(|d| d.uid == doc_a).ok_or("document A remains")?;
+        assert_eq!(a.selection.slide, 1, "the owner selected the slide the show ended on");
         Ok(())
     }
 }

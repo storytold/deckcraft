@@ -57,7 +57,9 @@ impl SlideApp {
     /// over. This runs from `logic` on every call so a minimized window keeps playing; texture
     /// upload stays in `ui`.
     pub(super) fn tick_media_clock(&mut self) {
-        let uid = self.session.active().map(|d| d.uid);
+        // A running show keeps its media bound to the document it was opened over even when
+        // another document becomes active in the editor: rebinding here stops the show's voices.
+        let uid = self.show.as_ref().and_then(|s| s.doc_uid).or_else(|| self.session.active().map(|d| d.uid));
         self.media.set_document(uid);
         if !self.media.any_active() {
             self.media_seen.clear();

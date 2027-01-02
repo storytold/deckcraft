@@ -4,6 +4,8 @@ pub mod animation;
 pub mod arrange;
 pub mod artistic;
 pub mod background;
+pub mod cameo;
+pub mod camera;
 pub mod compress;
 pub mod design;
 pub mod edit;
@@ -21,6 +23,7 @@ pub mod recolor;
 pub mod reuse;
 pub mod review;
 mod richclip;
+pub mod screen;
 pub mod selection;
 pub mod shape;
 pub mod slide;
@@ -32,7 +35,7 @@ pub mod transition;
 pub mod zoom;
 
 use deckcraft_geom::Xfrm;
-use deckcraft_model::ShapeId;
+use deckcraft_model::{Shape, ShapeId};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -52,6 +55,9 @@ pub struct CommandSpec {
     /// are written unspaced, `ms|null`), `(…)` is a remark and `→` starts the answer.
     pub params: &'static str,
     pub enabled: Enabled,
+    /// Optional discovery/menu predicate when dispatch must stay permissive (e.g. no-op clears
+    /// in a take batch). `None` uses `enabled` for both.
+    pub discover: Option<Enabled>,
     pub run: Run,
     pub journal: bool,
     pub undoable: bool,
@@ -93,7 +99,7 @@ impl CommandSpec {
     }
 
     pub fn info(&self, s: &Session) -> CommandInfo {
-        let e = (self.enabled)(s);
+        let e = (self.discover.unwrap_or(self.enabled))(s);
         CommandInfo {
             id: self.id,
             label: self.label,
@@ -138,6 +144,31 @@ pub fn has_text_or_shapes(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty()) { Ok(()) } else { Err(SELECT_TEXT_OR_SHAPE.into()) }
 }
 
+/// Shape tag marking material Record Slide Show added, so Clear Recording can tell it from the
+/// user's own content. Stored as an ordinary add-in tag (`p:custDataLst`) and round-trips.
+pub const RECORDING_TAG: &str = "deckcraft.recording";
+/// The tag's value for the show's pen layer.
+pub const RECORDED_INK: &str = "ink";
+/// The tag's value for a camera or screen recording shape.
+pub const RECORDED_MEDIA: &str = "media";
+
+/// The recording tag's value on `sh`, when it has one.
+pub fn recording_tag(sh: &Shape) -> Option<&str> {
+    sh.tags.iter().find(|(k, _)| k == RECORDING_TAG).map(|(_, v)| v.as_str())
+}
+
+/// True for the ink layer the show recorded, which Clear Recording removes and the user's pen
+/// never joins.
+pub fn is_recorded_ink(sh: &Shape) -> bool {
+    matches!(sh.kind, deckcraft_model::ShapeKind::Ink { .. }) && recording_tag(sh) == Some(RECORDED_INK)
+}
+
+/// Mark `sh` as material Record Slide Show added. An existing recording tag is replaced.
+pub fn mark_recorded(sh: &mut Shape, kind: &str) {
+    sh.tags.retain(|(k, _)| k != RECORDING_TAG);
+    sh.tags.push((RECORDING_TAG.into(), kind.into()));
+}
+
 pub fn can_undo(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| !d.history.undo.is_empty()) { Ok(()) } else { Err("nothing to undo".into()) }
 }
@@ -147,13 +178,16 @@ pub fn can_redo(s: &Session) -> std::result::Result<(), String> {
 
 macro_rules! cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: None, run: $run, journal: true, undoable: true }
     };
     (query $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: None, run: $run, journal: false, undoable: false }
     };
     (noundo $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: None, run: $run, journal: true, undoable: false }
+    };
+    (discover $discover:expr, $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, discover: Some($discover), run: $run, journal: true, undoable: true }
     };
 }
 pub(crate) use cmd;
@@ -167,6 +201,8 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(slide::specs());
         v.extend(reuse::specs());
         v.extend(insert::specs());
+        v.extend(camera::specs());
+        v.extend(cameo::specs());
         v.extend(smartart::specs());
         v.extend(shape::specs());
         v.extend(background::specs());
@@ -185,6 +221,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(table::specs());
         v.extend(find::specs());
         v.extend(review::specs());
+        v.extend(screen::specs());
         v.extend(inspect::specs());
         v.extend(media::specs());
         v.extend(artistic::specs());
@@ -527,7 +564,9 @@ fn ctx_xfrm(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: 
     .unwrap_or_default()
 }
 
-/// Run `f` on each target shape (copy-on-write), materialising inherited boxes first.
+/// Run `f` on each target shape (copy-on-write), materialising inherited boxes first. An explicit
+/// `target` (and `slide` for a slide target) edits that shape tree without moving the session
+/// selection, so an explicit-ID edit keeps the user's selection in the undo step.
 pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     edit_shapes_inner(s, p, cmd, false, f)
 }
@@ -543,10 +582,25 @@ fn edit_shapes_inner(
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
     }
+    let target_override: Option<(crate::Target, Option<usize>)> = match p.get("target") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let target: crate::Target =
+                serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
+            let slide = opt_usize_param(p, "slide", cmd)?;
+            Some((target, slide))
+        }
+    };
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
-    let target = target_selection(s, p, cmd)?;
+    let mut target = target_selection(s, p, cmd)?;
+    if let Some((target_tree, slide)) = target_override {
+        target.target = target_tree;
+        if let Some(slide) = slide {
+            target.slide = slide;
+        }
+    }
     s.edit_with_reroute_selection(reroute_target.then_some(&target), |doc, _sel| {
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
@@ -576,7 +630,16 @@ fn edit_shapes_inner(
 /// locked targets are left out, and when every target is locked nothing changes.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
-    let target = target_selection(s, p, cmd)?;
+    let mut target = target_selection(s, p, cmd)?;
+    if let Some(v) = p.get("target").filter(|v| !v.is_null()) {
+        let target_tree: crate::Target =
+            serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
+        let slide = opt_usize_param(p, "slide", cmd)?;
+        target.target = target_tree;
+        if let Some(slide) = slide {
+            target.slide = slide;
+        }
+    }
     let st = s.doc()?;
     let shapes = current_shapes(&st.doc, &target);
     let free: Vec<u32> =

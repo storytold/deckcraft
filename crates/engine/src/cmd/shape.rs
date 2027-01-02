@@ -233,12 +233,17 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
             let (cx, cy) = (x.x + x.w / 2.0, x.y + x.h / 2.0);
             match (w, h, lock) {
                 (Some(w), _, true) => {
-                    x.w = w;
-                    x.h = if ar > 0.0 { w / ar } else { x.h };
+                    // Cap both sides proportionally: clamping each independently would distort
+                    // the locked aspect ratio at the size limit. The scale is derived from the
+                    // ratio and the limit, so an extreme request cannot overflow into a NaN.
+                    let (nw, nh) = if ar > 0.0 { locked_pair(w, ar, true) } else { scaled_pair(w, x.h) };
+                    x.w = nw;
+                    x.h = nh;
                 }
                 (None, Some(h), true) => {
-                    x.h = h;
-                    x.w = h * ar;
+                    let (nw, nh) = if ar > 0.0 { locked_pair(h, ar, false) } else { scaled_pair(h * ar, h) };
+                    x.w = nw;
+                    x.h = nh;
                 }
                 _ => {
                     x.w = w.unwrap_or(x.w);
@@ -255,6 +260,41 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })
+}
+
+/// Both sides scaled down by one factor so the larger reaches the size limit: the fallback
+/// for a shape with no width to take a ratio from.
+fn scaled_pair(w: f64, h: f64) -> (f64, f64) {
+    let scale = (w.max(h) / size::MAX_PT).max(1.0);
+    (w / scale, h / scale)
+}
+
+/// The two sides a locked-aspect resize stores: `given` is the requested side and `ar` the
+/// shape's width/height ratio; `width` says which side `given` is. One proportional scale caps
+/// both sides at the limit so the ratio survives it, and the cap is decided from the ratio
+/// (`MAX_PT * ar`, `MAX_PT / ar`) rather than from a product that could overflow to infinity.
+fn locked_pair(given: f64, ar: f64, width: bool) -> (f64, f64) {
+    let max = size::MAX_PT;
+    let given = given.max(0.0);
+    if width {
+        // Height follows the width through the ratio.
+        if ar >= 1.0 {
+            // The width is the longer side.
+            if given > max { (max, max / ar) } else { (given, given / ar) }
+        } else if given > max * ar {
+            // The height is the longer side: cap it and keep the width in ratio.
+            (max * ar, max)
+        } else {
+            (given, given / ar)
+        }
+    } else if ar >= 1.0 {
+        // The width is the longer side: cap it and keep the height in ratio.
+        if given > max / ar { (max, max / ar) } else { (given * ar, given) }
+    } else if given > max {
+        (max * ar, max)
+    } else {
+        (given * ar, given)
+    }
 }
 
 fn set_bounds(s: &mut Session, p: &Value) -> Result<Value> {
@@ -296,8 +336,10 @@ fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
         }))));
     }
     if p.get("picture").is_some() {
-        let (name, bytes) = super::insert::media_bytes(&with_param(p, "data", p.get("picture").cloned().unwrap_or_default()), "shape.fill")?;
-        let ct = super::insert::content_type(&name, &bytes);
+        // One request for both helpers: the type follows the parameters that supplied the bytes.
+        let pic = with_param(p, "data", p.get("picture").cloned().unwrap_or_default());
+        let (name, bytes) = super::insert::media_bytes(&pic, "shape.fill")?;
+        let ct = super::insert::content_type(&super::insert::detect_name(&pic, &name), &bytes);
         let media = s.edit(|doc, _| doc.add_media(&name, ct, bytes).ok_or_else(|| bad("shape.fill", NO_ID_SPACE)))?;
         return Ok(Some(Some(Fill::Picture(PictureFill { media, ..Default::default() }))));
     }
@@ -680,5 +722,31 @@ mod tests {
         st.interaction = Some(crate::Interaction { label: "Move".into(), doc: st.doc.clone(), selection: st.selection.clone(), vertex_kind: None });
         s.execute("shape.rotate", &json!({"gesture": "end", "ids": []})).unwrap();
         assert_eq!(s.active().unwrap().interaction.as_ref().unwrap().label, "Move");
+    }
+
+    /// A malformed slide override on `shape.altText` is refused instead of editing the shape on
+    /// whichever slide happens to be selected; omission and null keep the selection default.
+    #[test]
+    fn a_malformed_slide_override_is_rejected() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        let shape = ShapeId(id as u32);
+        let at = s.active().unwrap().selection.slide;
+        let other = 1 - at;
+        let descr = |s: &Session| s.doc().unwrap().doc.slides[at].shapes.iter().find(|sh| sh.id == shape).map(|sh| sh.descr.clone());
+        let before = descr(&s);
+
+        s.execute("slide.go", &json!({"index": other})).unwrap();
+        let err = s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": -1, "ids": [id], "text": "new"})).unwrap_err();
+        assert!(err.to_string().contains("`slide` is not a valid index"), "{err}");
+        assert_eq!(descr(&s), before, "the malformed request changed nothing");
+
+        // null keeps the default (the selection's slide), and a valid numeric override works.
+        s.execute("slide.go", &json!({"index": at})).unwrap();
+        s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": null, "ids": [id], "text": "null slide"})).unwrap();
+        assert_eq!(descr(&s).as_deref(), Some("null slide"));
+        s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": at, "ids": [id], "text": "numeric slide"})).unwrap();
+        assert_eq!(descr(&s).as_deref(), Some("numeric slide"));
     }
 }

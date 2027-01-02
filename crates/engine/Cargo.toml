@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 craft-mime = { workspace = true }
+craft-xml = { workspace = true }
 # Tells EMF from WMF when a picture is inserted (#2392).
 craft-metafile = { workspace = true }
 deckcraft-geom = { workspace = true }
@@ -23,6 +24,7 @@ deckcraft-format = { workspace = true }
 deckcraft-pptx = { workspace = true }
 deckcraft-ppt = { workspace = true }
 deckcraft-media = { workspace = true }
+deckcraft-screen = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 i_overlay = { workspace = true }
@@ -30,6 +32,8 @@ thiserror = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
 chrono = { workspace = true }
+# Random, owner-only screen-recording files in the temporary folder.
+tempfile = { workspace = true }
 unicode-properties = { workspace = true }
 
 [dev-dependencies]
