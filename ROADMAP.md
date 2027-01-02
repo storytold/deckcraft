@@ -85,7 +85,7 @@ options #74, and EMF/WMF/EMF+ rendering are already implemented.)
 
 ## Languages
 
-English, German, French and Spanish. Interface text comes from the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs (`locales/<lang>/deckcraft.tsv`); the interface follows the system language, or Preferences › Interface language (#15). Detail:
+English, German, French, Spanish and Czech. Interface text comes from the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs (`locales/<lang>/deckcraft.tsv`); the interface follows the system language, or Preferences › Interface language (#15). Detail:
 [docs/localization-parity.md](docs/localization-parity.md).
 
 | Language | Code | UI strings | Status | Hours to full |
@@ -117,7 +117,7 @@ Ranked; detail and the full beta plan in [docs/roadmap.md](docs/roadmap.md).
    fills, bevels, connectors, tables, charts, animations, media (including playback options), sections, masters, 3-D models,
    animation bounce end, and EMF/WMF/EMF+ pictures. Still open: a corpus of real decks,
    MicroType Express font subsets, and SVG. 36–64 h.
-3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French and Spanish have shipped). 10–17 h.
+3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French, Spanish and Czech have shipped). 10–17 h.
 4. **Output:** vector PDF. 5–8 h. (Native OS print dialog is Post-Beta; `File › Print` PDF flow covers Beta, #3306.)
 5. **Depth that users hit:** font weights (#69), chart data and elements, Animation Pane timeline,
    presenter view on the right display, native macOS menu bar, Format Shape pane. 33–56 h.

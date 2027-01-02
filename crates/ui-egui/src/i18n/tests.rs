@@ -121,9 +121,9 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French, Spanish and Czech are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
     let mut expected = vec!["en", "de"];
-    for code in ["fr", "es"] {
+    for code in ["fr", "es", "cs"] {
         if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
             expected.push(code);
         }
@@ -356,6 +356,50 @@ fn spanish_catalog_lookups_and_plurals() {
     assert_eq!(count(0), "0 elementos");
     assert_eq!(count(1), "1 elemento");
     assert_eq!(count(2), "2 elementos");
+}
+
+/// A Czech catalog for the tests, in craft-i18n's format; exact wording and plurals are checked
+/// against it, not against the real catalog.
+const CS: &str = "@id\tlanguage.name\tČeština
+\tInsert\tVložení
+\tNew\\nSlide\tNový\\nsnímek
+\tSlide {n} of {total}\tSnímek {n} z {total}
+@plural\t{n} item|{n} items\t{n} položka|{n} položky|{n} položek
+";
+
+/// A catalog-backed build must embed and offer Czech, and use its rows (not their wording).
+/// Skipped without `CRAFT_I18N_DIR`, which is English only.
+#[test]
+fn an_embedded_czech_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "cs"), "craft-i18n has no cs/deckcraft.tsv: Czech would be dropped");
+    let czech = Lang::from_code("cs").expect("cs is embedded, so it is offered");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(czech, key), "the Czech catalog has no row for {key:?}");
+        assert_ne!(tr(czech, key), key, "{key:?} is not translated");
+    }
+    for tag in ["cs", "cs-CZ", "cs_CZ.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(czech), "{tag}");
+    }
+}
+
+/// Czech wording, a two-line ribbon label, a placeholder line and the plural rule with separate
+/// forms for 1, 2–4 and 5 or more, from a fixture.
+#[test]
+fn czech_catalog_lookups_and_plurals() {
+    let czech = fixture_lang("cs", CS);
+    assert_eq!(czech.name(), "Čeština");
+    assert_eq!(tr(czech, "Insert"), "Vložení");
+    assert_eq!(tr(czech, "New\nSlide"), "Nový\nsnímek");
+    assert_eq!(fmt(tr(czech, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Snímek 1 z 8");
+    let count = |n| czech.i18n().trn(czech.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 položek");
+    assert_eq!(count(1), "1 položka");
+    assert_eq!(count(3), "3 položky");
+    assert_eq!(count(5), "5 položek");
 }
 
 /// The renderer draws the placeholder prompts below the UI (#2107): the editor hands it the
