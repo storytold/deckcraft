@@ -235,10 +235,9 @@ fn insert_shape(s: &mut Session, p: &Value) -> Result<Value> {
         x.flip_v = fl.contains('v');
     }
     if !line_like {
-        shape.text = Some(TextBody { paragraphs: vec![], ..Default::default() });
-        if let Some(t) = str_param(p, "text") {
-            shape.text = Some(TextBody::from_text(t));
-        }
+        // Without text the body still gets one empty paragraph, so text typed later picks up the
+        // centring below instead of the left-aligned default of a new paragraph.
+        shape.text = Some(TextBody::from_text(str_param(p, "text").unwrap_or("")));
         if let Some(tb) = shape.text.as_mut() {
             for para in &mut tb.paragraphs {
                 para.props.align = Some(deckcraft_model::text::Align::Center);
